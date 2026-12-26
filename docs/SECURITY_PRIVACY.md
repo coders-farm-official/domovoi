@@ -840,15 +840,36 @@ proof is a signed nonce with no address bound to it: a relay that can reach
 the real core from a hostile network (a port-forward, an overlay network)
 would still pass it. TLS with a pinned certificate closes that and stays on
 the hardening backlog. The browser does not pin a key yet: the dashboard
-does not check which server answers, unlike the apps. Since 1.6.2 it does
+does not check, by signature, which server answers, unlike the apps. Since 1.6.2 it does
 keep what it stores apart per house (a random id from `GET /api/house`, and
 device cookies named after it), so two houses it visits at one address
 (`domovoi.local` on two networks) no longer mix each other up. That stops
-accidents between honest houses only (the
-Games plugin's own socket does not ask again before it reconnects). It is **no defence** against a
+accidents between honest houses only. It is **no defence** against a
 hostile server answering at the same address: a page it serves reads all of
 the browser's storage for that address, and the browser sends it every
 cookie for that name, and it can claim another house's id.
+
+**A tab left open.** It takes the first id it gets as the house it was
+opened on and asks again before every change, when the last answer is older
+than about ten seconds, and after offline, visibility, socket close or a
+failed request. Any other id, or none, holds every send, closes its sockets
+(plugins' too) and puts a card over the page; it never reloads itself into
+what answers. A 5xx or unreadable answer is "can't reach the house", and
+nothing is sent then either. What this does **not** cover:
+
+* someone who has been on the home network: they can listen in, pass
+  messages through to the real house, or copy the house's id and answer with
+  it (the id is in an open route, and half of it in the cookie names);
+* a page that is reloaded or opened fresh, or a tab the phone discarded;
+* cookies, which the browser attaches to any request by itself;
+* pictures, video and audio already on the page or loading (only the next
+  song is held back), the listen-along stream, links and `window.open`
+  (including the server switcher's `device_token` addresses), downloads of
+  fonts named in CSS, iframes and workers inside editors;
+* the few seconds between a silent network change and the next question, and
+  a change between a question and the send it allowed;
+* plugin pages: their code runs in the page and reads the same storage;
+* the first answer of a page drawn while the house was silent.
 
 ### Which names the server answers to
 

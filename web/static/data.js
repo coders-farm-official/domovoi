@@ -23,7 +23,12 @@
 // (House, auth.js); without auth.js (a test harness) the bare name.
 const _houseKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
 const _houseHeld = () => typeof House !== 'undefined' && House.hold();
-const _houseBlocked = () => typeof House !== 'undefined' && House.blocked();
+const _houseNeeds = (writes) => typeof House !== 'undefined' && House.needs(writes);
+const _houseUnsure = () => typeof House !== 'undefined' && !House.safe();
+// Before a send that builds its own request (an XHR upload, a raw fetch).
+const houseReady = async (writes) => {
+  if (_houseNeeds(writes) && !(await House.check(writes))) throw new TypeError('Failed to fetch');
+};
 const _houseStale = () => { if (typeof House !== 'undefined') House.markStale(); };
 
 // ─── Server selection ───────────────────────────────────────────────
@@ -487,7 +492,7 @@ const MediaCookie = (() => {
   };
   const touch = () => {
     if (API_BASE && _isCrossOriginUrl(API_BASE)) return Promise.resolve(false);
-    if (_houseBlocked()) return House.ensure().then((ok) => (ok ? touch() : false));
+    if (_houseNeeds(false)) return House.check(false).then((ok) => (ok ? touch() : false));
     const token = deviceToken();
     if (!token || token === refusedToken) return Promise.resolve(false);
     if (pending) return pending;
@@ -750,11 +755,18 @@ const _noteDeviceAnswer = (status, text, r, sentDevice) => {
 //     The hooks below re-read it under the new credential instead.
 //   * a READ while a restart this dashboard asked for is under way
 //     (ServerRestart, above).
-const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } = {}) => {
+const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, keepalive } = {}) => {
   const quietRead = (!!quiet && !_isMutation(method)) || !!noPrompt;
-  // Which house is this? Asked (again) before anything goes out; no answer
-  // fails like an unreachable server.
-  if (_houseBlocked() && !(await House.ensure())) throw new TypeError('Failed to fetch');
+  // Which house is this? Asked (again) before anything goes out, always
+  // before a change or an admin's read; no answer fails like an unreachable
+  // server. A send from a page on its way out can't wait: it is dropped
+  // unless this house has just answered.
+  if (keepalive) {
+    if (_houseUnsure()) throw new TypeError('Failed to fetch');
+  } else {
+    const writes = _isMutation(method) || !!_authToken();
+    if (_houseNeeds(writes)) await houseReady(writes);
+  }
   const refusedToken = _authToken();
   const refusedDeviceToken = _deviceToken();
   const sentUnder = _credentialVersion();
@@ -778,7 +790,7 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } =
     // house this is before the refusal is recorded against this one.
     if (deviceRefusal && typeof House !== 'undefined') {
       House.markStale();
-      if (House.blocked() && !(await House.ensure())) throw new TypeError('Failed to fetch');
+      if (_houseNeeds(false)) await houseReady(false);
     }
     // The token this request carried was refused, or the address was told
     // to wait: it stops going out at once (auth.js), before anything below
@@ -803,7 +815,7 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } =
     promptedHere = true;
     const again = deviceRefusal ? _pairAgain(refusedDeviceToken) : _signInAgain(refusedToken);
     if (await again) {
-      if (_houseBlocked() && !(await House.ensure())) throw new TypeError('Failed to fetch');
+      if (_houseNeeds(true)) await houseReady(true);
       r = await send(); text = null;
     }
     else signInDismissed = true;
@@ -884,7 +896,8 @@ const apiFetch = (path, opts = {}) => {
       ...(init.headers || {}),
     },
   });
-  return _sendWithAuthRetry(send, { method: init.method, body: init.body, quiet, noPrompt })
+  return _sendWithAuthRetry(send, { method: init.method, body: init.body, quiet, noPrompt,
+                                    keepalive: !!init.keepalive })
     .catch((e) => { _announcePluginAiOff(path, e); throw e; });
 };
 
@@ -1122,6 +1135,11 @@ const apiDelete = (path, body) => apiFetch(path, {
 // selected server), where the <a download> attribute alone would be ignored.
 // The server also picks the filename, so no name is set here.
 const deviceDownload = (path) => {
+  // A download is a navigation: asked first, like any other send.
+  if (_houseNeeds(false)) {
+    House.check(false).then((ok) => { if (ok) deviceDownload(path); });
+    return;
+  }
   const a = document.createElement('a');
   a.href = path.startsWith('http') ? path : `${API_BASE}${path}`;
   a.download = '';
@@ -1171,8 +1189,8 @@ class StateBus {
   _connect() {
     if (!this.shouldRun) return;
     // Which house? Asked again before a reconnect: another one gets no token.
-    if (_houseBlocked()) {
-      House.ensure().then((ok) => (ok ? this._connect() : this._scheduleReconnect()));
+    if (_houseNeeds(false)) {
+      House.check(false).then((ok) => (ok ? this._connect() : this._scheduleReconnect()));
       return;
     }
     const httpBase = API_BASE

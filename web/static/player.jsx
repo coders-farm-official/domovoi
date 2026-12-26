@@ -58,7 +58,13 @@ const RECENT_KEY = 'domovoi-player-recent';
 const RECENT_MAX = 60;
 // What is kept per house (House, auth.js).
 const _playerKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
-const _playerFreshHouse = () => (typeof House !== 'undefined' ? House.freshId() : null);
+const _playerCacheTag = () => (typeof House !== 'undefined' ? House.cacheTag() : null);
+// May the browser be given an address to load now? If not, the house is asked.
+const _playerHouseSafe = () => {
+  if (typeof House === 'undefined' || House.safe()) return true;
+  House.check(false);
+  return false;
+};
 
 /* ── URL builders (single source of truth for the new endpoints) ──────── */
 /* Media srcs must honor the selected server (ServerStore / API_BASE in
@@ -67,10 +73,11 @@ const _playerFreshHouse = () => (typeof House !== 'undefined' ? House.freshId() 
 const absMedia = (p) => (p && p.startsWith('/') ? `${API_BASE}${p}` : p);
 const playerUrls = {
   // `?h=` for a house new to this browser: its songs are cached apart from
-  // another house's (song #5 there is not song #5 here; sw.js).
+  // another house's (song #5 there is not song #5 here; sw.js). A random tag
+  // of this browser's, never the house's id: addresses are seen.
   audio: (trackId) => {
-    const house = _playerFreshHouse();
-    return absMedia(`/api/music/library/${trackId}/audio${house ? `?h=${house}` : ''}`);
+    const tag = _playerCacheTag();
+    return absMedia(`/api/music/library/${trackId}/audio${tag ? `?h=${tag}` : ''}`);
   },
   // Versioned (?v=, V059) through the shared builder, so a cover the
   // Cover Art Archive or an Undo changed is fetched anew (components.jsx).
@@ -229,8 +236,8 @@ const _upNextAddAt = (q, index) => {
 const OfflineCache = (() => {
   const META_KEY = 'domovoi-offline-meta';
   const cacheName = () => {
-    const house = _playerFreshHouse();
-    return house ? `domovoi-audio-v1-${house}` : 'domovoi-audio-v1';
+    const tag = _playerCacheTag();
+    return tag ? `domovoi-audio-v1-${tag}` : 'domovoi-audio-v1';
   };
   const DEFAULT_BUDGET_BYTES = 500 * 1024 * 1024; // 500 MB
 
@@ -297,6 +304,7 @@ const OfflineCache = (() => {
     const trackId = item.trackId;
     const url = playerUrls.audio(trackId);
     try {
+      if (!_playerHouseSafe()) return false;
       const resp = await fetch(url);
       if (!resp.ok) return false;
       const blob = await resp.clone().blob();
@@ -870,6 +878,11 @@ const _laController = (hooks) => {
       open(s.url);
     }
   };
+
+  // Something else answers at the house's address: stop listening to it.
+  if (typeof House !== 'undefined' && House.onState) {
+    House.onState((gone) => { if (gone) end({ tell: false }); });
+  }
 
   const stopTimers = () => {
     if (timer) clearInterval(timer);
@@ -1490,6 +1503,15 @@ const PlaybackProvider = ({ children }) => {
 
   const current = index >= 0 && index < queue.length ? queue[index] : null;
 
+  // This browser's own player stops while something else answers.
+  React.useEffect(() => {
+    if (typeof House === 'undefined' || !House.onState) return;
+    House.onState((gone) => {
+      const g = graphRef.current;
+      if (gone && g) g.els.forEach((el) => { try { el.pause(); } catch {} });
+    });
+  }, []);
+
   // ── Listen along (a room's music, played here while it plays on) ────
   const [listening, setListening] = React.useState(null);
   const [listenNotice, setListenNotice] = React.useState(null);
@@ -1719,6 +1741,8 @@ const PlaybackProvider = ({ children }) => {
 
   /* ── Core: load an item into the active element and play ──────────── */
   const loadAndPlay = React.useCallback(async (item, { resumeSec = 0 } = {}) => {
+    // Nothing is loaded from whatever else answers at this address.
+    if (typeof House !== 'undefined' && House.foreign()) return;
     // Never two things at once: this browser's own music ends listening along.
     listenCtl.end();
     const g = buildGraph();
@@ -1758,13 +1782,15 @@ const PlaybackProvider = ({ children }) => {
     if (!g) return;
     const nextItem = queue[index + 1];
     const el = idleEl();
-    if (nextItem && el && el.src !== nextItem.src) {
+    // Not ahead of time unless the house has just answered.
+    if (nextItem && el && el.src !== nextItem.src && _playerHouseSafe()) {
       try { el.src = nextItem.src; el.load(); } catch {}
     }
   }, [queue, index]);
 
   /* Crossfade / gapless advance to a specific queue index. */
   const advanceTo = React.useCallback((nextIndex, { crossfade = false } = {}) => {
+    if (typeof House !== 'undefined' && House.foreign()) return;
     const g = graphRef.current;
     if (nextIndex < 0 || nextIndex >= queue.length) { stop(); return; }
     const nextItem = queue[nextIndex];
