@@ -916,26 +916,32 @@ def unheard(text_: str, phrases: list[str]) -> str:
     return speakable(text_, phrases) if holds_wake_phrase(text_, phrases) else text_
 
 
-async def say_saved(text_: str) -> str:
-    """The household's own saved words (notes, remembered facts) as a room
-    may say them: only a whole wake phrase is left out. Not the loose match
-    :func:`speakable` makes, which would take "Alex" for "Alexa" out of
-    someone's note. Text without one is returned as written."""
+def unheard_whole(text_: str, phrases: list[str]) -> str:
+    """``text_`` without any whole wake phrase, else exactly as written. Not
+    the loose match :func:`speakable` makes, which would take "Alex" for
+    "Alexa" out of a household's own words."""
     from domovoi.speech_sanitize import sanitize_for_speech
 
+    said = sanitize_for_speech(text_)
+    if _strip_whole(said, phrases) == said and sanitize_for_speech(said) == said:
+        return text_
+    for _ in range(_SETTLE_PASSES):
+        before = said
+        said = _strip_whole(sanitize_for_speech(said), phrases)
+        if said == before:
+            return re.sub(r"[^\S\n]+", " ", said).strip()
+    return ""
+
+
+async def say_saved(text_: str) -> str:
+    """:func:`unheard_whole` with the house's wake phrases, for the
+    household's words said later (notes, remembered facts, reminders, the
+    calendar, "say that again"). "" when they can't be filtered."""
     try:
-        phrases = await wake_phrases()
-        said = sanitize_for_speech(text_)
-        if _strip_whole(said, phrases) == said and sanitize_for_speech(said) == said:
-            return text_
-        for _ in range(_SETTLE_PASSES):
-            before = said
-            said = _strip_whole(sanitize_for_speech(said), phrases)
-            if said == before:
-                return re.sub(r"[^\S\n]+", " ", said).strip()
+        return unheard_whole(text_, await wake_phrases())
     except Exception as e:  # noqa: BLE001 — never said unfiltered
         log.warning("couldn't take wake phrases out of saved words: %s", type(e).__name__)
-    return ""
+        return ""
 
 
 _REST_IN_INBOX = "… The rest is in the Friend Houses inbox."

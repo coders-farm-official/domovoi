@@ -504,7 +504,7 @@ class MemoryHandler(Handler):
         body = _recased(m.group("body"), getattr(ctx, "said", None)).strip().rstrip(".,!?").strip()
         response = await self._add_memory(body, ctx, session)
         if isinstance(response.data, dict) and response.data.get("memory_id") is not None:
-            response.text = REMEMBER_TO_REPLY.format(body=body)
+            response.text = await say_saved(REMEMBER_TO_REPLY.format(body=body))
             from domovoi.handlers.reminder import offer_remind_at
 
             offer = await offer_remind_at(ctx, session, body)

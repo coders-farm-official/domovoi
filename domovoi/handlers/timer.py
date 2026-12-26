@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domovoi import asking
 from domovoi.db.repositories import TimerRepository, utcnow
+from domovoi.friend_houses.messages import say_saved
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.handlers.shared import ask_detail
 from domovoi.handlers.shared.number_words import DURATION_PATTERN, parse_duration_seconds
@@ -420,7 +421,7 @@ class TimerHandler(Handler):
         spoken = _format_duration(remaining)
         if is_reminder and message.strip():
             # "4 minutes left on your reminder: call mom."
-            text = f"{spoken} left on your reminder: {message}."
+            text = await say_saved(f"{spoken} left on your reminder: {message}.")
         elif is_reminder:
             # A reminder set with no task is labelled "10 minute reminder":
             # "8 minutes left on your 10 minute reminder.", not "... on the

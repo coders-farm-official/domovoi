@@ -461,10 +461,13 @@ def _current_chat_room(app: Any) -> str | None:
         sessions: dict[str, Any] = getattr(app.state, "active_sessions", {}) or {}
     except Exception:
         return None
+    # A room muted while its turn is still being answered counts too, or
+    # its tool call would be taken for the other chat room's.
     chat_rooms = [
         rid
         for rid, sess in sessions.items()
         if bool(getattr(sess, "conversational_mode", False))
+        or (isinstance(words := getattr(sess, "chat_turn_words", ""), str) and bool(words))
     ]
     if len(chat_rooms) == 1:
         return chat_rooms[0]

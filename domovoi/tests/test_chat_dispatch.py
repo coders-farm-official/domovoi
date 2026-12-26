@@ -264,3 +264,13 @@ async def test_a_chat_turn_after_a_mute_does_not_bring_chat_mode_back() -> None:
     )
 
     assert sess.conversational_mode is False
+
+
+@pytest.mark.asyncio
+async def test_a_mute_marks_a_stored_chat_as_over() -> None:
+    """A talked-over "let's chat" leaves the stored flag with the mirror off."""
+    sess = StreamSession(_FakeWS(), "kitchen")  # type: ignore[arg-type]
+    sess.session_id = None
+    assert sess._chat_muted_out is False
+    await sess._on_device_muted()
+    assert sess._chat_muted_out is True

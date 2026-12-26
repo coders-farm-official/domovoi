@@ -2624,6 +2624,8 @@ class StreamSession:
         # The device said it was muted, and no wake word has been heard since:
         # nothing that listens without one may go on or start.
         self._mute_heard = False
+        # Muted since the last chat check: a stored chat flag is from before.
+        self._chat_muted_out = False
         # The capture in flight is a duplicate of another device's turn:
         # nothing of it is kept; its utterance_end gets `ignored`.
         self._dup_capture = False
@@ -7147,6 +7149,13 @@ class StreamSession:
                         chat_ctx = await SessionRepository(s).get_context(
                             self.session_id
                         )
+                    if self._chat_muted_out:
+                        # A talked-over "let's chat" left it stored: the
+                        # mute ended that chat.
+                        self._chat_muted_out = False
+                        if chat_ctx.get("conversational_mode"):
+                            await self._clear_chat_mode()
+                            chat_ctx = {**chat_ctx, "conversational_mode": None}
                     # Refresh the in-memory mirror from the authoritative DB flag
                     # (covers a reconnect that re-bound this session mid-chat).
                     # Not put back by a turn that read it before a mute.
@@ -10966,6 +10975,7 @@ class StreamSession:
         is told to stop, and nothing it streams without a new wake word is
         used. A parked question stays (answering it takes a wake word)."""
         self._mute_heard = True
+        self._chat_muted_out = True
         self._followup_hold_until = 0.0
         if self.wake_recording is not None:
             try:

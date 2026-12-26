@@ -1300,3 +1300,44 @@ async def test_restart_is_refused_while_a_satellite_is_mid_upgrade(monkeypatch) 
     assert (await main.admin_version_restart())["ok"] is False      # one room's own
     table.clear()
     assert (await main.admin_version_restart())["ok"] is True
+
+
+@pytest.mark.parametrize(("held", "changing", "want"), [
+    (None, False, None), ("tray", False, "computer is updating"),
+    (None, True, "finish updating the house first"),
+])
+async def test_one_rooms_upgrade_is_held_like_a_run(held, changing, want) -> None:
+    m = _House("kitchen").manager()
+
+    async def holdoff():
+        return held
+
+    async def house_changing():
+        return changing
+
+    m.holdoff, m.house_changing = holdoff, house_changing
+    why = await m.single_refusal()
+    assert why is None if want is None else want in why
+    async with m.house_moving():
+        assert "being updated" in await m.single_refusal()
+        assert m.moving_now() is True
+
+
+async def test_a_clock_that_stepped_back_is_said_as_that() -> None:
+    house = _House("kitchen")
+    later = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    house.stored = {"pending": {"target": TARGET, "at": later, "connected": []}}
+    m = house.manager()
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.stored["run"]["stop_reason"] == "clock_changed" and house.asked == []
+
+
+async def test_the_tray_still_waits_when_the_clock_stepped_back(monkeypatch) -> None:
+    stored = _interrupted(NEW)
+    stored["run"]["updated_at"] = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+
+    async def load():
+        return stored
+
+    monkeypatch.setattr(ua, "_db_load", load)
+    assert await ua.mid_upgrade_elsewhere() is True

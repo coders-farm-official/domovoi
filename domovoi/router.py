@@ -871,7 +871,7 @@ async def _without_wake_phrases(args: Any) -> Any:
 
     try:
         phrases = await messages.wake_phrases()
-        return {**args, **{k: messages.unheard(args[k], phrases) for k in named}}
+        return {**args, **{k: messages.unheard_whole(args[k], phrases) for k in named}}
     except Exception as e:  # noqa: BLE001 — never kept unfiltered
         log.warning("couldn't take wake phrases out of a call: %s", type(e).__name__)
         return {**args, **{k: "" for k in named}}
@@ -896,7 +896,7 @@ async def _reply_without_wake_phrases(text: str) -> str:
     from domovoi.friend_houses import messages
 
     try:
-        return messages.unheard(text, await messages.wake_phrases())
+        return messages.unheard_whole(text, await messages.wake_phrases())
     except Exception as e:  # noqa: BLE001 — never said unfiltered
         log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
         return UNSAYABLE_TEXT  # never unfiltered, and no claim about what happened

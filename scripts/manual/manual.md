@@ -604,6 +604,10 @@ one thing to say for each; this page has them all.
 Wait for the greeting or chime after the wake word, then speak. Words said
 over the greeting aren't heard.
 
+So that one room doesn't set off another, Domovoi leaves a whole wake word
+out when it says a reminder, a calendar event, a saved note or an earlier
+answer aloud.
+
 **If something's wrong**
 
 - It doesn't wake: speak closer, or check the room's satellite is online in [Your
@@ -2401,7 +2405,7 @@ and why it last dropped off.
   **Upgrade satellite**, in the same place, or **Upgrade all** on the
   room's **Satellites** tab for every satellite there that needs it. For
   every room at once: [Keeping it running](#node:updates), **Upgrade all
-  satellites**. Each is out for a minute or so, then comes back on the
+  satellites**. None of these works while Domovoi is being updated or restarted. Each is out for a minute or so, then comes back on the
   house's version; if the new software won't start, it goes back by itself.
 - A room's satellite replaced with new hardware: **Reset pairing** (also
   under the satellite's **maintenance**), then approve the new device.

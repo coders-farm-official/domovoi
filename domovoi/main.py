@@ -5216,6 +5216,13 @@ async def _request_satellite_upgrade(room_id: str, expect: str | None = None) ->
         )
     _require_declared(target, "code_sync", "a code sync")
 
+    # One room's own button: held like a run while the house is changing (a
+    # run makes these checks itself).
+    if expect is None:
+        why = await _update_all().single_refusal()
+        if why is not None:
+            raise HTTPException(status_code=409, detail=why)
+
     expected_sha = await git_version.current_sha()
     # "Upgrade all" names the version it is for: a pull since then (from
     # anywhere) means this would send code the house isn't running.
@@ -5226,6 +5233,10 @@ async def _request_satellite_upgrade(room_id: str, expect: str | None = None) ->
     if upgrades is None:
         upgrades = app.state.satellite_upgrades = {}
     now = time.time()
+    # Looked at again with no await before the record.
+    if expect is None and _update_all().moving_now():
+        raise HTTPException(status_code=409, detail="the house is being updated right now; "
+                                                    "try again in a few minutes")
     under_way = satellite_upgrades.running(upgrades, room_id, now)
     if under_way is not None:
         asked = int(now - under_way["started_at"])
