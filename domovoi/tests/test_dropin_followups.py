@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import types
+from typing import Any
 
 import numpy as np
 import pytest
@@ -592,6 +593,64 @@ async def test_a_turn_outside_a_call_still_learns(turn) -> None:
     turn.reply = Response(text="It's noon.")
     await _say(turn.garage)
     assert "learn" not in turn.identify_kw[-1]
+
+
+async def test_a_turn_heard_on_another_room_s_microphone_learns_nothing(turn) -> None:
+    turn.reply = Response(text="It's noon.")
+    real = turn.garage._process_utterance
+
+    async def from_the_kitchen(pcm: bytes, **kw: Any) -> None:
+        await real(pcm, **{**kw, "audio_room_id": KITCHEN, "mic_satellite_id": "k_far"})
+
+    turn.garage._process_utterance = from_the_kitchen  # type: ignore[method-assign]
+    await _say(turn.garage)
+    assert turn.identify_kw[-1] == {"room_id": GARAGE, "satellite_id": "k_far",
+                                    "learn": False}
+
+
+def test_a_passed_on_command_from_a_muted_microphone_starts_no_call() -> None:
+    from domovoi.handlers.dropin import _MUTED_TEXT
+
+    ctx = Context(room_id=GARAGE, mic_muted=True)
+    reply = DropInHandler()._start("kitchen", ctx)
+    assert reply.text == _MUTED_TEXT and reply.dropin_action is None
+
+
+async def test_another_room_s_microphone_enrols_nobody(monkeypatch) -> None:
+    from uuid import uuid4
+
+    from domovoi.handlers import voice_profile
+
+    far = Context(room_id=GARAGE, far_mic=True, session_id=uuid4(),
+                  embedding_bytes=np.ones(voice_profile.EMBEDDING_DIM, dtype=np.float32).tobytes())
+    # No clip for an introduction, no "was that you?".
+    assert voice_profile._turn_clip(far, expected=None, first=True) is None
+    ident = _ident(best=(0.50 + settings.voice_profile_match_threshold) / 2)
+    voice_profile._ROOM_CHECK_ASKED.clear()
+    assert voice_profile._room_check_wanted(far, Response(text="It's noon."), ident) is None
+
+    # "My name is …" saves nothing and says why.
+    handler = voice_profile.VoiceProfileHandler()
+
+    async def as_said(self, name, session):
+        return name
+
+    monkeypatch.setattr(voice_profile.VoiceProfileHandler, "_stored_form", as_said)
+    reply = await handler._start_self_intro("Sam", far, None)
+    assert "didn't save your voice" in reply.text and not reply.expect_followup
+
+    # Nothing is buffered for somebody else's introduction.
+    buffered: list[str] = []
+
+    async def spy(*_a, **_kw):
+        buffered.append("x")
+
+    monkeypatch.setattr(voice_profile, "buffer_unknown_voice_turn", spy)
+    await streaming.run_voice_profile_hooks(
+        None, response=Response(text="It's noon."), ctx=far, ident=ident,
+        person_id=None, transcript="what time is it", audio_seconds=2.0,
+    )
+    assert buffered == []
 
 
 # ─── 7. the whole sequence, on the real router ────────────────────────────

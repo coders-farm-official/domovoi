@@ -2127,6 +2127,8 @@ async def run_voice_profile_hooks(
         person_id is None
         and ident is not None
         and ident.embedding is not None
+        # Another room's microphone: not kept to enrol anyone from.
+        and not ctx.far_mic
         # Respect the opt-out: a denylisted ("never save my voice")
         # speaker must not be buffered into a third-party enrollment
         # cluster, or someone else's introduction could re-enroll
@@ -2615,6 +2617,9 @@ class StreamSession:
         self._call_swallow_until = 0.0
         # The claim this device owns a turn by (its `wake_grant` owner).
         self.owner_claim: int | None = None
+        # The reply task of a turn passed on from this muted device, while it
+        # still waits for the other device's audio.
+        self._passed_task: asyncio.Task | None = None
         # The capture in flight is a duplicate of another device's turn:
         # nothing of it is kept; its utterance_end gets `ignored`.
         self._dup_capture = False
@@ -6734,9 +6739,24 @@ class StreamSession:
         turn (domovoi/wake_claims.py); the turn waits for its end and
         transcribes it instead of this capture."""
         handover = kw.pop("handover", None)
+        if handover is not None and handover.handed:
+            kw["passed_on"] = True
         fallback = kw.pop("owner_fallback", None) or {}
         if handover is not None:
-            heard = await handover.pcm()
+            # A turn passed on from a muted owner may still be in mid-command.
+            heard = await handover.pcm(
+                wake_claims.STALE_CAPTURE_SEC if handover.handed
+                else wake_claims.HANDOVER_WAIT_SEC
+            )
+            if handover.handed:
+                self._passed_task = None
+            if handover.handed and not handover.usable:
+                # Nothing of the muted owner's to fall back on.
+                log.info("stream %s: the passed-on turn heard no whole command; "
+                         "ending quietly", self.room_id)
+                if self.dropin_peer is None:
+                    await self._music_after_given_up_turn()
+                return
             if not handover.usable:
                 # The owner's own capture instead; one that heard nothing
                 # is a false wake, not silence to make words from.
@@ -6748,6 +6768,13 @@ class StreamSession:
                 pcm_bytes = heard
                 kw["mic_satellite_id"] = handover.satellite_id
                 kw["audio_room_id"] = handover.room_id
+                if handover.handed:
+                    # How this audio ended, not the muted capture (a lone
+                    # "Stop" over silence is dropped).
+                    kw["capture_meta"] = {
+                        **(kw.get("capture_meta") or {}),
+                        "end_reason": handover.stream.reason,
+                    }
         async with voice_activity.turn("satellite"), self._reply_scope():
             await self._process_utterance_turn(pcm_bytes, **kw)
 
@@ -6772,6 +6799,7 @@ class StreamSession:
         mic_satellite_id: str | None = None,
         stt_window: tuple[int, int] | None = None,
         audio_room_id: str | None = None,
+        passed_on: bool = False,
     ) -> None:
         interrupted = False
         response = None
@@ -6963,19 +6991,26 @@ class StreamSession:
                 in_call = self.dropin_peer is not None or bool(
                     (capture_meta or {}).get("in_call")
                 )
-                no_learning: dict[str, Any] = {"learn": False} if in_call else {}
+                # Heard on a microphone in another room than this turn's
+                # (another device heard best, or took over from a muted
+                # one): far-field audio, scored but never learned from.
+                far_mic = audio_room_id is not None and audio_room_id != self.room_id
+                no_learning: dict[str, Any] = (
+                    {"learn": False} if in_call or far_mic else {}
+                )
+                mic_id = mic_satellite_id or self.satellite_id
                 try:
                     async with id_budget:
                         await self._copy_embedding(heard)
                         if heard.embedded:
                             ident = await identify(
                                 pcm_bytes, embedding=heard.embedding, room_id=self.room_id,
-                                satellite_id=self.satellite_id, **no_learning,
+                                satellite_id=mic_id, **no_learning,
                             )
                         else:
                             ident = await identify(
                                 pcm_bytes, room_id=self.room_id,
-                                satellite_id=self.satellite_id, **no_learning,
+                                satellite_id=mic_id, **no_learning,
                             )
                 except TimeoutError as e:
                     if not id_budget.expired():
@@ -7072,6 +7107,8 @@ class StreamSession:
                     loud_command=loud_command,
                     answerable=not long_capture,
                     in_call=in_call or self.dropin_peer is not None,
+                    far_mic=far_mic,
+                    mic_muted=passed_on,
                 )
                 intent = Intent(
                     transcript=transcript,
@@ -7265,6 +7302,9 @@ class StreamSession:
             and not (getattr(response, "data", None) or {}).get("loud_confirm")
         ):
             log.info("stream %s: long capture: not listening for a follow-up", self.room_id)
+            response.expect_followup = False
+        # Passed on from a muted microphone: there is none here to listen on.
+        if passed_on and response is not None and getattr(response, "expect_followup", False):
             response.expect_followup = False
         # No follow-up listen in a call, or after a turn that opens one (or
         # an announcement): the satellite's follow-up capture and the call
@@ -10888,6 +10928,25 @@ class StreamSession:
         claim = wake_claims.clean_claim_id(ctrl.get("claim"))
         self._tail_until = 0.0
         ended = False
+        # Muted mid-command: the turn passes to another device that heard
+        # the same wake. Before the capture is thrown away, which lets the
+        # other streams go.
+        live = utt is not None and self.utterance_active and utt == self._utt_id
+        if (
+            ctrl.get("reason") == "muted" and self.dropin_peer is None
+            and not self._dup_capture
+            and (live and self._utterance_trigger in ("wake_word", "barge_in")
+                 or utt is None and claim is not None)
+        ):
+            trigger = self._utterance_trigger or "wake_word"
+            handover = wake_claims.arbiter(self.ws.app).hand_off(
+                self, claim=None if live else claim)
+            if handover is not None:
+                if live:
+                    self._throw_capture_away()
+                self._wake_ack_over()
+                self._pass_turn(handover, trigger)
+                return
         if utt is None and claim is None:
             # A wake given up before its capture, in a room with no claim:
             # only what it paused comes back.
@@ -10912,13 +10971,38 @@ class StreamSession:
         log.info("stream %s: capture cancelled by the device", self.room_id)
         self._wake_ack_over()
         if self.dropin_peer is None:
-            if self._room_turn_active():
-                task = asyncio.create_task(self._bring_music_back_later(),
-                                           name=f"music-wait:{self.room_id}")
-                _MUSIC_WAITS.add(task)
-                task.add_done_callback(_MUSIC_WAITS.discard)
-            else:
-                await self._bring_music_back()
+            await self._music_after_given_up_turn()
+
+    async def _music_after_given_up_turn(self) -> None:
+        """A turn nobody will answer: what its wake paused comes back, once
+        no other device is busy."""
+        if self._room_turn_active():
+            task = asyncio.create_task(self._bring_music_back_later(),
+                                       name=f"music-wait:{self.room_id}")
+            _MUSIC_WAITS.add(task)
+            task.add_done_callback(_MUSIC_WAITS.discard)
+        else:
+            await self._bring_music_back()
+
+    def _pass_turn(self, handover: "wake_claims.Handover", trigger: str) -> None:
+        """This device was muted mid-command and another one is hearing it
+        (wake_claims.hand_off): the turn is answered from that stream alone,
+        by this session, so it stays this device's turn in this room."""
+        if self._response_task and not self._response_task.done():
+            self._response_task.cancel()
+        self._response_task = asyncio.create_task(
+            self._process_utterance(
+                b"", handover=handover, trigger=trigger,
+                received_at=time.perf_counter(),
+                # The other mic may have heard this device's greeting.
+                greeting_played=True,
+                capture_meta=command_captures.capture_meta({}, in_call=False),
+                wake_score=self._wake_score, wake_word=self._wake_fired,
+            )
+        )
+        self._response_task.add_done_callback(lambda _t, h=handover: h.close())
+        # Until its audio has arrived, it is a command still being said.
+        self._passed_task = self._response_task
 
     def _drop_for_call(self) -> list[dict[str, Any]]:
         """A call has just paired this device: what was being said before
@@ -10927,6 +11011,9 @@ class StreamSession:
         said during the call comes later and is untouched."""
         stop: list[dict[str, Any]] = []
         self._call_opening = True
+        passed = self._passed_task
+        if passed is not None and not passed.done():
+            passed.cancel()  # a command another device is still hearing
         arb = wake_claims.arbiter(self.ws.app)
         trigger = self._utterance_trigger
         now = time.monotonic()
