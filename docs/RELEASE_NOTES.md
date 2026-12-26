@@ -9,6 +9,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android room mode: muting and unmuting during a reply no longer lets it <!-- manual: none (mute already means mute; nothing new to do) -->
+  listen again without the wake word** (next Android app release).
+
 * **Android: away chat and calls now say clearly where the connection stands** <!-- manual: chat, talk -->
   (next Android app release). Instead of one small grey line there is a moving
   picture of the cat, a badge, a headline and what happens next: connecting,
