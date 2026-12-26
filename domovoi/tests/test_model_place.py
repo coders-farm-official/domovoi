@@ -40,7 +40,8 @@ def shows(monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             payload = said.get(body.get("model"))
-            data = json.dumps(payload if payload is not None else {"error": "not found"}).encode()
+            missing = {"error": f"model '{body.get('model')}' not found"}  # Ollama's words
+            data = json.dumps(payload if payload is not None else missing).encode()
             self.send_response(200 if payload is not None else 404)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()

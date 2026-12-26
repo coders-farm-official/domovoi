@@ -88,8 +88,15 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   waits. A model server that only has a passing error no longer asks an admin
   to agree: the AI says it can't check right now. An add-on's model request is
   refused if it names a field twice or in capitals, or follows a redirect.
-  Chat voice mode stays off when its server is on another computer and points
-  at a model on its own. A password written into a server address is kept out
+  Chat voice mode stays off when its server (Letta) is on another computer
+  and reaches its model by `localhost` or the default address, Letta and
+  Ollama together on a second computer included. To get it back, set
+  `LETTA_OLLAMA_BASE_URL` to that computer's network address, then remove the
+  old chat agents in Letta (they are made again; what chat mode remembered is
+  lost). An address for the other kind of server is tidied when it is saved. A
+  server Domovoi can't check gets a card on the dashboard with **try again**.
+  If your Ollama sits behind a proxy that asks for a name and password, voice
+  can't sign in to it. A password written into a server address is kept out
   of the logs. Spoken news keeps its pauses.
 * **Upgrading all satellites has a Stop button, and copes with trouble better.** <!-- manual: updates -->
   **Stop** lets the satellite being upgraded finish and starts no more. A

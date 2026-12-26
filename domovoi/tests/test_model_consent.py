@@ -2108,3 +2108,88 @@ def test_taking_a_wake_phrase_out_keeps_the_pauses() -> None:
     news = "First story.\n\nSecond story."
     assert messages.unheard(news, ["hey domo"]) == news
     assert messages.speakable("Hey Domo.\n\nSecond story.", ["hey domo"]).endswith("Second story.")
+
+
+# ─── How the server's answer is read ──────────────────────────────────────
+
+
+@pytest.mark.parametrize("body", [
+    b'{"error": "Not Found"}', b'{"error": "route not found"}', b'{"error": "model \'other\' not found"}',
+    b'{"detail": "Not Found"}',
+])
+def test_a_gateways_not_found_is_not_no_such_model(model_server, monkeypatch, body) -> None:
+    url, _ = model_server
+    ollama_at_root.append(True)
+    _as_openai(monkeypatch, url, "house")
+    server_show[url][:] = [404, body]
+    assert model_place.placement("qa") is None
+    assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
+
+
+@pytest.mark.parametrize("answer", [[401, b"{}"], [403, b"no"], [200, b"\x1f\x8b garbled"]])
+def test_an_answer_that_cant_be_read_is_never_at_home(model_server, monkeypatch, answer) -> None:
+    url, _ = model_server
+    _as_openai(monkeypatch, url, "house")
+    server_show[url][:] = answer
+    assert model_place.placement("qa") is None
+    assert any("ask" in m for m in model_place.internet_models())
+
+
+def test_a_server_that_cant_be_checked_says_so(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    _as_openai(monkeypatch, url, "house")
+    server_show[url][:] = [502, b"bad gateway"]
+    entries = model_place.internet_models()
+    assert entries and all(m.get("check") and "ask" not in m for m in entries)
+
+
+def test_the_whole_question_has_one_time_limit(monkeypatch) -> None:
+    release = threading.Event()
+    monkeypatch.setattr(model_place, "_probe_timeout", lambda: 0.2)
+    monkeypatch.setattr(model_place, "_ask", lambda url, model, deadline: release.wait(30))
+    started = time.monotonic()
+    try:
+        assert model_place.ask_ollama("http://127.0.0.1:9", "m") is None
+    finally:
+        release.set()
+    assert time.monotonic() - started < 5
+
+
+def test_a_stub_switch_left_on_does_not_answer_for_a_real_house(monkeypatch) -> None:
+    import sys
+
+    monkeypatch.setattr(settings, "use_stubs", True)
+    assert model_place._stubbed()
+    monkeypatch.delitem(sys.modules, "pytest")
+    assert not model_place._stubbed()
+
+
+@pytest.mark.parametrize(("endpoint", "own"), [
+    ("http://localhost:11434", True), ("http://0.0.0.0:11434", True), ("http://[::1]:11434", True),
+    ("http://host.docker.internal:11434", True), ("http://192.168.1.10:11434", False),
+])
+def test_only_loopback_names_lettas_own_computer(monkeypatch, endpoint, own) -> None:
+    monkeypatch.setattr(settings, "letta_base_url", "http://192.168.1.50:8283")
+    assert model_place._means_its_own_computer(model_place.host_of(endpoint)) is own
+
+
+@pytest.mark.asyncio
+async def test_an_upload_is_judged_by_the_model_it_names(model_server) -> None:
+    import httpx
+
+    url, _ = model_server
+    upload = httpx.Request("POST", f"{url}/v1/audio/transcriptions",
+                                     data={"model": CLOUD}, files={"file": ("a.wav", b"RIFF")})
+    with pytest.raises(model_place.ModelWaiting):
+        await model_place.judge_request(upload)
+
+
+def test_a_longer_path_on_ollamas_port_is_judged_as_asked(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("OLLAMA_URL", "http://nas:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://nas:11434")
+    assert ai_features.model_server_of("http://nas:11434/cloud/api/generate") == "http://nas:11434/cloud"
+    assert ai_features.model_server_of("http://nas:11434/api/generate") == "http://nas:11434"
+

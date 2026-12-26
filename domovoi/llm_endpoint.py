@@ -141,7 +141,7 @@ def _from(values: Mapping[str, str]) -> Endpoint:
     return Endpoint(
         kind=kind,
         url=url,
-        url_problem=problem,
+        url_problem=problem if kind == OPENAI else "",
         # A hand-set key with odd characters is no key: it would end up
         # in an HTTP library's error text.
         api_key=_usable_key(get("llm_api_key")),

@@ -126,6 +126,13 @@ def use(url: str, **extra) -> None:
             ["big", *(v for k, v in extra.items() if k.endswith("model") and v)], url=url)
 
 
+def agreed_to(fake) -> None:
+    """For a fake that answers every path the same broken way, the question
+    of where the model runs included (held, test_model_consent.py): these
+    tests are about what is sent."""
+    model_place.remember_agreed(["big"], url=fake.url)
+
+
 def resolving(monkeypatch, table: dict[str, list[str]]) -> None:
     import ipaddress
 
@@ -369,6 +376,7 @@ async def test_nothing_is_warmed_or_called_cold(fake, client) -> None:
 
 @pytest.mark.asyncio
 async def test_a_redirect_is_not_followed(fake, client) -> None:
+    agreed_to(fake)
     other = Fake()
     try:
         fake.mode, fake.redirect_to = "redirect", other.url
@@ -383,6 +391,7 @@ async def test_a_redirect_is_not_followed(fake, client) -> None:
 @pytest.mark.asyncio
 async def test_errors_and_logs_never_carry_the_key(fake, client, caplog) -> None:
     caplog.set_level(logging.DEBUG)
+    agreed_to(fake)
     said = []
     for mode in ("401", "500-echo"):
         fake.mode = mode
@@ -398,6 +407,7 @@ async def test_errors_and_logs_never_carry_the_key(fake, client, caplog) -> None
 
 @pytest.mark.asyncio
 async def test_huge_and_slow_answers_are_bounded(fake, client, monkeypatch) -> None:
+    agreed_to(fake)
     fake.mode = "huge"
     with pytest.raises(openai_compat.OllamaChatError, match="too long"):
         await client.qa("?")

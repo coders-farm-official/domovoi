@@ -471,25 +471,31 @@ def model_server_of(url: str) -> str | None:
     where = model_place.address(url)
     if where is None:
         return None
+    asked = urlsplit(str(url))
+    cut = max(asked.path.rfind("/api/"), asked.path.rfind("/v1/"))
+    prefix = (asked.path[:cut] if cut >= 0 else asked.path).rstrip("/")
+    best: tuple[int, str] | None = None  # (length of its path, address)
     for server in _model_urls():
         known = model_place.address(server)
         if known is None:
             continue
         try:
             text = server if "://" in server else "http://" + server
-            written = urlsplit(text).port is not None
+            parts = urlsplit(text)
+            written = parts.port is not None
         except ValueError:
             continue
         if where == known and model_place.under(url, server):
-            return dialled(server)
-        if not written and where == (known[0], OLLAMA_DEFAULT_PORT):
+            length = len(parts.path.rstrip("/"))
+            if best is None or length > best[0]:
+                best = (length, dialled(server))
+        elif not written and where == (known[0], OLLAMA_DEFAULT_PORT) and best is None:
             break  # judged where it actually goes, below
-    if where[1] == OLLAMA_DEFAULT_PORT:
-        parts = urlsplit(str(url))
-        cut = max(parts.path.rfind("/api/"), parts.path.rfind("/v1/"))
-        prefix = parts.path[:cut] if cut >= 0 else parts.path
-        return f"{parts.scheme}://{parts.netloc}{prefix.rstrip('/')}"
-    return None
+    # A path on Ollama's port longer than any configured one is judged as
+    # asked: something of its own may answer there.
+    if where[1] == OLLAMA_DEFAULT_PORT and (best is None or (cut >= 0 and len(prefix) > best[0])):
+        return f"{asked.scheme}://{asked.netloc}{prefix}"
+    return best[1] if best else None
 
 
 def _environ_value_named(environ: Mapping[str, str], name: str) -> str | None:
