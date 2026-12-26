@@ -1994,6 +1994,15 @@ def _arrival_ports(request: Any) -> set[int] | None:
     return {port} if port else None
 
 
+def _from_outside(request: Any) -> bool:
+    """Whether a request comes from outside the home, for what gets logged
+    about it. A stand-in with no connection (an in-process call) is not."""
+    try:
+        return outside_gate.is_outside(request)
+    except AttributeError:
+        return False
+
+
 def _room_device_source(conn: Any) -> str | None:
     """The address one room device is calling from, for the "set up for a
     different server" inference (join_problems.identity_checked), or None
@@ -2153,7 +2162,7 @@ async def health(
         else:
             # Nothing is logged or shown on Rooms for a caller from outside
             # the home: they would choose what it says.
-            if request is None or not outside_gate.is_outside(request):
+            if request is None or not _from_outside(request):
                 log.warning(
                     "refused to sign the identity proof for %s: it is not an "
                     "address of this server. Only if someone set a satellite up "

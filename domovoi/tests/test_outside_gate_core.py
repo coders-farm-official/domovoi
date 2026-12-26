@@ -18,7 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 from domovoi import admin_auth, core_outside_policy, outside_gate, streaming, webkit
 from domovoi.main import app as core_app
 from domovoi.tests.auth_testkit import COOKIE, HEADER, bearer, install_fake_db
-from domovoi.tests.route_walk import iter_route_contexts
+from domovoi.tests.route_walk import every_route
 
 PUBLIC = "203.0.113.9"
 OTHER_PUBLIC = "198.51.100.7"
@@ -120,18 +120,7 @@ def _calls(dependant: Any):
         yield from _calls(dep)
 
 
-def _routes() -> list[tuple[str, str, Any]]:
-    out = []
-    for rc in iter_route_contexts(core_app.routes):
-        path, dependant = getattr(rc, "path", None), getattr(rc, "dependant", None)
-        if not path or dependant is None:
-            continue
-        methods = getattr(rc, "methods", None) or {"WEBSOCKET"}
-        out += [(m, path, dependant) for m in sorted(methods) if m not in ("HEAD", "OPTIONS")]
-    return out
-
-
-ROUTES = _routes()
+ROUTES = every_route(core_app.routes)
 
 
 def _url(path: str) -> str:
@@ -387,6 +376,11 @@ async def test_a_hop_adds_no_credential_of_its_own(monkeypatch) -> None:
         for name, hop in built.items():
             r = await c.get("/v1/anything", headers=hop)
             assert r.status_code == 401 and r.json()["code"] == "outside_home", name
+
+
+def test_a_request_with_no_query_adds_nothing() -> None:
+    bare = Request({"type": "http", "method": "GET", "headers": [], "client": (PUBLIC, 1)})
+    assert outside_gate.hop_credential(bare) == {}
 
 
 def test_the_query_token_rides_an_outside_read_only() -> None:

@@ -75,7 +75,8 @@ a first pairing, an approval request and a connection without a pairing key
 are refused there. Its downloads (sounds, code, wake words, the time) are
 served only to the address a paired, currently connected device speaks from,
 so a satellite outside the home cannot update itself while it is
-disconnected, nor when it sits behind two proxies in a row. Anyone else on
+disconnected, nor when its forwarding headers name two different outside
+addresses (two proxies in a row, say). Anyone else on
 that satellite's public address can fetch those downloads while it is
 connected. The tray's "this PC only" routes are unchanged.
 

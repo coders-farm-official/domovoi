@@ -179,8 +179,11 @@ def hop_credential(request: Any) -> dict[str, str]:
     """For the dashboard's hop to the core on behalf of an outside caller
     who reads with ``?device_token=`` alone: the token as a header, so the
     core's gate sees what the dashboard's gate admitted."""
-    query = getattr(request, "query_params", None) or {}
-    value = (query.get(admin_auth.DEVICE_TOKEN_QUERY) or "").strip()
+    try:
+        query = getattr(request, "query_params", None) or {}
+        value = (query.get(admin_auth.DEVICE_TOKEN_QUERY) or "").strip()
+    except KeyError:        # a request built in-process, with no query at all
+        return {}
     if not (value and value.isascii() and value.isprintable()):
         return {}
     if getattr(request, "method", "") not in _READS or not is_outside(request):
