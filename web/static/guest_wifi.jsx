@@ -36,10 +36,12 @@ const GWIFI_SECURITY = [
   { v: 'nopass', label: 'Open (no password)' },
 ];
 
+// Both keys are the house's own (House, auth.js).
+const _gwifiKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
 const GWifiStore = {
-  get(k) { try { return window.localStorage.getItem(k); } catch { return null; } },
-  set(k, v) { try { window.localStorage.setItem(k, v); } catch { /* private window */ } },
-  drop(k) { try { window.localStorage.removeItem(k); } catch { /* private window */ } },
+  get(k) { try { return window.localStorage.getItem(_gwifiKey(k)); } catch { return null; } },
+  set(k, v) { try { window.localStorage.setItem(_gwifiKey(k), v); } catch { /* private window */ } },
+  drop(k) { try { window.localStorage.removeItem(_gwifiKey(k)); } catch { /* private window */ } },
 };
 
 /* The QR, as SVG squares, with a quiet zone of four modules. */

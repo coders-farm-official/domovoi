@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import text
+from domovoi import llm_endpoint
 
 log = logging.getLogger(__name__)
 
@@ -268,11 +269,11 @@ async def generate(state: dict[str, Any], dictation: str) -> tuple[str, str]:
         return _stub_letter(state, dictation), "stub"
     from domovoi.clients import ollama as ollama_client
 
-    model = (settings.ollama_model or "").strip()
+    model = llm_endpoint.model("qa").strip()
     chunks: list[str] = []
     try:
         async for delta in ollama_client.chat_stream(
-            letter_messages(state, dictation), model=model, base_url=settings.ollama_url,
+            letter_messages(state, dictation), model=model,
             num_predict=LETTER_MAX_TOKENS,
         ):
             chunks.append(delta)

@@ -117,7 +117,7 @@ from domovoi.admin_auth import (
     require_admin_read,
     require_device,
 )
-from domovoi import chat_access
+from domovoi import chat_access, house_id
 from web.backend.db import session_scope
 
 log = logging.getLogger(__name__)
@@ -292,7 +292,7 @@ def _remember_device(response: Response, ident: str) -> None:
     """Hand the id back as :data:`DEVICE_ID_COOKIE` so the browser repeats
     it on requests that have nowhere to put it."""
     response.set_cookie(
-        DEVICE_ID_COOKIE,
+        house_id.cookie_name(DEVICE_ID_COOKIE),
         ident,
         max_age=DEVICE_ID_COOKIE_MAX_AGE_SEC,
         httponly=True,
@@ -869,6 +869,8 @@ async def register_device(
             },
         )
         result = row.first()
+        # The cookies this answer sets are named for this house.
+        await house_id.get_or_create(s)
         minted: str | None = None
         owner_change: tuple[int | None, int | None] | None = None
         # The device key first: a registration presenting it proves an
@@ -876,6 +878,10 @@ async def register_device(
         device_key, device_key_ok, key_pending = await _device_key(
             s, ident, request, want=payload.want_device_key,
         )
+        # A good key that came only under the old, unnamed cookie is set
+        # again under this house's name. The old one stays: it may be
+        # another house's by now.
+        reissue = _old_cookie_key(request) if device_key is None and device_key_ok is True else None
         if (
             "owner_person_id" in payload.model_fields_set
             and await _has_claim_keys(s)
@@ -922,8 +928,8 @@ async def register_device(
     # From here the browser carries its own name on every request, including
     # the ones whose body has no field for it. See DEVICE_ID_COOKIE.
     _remember_device(response, ident)
-    if device_key is not None:
-        _remember_device_key(response, device_key)
+    if device_key is not None or reissue is not None:
+        _remember_device_key(response, device_key or reissue)
     out = _row_to_device(result)
     out.claim_key = minted
     out.device_key = device_key
@@ -935,6 +941,17 @@ async def register_device(
             out.refresh = "full"
             out.admin_ended = True
     return out
+
+
+def _old_cookie_key(request: Request) -> str | None:
+    """The device key this browser presented only in the old, unnamed cookie
+    (no header, none of this house's name yet), else None."""
+    if (request.headers.get(chat_access.DEVICE_KEY_HEADER) or "").strip():
+        return None
+    named = house_id.cookie_name(chat_access.DEVICE_KEY_COOKIE)
+    if named == chat_access.DEVICE_KEY_COOKIE or request.cookies.get(named):
+        return None
+    return chat_access.presented_device_key(request)
 
 
 async def _device_key(
@@ -1078,7 +1095,7 @@ def _remember_device_key(response: Response, key: str) -> None:
     browser present it). It rides on every same-origin request, <img> and
     WebSocket upgrades included. No ``secure``: v1 runs over LAN HTTP."""
     response.set_cookie(
-        chat_access.DEVICE_KEY_COOKIE,
+        house_id.cookie_name(chat_access.DEVICE_KEY_COOKIE),
         key,
         max_age=DEVICE_ID_COOKIE_MAX_AGE_SEC,
         httponly=True,
@@ -1195,6 +1212,7 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
         # admin write: it restarts the sign-in's idle hour).
         naming = await check_admin_request(request, activity=True) == "ok"
         if naming and payload.person_id is not None:
+            await house_id.get_or_create(s)
             admin_key = await admin_browser_key(s, ident, request)
         decision = await claim_decision(
             s, ident, payload.person_id,

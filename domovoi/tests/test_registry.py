@@ -152,7 +152,7 @@ def test_fast_paths_are_normalized_and_compiled() -> None:
             assert isinstance(fp.pattern, re.Pattern) or (
                 h.plugin_slug is None
                 and type(fp.pattern).__name__ in (
-                    "_CallPattern", "_ClaimingPattern", "GroupPlacePattern", "_FriendLed", "_KnownTarget",
+                    "_CallPattern", "_DirectStart", "_ClaimingPattern", "GroupPlacePattern", "_FriendLed", "_KnownTarget",
                     "_RoomNamed", "_TimeInARoom")
                 and isinstance(fp.pattern.pattern, str)
             ), (h.name, fp.pattern)

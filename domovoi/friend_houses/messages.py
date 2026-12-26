@@ -846,7 +846,10 @@ def _strip_loose(said: str, phrases: list[str]) -> str:
                 for k in range(i, j + 1):
                     drop[k] = True
                 break
-    return " ".join(w for w, d in zip(words, drop) if not d)
+    # Line breaks are pauses in speech (a news briefing's stories): kept.
+    pieces = re.findall(r"\s*\S+", said)
+    kept = "".join(piece for piece, d in zip(pieces, drop) if not d)
+    return re.sub(r"[^\S\n]+", " ", kept).strip()
 
 
 def _strip_phrases(said: str, phrases: list[str]) -> str:
@@ -883,6 +886,30 @@ def speakable(text_: str, phrases: list[str]) -> str:
         if said == before:
             return said
     return ""
+
+
+def says_wake_phrase(text_: str, phrases: list[str]) -> bool:
+    """Whether ``text_``, as it will be spoken, would say a wake phrase: looked
+    for after the same cleaning the speaker applies, so markup can't hide it."""
+    from domovoi.speech_sanitize import sanitize_for_speech
+
+    clean = sanitize_for_speech(text_)
+    return _strip_phrases(clean, phrases) != clean
+
+
+def holds_wake_phrase(text_: str, phrases: list[str]) -> bool:
+    """:func:`says_wake_phrase`, or text the speaker's cleaning hasn't settled
+    on (another pass could put a phrase together)."""
+    from domovoi.speech_sanitize import sanitize_for_speech
+
+    clean = sanitize_for_speech(text_)
+    return says_wake_phrase(text_, phrases) or sanitize_for_speech(clean) != clean
+
+
+def unheard(text_: str, phrases: list[str]) -> str:
+    """``text_`` exactly as written when nothing of it would be heard as a
+    wake phrase, else :func:`speakable` of it."""
+    return speakable(text_, phrases) if holds_wake_phrase(text_, phrases) else text_
 
 
 _REST_IN_INBOX = "… The rest is in the Friend Houses inbox."

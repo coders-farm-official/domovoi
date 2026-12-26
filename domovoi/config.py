@@ -414,6 +414,19 @@ class Settings(BaseSettings):
     # bound to the default port on the same machine.
     database_url: str = "postgresql+asyncpg://domovoi:domovoi@localhost:6432/domovoi"
     ollama_url: str = "http://localhost:11434"
+    # Which server answers (domovoi/llm_endpoint.py): "ollama" (ollama_url,
+    # the default) or "openai", any server speaking the OpenAI API. These
+    # llm_* values are read live from .env by domovoi/llm_endpoint.py and
+    # written only by Settings -> Chat & AI -> Models (an admin), never by
+    # the general settings save.
+    llm_kind: str = "ollama"
+    llm_openai_url: str = ""
+    llm_api_key: str = ""
+    llm_openai_model: str = ""
+    llm_openai_tool_model: str = ""      # blank: llm_openai_model
+    llm_openai_vision_model: str = ""    # blank: pictures aren't read
+    llm_plain_http_ok: str = ""          # the address an admin allowed plain http for
+    llm_internet_ok: str = ""            # the address an admin agreed to use over the internet
     ollama_model: str = "llama3.2:3b"         # QA / conversational — fast, cheap
     ollama_tool_model: str = "qwen2.5:14b"    # tool-call routing — needs strong schema adherence
     # Whether the tool-routing model is allowed to "think" (emit reasoning

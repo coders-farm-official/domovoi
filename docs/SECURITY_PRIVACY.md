@@ -839,7 +839,16 @@ Phones & browsers** drops its token. This is the pre-TLS interim, and the
 proof is a signed nonce with no address bound to it: a relay that can reach
 the real core from a hostile network (a port-forward, an overlay network)
 would still pass it. TLS with a pinned certificate closes that and stays on
-the hardening backlog. The browser does not pin a key yet.
+the hardening backlog. The browser does not pin a key yet: the dashboard
+does not check which server answers, unlike the apps. Since 1.6.2 it does
+keep what it stores apart per house (a random id from `GET /api/house`, and
+device cookies named after it), so two houses it visits at one address
+(`domovoi.local` on two networks) no longer mix each other up. That stops
+accidents between honest houses only (the
+Games plugin's own socket does not ask again before it reconnects). It is **no defence** against a
+hostile server answering at the same address: a page it serves reads all of
+the browser's storage for that address, and the browser sends it every
+cookie for that name, and it can claim another house's id.
 
 ### Which names the server answers to
 
@@ -3386,7 +3395,8 @@ device row without one registers asking for it (`want_device_key`: a client
 that keeps it; an app from before 1.5.0 never asks, so no key is minted that
 nobody keeps), and returns it once (`device_key`); only
 its SHA-256 is stored (`devices.device_key_hash`, unique). A browser gets
-it as the `domovoi-device-key` cookie, **HttpOnly** (no page script reads
+it as the `domovoi-device-key-<house>` cookie (named for the house since
+1.6.2; the bare `domovoi-device-key` is still read), **HttpOnly** (no page script reads
 it) and **SameSite=Strict** (a page on another site can't make the browser
 present it); the apps keep it in their secure storage (Android Keystore,
 iPhone Keychain) and send `X-Domovoi-Device-Key`. A row that has a key is
@@ -3785,6 +3795,120 @@ and what can't happen:
   out, so words from a video can't. A frame description is a small model's guess and
   is always shown as what a frame "might show"; no face is recognised and
   nobody is named.
+
+## Another model server
+
+Off by default: the house's own Ollama answers. An admin can name an
+OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-model-server-openai-compatible)).
+
+* **What goes there:** what is said and typed to Domovoi with the
+  conversation history, the speaker's memories and preferences that go into a
+  prompt, chat attachments and documents asked about, background
+  summarising and memory picking, and pictures only if a picture model is
+  chosen. The library's photos and videos (pictures, transcripts and file
+  names) and scanned pages are sent only to a server on the home network,
+  whatever the internet answer. Audio is not sent: speech recognition stays on
+  the Domovoi server.
+* **Who can change it:** an admin with a live sign-in
+  (`POST /v1/admin/llm-endpoint`, security tier; 501 before first-run setup).
+  It is not part of the general settings save. The device token reads and
+  changes nothing about it; a household member can see the server's model
+  names, as with Ollama's.
+* **The key** lives in `domovoi/.env`, is write-only (no route returns it),
+  is left out of logs and error text, is sent only as a header to the saved
+  server, and is dropped when the address changes to another server. Redirects
+  are not followed and proxy variables in the environment are not used.
+* **Where it may point** is checked at every call: `http` or `https`, no
+  credentials in the address, the internet answer
+  ([INTERNET.md](INTERNET.md)), plain `http` to the internet only for the one
+  address an admin confirmed, and a home name is dialled at the address that
+  was checked. An admin can point it at any service on the home network: the
+  server only ever asks for `/v1/models` and `/v1/chat/completions` there.
+* **The answers** are untrusted model output, as Ollama's are: bounded in size
+  and time, and a tool call is acted on only when it is whole and names a tool
+  that was offered. A server can still ask for an offered tool nobody asked
+  for, so what it is offered is limited (below).
+* **What counts as remote** is one answer (`domovoi/model_place.py`), for
+  the server and the model each job uses: another kind of server, an Ollama on
+  another computer, or a cloud model (by its name, or because Ollama says it
+  runs elsewhere; a model Ollama can't describe counts too). A server on this
+  computer that passes requests on to a cloud service can't be told apart, and
+  counts as this computer for pictures and scans.
+* **A model on the internet is agreed to first,** whichever way it is chosen
+  (the Models page or a settings save, both an admin's): the
+  server answers with what leaves this computer, who gets it and what it can
+  do, and nothing changes until that is agreed to. A model Domovoi can't tell
+  about counts. With the internet answer **No** such a model is refused with
+  that reason, not used. The Models page names every job whose model is on the
+  internet, however it was set.
+* **Nothing leaves without consent,** a model chosen before Domovoi asked
+  included: until an admin agrees to that model on that server, it gets no
+  words, memories, history, pictures or documents, spoken or typed, from the
+  house, its background jobs or a plugin's request to the house's model
+  server. Rooms and chat say an admin needs to agree; direct commands work.
+  Another model or server is asked about again, on an OpenAI-style server
+  too. Admins see what was agreed (model, server, when, from which sign-in) on
+  the Models page and can take it back there; both are logged. Model requests
+  follow no redirects. A server that may be an Ollama and can't say where a
+  model runs counts as not agreed and gets the same question (one that is
+  positively not an Ollama is judged by its address with the other-server
+  setting: the design limit below). The check sits where the
+  request is made (`model_place.require`). A plugin that uses its own HTTP
+  client, or talks to a model service of its own, is outside it.
+* **The gate judges exactly the (server, model) the client then asks.** An
+  address is read once, as the client dials it; whatever kind of server is
+  picked, an Ollama there is asked where the model runs. The clients that
+  send take that judged server and model (only the gate makes one). Words any
+  model wrote are spoken without a wake phrase, checked as they will sound.
+* **One address.** Whatever wrote a server's address (the dashboard, `.env`,
+  the environment, a restored backup), it is put in one form as it is read,
+  and the question of where a model runs and the request itself are built from
+  that. A server that answers like an Ollama, at the address given or at the
+  root of that computer and port, is judged as one; only a server that is
+  positively not an Ollama (not found, or a readable answer that isn't the
+  one) is judged by its address; a refused or unreadable answer is not that.
+  "No such model" is believed only in Ollama's own words, naming the model.
+  A file or form upload is judged by the model it names, else the house's. The check is repeated
+  after a request has waited its turn, and, for plugins' clients, on what is
+  finally sent.
+* **What this rests on convention:** which files may use a network library is
+  listed in `domovoi/tests/test_model_imports.py`; code in a listed file, a
+  library loaded at run time, and a plugin's own HTTP client are not held by
+  the gate.
+* **The design limit.** Domovoi asks the model server where a model runs and
+  believes the answer; a server at a home address that isn't an Ollama is
+  treated as at home. A gateway or relay at a home address that passes
+  requests on to the internet is therefore treated as at home, photos
+  included, and answering No to internet access does not stop it. If you run
+  one, don't point Domovoi at it unless you accept that.
+* **Only an admin adds a model on the internet.** A chat message can't pick one
+  the house doesn't use, whatever it says it agrees to.
+* **Spoken scans and photo results** are left out of the history a model is
+  given.
+* **Chat history:** once a chat has shown photo or video results, the replies
+  from there on are given to a model that isn't at home as a placeholder.
+* **What a model may start** (`domovoi/model_tools.py`), checked when tools
+  are offered and again before one runs: no model, this computer's Ollama
+  included, starts a drop-in or chat mode (nothing that opens a microphone).
+  A model that isn't Ollama on this computer (another kind of server, an
+  Ollama elsewhere or a cloud model) gets only timers (not cancel), reminders
+  (not cancel), clock, calculator, calendar, lists (add, read), headlines,
+  music in the room that asked, library search and counts, repeat and
+  dismiss. No add-on tool, and nothing added to a list shared with a friend's
+  house. Spoken answers are capped at 4000 characters and have wake phrases
+  taken out. "Double check that" searches your own question, not its wording.
+  Nothing it writes or asks reopens the room's microphone (the house's own "To
+  have me check that online, wake me and say yes" is said without listening): a question a tool would ask is replaced
+  by a plain line, and it doesn't word the web search behind "should I
+  check?". Chat voice mode on such a model acts only in its own room. Photo
+  and video search results are given to the chat model only when it is in the
+  home. It writes no joke or story announced to every room, and guesses no
+  song from its words.
+* **Agreed once, for one address:** going over the internet is saved with the
+  address an admin agreed to, so a home name that later leads to a public
+  address is refused until it is agreed to. A name is dialled at the address
+  that was checked. Changing the address, or switching back to Ollama, drops
+  the key and the agreement.
 
 ## Photos and videos (understanding the library)
 

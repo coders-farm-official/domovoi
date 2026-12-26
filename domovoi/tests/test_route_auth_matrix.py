@@ -2,6 +2,9 @@
 PATCH / DELETE) must wear an auth dependency, or be named in
 :data:`ALLOWLIST` with a reason.
 
+Reads are not walked for openness here; ``GET /api/house`` (which house is
+this, asked before a browser sends anything) is open on purpose.
+
 DB-free by construction — this only inspects the route tables, so it can
 never hide behind ``requires_db``. The walk is parametrized, one test per
 route, so a failure names the exact route that lost (or never had) its
@@ -301,6 +304,12 @@ def test_allowlist_entries_are_still_open() -> None:
 
 SECURITY_TIER_ROUTES = [
     ("core", "POST", "/v1/admin/config"),
+    # Which model server answers: where the household's words and that
+    # server's key go.
+    ("core", "POST", "/v1/admin/llm-endpoint"),
+    ("core", "POST", "/v1/admin/llm-endpoint/test"),
+    ("web", "POST", "/api/models/endpoint"),
+    ("web", "POST", "/api/models/endpoint/test"),
     # "Test the key" (2026-10-17): sends the household's AcoustID key, or
     # one an admin pasted, out of the house — the config write's tier.
     ("core", "POST", "/v1/admin/config/acoustid-test"),
@@ -325,6 +334,7 @@ SECURITY_TIER_ROUTES = [
     ("web", "DELETE", "/api/offline-kit/update"),
     ("core", "POST", "/v1/admin/satellite/upgrade"),
     ("core", "POST", "/v1/admin/satellites/update-all"),
+    ("core", "POST", "/v1/admin/satellites/update-all/stop"),
     ("core", "POST", "/v1/admin/satellites/update-all/after-update"),
     ("core", "POST", "/v1/admin/satellites/{room_id}/pairing/preseed"),
     ("core", "DELETE", "/v1/admin/satellites/{room_id}/pairing"),
@@ -355,6 +365,7 @@ SECURITY_TIER_ROUTES = [
     ("web", "POST", "/api/config/version/channel"),
     ("web", "POST", "/api/satellites/{room_id}/upgrade"),
     ("web", "POST", "/api/satellites/update-all"),
+    ("web", "POST", "/api/satellites/update-all/stop"),
     ("web", "POST", "/api/satellites/update-all/after-update"),
     ("web", "POST", "/api/satellites/{room_id}/pairing/reset"),
     ("web", "POST", "/api/satellites/pending/{pending_id}/adopt"),

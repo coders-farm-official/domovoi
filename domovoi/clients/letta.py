@@ -46,6 +46,8 @@ Two methods:
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from typing import AsyncIterator, Protocol
 
@@ -139,7 +141,10 @@ class RealLettaClient:
     """
 
     def __init__(self) -> None:
+        import httpx
         from letta_client import AsyncLetta
+
+        from domovoi import model_place
 
         # ASYNC self-hosted client. letta-client 0.1.x's create_stream() returns
         # an ASYNC generator; the sync Letta client returns a plain generator that
@@ -148,12 +153,60 @@ class RealLettaClient:
         # adapters below await uniformly. token == the LETTA_SERVER_PASSWORD set on
         # the container (SECURE=true — see docker-compose). Validated 2026-06/07
         # against letta-client 0.1.324.
+        # Its own HTTP client: what is said goes straight to the configured
+        # server, past any proxy in the environment, and follows no redirect.
         self._client = AsyncLetta(
             base_url=settings.letta_base_url,
             token=settings.letta_token,
+            httpx_client=httpx.AsyncClient(
+                timeout=60.0, follow_redirects=False, **model_place.route(settings.letta_base_url),
+            ),
         )
         self._model = settings.letta_model
         self._embedding = settings.letta_embedding_model
+
+    async def agents_remote(self) -> bool:
+        """Whether any of the house's chat agents runs a model that isn't on
+        this computer (domovoi/model_place.py). True when Letta can't say."""
+        from domovoi import model_place
+
+        try:
+            agents = await self._alist_agents()
+            for a in agents or ():
+                if not str(getattr(a, "name", "")).startswith("domovoi-"):
+                    continue
+                config = getattr(a, "llm_config", None)
+                if model_place.agent_is_remote(
+                    getattr(config, "model", None), getattr(config, "model_endpoint", None),
+                ):
+                    return True
+        except Exception as e:  # noqa: BLE001 — can't tell
+            log.warning("letta: couldn't read the agents' models: %s", type(e).__name__)
+            return True
+        return False
+
+    async def agents_internet(self) -> bool:
+        """Whether any of the house's chat agents may send what is said to
+        the internet. True when Letta can't say."""
+        from domovoi import model_place
+
+        try:
+            for a in await self._alist_agents() or ():
+                if not str(getattr(a, "name", "")).startswith("domovoi-"):
+                    continue
+                config = getattr(a, "llm_config", None)
+                # And what it was made to embed its memory with.
+                memory = getattr(a, "embedding_config", None)
+                for model, endpoint in (
+                    (getattr(config, "model", None), getattr(config, "model_endpoint", None)),
+                    (getattr(memory, "embedding_model", None), getattr(memory, "embedding_endpoint", None)),
+                ):
+                    if await asyncio.to_thread(model_place.agent_is_internet, model, endpoint):
+                        return True
+        except Exception as e:  # noqa: BLE001 — can't tell
+            log.warning("letta: couldn't read the agents' models: %s", type(e).__name__)
+            return True
+        return False
 
     async def ensure_agent(self, *, agent_key: str) -> str:
         """Find the household agent by name, creating it on first use.

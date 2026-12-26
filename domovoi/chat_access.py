@@ -71,6 +71,8 @@ from typing import Any
 from fastapi import HTTPException, Request, params
 from sqlalchemy import text
 
+from domovoi import house_id
+
 log = logging.getLogger(__name__)
 
 #: The tables whose rows are a chat's content (or point at one). The
@@ -88,10 +90,11 @@ CHAT_TABLES = (
 )
 
 #: The header an app sends its device key in (never logged, and forwarded
-#: to the core only on the phone voice hop).
+#: to the core only on the phone voice and listen-along hops).
 DEVICE_KEY_HEADER = "X-Domovoi-Device-Key"
 #: The browser's copy: HttpOnly, SameSite=Strict, set by POST
-#: /api/devices/register when the key is minted.
+#: /api/devices/register. Named per house (``domovoi-device-key-<house>``,
+#: domovoi/house_id.py); the bare name is what a browser held before 1.6.2.
 DEVICE_KEY_COOKIE = "domovoi-device-key"
 
 #: The one 404 body for a thread the caller can't see, byte-identical to
@@ -338,7 +341,7 @@ def presented_device_key(request: Request | None) -> str | None:
         return None
     raw = (request.headers.get(DEVICE_KEY_HEADER) or "").strip()
     if not raw:
-        raw = (request.cookies.get(DEVICE_KEY_COOKIE) or "").strip()
+        raw = (house_id.read_cookie(request.cookies, DEVICE_KEY_COOKIE) or "").strip()
     return raw[:200] or None
 
 

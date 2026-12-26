@@ -1470,6 +1470,7 @@ const HealthPanel = ({ marks = [] }) => {
         </span>
         {failed.length > 0 && <span className="health-failed"> · couldn’t check {failed.join(', ')}</span>}
       </div>
+      <ModelWaitingCard admin={admin}/>
       {!admin && viewer.known && (
         <div className="ctr-hint">
           sign in as the admin to see updates, disk space, memory and rooms waiting for approval ·{' '}

@@ -460,7 +460,7 @@ class WebPluginContext:
             "domovoi (+github.com/coders-farm-official/domovoi)",
         )
         return egress.async_client(
-            headers=headers, **ai_features.with_request_hook(kwargs)
+            client_class=ai_features.client_class(), headers=headers, **ai_features.with_request_hook(kwargs)
         )
 
     def add_router(self, router: APIRouter) -> None:

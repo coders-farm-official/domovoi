@@ -153,7 +153,8 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => ![SHELL_CACHE, AUDIO_CACHE, RUNTIME_CACHE].includes(k))
+          .filter((k) => ![SHELL_CACHE, AUDIO_CACHE, RUNTIME_CACHE].includes(k)
+            && !k.startsWith(`${AUDIO_CACHE}-`))
           .map((k) => caches.delete(k))
       )
     ).then(() => self.clients.claim())
@@ -221,8 +222,11 @@ self.addEventListener('fetch', (event) => {
 
   // Audio: cache-first from the shared audio cache; else network.
   if (isAudio(url)) {
+    // `?h=<house>`: a house new to this browser has its own audio cache.
+    const house = url.searchParams.get('h') || '';
+    const audioCache = /^[0-9a-f]{32}$/.test(house) ? `${AUDIO_CACHE}-${house}` : AUDIO_CACHE;
     event.respondWith(
-      caches.open(AUDIO_CACHE).then((cache) =>
+      caches.open(audioCache).then((cache) =>
         cache.match(req, { ignoreVary: true, ignoreSearch: true }).then((hit) => hit || fetch(req))
       )
     );

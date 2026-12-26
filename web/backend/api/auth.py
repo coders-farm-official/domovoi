@@ -339,8 +339,13 @@ async def auth_status(request: Request, response: Response) -> dict[str, Any]:
             idle = await admin_auth.session_idle_clock(s, token=bearer, cookie=cookie)
         if bearer is not None and result != "ok" and setup_complete:
             ended = await admin_auth.session_end_reason(s, bearer)
-        cookie_dead = cookie is not None and setup_complete and not (
-            await admin_auth.validate_cookie(s, cookie)
+        # Clear only a cookie this house knows about: one it has never seen
+        # is another house's (two houses can share a host name), and clearing
+        # it would sign the person out there.
+        cookie_dead = (
+            cookie is not None and setup_complete
+            and not await admin_auth.validate_cookie(s, cookie)
+            and await admin_auth.cookie_session_hash(s, cookie) is not None
         )
     if cookie_dead:
         response.delete_cookie(admin_auth.COOKIE_NAME, path="/")
@@ -506,10 +511,15 @@ async def auth_logout(request: Request) -> JSONResponse:
     token = admin_auth.bearer_token(request)
     if token is None:
         raise HTTPException(status_code=401, detail="Bearer token required")
+    cookie = admin_auth.cookie_token(request)
     async with session_scope() as s:
+        # Asked before the revoke removes the row: a cookie this house never
+        # made is another house's and stays.
+        ours = cookie is None or await admin_auth.cookie_session_hash(s, cookie) is not None
         revoked = await admin_auth.revoke_session(s, admin_auth.token_sha256(token))
     response = JSONResponse({"ok": True, "revoked": revoked})
-    response.delete_cookie(admin_auth.COOKIE_NAME, path="/")
+    if ours:
+        response.delete_cookie(admin_auth.COOKIE_NAME, path="/")
     return response
 
 

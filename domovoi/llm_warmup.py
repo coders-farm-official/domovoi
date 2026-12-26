@@ -25,6 +25,7 @@ import asyncio
 import logging
 import time
 
+from domovoi import model_place
 from domovoi import ai_features, memory_limits
 from domovoi.config import settings
 
@@ -54,6 +55,10 @@ async def warm_up_models(reason: str) -> list[str]:
     from domovoi.clients.ollama import get_ollama_client
     from domovoi.router import offered_tool_schemas
 
+    # A model waiting for an admin's agreement isn't warmed: nothing goes to it.
+    if await asyncio.to_thread(lambda: model_place.waiting_line("tool") or model_place.waiting_line("qa")):
+        log.info("LLM warm-up (%s) skipped: the model is waiting for an admin's agreement", reason)
+        return []
     for attempt in range(1, _ATTEMPTS + 1):
         client = get_ollama_client()
         warm = getattr(client, "warm_up", None)
