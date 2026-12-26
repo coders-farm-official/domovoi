@@ -74,7 +74,7 @@ class StageRulesTest {
         assertEquals(HeaderReach.NotHeard, shown(1_000, 1_000 + HOUSE_PROOF_MS))
         assertEquals("a clock moved back proves nothing", HeaderReach.NotHeard, shown(1_000, 500))
         assertEquals(HeaderReach.Reachable, shown(500_000, 500_001))
-        assertEquals(90_000L, HOUSE_PROOF_MS)
+        assertEquals(105_000L, HOUSE_PROOF_MS)
     }
 
     @Test fun aFailureShowsAtOnceAndNothingIsGreenWithoutProof() {

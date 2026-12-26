@@ -19,7 +19,6 @@ import com.domovoi.app.ui.stage.StageSize
 import com.domovoi.app.ui.stage.chatStatus
 import com.domovoi.app.ui.stage.rememberChatStageView
 import com.domovoi.app.ui.stage.rememberStageSheet
-import com.domovoi.app.ui.stage.rememberTryNow
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -195,9 +194,12 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
         val readyAt by app.away.readyAt.collectAsState()
         val status = chatStatus(ChatStatusInput(link, notes[ServerCredentials.normalize(serverUrl)]))
         listStatus = status
-        val stage = rememberChatStageView(status, readyAt)
+        val stageState = app.awayStage
+        val stage = rememberChatStageView(
+            stageState, status, "${app.away.activeHouse()}#${app.away.runs}", readyAt,
+            active = stageState.conversations == 0,
+        )
         val scope = rememberCoroutineScope()
-        val tryNow = rememberTryNow(stage?.stage)
         var dismissed by remember(stage?.stage) { mutableStateOf(false) }
         val openSheet = rememberStageSheet(stage)
         // Not shown yet (a connect under a second old): nothing, rather than
@@ -207,15 +209,15 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
             listStage = { asked ->
                 val size = if (dismissed || WindowInsets.ime.getBottom(LocalDensity.current) > 0) StageSize.Strip else asked
                 HouseStage(
-                    tryNow.on(stage),
+                    stage,
                     size,
                     actions = stage.actions.filter { it != StageAction.Ok || size != StageSize.Strip },
-                    enabled = { it != StageAction.TryNow || !tryNow.trying },
-                    trying = tryNow.trying,
+                    enabled = { it != StageAction.TryNow || !stageState.trying },
+                    trying = stageState.trying,
                     openSheet = openSheet,
                 ) { a ->
                     when (a) {
-                        StageAction.TryNow -> tryNow.run(scope, { app.away.lightCheck() }) {
+                        StageAction.TryNow -> stageState.tryNow(scope, { app.away.lightCheck() }) {
                             places.firstOrNull { it.kind == ChatPlaceKind.Server }?.refresh()
                         }
                         StageAction.Ok -> dismissed = true

@@ -22,6 +22,11 @@ fun advertisedCorePort(info: JsonObject): Int? {
 /** What this phone knows about reaching its house from away. */
 enum class AwayReach { Unknown, Checking, Reachable, Unreachable }
 
+/** What is known of the house after the app's server became [server]:
+ *  nothing, once it is another one than [before] (null: the first seen). */
+fun awayHouseFor(before: String?, server: String, known: AwayHouse): AwayHouse =
+    if (before != null && before != server) AwayHouse() else known
+
 /** The away link's last word: [audio] is `call.listen`'s (null: not heard),
  *  [refused] the house's own sentence for refusing the listen. */
 data class AwayHouse(
