@@ -1,6 +1,10 @@
 package com.domovoi.app.backup
 
 import com.domovoi.app.data.LocalMedia
+import com.domovoi.app.ui.components.MediaRead
+import com.domovoi.app.ui.components.listIsStale
+import com.domovoi.app.ui.components.permissionOffBody
+import com.domovoi.app.ui.components.pointToSettings
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -37,7 +41,9 @@ class MediaAccessTest {
         assertEquals("all, even with the selection still on record", MediaAccess.ALL, mediaAccessOf(34, grants(images, videos, selected)))
         assertEquals(MediaAccess.SELECTED, mediaAccessOf(34, grants(selected)))
         assertEquals(MediaAccess.SELECTED, mediaAccessOf(35, grants(selected)))
-        assertEquals("photos only: videos are what was selected, if any", MediaAccess.SELECTED, mediaAccessOf(34, grants(images)))
+        assertEquals(MediaAccess.PHOTOS_ONLY, mediaAccessOf(34, grants(images)))
+        assertEquals("allow all for videos alone", MediaAccess.VIDEOS_ONLY, mediaAccessOf(34, grants(videos, selected)))
+        assertEquals(MediaAccess.PHOTOS_ONLY, mediaAccessOf(36, grants(images, selected)))
         assertEquals(MediaAccess.NONE, mediaAccessOf(34, grants()))
     }
 
@@ -54,20 +60,95 @@ class MediaAccessTest {
         assertTrue(BackupWords.SELECTED_ONLY.startsWith("Only the photos and videos you selected"))
         assertTrue(BackupWords.SELECTED_ONLY.contains("backed up"))
         assertEquals(BackupWords.ALLOW_MEDIA, BackupWords.mediaLine(MediaAccess.NONE, presetChosen = true))
+        assertEquals(BackupWords.VIDEOS_ONLY, BackupWords.mediaLine(MediaAccess.VIDEOS_ONLY, presetChosen = true))
+        assertEquals(BackupWords.PHOTOS_ONLY, BackupWords.mediaLine(MediaAccess.PHOTOS_ONLY, presetChosen = true))
+        assertTrue(BackupWords.VIDEOS_ONLY.startsWith("Videos"))
+        assertTrue(BackupWords.PHOTOS_ONLY.startsWith("Photos"))
         assertNull("every photo: nothing to say", BackupWords.mediaLine(MediaAccess.ALL, presetChosen = true))
         assertNull("only picked folders: photo access doesn't matter", BackupWords.mediaLine(MediaAccess.SELECTED, presetChosen = false))
         assertEquals("change selection", BackupWords.CHANGE_SELECTION)
     }
 
-    /** Files' photos and the Videos tab ask for one permission each; a
-     *  selection counts for both, never for music. */
-    @Test fun aSelectionOpensThePhotosAndVideosTabsOnly() {
-        assertTrue(LocalMedia.grantedOrSelected(34, images, grants(selected)))
-        assertTrue(LocalMedia.grantedOrSelected(34, videos, grants(selected)))
-        assertFalse(LocalMedia.grantedOrSelected(34, "android.permission.READ_MEDIA_AUDIO", grants(selected)))
-        assertFalse(LocalMedia.grantedOrSelected(33, images, grants(selected)))
-        assertTrue(LocalMedia.grantedOrSelected(33, images, grants(images)))
-        assertFalse(LocalMedia.grantedOrSelected(34, images, grants()))
+    private val audio = "android.permission.READ_MEDIA_AUDIO"
+
+    private fun readable(sdk: Int, permission: String, vararg held: String) =
+        LocalMedia.readable(sdk, permission, grants(*held))
+
+    @Test fun beforeAndroid13OnlyTheStoragePermissionCounts() {
+        for (sdk in listOf(26, 32)) {
+            assertTrue(readable(sdk, legacy, legacy))
+            assertFalse(readable(sdk, legacy))
+        }
+    }
+
+    @Test fun android13HasNoSelection() {
+        assertTrue(readable(33, images, images))
+        assertTrue(readable(33, videos, videos))
+        assertFalse("one kind says nothing about the other", readable(33, images, videos))
+        assertFalse(readable(33, videos, images))
+        assertFalse(readable(33, images, selected))
+        assertFalse(readable(33, images))
+    }
+
+    @Test fun android14AllowAllForOneKindDoesNotOpenTheOther() {
+        for (sdk in listOf(34, 36)) {
+            // "Allow all" from Videos: Android adds the selection permission too.
+            assertTrue(readable(sdk, videos, videos, selected))
+            assertFalse(readable(sdk, images, videos, selected))
+            assertTrue(readable(sdk, images, images, selected))
+            assertFalse(readable(sdk, videos, images, selected))
+            assertTrue(readable(sdk, images, images, videos, selected))
+            assertTrue(readable(sdk, videos, images, videos))
+        }
+    }
+
+    @Test fun android14SelectPhotosOpensBothButNeverMusic() {
+        assertTrue(readable(34, images, selected))
+        assertTrue(readable(34, videos, selected))
+        assertFalse(readable(34, audio, selected))
+        assertTrue(readable(34, audio, audio))
+        assertFalse(readable(34, images))
+    }
+
+    @Test fun theSettingsAreOfferedOnlyWhenAndroidHasNoReasonLeftToShow() {
+        assertTrue(pointToSettings(listOf(images)) { false })
+        assertTrue(pointToSettings(listOf(images, videos)) { false })
+        assertFalse("it can still ask", pointToSettings(listOf(images, videos)) { it == videos })
+        assertFalse("nothing missing", pointToSettings(emptyList()) { false })
+    }
+
+    @Test fun theWayToTheSettingsNamesOnlyWhatIsOffAndTheRightPage() {
+        fun body(sdk: Int, vararg missing: String) = permissionOffBody(sdk, missing.toList())
+        assertTrue(body(34, images, videos).contains("your photos and videos."))
+        assertTrue(body(34, images).contains("your photos."))
+        assertTrue(body(34, videos).contains("your videos."))
+        assertTrue(body(34, images).contains("then Photos and videos,"))
+        assertTrue(body(34, audio).contains("your music."))
+        assertTrue(body(34, audio).contains("then Music and audio,"))
+        assertTrue(body(30, legacy).contains("your photos, videos and music."))
+        assertTrue(body(30, legacy).contains("Storage"))
+    }
+
+    @Test fun aListIsReadAgainOnReturnWhenAccessChangedOrIsASelection() {
+        val none = MediaRead(readable = false, onlySelected = false)
+        val some = MediaRead(readable = true, onlySelected = true)
+        val all = MediaRead(readable = true, onlySelected = false)
+        assertTrue("another selection looks the same to the permissions", listIsStale(some, some))
+        assertTrue("allowed all in settings", listIsStale(some, all))
+        assertTrue(listIsStale(all, some))
+        assertTrue(listIsStale(none, all))
+        assertFalse("nothing changed", listIsStale(all, all))
+        assertFalse("nothing to read", listIsStale(all, none))
+        assertFalse(listIsStale(none, none))
+    }
+
+    @Test fun photosAndVideosAreAskedForTogether() {
+        for (permission in listOf(images, videos)) {
+            assertArrayEquals(arrayOf(images, videos, selected), LocalMedia.permissionsToAsk(34, permission))
+            assertArrayEquals(arrayOf(images, videos), LocalMedia.permissionsToAsk(33, permission))
+        }
+        assertArrayEquals(arrayOf(audio), LocalMedia.permissionsToAsk(34, audio))
+        assertArrayEquals(arrayOf(legacy), LocalMedia.permissionsToAsk(30, legacy))
     }
 
     /** Declared, so a selection lasts rather than ending when the app

@@ -129,13 +129,18 @@ WORDS_MASK = "<words>"
 _PATH_TOKEN_RE = re.compile(r"(?P<lead>/v1/room-media/)(?P<value>[^/?#\s\"']+)")
 
 
+#: A name and password written into an address (a proxy in front of a model
+#: server).
+_USERINFO_RE = re.compile(r"(?P<lead>\b[A-Za-z][A-Za-z0-9+.\-]*://)[^/\s\"'?#]*@")
+
+
 def _words_hidden() -> bool:
     return not logging.getLogger().isEnabledFor(logging.DEBUG)
 
 
 def _may_hold(text: str) -> bool:
     lowered = text.lower()
-    return ("=" in text or "bearer" in lowered or "/wiki/" in text or "/page/summary/" in text
+    return ("=" in text or "bearer" in lowered or ("@" in text and "://" in text) or "/wiki/" in text or "/page/summary/" in text
             or "/player-relay/" in text or "/v1/room-media/" in text)
 
 
@@ -144,6 +149,8 @@ def scrub(text: str) -> str:
     docstring). Unchanged text is returned as the same object."""
     if not text or not _may_hold(text):
         return text
+    if "@" in text:
+        text = _USERINFO_RE.sub(lambda m: f"{m.group('lead')}{MASK}@", text)
     if "/v1/room-media/" in text:
         text = _PATH_TOKEN_RE.sub(lambda m: f"{m.group('lead')}{MASK}", text)
     if "/api/media/" in text:

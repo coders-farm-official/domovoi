@@ -50,6 +50,7 @@ from typing import Any, Callable
 
 from sqlalchemy import text
 
+from domovoi import llm_endpoint
 from domovoi import off_answers
 from domovoi.help_desk import admin_tasks as _admin_tasks
 
@@ -378,7 +379,9 @@ async def read(
         background = tuple(said) if known else None
 
     try:
-        vision: bool | None = bool(str(get("ollama_vision_model") or "").strip())
+        vision: bool | None = bool(str(
+            llm_endpoint.model("vision") if llm_endpoint.active() else get("ollama_vision_model") or ""
+        ).strip())
     except Exception:  # noqa: BLE001
         vision = None
     always_allow = _bool(get, "lookup_always_allow")

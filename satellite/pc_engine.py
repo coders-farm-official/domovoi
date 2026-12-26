@@ -338,6 +338,7 @@ class SpareDeviceEngine:
                 if detected is not None:
                     detected.clear()
                 self._mute_quiet_claim()
+                self._close_listening_for_mute()
             elif not muted and already:
                 if (self._voice_input_started and not self._voice_gate_closed
                         and self._input_stream is None):
@@ -349,6 +350,33 @@ class SpareDeviceEngine:
         if muted != already:
             log.info("microphone %s from this device", "muted" if muted else "unmuted")
         self._control_notify()
+
+    def _close_listening_for_mute(self) -> None:
+        """Mute ends anything that would go on listening with no wake word:
+        chat mode, a follow-up (a question, a letter being dictated) and a
+        wake-word recording. An unmute then waits for the wake word. The
+        server is told with frames it already knows; a capture open at this
+        moment is cancelled by the mic thread as before."""
+        def is_set(name: str) -> bool:
+            event = getattr(self, name, None)
+            return event is not None and event.is_set()
+
+        chatting = is_set("chat_active")
+        if not (chatting or is_set("expect_followup") or is_set("wake_recording")
+                or getattr(self, "_reply_wait_since", None) is not None):
+            return
+        for name in ("chat_active", "expect_followup", "wake_recording"):
+            event = getattr(self, name, None)
+            if event is not None:
+                event.clear()
+        if chatting:
+            self._emit_text({"type": "chat_end", "reason": "muted"})
+        # A reason-only cancel: no capture or claim is named, so it ends
+        # nothing but the server's own listening state for this device.
+        if "capture_cancel" in getattr(self, "_core_features", frozenset()):
+            self._emit_text({"type": "capture_cancel", "reason": "muted"})
+        if chatting:
+            self._rest_ring()
 
     def _mute_quiet_claim(self) -> None:
         last, self._last_quiet = getattr(self, "_last_quiet", None), None

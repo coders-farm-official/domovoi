@@ -121,6 +121,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from domovoi import model_place
 from domovoi import (ai_features, chat_access, chat_titles, egress, executors, house_facts, image_safety, live_env,
                      lookup_answer, uncertainty)
 from domovoi.admin_auth import (
@@ -130,6 +131,7 @@ from domovoi.admin_auth import (
     require_device_read,
 )
 from domovoi.chat_access import VIEWER, Action, Viewer
+from domovoi import llm_endpoint
 from domovoi.clients import ollama as ollama_client
 from domovoi.help_desk import admin_tasks as help_admin_tasks
 from domovoi.help_desk import answer as help_answer
@@ -605,7 +607,7 @@ def _msg_dict(r: Any, me: str | None = None) -> dict[str, Any]:
         # 11434/api/chat' ..."). Read it out as a plain answer too; the
         # row itself is left as it was.
         role = stats.get("model_role") or (
-            "vision" if d.get("model") and d.get("model") == core_settings.ollama_vision_model else "chat"
+            "vision" if d.get("model") and d.get("model") == llm_endpoint.model("vision") else "chat"
         )
         code, d["error"] = _legacy_failure(str(d["error"]), d.get("model") or "", role)
         d["stats"] = {**stats, "error_code": code}
@@ -688,6 +690,18 @@ def _plain(code: str, model: str, role: str) -> tuple[str, str]:
 def _failure(exc: BaseException, model: str, role: str) -> tuple[str, str]:
     """(code, plain sentence) for whatever stopped a reply. Never the
     exception's text: that is for the log."""
+    if isinstance(exc, ollama_client.OllamaChatError) and exc.detail in (
+        model_place.INTERNET_OFF_LINE, model_place.UNSURE_LINE,
+    ):
+        return "model_internet_off", exc.detail  # our own plain reason
+    if isinstance(exc, ollama_client.OllamaChatError) and exc.detail == model_place.REDIRECT_LINE:
+        return ERR_MODEL, exc.detail
+    if isinstance(exc, model_place.ModelUnchecked) and str(exc) in (
+        model_place.REDIRECT_LINE, model_place.KEY_LINE,
+    ):
+        return ERR_MODEL, str(exc)
+    if isinstance(exc, model_place.ModelWaiting):
+        return "model_waiting", str(exc)
     if isinstance(exc, ollama_client.OllamaChatError):
         said = exc.detail.lower()
         if exc.status == 404 or "not found" in said:
@@ -982,9 +996,39 @@ _MODEL_CONTENT_SQL = (
 )
 
 
+#: A reply from the thread's first photo or video results on may quote what
+#: was in them (captions, text in pictures): a model that may not have the
+#: library (``:away``) is given a stand-in for it.
+def _from_library_sql() -> str:
+    return (
+    "CASE WHEN role = 'assistant' AND id >= COALESCE("
+    "(SELECT min(m.id) FROM chat_messages m WHERE m.thread_id = :id AND CAST(:away AS BOOLEAN) "
+    "AND m.stats ? 'media'), "
+    "9223372036854775807) THEN CAST(:left_out AS TEXT) ELSE " + _MODEL_CONTENT_SQL + " END"
+    )
+
+
+_LEFT_OUT = "[an earlier answer about the household's photos, left out]"
+
+
+def _house_model(name: str) -> bool:
+    """Whether ``name`` is a model the house already answers chats with. The
+    tool model alone isn't one: it is only given the words of commands, never
+    a chat's history."""
+    return model_place.model_name(name) in {
+        model_place.model_name(llm_endpoint.model(r)) for r in ("qa", "vision")}
+
+
+async def _away(model: str | None) -> bool:
+    """Whether ``model`` (default: the thread's usual one) may not be given
+    what came from the library."""
+    return not await asyncio.to_thread(model_place.library_ok, "qa", model or None)
+
+
 async def _history_for_model(
     thread_id: int, with_images: bool = True, budget: int | None = None,
     *, exclude_id: int | None = None, window: dict[str, Any] | None = None,
+    model: str | None = None,
 ) -> list[dict[str, Any]]:
     """The last N persisted turns in Ollama chat shape, images inlined as
     base64 (vision context survives across turns within the window), each
@@ -1006,13 +1050,15 @@ async def _history_for_model(
     the app's words, not the conversation's.
     ``window``, when given, is told ``from_id``: the oldest message sent,
     where the model's view of the thread begins (the app's "earlier
-    messages are beyond what Domovoi can keep in mind" divider)."""
+    messages are beyond what Domovoi can keep in mind" divider).
+    ``model``: who it is for (:func:`_from_library_sql`)."""
+    away = await _away(model)
     async with session_scope() as s:
         rows = (
             await s.execute(
                 text(
                     f"""
-                    SELECT id, role, {_MODEL_CONTENT_SQL} AS content, images FROM chat_messages
+                    SELECT id, role, {_from_library_sql()} AS content, images FROM chat_messages
                      WHERE thread_id = :id AND error IS NULL
                        AND id <> COALESCE(CAST(:skip AS BIGINT), -1)
                        AND COALESCE(stats->>'model_role', '') <> 'heads_up'
@@ -1021,7 +1067,7 @@ async def _history_for_model(
                     """
                 ),
                 {"id": thread_id, "lim": _HISTORY_LIMIT, "skip": exclude_id,
-                 "outside": OUTSIDE_TEXT_PLACEHOLDER},
+                 "outside": OUTSIDE_TEXT_PLACEHOLDER, "away": away, "left_out": _LEFT_OUT},
             )
         ).all()
     fitted = _fit_history(
@@ -1317,6 +1363,11 @@ async def send_message(
         # Whether this message names the thread (an AI-off refusal takes
         # the name back with the row).
         titles_it = getattr(thread, "title", None) is None
+        # A model picked for this message that isn't the house's and may run
+        # on the internet: refused before anything is kept.
+        refused = await _picked_model_refusal(body.model)
+        if refused is not None:
+            return refused
         user_row_id = (
             await s.execute(
                 text(
@@ -1433,7 +1484,8 @@ async def _reply_to_send(
 #: ``"media"``: a voice photo search sent to a phone) are not
 #: the chat model's to write again. A row with no ``model_role`` (from
 #: before V017) counts as the chat model's when it was typed.
-RETRYABLE_ROLES = frozenset({"chat", "vision", "override"})
+#: And the one that only said the model is waiting for an admin.
+RETRYABLE_ROLES = frozenset({"chat", "vision", "override", "model_waiting"})
 
 
 def reply_retryable(source: str | None, stats: Any) -> bool:
@@ -1459,6 +1511,51 @@ _retrying: set[int] = set()
 
 def _retry_refused(code: str, detail: str) -> JSONResponse:
     return JSONResponse(status_code=409, content={"detail": detail, "code": code})
+
+
+async def _picked_model_refusal(model: str | None) -> JSONResponse | None:
+    """The 409 for a chat message's own model, or None when it may be used.
+    Only an admin decides that the house's words go to a model on the
+    internet, so a person can't pick one the house doesn't use."""
+    name = (model or "").strip()
+    if not name or _house_model(name):
+        return None
+    where = await asyncio.to_thread(model_place.placement, "qa", name)
+    if where in (model_place.COMPUTER, model_place.HOME):
+        return None
+    if egress.internet_turned_off():
+        return JSONResponse(status_code=409, content={
+            "detail": model_place.INTERNET_OFF_LINE, "code": "model_internet_off"})
+    return JSONResponse(status_code=409, content={
+        "detail": (f"{name} isn't one of this house's models, and it runs on the internet or Domovoi can't "
+                   "tell that it doesn't. Only an admin changes the house's models, in Settings → Chat & AI → Models."),
+        "code": "model_not_added"})
+
+
+def _replacing(answered: StreamingResponse, thread_id: int, held_id: int) -> StreamingResponse:
+    """``answered``'s stream, taking the waiting reply ``held_id`` away once
+    the new one has started. A stream that only fails leaves it."""
+
+    async def stream() -> AsyncIterator[str]:
+        failed = gone = False
+        _retrying.add(thread_id)
+        try:
+            async for chunk in answered.body_iterator:
+                said = chunk.decode() if isinstance(chunk, bytes) else str(chunk)
+                failed = failed or said.startswith("event: error")
+                if not gone and not failed and said.startswith(("event: delta", "event: job", "event: done")):
+                    async with session_scope() as s:
+                        await s.execute(text(
+                            "DELETE FROM chat_messages WHERE id = :id AND thread_id = :t AND role = 'assistant'"),
+                            {"id": held_id, "t": thread_id})
+                        await _notify_chat(s, "message")
+                        await s.commit()
+                    gone = True
+                yield chunk
+        finally:
+            _retrying.discard(thread_id)
+
+    return StreamingResponse(stream(), media_type=answered.media_type, headers=dict(answered.headers))
 
 
 @router.post(
@@ -1495,7 +1592,7 @@ async def retry_reply(thread_id: int, request: Request, viewer: Viewer = VIEWER)
             await s.execute(
                 text(
                     """
-                    SELECT id, role, content, images, source, stats, device_id FROM chat_messages
+                    SELECT id, role, content, images, source, stats, device_id, documents FROM chat_messages
                      WHERE thread_id = :id ORDER BY id DESC LIMIT 2
                     """
                 ),
@@ -1514,6 +1611,32 @@ async def retry_reply(thread_id: int, request: Request, viewer: Viewer = VIEWER)
     if not asked_images and chat_memory.command(last[1].content or "") is not None:
         return await _memory_retry(thread_id, last[0].id, last[1].id, last[1].content or "", request)
     stop_title_jobs()
+    st = last[0].stats
+    if isinstance(st, str):
+        st = json.loads(st)
+    if isinstance(st, dict) and st.get("model_role") == "model_waiting":
+        # Nothing was asked the first time: ask it now as it was sent, its
+        # documents with it, once an admin has agreed.
+        why = await asyncio.to_thread(
+            model_place.consent_refusal, "vision" if asked_images else "qa")
+        if why is None and _ai_turned_off():
+            refuse_ai_off()
+        if why is not None:
+            return _retry_refused("model_waiting", why)
+        # The message's own model pick is checked again, as when it was sent.
+        override = st.get("override")
+        refused = await _picked_model_refusal(override)
+        if refused is not None:
+            return refused  # the waiting reply stays
+        answered = await _answer(
+            thread_id, thread.person_id, has_images=bool(asked_images), question=last[1].content or "",
+            thread_title=thread.title, request=request, documents=list(last[1].documents or []),
+            user_row_id=last[1].id, skip_row_id=last[0].id, no_router=True, override=override,
+            revise_draft=st.get("revise_draft"), device_id=last[1].device_id,
+        )
+        if not isinstance(answered, StreamingResponse):
+            return answered  # refused: the waiting reply stays
+        return _replacing(answered, thread_id, last[0].id)
     # The thread is marked as retrying by the stream itself (_answer), so a
     # client that drops before the first byte leaves no mark behind.
     return await _answer(
@@ -1674,8 +1797,14 @@ async def _answer(
     ``heads_up``: the device's heads-up prefs and a pick on a card
     (chat_documents.HeadsUpPrefs)."""
     override = (override or "").strip()
+    if override and llm_endpoint.active():
+        # A name picked before the model server changed: that server hasn't
+        # got it, so the thread's usual model answers.
+        rows = await ollama_client.tags_or_none()
+        if rows is not None and not ollama_client.model_installed(override, rows):
+            override = ""
     model = override or (
-        core_settings.ollama_vision_model if has_images else core_settings.ollama_model
+        llm_endpoint.model("vision") if has_images else llm_endpoint.model("qa")
     )
     model_role = "override" if override else ("vision" if has_images else "chat")
 
@@ -1745,6 +1874,17 @@ async def _answer(
         # Everything from here is the chat model's: documents, help,
         # lookups, the model (a house command was the hop's, above).
         refuse_ai_off()
+    # A model on the internet nobody has agreed to is sent nothing: the reply
+    # says so. A fixed card that asks no model ("print this") still works, and
+    # a model that can't be checked is left to the gate at the request.
+    waiting = await asyncio.to_thread(
+        model_place.consent_refusal, "vision" if has_images and not override else "qa", model)
+    if waiting is not None and not (dturn is not None and dturn.immediate is not None):
+        if replace_id is not None:  # "try again": the reply it had stays
+            return _retry_refused("model_waiting", waiting)
+        # What the message asked for is kept, for "try again".
+        return await _immediate_reply(thread_id, waiting, {
+            "model_role": "model_waiting", "override": override, "revise_draft": revise_draft})
     if not has_images and replace_id is None and dturn is None:
         previous = await _docs.previous_question(thread_id, before_id=user_row_id)
         plan = await _docs.plan_reply(thread_id, question, documents or [], previous, heads_up)
@@ -1829,6 +1969,7 @@ async def _answer(
             budget = max(0, ctx - _text_tokens(longest) - _reply_room())
         history = await _history_for_model(
             thread_id, with_images=with_images, budget=budget, exclude_id=replace_id if replace_id is not None else skip_row_id, window=window,
+            model=model,
         )
     # A call that carries pictures: no reasoning before the answer (only
     # the answer is streamed, so the reader would wait in silence), and the
@@ -1894,7 +2035,10 @@ async def _answer(
     # plain text turn is given the latest results, fenced as untrusted
     # data (captions, tags and text from the pictures).
     media_rules: str | None = None
-    if refusal is None and plan is None and dturn is None and help_turn is None and not vision_call:
+    # What is in the library's pictures and videos only goes to a model in
+    # the home (model_place.library_ok), the thread's own model included.
+    if (refusal is None and plan is None and dturn is None and help_turn is None and not vision_call
+            and await asyncio.to_thread(model_place.library_ok, "qa", model)):
         try:
             media_rules = await _media.rules(thread_id)
         except Exception as e:  # noqa: BLE001 — the question is still answered
@@ -1947,6 +2091,8 @@ async def _answer(
     stream_knobs: dict[str, Any] = (
         {"think": False, "num_ctx": core_settings.ollama_vision_num_ctx} if vision_call else {}
     )
+    if media_rules and llm_endpoint.active():
+        stream_knobs["home_only"] = True  # the photo results in the prompt
     async with session_scope() as s:
         in_thread = (
             await s.execute(
@@ -2921,7 +3067,7 @@ async def decide_lookup(
         await s.commit()
     kind = card.get("kind") if card.get("kind") in ("search", "page") else "search"
     proposal = lookup_answer.Proposal(kind, str(card.get("query") or "")[:2000])
-    model = core_settings.ollama_model
+    model = llm_endpoint.model("qa")
     history = await _history_for_model(thread_id, with_images=False)
 
     stop_title_jobs()
@@ -3131,7 +3277,7 @@ def schedule_title_job(thread_id: int) -> None:
 async def _model_title(question: str, answer: str) -> str | None:
     """What the chat model writes as the title of a chat that began with
     ``question`` and ``answer`` (a seam: the tests answer for it)."""
-    model = (core_settings.ollama_model or "").strip()
+    model = (llm_endpoint.model("qa") or "").strip()
     if not model:
         return None
     messages = [
@@ -3168,12 +3314,13 @@ async def _write_title(thread_id: int) -> None:
             await s.execute(
                 text(
                     f"""
-                    SELECT role, {_MODEL_CONTENT_SQL} AS content FROM chat_messages
+                    SELECT role, {_from_library_sql()} AS content FROM chat_messages
                      WHERE thread_id = :id AND error IS NULL
                      ORDER BY id LIMIT 12
                     """
                 ),
-                {"id": thread_id, "outside": OUTSIDE_TEXT_PLACEHOLDER},
+                {"id": thread_id, "outside": OUTSIDE_TEXT_PLACEHOLDER,
+                 "away": await _away(None), "left_out": _LEFT_OUT},
             )
         ).all()
     # The first question, and the first good answer after it.
@@ -4017,23 +4164,38 @@ async def get_upload(token: str, viewer: Viewer = VIEWER):
     return FileResponse(p, media_type=media, headers={"Cache-Control": "private, max-age=86400"})
 
 
+async def _household_caller(request: Request | None) -> bool:
+    if request is None:
+        return False
+    try:
+        await require_device_read(request)
+    except HTTPException:
+        return False
+    return True
+
+
 # ─── Models for the picker ──────────────────────────────────────────────────
 @router.get("/models")
-async def chat_models() -> dict[str, Any]:
+async def chat_models(request: Request = None) -> dict[str, Any]:
     """Installed Ollama models + the configured defaults, for the composer's
     model picker. ``vision_installed`` says whether a picture can be
     answered: false when the vision model isn't installed (or none is
     set), null when Ollama couldn't be asked — the clients explain the
     first before a picture is attached, and leave the second to the send."""
-    tags = await ollama_client.tags_or_none()
-    vision = core_settings.ollama_vision_model
+    tags = None
+    # Another model server is asked (with its key, and it names private
+    # models) only for the household.
+    theirs = not llm_endpoint.active() or await _household_caller(request)
+    if theirs:
+        tags = await ollama_client.tags_or_none()
+    vision = llm_endpoint.model("vision")
     vision_installed = None if tags is None else ollama_client.model_installed(vision, tags)
     return {
         "installed": sorted(
             {m.get("name") or m.get("model") for m in tags or [] if (m.get("name") or m.get("model"))}
         ),
-        "default_model": core_settings.ollama_model,
-        "vision_model": vision,
+        "default_model": llm_endpoint.model("qa") if theirs else "",
+        "vision_model": vision if theirs else "",
         "vision_installed": vision_installed,
         # Videos in chat (chat_videos.py): offered only when they can work,
         # and watching one needs the vision model.

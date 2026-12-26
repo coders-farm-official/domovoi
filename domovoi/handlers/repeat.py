@@ -156,8 +156,11 @@ class RepeatHandler(Handler):
             )
         # A kept-out reply stays kept out: the history gets a stand-in
         # again, so "double check that" still refuses it.
+        # A kept reply may be a model's own words: no wake phrase aloud.
+        from domovoi.clients.ollama import _sayable
+
         return Response(
-            text=last,
+            text=await _sayable(last),
             session_id=ctx.session_id,
             matched_handler=self.name,
             history_text=stand_in,

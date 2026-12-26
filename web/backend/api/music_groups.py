@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
+from domovoi import chat_access
 from domovoi.admin_auth import require_device, require_device_read
 from domovoi.music_listeners import NAME_COLUMNS, NAME_JOIN, listener_name
 from web.backend.db import session_scope
@@ -281,6 +282,11 @@ def _listen_headers(request: Request) -> dict[str, str]:
     does for a room's satellite — the address the phone already reached is
     the one that works. An IPv6 address goes bracketed, as in a Host."""
     headers = auth_forward_headers(request)
+    # Which device is asking (a browser's cookie is forwarded already):
+    # music_listeners.not_the_caller.
+    key = request.headers.get(chat_access.DEVICE_KEY_HEADER)
+    if key:
+        headers[chat_access.DEVICE_KEY_HEADER] = key
     host = request.url.hostname
     if host:
         headers["X-Forwarded-Host"] = f"[{host.strip('[]')}]" if ":" in host else host

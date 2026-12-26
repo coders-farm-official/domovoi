@@ -28,6 +28,7 @@ from domovoi.tests.auth_testkit import (
     bearer,
     web_client,
 )
+from domovoi.tests.chat_devices import key_cookie
 from domovoi.tests.conftest import requires_db
 from domovoi.tests.test_claim_approval import (
     RW,
@@ -68,7 +69,7 @@ async def _count(table: str) -> int:
 
 
 def _cookie_key(c) -> str | None:
-    return c.cookies.get(chat_access.DEVICE_KEY_COOKIE)
+    return key_cookie(c)
 
 
 # ─── Admin, no device key: the reported case ─────────────────────────────

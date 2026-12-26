@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
+from domovoi.ollama_address import dialled
 from domovoi import config_env_writer, off_answers, off_switches
 
 ENV_KEY = "AI_FEATURES"
@@ -442,30 +443,59 @@ def known_capability_request(transcript: str, provided: Any) -> PluginAI | None:
 # //api/generate; an allow-list of read-only paths can't.
 _OPEN_PATHS = frozenset({"/", "/api/tags", "/api/ps", "/api/version"})
 OLLAMA_DEFAULT_PORT = 11434
-_LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1", "ip6-localhost"})
 
 
-def _is_loopback(host: str) -> bool:
-    return host in _LOOPBACK_NAMES or host.startswith("127.") or host.endswith(".localhost")
+def _model_urls() -> list[str]:
+    """The addresses that are the house's model server: the core's configured
+    ``OLLAMA_URL`` (environment or ``.env``, and the live setting), another
+    kind of server when one is in use, and the default."""
+    from domovoi import llm_endpoint
+    from domovoi.config import settings
 
-
-def _ollama_endpoints() -> set[tuple[str, int]]:
-    """(host, port) pairs that are this box's Ollama: the core's configured
-    ``OLLAMA_URL`` (from the environment or ``.env``), and the default."""
-    out: set[tuple[str, int]] = set()
     raw = _environ_value_named(os.environ, "OLLAMA_URL")
     if raw is None:
         raw = _env_file_named(config_env_writer._ENV_FILE, "OLLAMA_URL")
-    for url in (raw, f"http://localhost:{OLLAMA_DEFAULT_PORT}"):
-        if not url:
+    urls = [raw, str(settings.ollama_url or ""), dialled(settings.ollama_url),
+            f"http://localhost:{OLLAMA_DEFAULT_PORT}"]
+    if llm_endpoint.active():
+        urls.append(llm_endpoint.current().url)
+    return [str(u) for u in urls if u]
+
+
+def model_server_of(url: str) -> str | None:
+    """The model server ``url`` is a request to, or None: a configured
+    address (compared as consent compares, ``model_place.address``; one with
+    no port also on Ollama's), or any host on Ollama's port."""
+    from domovoi import model_place
+
+    where = model_place.address(url)
+    if where is None:
+        return None
+    asked = urlsplit(str(url))
+    cut = max(asked.path.rfind("/api/"), asked.path.rfind("/v1/"))
+    prefix = (asked.path[:cut] if cut >= 0 else asked.path).rstrip("/")
+    best: tuple[int, str] | None = None  # (length of its path, address)
+    for server in _model_urls():
+        known = model_place.address(server)
+        if known is None:
             continue
         try:
-            parts = urlsplit(str(url))
-            if parts.hostname:
-                out.add((parts.hostname.lower(), parts.port or OLLAMA_DEFAULT_PORT))
+            text = server if "://" in server else "http://" + server
+            parts = urlsplit(text)
+            written = parts.port is not None
         except ValueError:
             continue
-    return out
+        if where == known and model_place.under(url, server):
+            length = len(parts.path.rstrip("/"))
+            if best is None or length > best[0]:
+                best = (length, dialled(server))
+        elif not written and where == (known[0], OLLAMA_DEFAULT_PORT) and best is None:
+            break  # judged where it actually goes, below
+    # A path on Ollama's port longer than any configured one is judged as
+    # asked: something of its own may answer there.
+    if where[1] == OLLAMA_DEFAULT_PORT and (best is None or (cut >= 0 and len(prefix) > best[0])):
+        return f"{asked.scheme}://{asked.netloc}{prefix}"
+    return best[1] if best else None
 
 
 def _environ_value_named(environ: Mapping[str, str], name: str) -> str | None:
@@ -490,21 +520,8 @@ def _env_file_named(path: Path, name: str) -> str | None:
 
 
 def is_ollama(url: str) -> bool:
-    """Whether ``url`` is this box's Ollama: any host on Ollama's port
-    (11434), or the core's configured ``OLLAMA_URL`` (host and port; a
-    loopback name there matches any loopback name)."""
-    try:
-        parts = urlsplit(str(url))
-        host = (parts.hostname or "").lower()
-        port = parts.port or (443 if parts.scheme == "https" else 80)
-    except ValueError:
-        return False
-    if port == OLLAMA_DEFAULT_PORT:
-        return True
-    for ohost, oport in _ollama_endpoints():
-        if oport == port and (ohost == host or (_is_loopback(ohost) and _is_loopback(host))):
-            return True
-    return False
+    """Whether ``url`` is the house's model server (:func:`model_server_of`)."""
+    return model_server_of(url) is not None
 
 
 def is_model_request(url: str) -> bool:
@@ -570,6 +587,12 @@ async def async_request_hook(request: Any) -> None:
     url = str(request.url)
     if turned_off() and is_model_request(url):
         raise _connect_error_class()("a request to the language model", request=request)
+    if is_model_request(url):
+        # A plugin's request to the house's model server: the same consent
+        # as the house's own.
+        from domovoi import model_place
+
+        await model_place.judge_request(request, model_server_of(url))
 
 
 def with_request_hook(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -581,3 +604,39 @@ def with_request_hook(kwargs: dict[str, Any]) -> dict[str, Any]:
     hooks["request"] = [async_request_hook, *request_hooks]
     kwargs["event_hooks"] = hooks
     return kwargs
+
+
+def client_class(base: Any = None) -> Any:
+    """``httpx.AsyncClient`` (or a subclass of ``base``) for a plugin's
+    client: whatever is recognised as model traffic goes straight to a model
+    server on this computer or a home network, past any proxy named in the
+    environment or given to the client."""
+    import httpx
+
+    from domovoi import model_place
+
+    class ModelDirectClient(base or httpx.AsyncClient):  # type: ignore[misc, valid-type]
+        async def _send_single_request(self, request: Any) -> Any:
+            """The last step before the wire, after every request hook and for
+            each redirect: what is sent is what was judged, and a model
+            request follows no redirect."""
+            url = str(request.url)
+            if not is_model_request(url):
+                return await super()._send_single_request(request)
+            if turned_off():
+                raise _connect_error_class()("a request to the language model", request=request)
+            content = await request.aread()
+            if request.extensions.get("domovoi_judged") != model_place.judged_mark(request, content):
+                await model_place.judge_request(request, model_server_of(url))
+            response = await super()._send_single_request(request)
+            if 300 <= response.status_code < 400:
+                await response.aclose()
+                raise model_place.ModelUnchecked(model_place.REDIRECT_LINE)
+            return response
+
+        def _transport_for_url(self, url: Any) -> Any:
+            if is_ollama(str(url)) and not model_place.proxied(str(url)):
+                return self._transport
+            return super()._transport_for_url(url)
+
+    return ModelDirectClient

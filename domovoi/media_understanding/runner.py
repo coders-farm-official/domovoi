@@ -72,6 +72,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Protocol
 
 from sqlalchemy import text
 
+from domovoi import model_place
+from domovoi import llm_endpoint
 from domovoi import ai_features, voice_activity
 from domovoi.db.session import session_scope
 from domovoi.media_understanding import budget, catalog, ratelimit, switches
@@ -358,9 +360,8 @@ def _default_brains() -> Brains:
 async def _ollama_placement() -> dict[str, Any] | None:
     """Where Ollama placed the vision model (``size``, ``size_vram``)."""
     from domovoi.clients import ollama
-    from domovoi.config import settings
 
-    want = (settings.ollama_vision_model or "").strip()
+    want = llm_endpoint.model("vision").strip()
     for m in await ollama.ps():
         if isinstance(m, dict) and (m.get("name") == want or m.get("model") == want):
             return {"size": m.get("size"), "size_vram": m.get("size_vram")}
@@ -441,7 +442,7 @@ class Runner(VoiceFirst):
         self._phase = None
         self.current: int | None = None
         #: (vision model, AI on) the analysers' requeue last ran for.
-        self._requeue_key: tuple[str, bool] | None = None
+        self._requeue_key: tuple[Any, ...] | None = None
         #: Items the basic pass gave up on in this run (file not there,
         #: a basic stage that failed): never taken again until a restart.
         self._basic_skip: set[int] = set()
@@ -463,9 +464,8 @@ class Runner(VoiceFirst):
 
     @staticmethod
     def _configured_vision_model() -> str:
-        from domovoi.config import settings
 
-        return (settings.ollama_vision_model or "").strip()
+        return llm_endpoint.model("vision").strip()
 
     @staticmethod
     def _house_hours() -> tuple[str, str] | None:
@@ -788,7 +788,13 @@ class Runner(VoiceFirst):
         """At start and after the vision model or the AI switch changed,
         each analyser's ``requeue`` (out-of-date results back in the
         backlog). The number of items requeued."""
-        key = (self._vision_model(), ai_features.enabled())
+        # The server too: what was skipped for an internet one is tried
+        # again once it is home.
+        # And whether each model may have the library: what was skipped
+        # while that wasn't known is tried again once it is.
+        states = await asyncio.to_thread(
+            lambda: (model_place.library_state("vision"), model_place.library_state("qa")))
+        key = (self._vision_model(), ai_features.enabled(), llm_endpoint.server_url(), *states)
         if key == self._requeue_key:
             return 0
         n = 0
