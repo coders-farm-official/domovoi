@@ -107,7 +107,6 @@ import com.domovoi.app.friendhouses.FhShareWords
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.domovoi.app.LocalToast
-import com.domovoi.app.data.LocalMedia
 import com.domovoi.app.data.PhoneFolders
 import com.domovoi.app.net.Page
 import com.domovoi.app.net.PageRequest
@@ -131,6 +130,7 @@ import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.components.EmptyState
 import com.domovoi.app.ui.components.ErrorState
 import com.domovoi.app.ui.components.LoadingState
+import com.domovoi.app.ui.components.rememberMediaPermission
 import com.domovoi.app.ui.components.PageHeader
 import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.Tone
@@ -221,13 +221,8 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
 
     // A library that needs a runtime permission first (the phone's photos).
     val permission = selectedId?.let { source.permissionFor(it) }
-    var permissionTick by remember { mutableStateOf(0) }
-    val permitted = remember(permission, permissionTick) {
-        permission == null || LocalMedia.hasPermission(ctx, permission)
-    }
-    val permissionAsk = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { permissionTick++ }
+    val access = rememberMediaPermission(permission)
+    val permitted = access.readable
 
     // The folder, a page at a time as it scrolls (net/Paging.kt). The name
     // filter is applied to the whole folder (the server's, or the phone
@@ -241,7 +236,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
     /** The folder's own fields (breadcrumb, writable, grid…) from its latest page. */
     var meta by remember { mutableStateOf<FileBrowse?>(null) }
     val pager = rememberPager<FileEntry>(
-        selectedId, path, source, permitted, needle,
+        selectedId, path, source, permitted, access.asked, needle,
         keyOf = { it.rel }, eventTypes = source.browseEvents,
     ) { _, req ->
         val id = selectedId
@@ -772,7 +767,7 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                     "no access to photos",
                     "domovoi needs permission to read photos on this phone",
                     action = {
-                        androidx.compose.material3.Button(onClick = { permission?.let { permissionAsk.launch(it) } }) {
+                        androidx.compose.material3.Button(onClick = access.ask) {
                             Text("allow access")
                         }
                     },
@@ -787,6 +782,14 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                         androidx.compose.material3.TextButton(onClick = { filter = "" }) {
                             Text("clear filter", color = Domovoi.colors.brand)
                         }
+                    },
+                )
+                // Only a selection is shared, and it holds no photo: not "empty folder".
+                data != null && listing.items.isEmpty() && access.onlySelected -> EmptyState(
+                    "no photos to show",
+                    "only the photos and videos you chose are shared with domovoi",
+                    action = {
+                        androidx.compose.material3.Button(onClick = access.ask) { Text("allow access") }
                     },
                 )
                 data != null && listing.items.isEmpty() -> EmptyState(

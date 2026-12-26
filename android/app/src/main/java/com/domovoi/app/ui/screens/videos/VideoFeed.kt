@@ -317,7 +317,7 @@ fun VideoFeedPlayer(
         onDismissRequest = ::close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        EdgeToEdgeDialogWindow()
+        EdgeToEdgeDialogWindow(fill = Color.Black)
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             if (queue.isNotEmpty()) {
                 val pagerState = rememberPagerState(initialPage = current) { queue.size }

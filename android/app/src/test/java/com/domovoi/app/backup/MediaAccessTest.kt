@@ -59,15 +59,54 @@ class MediaAccessTest {
         assertEquals("change selection", BackupWords.CHANGE_SELECTION)
     }
 
-    /** Files' photos and the Videos tab ask for one permission each; a
-     *  selection counts for both, never for music. */
-    @Test fun aSelectionOpensThePhotosAndVideosTabsOnly() {
-        assertTrue(LocalMedia.grantedOrSelected(34, images, grants(selected)))
-        assertTrue(LocalMedia.grantedOrSelected(34, videos, grants(selected)))
-        assertFalse(LocalMedia.grantedOrSelected(34, "android.permission.READ_MEDIA_AUDIO", grants(selected)))
-        assertFalse(LocalMedia.grantedOrSelected(33, images, grants(selected)))
-        assertTrue(LocalMedia.grantedOrSelected(33, images, grants(images)))
-        assertFalse(LocalMedia.grantedOrSelected(34, images, grants()))
+    private val audio = "android.permission.READ_MEDIA_AUDIO"
+
+    private fun readable(sdk: Int, permission: String, vararg held: String) =
+        LocalMedia.readable(sdk, permission, grants(*held))
+
+    @Test fun beforeAndroid13OnlyTheStoragePermissionCounts() {
+        for (sdk in listOf(26, 32)) {
+            assertTrue(readable(sdk, legacy, legacy))
+            assertFalse(readable(sdk, legacy))
+        }
+    }
+
+    @Test fun android13HasNoSelection() {
+        assertTrue(readable(33, images, images))
+        assertTrue(readable(33, videos, videos))
+        assertFalse("one kind says nothing about the other", readable(33, images, videos))
+        assertFalse(readable(33, videos, images))
+        assertFalse(readable(33, images, selected))
+        assertFalse(readable(33, images))
+    }
+
+    @Test fun android14AllowAllForOneKindDoesNotOpenTheOther() {
+        for (sdk in listOf(34, 36)) {
+            // "Allow all" from Videos: Android adds the selection permission too.
+            assertTrue(readable(sdk, videos, videos, selected))
+            assertFalse(readable(sdk, images, videos, selected))
+            assertTrue(readable(sdk, images, images, selected))
+            assertFalse(readable(sdk, videos, images, selected))
+            assertTrue(readable(sdk, images, images, videos, selected))
+            assertTrue(readable(sdk, videos, images, videos))
+        }
+    }
+
+    @Test fun android14SelectPhotosOpensBothButNeverMusic() {
+        assertTrue(readable(34, images, selected))
+        assertTrue(readable(34, videos, selected))
+        assertFalse(readable(34, audio, selected))
+        assertTrue(readable(34, audio, audio))
+        assertFalse(readable(34, images))
+    }
+
+    @Test fun photosAndVideosAreAskedForTogether() {
+        for (permission in listOf(images, videos)) {
+            assertArrayEquals(arrayOf(images, videos, selected), LocalMedia.permissionsToAsk(34, permission))
+            assertArrayEquals(arrayOf(images, videos), LocalMedia.permissionsToAsk(33, permission))
+        }
+        assertArrayEquals(arrayOf(audio), LocalMedia.permissionsToAsk(34, audio))
+        assertArrayEquals(arrayOf(legacy), LocalMedia.permissionsToAsk(30, legacy))
     }
 
     /** Declared, so a selection lasts rather than ending when the app
