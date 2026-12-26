@@ -7146,7 +7146,12 @@ class StreamSession:
                             # AI features turned off mid-chat: the chat ends
                             # (its goodbye), as if asked to — nothing may ask
                             # the model now (domovoi/ai_features.py).
-                            exiting=_is_chat_exit(transcript) or ai_features.turned_off(),
+                            # Nor may a command finished by another device
+                            # keep this muted one chatting.
+                            exiting=(
+                                passed_on or _is_chat_exit(transcript)
+                                or ai_features.turned_off()
+                            ),
                         )
                         # The chat row carries the pre-route stages (see
                         # _persist_chat_turn); nothing to merge afterwards.
@@ -7392,8 +7397,11 @@ class StreamSession:
         # Only after a chat-ENTER turn (ChatModeHandler) is the marker possibly
         # set — gate the context read on that so an ordinary command turn never
         # pays it (command-mode latency invariant).
+        # Never on a passed-on turn: this device is muted, and a chat opened
+        # on it would stream at the unmute with no wake word.
         if (
             not interrupted
+            and not passed_on
             and self.session_id is not None
             and response is not None
             and response.matched_handler == "chat_mode"

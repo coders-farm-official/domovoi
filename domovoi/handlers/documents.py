@@ -75,6 +75,8 @@ DOC_MORE = "core.doc_more"
 DOC_PAUSED = "core.doc_paused"
 LETTER_AUTHOR = "core.letter_author"
 LETTER_DICTATION = "core.letter_dictation"
+#: A letter asked for by a command this device was muted during.
+_MUTED_LETTER_TEXT = "This microphone is muted, so I haven't started a letter. Unmute it and ask again."
 
 #: Session-context keys: where a reading is, the letter being taken, and
 #: the last document read or saved ("read it back").
@@ -608,6 +610,9 @@ class DocumentsHandler(Handler):
     async def _start_letter(self, ask: letters.LetterAsk, ctx: Context, session: AsyncSession) -> Response:
         from domovoi import ai_features
 
+        if ctx.mic_muted:
+            # Another device finished hearing it: no dictation on this one.
+            return self._reply(ctx, _MUTED_LETTER_TEXT)
         if ask.kind == "resume":
             return self._reply(ctx, "I can take a letter by voice. A resume needs a few questions answered, so "
                                     "start it in Chat, on the dashboard or in the app.")

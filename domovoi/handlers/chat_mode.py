@@ -98,6 +98,10 @@ _ENTER_MORE_RE = re.compile(
 )
 
 
+#: Chat asked for by a command this device was muted during.
+_MUTED_TEXT = "This microphone is muted, so I haven't started a chat. Unmute it and ask again."
+
+
 class ChatModeHandler(Handler):
     """Enters the conversational chat mode for the current session.
 
@@ -206,6 +210,12 @@ class ChatModeHandler(Handler):
         # session there's nowhere to persist the flag for the next turn.
         from domovoi import ai_features
 
+        if ctx.mic_muted:
+            # Finished by another device: a chat would leave this muted one
+            # to stream with no wake word once unmuted.
+            return Response(
+                text=_MUTED_TEXT, session_id=ctx.session_id, matched_handler=self.name,
+            )
         if ai_features.turned_off():
             # A conversation is the language model talking (Letta on the
             # local Ollama); with AI features off there is none to have.
