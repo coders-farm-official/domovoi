@@ -11611,6 +11611,7 @@ async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> di
     """Save the choice. Written to .env first (both processes read it from
     there), so an unsaved choice never takes effect."""
     from domovoi import reapply as reapply_registry
+    from domovoi import config_env_writer
     from domovoi.config_env_writer import write_env_values
 
     async with app.state.config_apply_lock:
@@ -11622,24 +11623,28 @@ async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> di
             raise HTTPException(status_code=400, detail=str(e))
         if needed:
             return {**llm_endpoint.view(), "saved": False, "confirm": needed}
-        # What the admin just confirmed, per model, is kept and logged.
+        # The settings and, with them, what the admin just confirmed: written
+        # as one step, the agreement after the settings so it is kept as the
+        # server now in use names its models.
+        agreed_models = []
         if body.confirm:
             where_internet = bool(changes.get("llm_internet_ok"))
             agreed_models = [str(v) for k, v in changes.items()
                              if k.startswith("llm_openai_") and k.endswith("model") and v
                              and (where_internet or model_place.cloud_name(v))]
-            if agreed_models:
-                try:
-                    await _record_model_agreements(
-                        request, model_place.remember_agreed, agreed_models, url=changes["llm_openai_url"])
-                except (OSError, ValueError) as e:
-                    log.warning("model server save: agreement not kept: %s", type(e).__name__)
-                    raise HTTPException(status_code=500, detail=_env_write_refusal(e))
+        who = await _admin_session_name(request) if agreed_models else ""
+        kept_before = {r["key"] for r in model_place.agreement_rows()}
         try:
-            write_env_values(changes)
+            with config_env_writer.LOCK:
+                write_env_values(changes)
+                if agreed_models:
+                    model_place.remember_agreed(agreed_models, url=changes["llm_openai_url"], who=who)
         except Exception as e:  # noqa: BLE001
             log.warning("model server save: .env write failed: %s", type(e).__name__)
             raise HTTPException(status_code=500, detail=_env_write_refusal(e))
+        added = [r["key"] for r in model_place.agreement_rows() if r["key"] not in kept_before]
+        if added:
+            await _log_model_agreement("agreed to a model on the internet", added)
         for name, value in changes.items():
             setattr(settings, name, value)
         reset_ollama_client()

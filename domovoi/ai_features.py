@@ -485,7 +485,8 @@ def model_server_of(url: str) -> str | None:
         if not written and where == (known[0], OLLAMA_DEFAULT_PORT):
             break  # judged where it actually goes, below
     if where[1] == OLLAMA_DEFAULT_PORT:
-        return str(url).split("/api/")[0].split("/v1/")[0]
+        parts = urlsplit(str(url))
+        return f"{parts.scheme}://{parts.netloc}"
     return None
 
 
@@ -583,7 +584,7 @@ async def async_request_hook(request: Any) -> None:
         # as the house's own.
         from domovoi import model_place
 
-        await model_place.require_request(request, model_server_of(url))
+        await model_place.judge_request(request, model_server_of(url))
 
 
 def with_request_hook(kwargs: dict[str, Any]) -> dict[str, Any]:

@@ -31,5 +31,8 @@ def dialled(url: object) -> str:
     host = parts.hostname or "127.0.0.1"
     if ":" in host:
         host = f"[{host}]"
+    # A name and password stay: a proxy in front of Ollama may want them.
+    if "@" in parts.netloc:
+        host = f"{parts.netloc.rsplit('@', 1)[0]}@{host}"
     path = parts.path.strip("/")
     return f"{scheme}://{host}:{port}" + (f"/{path}" if path else "")

@@ -645,7 +645,7 @@ from uuid import UUID
 from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import text
 
-from domovoi.clients.ollama import _sayable
+from domovoi.clients.ollama import SpokenGuard
 from domovoi import model_place
 from domovoi import ai_features, asking, command_captures, feature_flags, join_problems, lan_address
 from domovoi import fast_lane
@@ -7817,9 +7817,11 @@ class StreamSession:
                 timings.stage("route_ms", stage_t0)
                 tts_t0 = time.perf_counter()
 
+        heard = SpokenGuard()
+
         async def speak(sentence: str) -> None:
             nonlocal rate
-            sentence = await _sayable(sentence) or "."  # no wake phrase aloud
+            sentence = await heard.say(sentence) or "."  # no wake phrase aloud
             pcm, s_sr = _wav_to_pcm(
                 await tts.synthesize(sentence, engine=engine, voice=voice)
             )
@@ -8678,8 +8680,10 @@ class StreamSession:
             self.ws.app.state.satellite_voice.get(self.room_id)
         )
 
+        heard = SpokenGuard()
+
         async def _synth(sentence: str) -> tuple[bytes, int]:
-            sentence = await _sayable(sentence) or "."  # no wake phrase aloud
+            sentence = await heard.say(sentence) or "."  # no wake phrase aloud
             return _wav_to_pcm(
                 await tts.synthesize(sentence, engine=synth_engine, voice=synth_voice)
             )
