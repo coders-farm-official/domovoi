@@ -32,9 +32,13 @@ never applies. Otherwise: `401` with `{"detail": ..., "code": "outside_home"}`
 and a socket is closed `1008` before it is accepted. Open to outside callers
 on `:6369`: the dashboard's files, `GET /api/health`, `/api/house`,
 `/api/auth/status`, and `POST /api/auth/login`, `resume`,
-`phone-grant/exchange`, `phone-grant/revoke`. Rules:
+`phone-grant/exchange`, `phone-grant/revoke`. On `:6370`: `GET /v1/health`
+and `/v1/alive`; the drop-in, kids-listen and calls sockets keep their own
+sign-in check; `/v1/stream` and `/v1/room-audio` take an already paired
+device only; a room device's downloads are served to the address of a paired
+device connected now. Rules:
 [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#reaching-your-house-from-outside).
-`GET /api/health/recent-problems` adds `outside_refused_at` (UTC ISO) once an
+`GET /api/health/recent-problems` (and the core's `GET /v1/admin/health/recent-problems`) adds `outside_refused_at` (UTC ISO) once an
 outside caller has been turned away since the servers started. Flag:
 `outside_signin`.
 

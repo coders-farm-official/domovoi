@@ -355,6 +355,7 @@ def test_an_outside_socket_cookie_needs_its_own_page(monkeypatch) -> None:
 
 @pytest.mark.parametrize("module", [
     "domovoi/outside_gate.py", "domovoi/onlink.py", "web/backend/outside_policy.py",
+    "domovoi/core_outside_policy.py",
 ])
 def test_the_gate_has_no_test_or_debug_way_in(module) -> None:
     source = (REPO / module).read_text(encoding="utf-8")
