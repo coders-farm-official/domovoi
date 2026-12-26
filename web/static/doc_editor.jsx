@@ -2140,6 +2140,7 @@ img { max-width: 100%; height: auto; }
         try {
           await apiFetch(`/api/documents/doc/${encodeURIComponent(rel)}`, { method: 'PUT', body: JSON.stringify(body) });
           s.saved = Math.max(s.saved, target);
+          s.unsent = false;
           setSaveError('');
           setRefused(null);
           setSave(s.saved >= s.change ? 'saved' : 'dirty');
@@ -2148,6 +2149,8 @@ img { max-width: 100%; height: auto; }
           const why = deviceBlockReason(e);
           if (why) { setRefused(why); setSave('error'); return false; }
           const msg = mutationErrorText(e);
+          // No answer at all (or held, auth.js House): sent when the house is back.
+          s.unsent = !(e && e.status);
           setSaveError(msg || '');
           setSave('error');
           return false;
@@ -2157,6 +2160,10 @@ img { max-width: 100%; height: auto; }
     }, [state.doc, rel, docxChoice, blocked]);
     const saveRef = React.useRef(doSave);
     saveRef.current = doSave;
+    React.useEffect(() => {
+      if (typeof House === 'undefined' || !House.onBack) return undefined;
+      return House.onBack(() => { if (seq.current.unsent) saveRef.current(); });
+    }, []);
 
     const onChange = React.useCallback(() => {
       const s = seq.current;

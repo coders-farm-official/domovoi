@@ -20,8 +20,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **A dashboard you leave open pauses if something else answers.** <!-- manual: troubleshooting -->
   It now says "This isn't the house this page was opened on", stops sending,
   and keeps what you typed. It carries on by itself when your house answers
-  again. If your house was reinstalled, restored or put back to an earlier
-  version, the message stays until you choose "Open what's here". If what answers can't be
+  again, and sends a sheet or document it could not save meanwhile. If your
+  house was reinstalled or put back to an earlier version, the message stays:
+  if so, and you're on your home network, choose "Open what's here". If what answers can't be
   read at all (some hotel sign-in pages), it stops sending without that
   message. This mainly helps when a laptop or tablet moves to another network. It is not protection against
   someone who has been on your home network: they can listen in, pass your
