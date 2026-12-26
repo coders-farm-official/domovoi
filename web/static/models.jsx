@@ -625,6 +625,7 @@ const _modelsLanRegistryRef = (ref) => {
   if (!s.includes('/')) return false;
   let head = s.split('/')[0];
   if (!head || (!head.includes('.') && !head.includes(':') && head !== 'localhost')) return false;
+  if (/[^\x00-\x7f]/.test(head)) return false;
   if (head.startsWith('[')) head = head.slice(1, head.indexOf(']') > 0 ? head.indexOf(']') : undefined);
   else if ((head.match(/:/g) || []).length === 1) head = head.split(':')[0];
   if (head === 'localhost' || head === 'host.docker.internal') return true;
@@ -980,6 +981,9 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
       setKind(null); setUrl(null); setKey(''); setDropKey(false); setPicks({});
       fire(res.kind === 'openai' ? 'saved: Domovoi now uses that server' : 'saved: Domovoi uses Ollama');
       await onSaved();
+    } else {
+      fire('Not saved: the server or a model changed while you were answering. Press save again.',
+           { stay: true, key: 'model-server' });
     }
   });
 

@@ -627,10 +627,58 @@ async def test_a_yes_from_a_card_counts_only_for_what_the_card_showed(monkeypatc
         key = next(m["ask"]["key"] for m in shown if "ask" in m)
         assert key == "big@http://api.example.com:80"
         # A page from before sends names only.
-        assert "model_agreement" in await give(c, model_agreement_give=["big"])
+        r = await c.post("/v1/admin/config", json={"changes": {"model_agreement_give": ["big"]}},
+                         headers=bearer(ADMIN))
+        assert r.status_code == 409 and r.json()["detail"] == model_place.AGREEMENT_CHANGED_LINE
         use("http://other.example.com")
         assert "model_agreement" in await give(c, model_agreement_give_keys=[key])
         assert model_place.agreement_rows() == []
         use("http://api.example.com")
         assert await give(c, model_agreement_give_keys=[key]) == {}
     assert [row["key"] for row in model_place.agreement_rows()] == [key]
+
+
+@pytest.mark.asyncio
+async def test_a_settings_save_counts_a_yes_only_with_the_key_it_was_shown(monkeypatch, env_file) -> None:
+    install_fake_db(monkeypatch, admin=True, sessions={ADMIN})
+    monkeypatch.setattr("domovoi.reapply.run_for", lambda fields: [])
+    monkeypatch.setattr(settings, "ollama_model", settings.ollama_model)
+    cloud = "gpt-oss:120b-cloud"
+
+    async def save(client, keys=None, confirmed=True):
+        changes = {"ollama_model": cloud, **({} if keys is None else {"model_agreement_keys": keys})}
+        r = await client.post("/v1/admin/config", headers=bearer(ADMIN),
+                              json={"changes": changes, "confirm_internet_model": confirmed})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    async with _http() as c:
+        key = (await save(c, confirmed=False))["confirm"][0]["key"]
+        for keys in (None, [f"{cloud}@http://elsewhere:11434"]):
+            assert "ollama_model" in (await save(c, keys))["rejected"]
+        assert model_place.agreement_rows() == []
+        assert "ollama_model" in (await save(c, [key]))["applied"]
+    assert [row["key"] for row in model_place.agreement_rows()] == [key]
+
+
+@pytest.mark.asyncio
+async def test_the_web_model_switch_passes_the_shown_keys_on(monkeypatch) -> None:
+    from web.backend.api import models
+
+    sent: list[dict] = []
+
+    async def post_admin(path, body, **_):
+        sent.append(body)
+        return 200, {}
+
+    async def no_models():
+        return []
+
+    monkeypatch.setattr(models, "post_admin", post_admin)
+    monkeypatch.setattr(models, "auth_forward_headers", lambda request: {})
+    monkeypatch.setattr(models.ollama_client, "list_models", no_models)
+    monkeypatch.setattr(models, "bridge_response", lambda status, payload: payload)
+    body = models.SetActiveBody(role="qa", model="m", confirm_internet_model=True,
+                                model_agreement_keys=["m@http://x:11434"])
+    await models.set_active(body, None)
+    assert sent[0]["changes"] == {"ollama_model": "m", "model_agreement_keys": ["m@http://x:11434"]}

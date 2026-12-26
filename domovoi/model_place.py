@@ -505,6 +505,10 @@ def _model_state(url: str, model: str, *, wait: bool, offering: bool = False,
 
     if not model or _stubbed():
         return False
+    from domovoi import ai_features
+
+    if ai_features.turned_off():
+        return None  # AI off: nothing at all goes to a model server
     key = (url, model)
     hit = _said.get(key)
     now = time.monotonic()
@@ -985,8 +989,8 @@ def withdraw(key: str) -> bool:
 
 
 #: Said when a "yes" is for something other than what is configured now.
-AGREEMENT_CHANGED_LINE = ("The model or its server changed, so nothing was agreed to. Read the question "
-                          "again and answer it (reload the page if it looks the same).")
+AGREEMENT_CHANGED_LINE = ("The model or its server changed, or couldn't be checked, so nothing was agreed to. "
+                          "Reload the page, read the question again and answer it.")
 
 
 def asked_keys() -> set[str]:
@@ -1460,6 +1464,7 @@ def config_consent(changes: dict, confirmed: bool, who: str = "",
     said yes to; a "yes" counts only for those. Blocks."""
     from domovoi.config import settings
 
+    from domovoi import ai_features
     from domovoi.config_env_writer import get_value
 
     fields = {"ollama_model": "qa", "ollama_tool_model": "tool", "ollama_vision_model": "vision"}
@@ -1484,6 +1489,8 @@ def config_consent(changes: dict, confirmed: bool, who: str = "",
         where = placement(role, name, url=server)
         if where in (COMPUTER, HOME):
             continue
+        if where is None and ai_features.turned_off():
+            continue  # can't ask with AI off, and nothing is sent: the gate asks later
         key = field_name if field_name in changes else "ollama_url"
         if egress.internet_turned_off():
             refused[key] = INTERNET_OFF_LINE
@@ -1494,7 +1501,8 @@ def config_consent(changes: dict, confirmed: bool, who: str = "",
                 log.warning("couldn't keep the agreement for a model: %s", type(e).__name__)
         else:
             refused[key] = (f"{name} runs on the internet. Domovoi asks before using it: "
-                            "choose it on the dashboard and agree to what it says.")
+                            "choose it on the dashboard and agree to what it says."
+                            + (" If you just did, reload the page and try again." if confirmed else ""))
             agreement = _agreement(name, server)
             if not any(c["key"] == agreement for c in needed):
                 card = consent(name)

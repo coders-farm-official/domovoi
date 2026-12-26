@@ -10801,6 +10801,9 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
     given = body.changes.pop("model_agreement_give_keys", None)
     confirmed_keys = body.changes.pop("model_agreement_keys", None)
     shown = tuple(str(k) for k in confirmed_keys) if isinstance(confirmed_keys, list) else ()
+    if old_yes is not None:
+        # An error, not a note in the answer: that page reads only errors.
+        raise HTTPException(status_code=409, detail=model_place.AGREEMENT_CHANGED_LINE)
     if isinstance(withdrawn, str):
         try:
             gone = await asyncio.to_thread(model_place.withdraw, withdrawn)
@@ -10925,8 +10928,6 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
             await _log_model_agreement("agreed to a model on the internet", added)
         # The Models page's "send attachments there too": the agreement
         # alone, with nothing to change.
-        if old_yes is not None:
-            rejected["model_agreement"] = model_place.AGREEMENT_CHANGED_LINE
         if isinstance(given, list) and not egress.internet_turned_off():
             try:
                 wanted = [str(k) for k in given]

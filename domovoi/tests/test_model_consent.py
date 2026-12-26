@@ -1801,6 +1801,8 @@ async def test_another_server_type_reaches_exactly_what_was_judged(recorder, mon
                 await asyncio.wait_for(_other(url, model, MESSAGES, streamed=streamed), 30)
         except Exception:  # noqa: BLE001
             pass
+        if case == "AI off":
+            assert asked == []  # not even the question
         if case == "a model at home":
             assert set(got) == {(prefix + "/v1/chat/completions", model)}
             assert set(asked) == {(prefix + "/api/show", model)}
@@ -2580,3 +2582,37 @@ async def test_a_dot_that_looks_like_none_is_not_a_home_name(monkeypatch, tmp_pa
     assert model_place.placement("qa", url=url) == "internet"
     with pytest.raises(model_place.ModelWaiting):
         await model_place.judge("llama3.2:3b", base=url)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:11434", "http://192.168.1.30:11434"])
+def test_with_ai_off_the_server_is_not_asked_and_a_save_is_not_refused(monkeypatch, tmp_path, url) -> None:
+    from domovoi import config_env_writer
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(settings, "ollama_url", url)
+    asked: list[str] = []
+    monkeypatch.setattr(model_place, "ask_ollama", lambda *a: asked.append("asked"))
+    with ai_features.override(False):
+        assert model_place.placement("qa") is None and model_place.waiting_line("qa") is None
+        assert model_place.config_consent({"ollama_model": "qwen3:8b"}, False) == ({}, [])
+    assert asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [True, False])
+async def test_the_video_jobs_unload_is_not_sent_with_ai_off(monkeypatch, on) -> None:
+    import httpx
+
+    from domovoi.chat_video import runner
+
+    sent: list[str] = []
+
+    async def post(self, url, **_):
+        sent.append(url)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(settings, "ollama_vision_model", "llava")
+    with ai_features.override(on):
+        await runner.RealBrains().release_vision()
+    assert bool(sent) is on
