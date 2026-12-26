@@ -267,7 +267,7 @@ async def queue_scan(rel: str, *, scan_id: str | None = None) -> str | None:
     """Queue a read of the scan at ``rel``; its id, or None when this
     server can't read scans or the file isn't there. A file over the size
     limit is queued unhashed: the read then fails with the size reason."""
-    if not can_read():
+    if not await asyncio.to_thread(can_read):
         return None
     path = resolve(rel)
     if path is None:

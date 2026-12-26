@@ -184,13 +184,19 @@ def _reach_gate(inner: Any) -> Any:
                     "ollama refused a connection moments ago; not retrying yet",
                     request=request,
                 )
+            # A name is dialled at its judged address; callers ask by name.
+            urls = [request.url]
+            if name := request.extensions.get("sni_hostname"):
+                urls.append(request.url.copy_with(host=name))
             try:
                 response = await self._inner.handle_async_request(request)
             except BaseException as e:
                 if _is_connect_failure(e):
-                    note_unreachable(request.url)
+                    for url in urls:
+                        note_unreachable(url)
                 raise
-            note_reachable(request.url)
+            for url in urls:
+                note_reachable(url)
             return response
 
         async def aclose(self) -> None:
@@ -2330,11 +2336,14 @@ class RealOllamaClient:
         block of conversation. Returns rows with confidence already
         attached; the worker filters against the configured minimum.
 
-        On any failure (parse error, transport blip, malformed list)
-        we return ``[]`` so the worker treats this pass as a no-op
+        A server that wasn't reached, or a request the consent gate held,
+        is raised: nothing was read, so the worker keeps those turns. On any
+        other failure we return ``[]`` so the worker treats this pass as a no-op
         instead of writing garbage memories. Real extraction failures
         are logged for the operator to investigate.
         """
+        import httpx
+
         system_prompt = _EXTRACT_MEMORIES_SYSTEM_PROMPT
         try:
             response = await self._qa_chat(
@@ -2346,6 +2355,8 @@ class RealOllamaClient:
                 stream=False,
                 format="json",
             )
+        except (httpx.ConnectError, httpx.ConnectTimeout, ConnectionError):
+            raise  # ``ollama``'s client turns a connect error into the last one
         except Exception as e:
             log.warning("extract_memories: ollama call failed: %s", e)
             return []

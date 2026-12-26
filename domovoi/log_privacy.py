@@ -131,7 +131,12 @@ _PATH_TOKEN_RE = re.compile(r"(?P<lead>/v1/room-media/)(?P<value>[^/?#\s\"']+)")
 
 #: A name and password written into an address (a proxy in front of a model
 #: server).
-_USERINFO_RE = re.compile(r"(?P<lead>\b[A-Za-z][A-Za-z0-9+.\-]*://)[^/\s\"'?#]*@")
+# The second shape is ``name:password`` where the password holds a space or a
+# quote; digits straight after the colon are a port, not a password.
+_USERINFO_RE = re.compile(
+    r"(?P<lead>\b[A-Za-z][A-Za-z0-9+.\-]*://)"
+    r"(?:[^/\s\"'?#]*@|[^/\s\"'?#:@]+:(?!\d{1,5}(?:[\s\"'/]|$))[^/?#\r\n]*@)"
+)
 
 
 def _words_hidden() -> bool:

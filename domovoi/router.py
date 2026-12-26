@@ -875,6 +875,21 @@ async def _without_wake_phrases(args: Any) -> Any:
         return {**args, **{k: "" for k in named}}
 
 
+#: The longest text a model on another server may put in one argument: it is
+#: stored and read aloud.
+_REMOTE_ARG_CHARS = 1000
+
+
+def _capped(value: Any) -> Any:
+    if isinstance(value, str):
+        return value[:_REMOTE_ARG_CHARS]
+    if isinstance(value, dict):
+        return {k: _capped(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_capped(v) for v in value[:100]]
+    return value
+
+
 async def _reply_without_wake_phrases(text: str) -> str:
     from domovoi.friend_houses import messages
 
@@ -1996,6 +2011,8 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 ctx.model_call_remote = tool_remote
                 # Words any model wrote that are spoken later (a reminder)
                 # carry no wake phrase: another room could act on it.
+                if tool_remote:
+                    tool_call = {**tool_call, "args": _capped(tool_call.get("args"))}
                 tool_call = {**tool_call, "args": await _without_wake_phrases(tool_call.get("args"))}
                 try:
                     response, weather_plugin_failed = await weather.plugin_attempt(

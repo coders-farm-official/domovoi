@@ -10941,7 +10941,8 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
         not_saved: str | None = None
         if persist:
             try:
-                write_env_values(persist)
+                # In a thread: the settings lock may wait on another process.
+                await asyncio.to_thread(write_env_values, persist)
             except Exception as e:
                 log.warning("config save: .env write failed: %s", e)
                 not_saved = _env_write_refusal(e)
@@ -10994,7 +10995,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
             failure = not_saved
             if failure is None:
                 try:
-                    write_env_values({"internet_access": internet_answer})
+                    await asyncio.to_thread(write_env_values, {"internet_access": internet_answer})
                 except Exception as e:
                     log.warning("config save: internet answer not saved, .env write failed: %s", e)
                     failure = _env_write_refusal(e)
@@ -11612,6 +11613,7 @@ async def test_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
 async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> dict[str, Any]:
     """Save the choice. Written to .env first (both processes read it from
     there), so an unsaved choice never takes effect."""
+    from domovoi import egress
     from domovoi import reapply as reapply_registry
     from domovoi import config_env_writer
     from domovoi.config_env_writer import write_env_values
@@ -11630,17 +11632,23 @@ async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> di
         # server now in use names its models.
         agreed_models = []
         if body.confirm:
-            where_internet = bool(changes.get("llm_internet_ok"))
+            where_internet = bool(changes.get("llm_internet_ok")) or (
+                llm_endpoint.online_by_name(changes.get("llm_openai_url"))
+                and not egress.internet_turned_off())
             agreed_models = [str(v) for k, v in changes.items()
                              if k.startswith("llm_openai_") and k.endswith("model") and v
                              and (where_internet or model_place.cloud_name(v))]
         who = await _admin_session_name(request) if agreed_models else ""
         kept_before = {r["key"] for r in model_place.agreement_rows()}
-        try:
+        def _write() -> None:
             with config_env_writer.LOCK:
                 write_env_values(changes)
                 if agreed_models:
                     model_place.remember_agreed(agreed_models, url=changes["llm_openai_url"], who=who)
+
+        try:
+            # In a thread: the settings lock may wait on another process.
+            await asyncio.to_thread(_write)
         except Exception as e:  # noqa: BLE001
             log.warning("model server save: .env write failed: %s", type(e).__name__)
             raise HTTPException(status_code=500, detail=_env_write_refusal(e))

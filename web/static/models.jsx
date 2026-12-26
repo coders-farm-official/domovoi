@@ -917,8 +917,15 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
   const unchecked = ((saved && saved.internet_models) || []).some((m) => m.check);
   React.useEffect(() => {
     if (!unchecked) return undefined;
-    const timer = setInterval(onSaved, 10000);
-    return () => clearInterval(timer);
+    // One at a time: a server that hangs would otherwise collect questions.
+    let stopped = false;
+    let timer;
+    const again = async () => {
+      try { await onSaved(); } catch (e) { /* asked again */ }
+      if (!stopped) timer = setTimeout(again, 10000);
+    };
+    timer = setTimeout(again, 10000);
+    return () => { stopped = true; clearTimeout(timer); };
   }, [unchecked]);
   if (!saved || !saved.kind) return null;
 
