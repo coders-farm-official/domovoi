@@ -3,6 +3,8 @@ package com.domovoi.app.backup
 import com.domovoi.app.data.LocalMedia
 import com.domovoi.app.ui.components.MediaRead
 import com.domovoi.app.ui.components.listIsStale
+import com.domovoi.app.ui.components.permissionOffBody
+import com.domovoi.app.ui.components.pointToSettings
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,7 +41,9 @@ class MediaAccessTest {
         assertEquals("all, even with the selection still on record", MediaAccess.ALL, mediaAccessOf(34, grants(images, videos, selected)))
         assertEquals(MediaAccess.SELECTED, mediaAccessOf(34, grants(selected)))
         assertEquals(MediaAccess.SELECTED, mediaAccessOf(35, grants(selected)))
-        assertEquals("photos only: videos are what was selected, if any", MediaAccess.SELECTED, mediaAccessOf(34, grants(images)))
+        assertEquals(MediaAccess.PHOTOS_ONLY, mediaAccessOf(34, grants(images)))
+        assertEquals("allow all for videos alone", MediaAccess.VIDEOS_ONLY, mediaAccessOf(34, grants(videos, selected)))
+        assertEquals(MediaAccess.PHOTOS_ONLY, mediaAccessOf(36, grants(images, selected)))
         assertEquals(MediaAccess.NONE, mediaAccessOf(34, grants()))
     }
 
@@ -56,6 +60,10 @@ class MediaAccessTest {
         assertTrue(BackupWords.SELECTED_ONLY.startsWith("Only the photos and videos you selected"))
         assertTrue(BackupWords.SELECTED_ONLY.contains("backed up"))
         assertEquals(BackupWords.ALLOW_MEDIA, BackupWords.mediaLine(MediaAccess.NONE, presetChosen = true))
+        assertEquals(BackupWords.VIDEOS_ONLY, BackupWords.mediaLine(MediaAccess.VIDEOS_ONLY, presetChosen = true))
+        assertEquals(BackupWords.PHOTOS_ONLY, BackupWords.mediaLine(MediaAccess.PHOTOS_ONLY, presetChosen = true))
+        assertTrue(BackupWords.VIDEOS_ONLY.startsWith("Videos"))
+        assertTrue(BackupWords.PHOTOS_ONLY.startsWith("Photos"))
         assertNull("every photo: nothing to say", BackupWords.mediaLine(MediaAccess.ALL, presetChosen = true))
         assertNull("only picked folders: photo access doesn't matter", BackupWords.mediaLine(MediaAccess.SELECTED, presetChosen = false))
         assertEquals("change selection", BackupWords.CHANGE_SELECTION)
@@ -100,6 +108,20 @@ class MediaAccessTest {
         assertFalse(readable(34, audio, selected))
         assertTrue(readable(34, audio, audio))
         assertFalse(readable(34, images))
+    }
+
+    @Test fun theSettingsAreOfferedOnlyWhenAndroidHasNoReasonLeftToShow() {
+        assertTrue(pointToSettings(listOf(images)) { false })
+        assertTrue(pointToSettings(listOf(images, videos)) { false })
+        assertFalse("it can still ask", pointToSettings(listOf(images, videos)) { it == videos })
+        assertFalse("nothing missing", pointToSettings(emptyList()) { false })
+    }
+
+    @Test fun theWayToTheSettingsNamesTheRightPage() {
+        assertTrue(permissionOffBody(34, images).contains("then Photos and videos,"))
+        assertTrue(permissionOffBody(34, audio).contains("then Music and audio,"))
+        assertTrue(permissionOffBody(34, audio).contains("your music"))
+        assertTrue(permissionOffBody(30, legacy).contains("Storage"))
     }
 
     @Test fun aListIsReadAgainOnReturnWhenAccessChangedOrIsASelection() {
