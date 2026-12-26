@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi.clients.ollama import _sayable
 from domovoi.confirmations import PENDING_CONFIRMATION_KEY, request_confirmation
 from domovoi.db.repositories import (
     FavoritesRepository,
@@ -591,7 +592,7 @@ class MemoryHandler(Handler):
         memory_id, body = matches[0]
         await repo.delete(memory_id, ctx.person_id)  # type: ignore[arg-type]
         return Response(
-            text=forgotten_text(body),
+            text=await _sayable(forgotten_text(body)),
             session_id=ctx.session_id,
             matched_handler=self.name,
             data={"deleted_memory_id": memory_id, "body": body},
@@ -676,7 +677,7 @@ class MemoryHandler(Handler):
                 await memories.delete(memory_id, owner)
                 await repo.set_context_key(ctx.session_id, LAST_SAVED_KEY, None)  # type: ignore[arg-type]
                 return Response(
-                    text=forgotten_text(body),
+                    text=await _sayable(forgotten_text(body)),
                     session_id=ctx.session_id,
                     matched_handler=self.name,
                     data={"deleted_memory_id": memory_id, "body": body},
@@ -790,7 +791,9 @@ class MemoryHandler(Handler):
         if len(bodies) > 5:
             suffix = f" And {len(bodies) - 5} more — check the web UI for the full list."
         return Response(
-            text="Here's what I remember: " + ". ".join(spoken) + "." + suffix + " " + FORGET_HINT,
+            text=await _sayable(
+                "Here's what I remember: " + ". ".join(spoken) + "." + suffix + " " + FORGET_HINT
+            ),
             session_id=ctx.session_id,
             matched_handler=self.name,
             data={"memories": [{"id": i, "body": b} for i, b, _t, _s in rows]},
@@ -896,7 +899,7 @@ class MemoryHandler(Handler):
             )
         body = _format_favorites(rows)
         return Response(
-            text=f"Your favorites — {body}.",
+            text=await _sayable(f"Your favorites — {body}."),
             session_id=ctx.session_id,
             matched_handler=self.name,
             data={

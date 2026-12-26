@@ -18,6 +18,7 @@ from domovoi.mic_words import mic_hint
 from domovoi import ai_features, asking, interim, loud_room, registered_values, typed_chat
 from domovoi.clients.mpd import MPDNotProvisioned
 from domovoi.clients.ollama import QAWithUncertainty, SearchSubject, get_ollama_client
+from domovoi.clients.ollama import _sayable
 from domovoi.clients.ollama import known_unreachable as _ollama_known_down
 from domovoi.config import settings
 from domovoi.confirmations import (
@@ -862,7 +863,12 @@ _SPOKEN_LATER_ARGS = ("message", "label", "item")
 async def _without_wake_phrases(args: Any) -> Any:
     if not isinstance(args, dict):
         return args
-    named = [k for k in _SPOKEN_LATER_ARGS if isinstance(args.get(k), str) and args[k].strip()]
+    keys = _SPOKEN_LATER_ARGS
+    if str(args.get("action") or "").strip().lower().startswith("add"):
+        # A note or a memory being saved. Not when forgetting one: that
+        # body is only what is looked for.
+        keys = (*keys, "body")
+    named = [k for k in keys if isinstance(args.get(k), str) and args[k].strip()]
     if not named:
         return args
     from domovoi.friend_houses import messages
@@ -945,7 +951,8 @@ async def _food_safety_note(
         return ""
     mine = [b for pid, b in rows if pid == ctx.person_id]
     others = [b for pid, b in rows if pid != ctx.person_id]
-    return food_safety.household_note(ctx.person_id is not None, mine, others)
+    # Remembered facts are said aloud: never with a wake phrase.
+    return await _sayable(food_safety.household_note(ctx.person_id is not None, mine, others))
 
 
 async def _maybe_offer_pending_memory(
@@ -986,7 +993,7 @@ async def _maybe_offer_pending_memory(
             # become "your" (domovoi/memory_wording.py). Word for word, a
             # fact like "Biscuit and Pepper are their pets" sounded like
             # Domovoi talking about someone else.
-            offer_text = _word_offer(body)
+            offer_text = await _sayable(_word_offer(body) or "")
             if not offer_text:
                 continue
             await repo.mark_offered(memory_id)
@@ -2165,10 +2172,12 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 subj = await _waiting_for_model(ctx, warmth, ollama_client.extract_search_subject(
                     intent.transcript, history=history,
                 ))
-            phrase = (subj.subject or "").strip() or _VOLATILE_SUBJECT_FALLBACK.get(
-                category, "that"
+            # The subject is a model's words: said without a wake phrase.
+            phrase = (await _sayable((subj.subject or "").strip())).strip()
+            phrase = phrase or _VOLATILE_SUBJECT_FALLBACK.get(category, "that")
+            answer = asking.ask(
+                ctx, await _sayable(f"I'd need the internet to get you that. Should I check {phrase}?"),
             )
-            answer = asking.ask(ctx, f"I'd need the internet to get you that. Should I check {phrase}?")
             parked = False
             try:
                 await request_confirmation(

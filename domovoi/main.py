@@ -4707,10 +4707,18 @@ async def admin_version_restart(body: _RestartBody | None = None) -> dict[str, A
 
     While a switched-off setting isn't saved to ``.env``
     (``domovoi/off_switches.py``) it answers ``ok: false`` naming them, with
-    ``needs_confirm`` when ``restart_anyway: true`` may override it."""
+    ``needs_confirm`` when ``restart_anyway: true`` may override it.
+
+    ``ok: false`` too while a room satellite is mid-upgrade: with the server
+    away it would roll itself back."""
     if await container_freeze.is_frozen() and await _restart_would_apply():
         await container_freeze.require_unfrozen("update_apply")
-    return await self_restart.restart(restart_anyway=bool(body and body.restart_anyway))
+    try:
+        async with _update_all().house_moving():
+            return await self_restart.restart(restart_anyway=bool(body and body.restart_anyway))
+    except satellite_update_all.Refused as e:
+        return {"ok": False, "mode": self_restart.restart_mode(), "units": [], "delay_sec": None,
+                "error": str(e), "in_progress": False}
 
 
 async def _restart_would_apply() -> bool:

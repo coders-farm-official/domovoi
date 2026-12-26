@@ -7149,7 +7149,10 @@ class StreamSession:
                         )
                     # Refresh the in-memory mirror from the authoritative DB flag
                     # (covers a reconnect that re-bound this session mid-chat).
-                    self.conversational_mode = bool(chat_ctx.get("conversational_mode"))
+                    # Not put back by a turn that read it before a mute.
+                    self.conversational_mode = (
+                        bool(chat_ctx.get("conversational_mode")) and not self._mute_heard
+                    )
                     if chat_ctx.get("conversational_mode"):
                         # Chat mode is outside the reply limit: Letta has
                         # its own timeout, and the chat turn swallows a
@@ -8552,7 +8555,8 @@ class StreamSession:
         t0 = time.monotonic()
         # Any conversational turn (including the exit) resets the abandoned-chat
         # clock so the silence watchdog only fires on a genuinely idle open mic.
-        self.conversational_mode = True
+        # A mute during this turn ended the chat: it stays ended.
+        self.conversational_mode = not self._mute_heard
         self._chat_last_activity = asyncio.get_running_loop().time()
         if exiting:
             spoken = "Okay, talk to you later."

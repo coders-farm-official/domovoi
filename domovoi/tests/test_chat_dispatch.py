@@ -245,3 +245,22 @@ async def test_the_words_of_a_chat_turn_are_held_only_while_it_is_answered() -> 
     )
     assert seen == ["put on that lantern one"]
     assert sess.chat_turn_words == ""
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_chat_turn_after_a_mute_does_not_bring_chat_mode_back() -> None:
+    """A turn already being answered when the mute ended the chat."""
+    async with session_scope() as s:
+        sid = await SessionRepository(s).get_or_create(None, "kitchen")
+
+    sess = StreamSession(_FakeWS(), "kitchen")  # type: ignore[arg-type]
+    sess.session_id = sid
+    sess._mute_heard = True
+    ctx = Context(session_id=sid, room_id="kitchen", online=True)
+
+    await sess._run_chat_turn(
+        transcript="tell me a fun fact", ctx=ctx, session_id=sid, exiting=False
+    )
+
+    assert sess.conversational_mode is False

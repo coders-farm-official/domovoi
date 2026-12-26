@@ -68,7 +68,12 @@ def _iso(ts: float | None) -> str | None:
 
 
 def _settle(rec: dict[str, Any], now: float) -> dict[str, Any]:
-    """A running record past its window is ``no_news``."""
+    """A running record past its window is ``no_news``. A clock that has
+    stepped far back starts its window again from now, so it still ends."""
+    started = rec.get("started_at")
+    if rec.get("state") == RUNNING and started is not None and now < started - 600:
+        rec["deadline"] = now + (rec.get("deadline", started) - started)
+        rec["started_at"] = now
     if rec.get("state") == RUNNING and now >= rec.get("deadline", now):
         rec["state"] = NO_NEWS
         rec["finished_at"] = rec.get("deadline", now)
