@@ -46561,6 +46561,14 @@
             "title": "Confirm Internet Model",
             "default": false
           },
+          "model_agreement_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Model Agreement Keys"
+          },
           "role": {
             "type": "string",
             "title": "Role"

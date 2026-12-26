@@ -387,6 +387,8 @@ def _same_ollama_model(a: str | None, b: str | None) -> bool:
 class SetActiveBody(BaseModel):
     # Agreed that the model runs on the internet.
     confirm_internet_model: bool = False
+    # The model@server keys of the cards agreed to.
+    model_agreement_keys: list[str] = Field(default_factory=list, max_length=8)
     role: str
     model: str = Field(..., min_length=1, max_length=200)
     # STT only: the Whisper compute type the chosen catalog row runs at
@@ -453,6 +455,7 @@ async def set_active(body: SetActiveBody, request: Request):
     sent: dict[str, Any] = {"changes": changes}
     if body.confirm_internet_model:
         sent["confirm_internet_model"] = True
+        changes["model_agreement_keys"] = body.model_agreement_keys
     status, payload = await post_admin(
         "/v1/admin/config",
         sent,

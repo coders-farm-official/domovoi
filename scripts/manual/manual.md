@@ -142,6 +142,7 @@ says about where its models run: a gateway or relay at home that passes
 requests on to the internet counts as at home, photos included, even with
 your internet answer No. A name with a dot in it counts as the internet, even
 for a computer in your house, unless it ends in `.local`, `.lan` or the like.
+So does a name with accented or other non-English letters.
 
 **A model on the internet waits for your yes.** Nothing is sent to it until
 an admin agrees, even one the house was using before an update. Until then
