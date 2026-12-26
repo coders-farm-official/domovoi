@@ -236,6 +236,85 @@ final class PlayerPositionsTests: XCTestCase {
         return await reading.value
     }
 
+    // MARK: - the id is per house, read for each request
+
+    private final class LiveID: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String
+        init(_ first: String) { value = first }
+        var current: String {
+            get { lock.lock(); defer { lock.unlock() }; return value }
+            set { lock.lock(); defer { lock.unlock() }; value = newValue }
+        }
+    }
+
+    private func readQueries(_ path: String) -> [String] {
+        StubURLProtocol.recorded.filter { $0.url?.path == path && $0.httpMethod != "POST" }.compactMap { $0.url?.query }
+    }
+
+    func testTheNextReadUsesTheIdTheHouseNowKnowsThePhoneBy() async {
+        let id = LiveID("phone-old")
+        let h = PlayerHarness(liveDeviceID: { id.current })
+        house.podcastPosition.set(#"{"position_sec":5,"speed":1}"#)
+        _ = await h.model.fetchPosition(PlayerSeed.episode)
+        id.current = "phone-fresh"
+        _ = await h.model.fetchPosition(PlayerSeed.episode)
+        XCTAssertEqual(
+            readQueries("/api/podcasts/positions/9"),
+            ["device_id=phone-old", "device_id=phone-fresh"]
+        )
+    }
+
+    func testAReadThatStartedUnderOneIdIsSentUnderIt() async {
+        let id = LiveID("phone-old")
+        let h = PlayerHarness(liveDeviceID: { id.current })
+        h.model.serverChanged(to: PlayerServerScope(address: "http://10.0.0.42:6369", fingerprint: "AA"))
+        house.podcastPosition.set(#"{"position_sec":912,"speed":1.25}"#)
+        house.holdPosition.set(true)
+        let reading = Task { @MainActor in await h.model.fetchPosition(PlayerSeed.episode) }
+        await h.settle(until: { self.house.positionArrivals.current > 0 }, "the position request reaching the house")
+        // The id changes while the request is parked in the house.
+        id.current = "phone-fresh"
+        house.release()
+        _ = await reading.value
+        XCTAssertEqual(readQueries("/api/podcasts/positions/9"), ["device_id=phone-old"])
+    }
+
+    func testTheNextSaveUsesTheNewIdAndABlankOneSavesAndReadsNothing() async {
+        let id = LiveID("phone-old")
+        let h = PlayerHarness(liveDeviceID: { id.current })
+        h.model.play([PlayerSeed.episode])
+        h.engine.currentTimeSec = 300
+        h.model.tickForTests()
+        h.model.pause()
+        await h.settle(
+            until: { PlayerHouse.bodies(for: "/api/podcasts/positions/9").count == 1 },
+            "the first place being flushed"
+        )
+        id.current = "phone-fresh"
+        h.engine.currentTimeSec = 400
+        h.model.tickForTests()
+        // One save is in flight at a time, and the first may not have been
+        // answered yet: ask again until the throttle lets this one out.
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").count >= 2
+            },
+            "the second place being flushed"
+        )
+        XCTAssertEqual(
+            PlayerHouse.bodies(for: "/api/podcasts/positions/9").prefix(2).map { $0["device_id"] as? String },
+            ["phone-old", "phone-fresh"]
+        )
+        // A phone with no id here reads and sends nothing under nobody's name.
+        id.current = " "
+        let reads = readQueries("/api/podcasts/positions/9").count
+        let blankRead = await h.model.fetchPosition(PlayerSeed.episode)
+        XCTAssertEqual(blankRead, .start)
+        XCTAssertEqual(readQueries("/api/podcasts/positions/9").count, reads, "no read for a blank id")
+    }
+
     // MARK: - the save
 
     func testPausingASpokenItemFlushesItsPlace() async {

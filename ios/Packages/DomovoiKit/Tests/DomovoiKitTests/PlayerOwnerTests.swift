@@ -128,7 +128,7 @@ final class PlayerOwnerTests: XCTestCase {
                 listeners: listeners,
                 player: { box, id in
                     built.mutate { $0 += 1 }
-                    askedFor.mutate { $0.append(id) }
+                    askedFor.mutate { $0.append(id()) }
                     let session = RecordingPlayerAudioSession()
                     sessions.mutate { $0.append(session) }
                     return PlayerModel(

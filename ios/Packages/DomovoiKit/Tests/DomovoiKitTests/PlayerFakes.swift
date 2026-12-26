@@ -204,7 +204,8 @@ final class PlayerHarness {
     init(
         deviceID: String = "phone-1",
         address: String = PlayerHarness.serverAddress,
-        timeout: TimeInterval = 1
+        timeout: TimeInterval = 1,
+        liveDeviceID: (@MainActor () -> String)? = nil
     ) {
         let engine = FakePlayerEngine()
         let session = RecordingPlayerAudioSession()
@@ -225,7 +226,7 @@ final class PlayerHarness {
         self.clock = clock
         self.model = PlayerModel(
             client: container.client,
-            deviceID: deviceID,
+            deviceID: liveDeviceID ?? { deviceID },
             engine: engine,
             session: session,
             nowPlaying: publisher,
