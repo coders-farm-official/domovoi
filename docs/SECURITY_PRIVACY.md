@@ -3855,8 +3855,9 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   client, or talks to a model service of its own, is outside it.
 * **The gate judges exactly the (server, model) the client then asks.** An
   address is read once, as the client dials it; whatever kind of server is
-  picked, an Ollama there is asked where the model runs. Words any model
-  wrote are spoken without a wake phrase.
+  picked, an Ollama there is asked where the model runs. The clients that
+  send take that judged server and model (only the gate makes one). Words any
+  model wrote are spoken without a wake phrase, checked as they will sound.
 * **Only an admin adds a model on the internet.** A chat message can't pick one
   the house doesn't use, whatever it says it agrees to.
 * **Spoken scans and photo results** are left out of the history a model is

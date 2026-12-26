@@ -425,7 +425,6 @@ async def pull_model(
 async def chat_stream(
     messages: list[dict[str, Any]],
     model: str,
-    base_url: str | None = None,
     connect_timeout: float = 10.0,
     stats: dict[str, Any] | None = None,
     *,
@@ -479,6 +478,8 @@ async def chat_stream(
     refused = await asyncio.to_thread(model_place.offline_refusal, "qa", model)
     if refused is not None:
         raise OllamaChatError(None, refused, ours=True)
+    if not (model or "").strip():
+        raise OllamaChatError(404, "no model is chosen for this", ours=True)
     if llm_endpoint.active():
         # Another server: none of keep_alive, num_ctx, think or Ollama's
         # queue applies to it.
@@ -487,21 +488,20 @@ async def chat_stream(
             options["num_predict"] = _positive_int(num_predict)
         if temperature is not None:
             options["temperature"] = float(temperature)
-        if not (model or "").strip():
-            raise OllamaChatError(404, "no model is chosen for this")
         endpoint = llm_endpoint.current()
         if home_only:
             endpoint = replace(endpoint, home_only=True)
+        target = await model_place.judge(model, endpoint=endpoint)
         async for delta in openai_compat.stream(
-            endpoint, model, messages, read_timeout=None, options=options,
+            target, messages, read_timeout=None, options=options,
             format=format, stats=stats,
         ):
             yield delta
         return
 
-    # Nothing to a model on the internet nobody agreed to.
-    await model_place.require(model, _ollama_base(base_url))
-    url = f"{_ollama_base(base_url)}/api/chat"
+    # Where it goes, and whether it may, in one answer from the gate.
+    target = await model_place.judge(model, base=dialled(settings.ollama_url))
+    url = target.url("/api/chat")
     body: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
     # The call's own context window (the chat's calls with pictures), else
     # the same one as the voice pipeline's QA calls; unset (0) sends
@@ -1289,6 +1289,21 @@ class OllamaStubClient:
         return []
 
 
+def _quiet_ollama_errors() -> None:
+    """ollama-python's error prints the server's own words, which may repeat
+    what was asked: logged, it says the status and the length. ``error`` still
+    holds the words for telling the cases apart."""
+    try:
+        from ollama import ResponseError
+    except Exception:  # noqa: BLE001 — no ollama, nothing to print
+        return
+    ResponseError.__str__ = lambda self: (  # type: ignore[method-assign]
+        f"model server error {self.status_code} ({len(str(self.error))} characters)")
+
+
+_quiet_ollama_errors()
+
+
 def _chat_accepts(param: str) -> bool:
     """Whether the installed ollama-python's ``AsyncClient.chat`` takes
     ``param`` as a keyword. Never raises — no ollama, odd signature: report
@@ -1385,12 +1400,40 @@ async def _spoken_stream(stream: AsyncIterator[str]) -> AsyncIterator[str]:
     """A remote model's words are spoken a whole sentence at a time, so a
     wake phrase can be taken out of each first."""
     held = ""
+    heard = SpokenGuard()
     async for delta in stream:
         *done, held = re.split(r"(?<=[.!?])(?=\s)", held + delta)
         for sentence in done:
-            yield await _sayable(sentence)
+            yield await heard.say(sentence)
     if held:
-        yield await _sayable(held)
+        yield await heard.say(held)
+
+
+class SpokenGuard:
+    """One reply spoken a piece at a time: no piece says a wake phrase, alone
+    or together with the end of the piece before it ("Hey! Domovoi, …")."""
+
+    def __init__(self) -> None:
+        self._tail = ""
+
+    async def say(self, sentence: str) -> str:
+        said = await _sayable(sentence)
+        from domovoi.friend_houses import messages
+
+        try:
+            phrases = await _wake_phrases()
+            words = said.split()
+            cut = 0
+            while words[cut:] and messages.says_wake_phrase(f"{self._tail} {' '.join(words[cut:])}", phrases):
+                cut += 1
+            if cut:
+                lead = said[: len(said) - len(said.lstrip())]
+                said = lead + " ".join(words[cut:])
+        except Exception as e:  # noqa: BLE001 — never said unfiltered
+            log.warning("couldn't take wake phrases out of an answer: %s", type(e).__name__)
+            return ""
+        self._tail = " ".join(f"{self._tail} {said}".split()[-6:])
+        return said
 
 
 async def _sayable(text: str) -> str:
@@ -1404,7 +1447,7 @@ async def _sayable(text: str) -> str:
     lead = text[: len(text) - len(text.lstrip())]
     try:
         phrases = await _wake_phrases()
-        if messages._strip_phrases(text, phrases) == text:
+        if not messages.holds_wake_phrase(text, phrases):
             return text
         return lead + messages.speakable(text, phrases)
     except Exception as e:  # noqa: BLE001 — never said unfiltered
@@ -1478,7 +1521,8 @@ class RealOllamaClient:
             # ...and each one first takes a slot in the core's queue, where
             # a voice turn goes first (domovoi/model_slots.py).
             transport=model_slots.SlotTransport(
-                llm_activity.TrackingTransport(model_place.consent_transport(_reach_gate(None)))
+                llm_activity.TrackingTransport(
+                    model_place.consent_transport(_reach_gate(None), dialled(url)))
             ),
         )
         self._url = dialled(url)
@@ -1741,14 +1785,14 @@ class RealOllamaClient:
 
     @classmethod
     def _looks_like_think_rejection(cls, exc: Exception) -> bool:
-        text = str(exc).lower()
+        text = str(getattr(exc, "error", exc)).lower()
         return any(h in text for h in cls._THINK_UNSUPPORTED_HINTS)
 
     # ── keep_alive on every call ─────────────────────────────────────────
 
     @classmethod
     def _looks_like_keep_alive_rejection(cls, exc: Exception) -> bool:
-        text = str(exc).lower()
+        text = str(getattr(exc, "error", exc)).lower()
         return any(h in text for h in cls._KEEP_ALIVE_UNSUPPORTED_HINTS)
 
     def _disable_keep_alive(self, exc: Exception) -> None:
@@ -2122,7 +2166,7 @@ class RealOllamaClient:
                 ),
                 transport=model_slots.SlotTransport(
                     llm_activity.TrackingTransport(
-                        model_place.consent_transport(_reach_gate(None)))
+                        model_place.consent_transport(_reach_gate(None), self._url))
                 ),
             )
             twin._cold_twin = twin

@@ -32,6 +32,7 @@ import socket
 import ssl
 import threading
 import time
+from dataclasses import InitVar, dataclass
 from datetime import datetime, timezone
 from urllib.parse import quote, unquote, urlsplit
 
@@ -123,6 +124,9 @@ MISSING = "missing"
 #: (server, model) pairs whose server answered but couldn't say where the
 #: model runs (a proxy without /api/show): an admin is asked about these.
 _odd: set[tuple[str, str]] = set()
+#: Another kind of server that is up (it lists models) but answers the
+#: question with an error: not known, held, and an admin is asked.
+_broken: set[tuple[str, str]] = set()
 
 
 def _probe_timeout() -> float:
@@ -177,6 +181,7 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
 
     base = url if "://" in url else dialled(url)
     key = (url, model)
+    _broken.discard(key)
     limit = _probe_timeout()
     deadline = time.monotonic() + limit
     # A computer that is off fails fast; a slow answer is still waited for.
@@ -214,6 +219,11 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
                 _moved.discard(server_id(base))
                 # Starting up, or overloaded: ask again later, as for a
                 # server that is off.
+                if status >= 500 and other_kind and client.get(
+                    target.replace("/api/show", "/v1/models"), headers=headers, extensions=extensions,
+                ).status_code == 200:
+                    _broken.add(key)
+                    return None
                 if status >= 500 or status in (408, 429):
                     return None
                 if status != 200 and not 400 <= status < 500:
@@ -379,10 +389,13 @@ def placement(role: str, model: str | None = None, *, url: str | None = None,
     :data:`HOME`, :data:`INTERNET`, or None when it can't be told (which
     every gate treats as the internet). ``url`` asks about an Ollama address
     that isn't saved yet. Blocks on DNS, and with ``wait`` on Ollama."""
-    if role != "chat_voice" and url is None and llm_endpoint.active():
+    if role != "chat_voice" and llm_endpoint.active() and (
+        url is None or server_id(url) == server_id(llm_endpoint.current().url)
+    ):
         if cloud_name(model or llm_endpoint.model(role)):
             return INTERNET
-        host = host_of(llm_endpoint.current().url)
+        asked = url or llm_endpoint.current().url
+        host = host_of(asked)
         if not host:
             return None
         if not egress.is_local_host(host):
@@ -397,11 +410,11 @@ def placement(role: str, model: str | None = None, *, url: str | None = None,
         # An Ollama answering as another kind of server says where its model
         # runs: an alias of a cloud model is the internet there too.
         name = model or llm_endpoint.model(role)
-        base = llm_endpoint.current().url
+        base = asked
         cloud = _model_state(base, name, wait=wait, offering=offering)
         if cloud:
             return INTERNET
-        if cloud is None and not unclear(name, base):
+        if cloud is None and not _cannot_say(name, base):
             return None  # it didn't answer: not known yet
         return where
     server, name = _ollama_role(role, model)
@@ -480,7 +493,13 @@ def agent_is_internet(model: object, endpoint: object) -> bool:
     url, _ = _ollama_role("chat_voice", name)
     # Judged where the agent sends: a container's name for this computer, or
     # the very server in use. Another address is not asked about elsewhere.
-    if host not in _CONTAINER_NAMES and address(endpoint) != address(url):
+    if host in _CONTAINER_NAMES:
+        # This computer, seen from a container: only if the server in use is
+        # here too, on the same port.
+        used = address(url)
+        if used is None or not this_computer(used[0]) or used[1] != (address(endpoint) or ("", 0))[1]:
+            return True
+    elif address(endpoint) != address(url):
         return True
     return _model_state(url, name, wait=True) is not False
 
@@ -562,10 +581,10 @@ _NO_DATA_PATHS = ("/api/tags", "/api/ps", "/api/version", "/api/show", "/api/pul
                   "/v1/models")
 
 
-def model_name(model: object) -> str:
+def model_name(model: object, *, exact: bool | None = None) -> str:
     """A model's identity, however Ollama lets it be written ("x",
     "x:latest", "library/x", "registry.ollama.ai/library/x")."""
-    if llm_endpoint.active():
+    if llm_endpoint.active() if exact is None else exact:
         return str(model or "").strip()  # another server's names are exact
     short = str(model or "").strip().lower().removeprefix("registry.ollama.ai/").removeprefix("library/")
     return short.removesuffix(":latest")
@@ -602,14 +621,6 @@ def _segments(path: str) -> list[str]:
     return [p for p in posixpath.normpath("/" + unquote(path)).split("/") if p]
 
 
-def _server_path(path: str) -> list[str]:
-    """The parts of a server address's path before the API's own."""
-    text = "/" + "/".join(_segments(path))
-    for marker in ("/api/", "/v1/"):
-        text = (text + "/").split(marker, 1)[0]
-    return [p for p in text.split("/") if p]
-
-
 def under(url: object, server: object) -> bool:
     """Whether the request ``url`` lies under ``server``'s path (every path
     does when it has none): ``/ollama`` covers ``/ollama/api/…``, not
@@ -617,7 +628,7 @@ def under(url: object, server: object) -> bool:
     try:
         asked = urlsplit(str(url)).path
         text = str(server)
-        prefix = _server_path(urlsplit(text if "://" in text else "http://" + text).path)
+        prefix = _segments(urlsplit(text if "://" in text else "http://" + text).path)
     except ValueError:
         return True  # can't tell: judged as the model server
     spellings = [_segments(asked)]
@@ -636,7 +647,7 @@ def server_id(url: object) -> str:
     if where is None:
         return text
     parts = urlsplit(text)
-    path = "".join("/" + p for p in _server_path(parts.path))
+    path = "".join("/" + p for p in _segments(parts.path))
     host = f"[{where[0]}]" if ":" in where[0] else where[0]
     return f"{parts.scheme.lower()}://{host}:{where[1]}{path}"
 
@@ -724,11 +735,18 @@ def agreed(model: str, url: str | None = None) -> bool:
     return _agreement(model, url if url is not None else server_url()) in _agreements()
 
 
+def _cannot_say(model: str, url: str) -> bool:
+    """Whether the server answered that it has no such question: another kind
+    of server, judged by its address."""
+    server = server_id(url)
+    return any(m == model and server_id(u) == server for u, m in list(_odd))
+
+
 def unclear(model: str, url: str | None = None) -> bool:
     """Whether the server answered and still couldn't say where ``model``
     runs."""
     server = server_id(url if url is not None else server_url())
-    return any(m == model and server_id(u) == server for u, m in list(_odd))
+    return any(m == model and server_id(u) == server for u, m in [*_odd, *_broken])
 
 
 def refusal_for(model: str, url: str | None = None) -> str | None:
@@ -808,9 +826,76 @@ def carries_data(path: str) -> bool:
     return bool(path) and not path.endswith(_NO_DATA_PATHS)
 
 
-async def require_request(request: httpx.Request, url: str | None = None) -> None:
-    """:func:`require` for an httpx request to a model server: every one with
-    a body, whatever its fields, but the listings and model downloads."""
+# ─── The judged target ───────────────────────────────────────────────────
+#
+# A client that sends the house's content takes a :class:`JudgedTarget` and
+# builds its request from it. Only :func:`judge` makes one, after the consent
+# rules allowed exactly that model at exactly that base address, so what was
+# judged is what is dialled. No server is ever worked out from a request's URL.
+
+_MINT = object()
+
+OLLAMA_KIND = "ollama"
+OPENAI_KIND = "openai"
+
+
+@dataclass(frozen=True)
+class JudgedTarget:
+    """``model`` at ``base``, allowed now. ``base`` is the exact address the
+    client dials; its API paths are added to it. ``endpoint``: another kind
+    of server's key and settings."""
+
+    kind: str
+    base: str
+    model: str
+    endpoint: llm_endpoint.Endpoint | None = None
+    mint: InitVar[object] = None
+
+    def __post_init__(self, mint: object) -> None:
+        if mint is not _MINT:
+            raise TypeError("only the gate (model_place.judge) makes a JudgedTarget")
+
+    def url(self, path: str) -> str:
+        return self.base.rstrip("/") + path
+
+    def covers(self, url: object) -> bool:
+        """Whether ``url`` is a request to this target's server."""
+        return address(url) == address(self.base) and under(url, self.base)
+
+
+async def judge(
+    model: str, *, base: str | None = None, endpoint: llm_endpoint.Endpoint | None = None,
+) -> JudgedTarget:
+    """The target ``model`` may be sent to, or raise: :class:`ModelWaiting`
+    (not agreed to, or internet No), :class:`ModelUnchecked` (its server can't
+    be asked now), or AI turned off. ``base``: an Ollama address as its client
+    dials it (default: the configured one); ``endpoint``: another kind of
+    server (default: the one in use, if one is)."""
+    from domovoi import ai_features
+
+    if ai_features.turned_off():
+        raise ai_features.AITurnedOffConnectError("a request to the language model")
+    if base is None and endpoint is None and llm_endpoint.active():
+        endpoint = llm_endpoint.current()
+    if endpoint is not None:
+        kind, base = OPENAI_KIND, endpoint.url
+    else:
+        kind, base = OLLAMA_KIND, base or dialled(settings_url())
+    await require(model, base)
+    return JudgedTarget(kind, base, model, endpoint, mint=_MINT)
+
+
+def settings_url() -> str:
+    from domovoi.config import settings
+
+    return str(settings.ollama_url or "")
+
+
+async def judge_request(request: httpx.Request, base: str | None = None) -> None:
+    """Judge an httpx request to the model server at ``base`` (default: the
+    request's own host and port): every one with a body, whatever its fields,
+    but the listings and model downloads. The request must lie under the
+    judged target."""
     if not carries_data(request.url.path):
         return
     content = await request.aread()
@@ -823,11 +908,15 @@ async def require_request(request: httpx.Request, url: str | None = None) -> Non
     # A request that names no model (a plugin's usually) is the house's own
     # model for that kind of call, and is judged as that one.
     model = str(body.get("model") or "") if isinstance(body, dict) else ""
-    if url is None:
-        # The server, not this request's own address: the gate asks it about
-        # the model at its own paths.
-        url = str(request.url).split("/api/")[0].split("/v1/")[0]
-    await require(model or _house_default(body), url)
+    if base is None:
+        base = f"{request.url.scheme}://{request.url.netloc.decode('ascii')}"
+    saved = llm_endpoint.current() if llm_endpoint.active() else None
+    if saved is not None and server_id(saved.url) == server_id(base):
+        target = await judge(model or _house_default(body), endpoint=saved)
+    else:
+        target = await judge(model or _house_default(body), base=base)
+    if not target.covers(str(request.url)):
+        raise ModelWaiting(WAITING_LINE)
 
 
 def _house_default(body: object) -> str:
@@ -838,16 +927,15 @@ def _house_default(body: object) -> str:
     return llm_endpoint.model(role) or llm_endpoint.model("qa")
 
 
-def consent_transport(inner: httpx.AsyncBaseTransport) -> httpx.AsyncBaseTransport:
-    """``inner`` behind the gate. The server judged is the one in the request
-    itself, so it can't differ from the one dialled."""
+def consent_transport(inner: httpx.AsyncBaseTransport, base: str) -> httpx.AsyncBaseTransport:
+    """``inner`` behind the gate, for a client built to dial ``base``."""
 
     class _ConsentTransport(httpx.AsyncBaseTransport):
         def __init__(self) -> None:
             self._inner = inner
 
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-            await require_request(request)
+            await judge_request(request, base)
             return await self._inner.handle_async_request(request)
 
         async def aclose(self) -> None:
@@ -896,7 +984,7 @@ def internet_models() -> list[dict[str, str]]:
             elif egress.internet_turned_off():
                 entry["off"] = "internet access is turned off"
             elif not agreed(name):
-                entry["ask"] = earlier_consent(name, server_url())
+                entry["ask"] = earlier_consent(name, server_id(server_url()))
             out.append(entry)
     return out
 

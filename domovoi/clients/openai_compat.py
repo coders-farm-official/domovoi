@@ -26,11 +26,14 @@ import asyncio
 import json
 import logging
 import time
-from typing import Any, AsyncIterator, Callable
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable
 
 import httpx
 
 from domovoi import llm_endpoint
+
+if TYPE_CHECKING:
+    from domovoi.model_place import JudgedTarget
 
 log = logging.getLogger(__name__)
 
@@ -320,24 +323,26 @@ def model_place_redirect_line() -> str:
     return model_place.REDIRECT_LINE
 
 
-async def _require_consent(endpoint: llm_endpoint.Endpoint, model: str) -> None:
-    """Nothing to a model on the internet nobody agreed to: this server and
-    this model."""
+def _endpoint_of(target: Any) -> llm_endpoint.Endpoint:
+    """The server of a judged target. Anything else is refused: only the
+    consent gate says where content goes (``model_place.judge``)."""
     from domovoi import model_place
 
-    await model_place.require(model, endpoint.url)
+    if not isinstance(target, model_place.JudgedTarget) or target.endpoint is None:
+        raise TypeError("a model request takes a model_place.JudgedTarget")
+    return target.endpoint
 
 
 async def complete(
-    endpoint: llm_endpoint.Endpoint, model: str, messages: list[dict[str, Any]], *,
+    target: "JudgedTarget", messages: list[dict[str, Any]], *,
     read_timeout: float, tools: list[dict[str, Any]] | None = None,
     options: dict[str, Any] | None = None, format: Any = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """One whole reply, as ``{"message": {"content", "tool_calls"}}``."""
+    endpoint, model = _endpoint_of(target), target.model
     body = _body(model, messages, stream=False, tools=tools, options=options, format=format)
     async with _Call(endpoint, read_timeout, transport) as call:
-        await _require_consent(endpoint, model)
         for attempt in range(4):
             try:
                 payload = await _json(
@@ -361,15 +366,15 @@ async def complete(
 
 
 async def stream(
-    endpoint: llm_endpoint.Endpoint, model: str, messages: list[dict[str, Any]], *,
+    target: "JudgedTarget", messages: list[dict[str, Any]], *,
     read_timeout: float | None, options: dict[str, Any] | None = None, format: Any = None,
     stats: dict[str, Any] | None = None, transport: httpx.AsyncBaseTransport | None = None,
 ) -> AsyncIterator[str]:
     """The reply's text as it is written (server-sent events)."""
+    endpoint, model = _endpoint_of(target), target.model
     body = _body(model, messages, stream=True, options=options, format=format)
     deadline = time.monotonic() + STREAM_TOTAL_SEC
     async with _Call(endpoint, read_timeout or STREAM_IDLE_SEC, transport) as call:
-        await _require_consent(endpoint, model)
         for attempt in range(4):
             async with call.stream("POST", "/v1/chat/completions", body) as response:
                 if response.status_code != 200:
@@ -471,20 +476,22 @@ class Adapter:
         tools: list[dict[str, Any]] | None = None, options: dict[str, Any] | None = None,
         format: Any = None, **_ignored: Any,
     ) -> Any:
-        endpoint = llm_endpoint.current()
+        from domovoi import model_place
+
+        target = await model_place.judge(model, endpoint=llm_endpoint.current())
         timeout = self._read_timeout()
         transport = self._transport() if self._transport else None
         if not stream:
             return await complete(
-                endpoint, model, messages, read_timeout=timeout, tools=tools,
+                target, messages, read_timeout=timeout, tools=tools,
                 options=options, format=format, transport=transport,
             )
-        return _chunks(endpoint, model, messages, timeout, options, format, transport)
+        return _chunks(target, messages, timeout, options, format, transport)
 
 
-async def _chunks(endpoint, model, messages, timeout, options, format, transport):
+async def _chunks(target, messages, timeout, options, format, transport):
     async for delta in stream(
-        endpoint, model, messages, read_timeout=timeout, options=options,
+        target, messages, read_timeout=timeout, options=options,
         format=format, transport=transport,
     ):
         yield {"message": {"content": delta}}

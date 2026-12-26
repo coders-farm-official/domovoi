@@ -885,6 +885,30 @@ def speakable(text_: str, phrases: list[str]) -> str:
     return ""
 
 
+def says_wake_phrase(text_: str, phrases: list[str]) -> bool:
+    """Whether ``text_``, as it will be spoken, would say a wake phrase: looked
+    for after the same cleaning the speaker applies, so markup can't hide it."""
+    from domovoi.speech_sanitize import sanitize_for_speech
+
+    clean = sanitize_for_speech(text_)
+    return _strip_phrases(clean, phrases) != clean
+
+
+def holds_wake_phrase(text_: str, phrases: list[str]) -> bool:
+    """:func:`says_wake_phrase`, or text the speaker's cleaning hasn't settled
+    on (another pass could put a phrase together)."""
+    from domovoi.speech_sanitize import sanitize_for_speech
+
+    clean = sanitize_for_speech(text_)
+    return says_wake_phrase(text_, phrases) or sanitize_for_speech(clean) != clean
+
+
+def unheard(text_: str, phrases: list[str]) -> str:
+    """``text_`` exactly as written when nothing of it would be heard as a
+    wake phrase, else :func:`speakable` of it."""
+    return speakable(text_, phrases) if holds_wake_phrase(text_, phrases) else text_
+
+
 _REST_IN_INBOX = "… The rest is in the Friend Houses inbox."
 
 

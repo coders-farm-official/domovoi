@@ -869,7 +869,7 @@ async def _without_wake_phrases(args: Any) -> Any:
 
     try:
         phrases = await messages.wake_phrases()
-        return {**args, **{k: messages.speakable(args[k], phrases) for k in named}}
+        return {**args, **{k: messages.unheard(args[k], phrases) for k in named}}
     except Exception as e:  # noqa: BLE001 — never kept unfiltered
         log.warning("couldn't take wake phrases out of a call: %s", type(e).__name__)
         return {**args, **{k: "" for k in named}}
@@ -879,10 +879,7 @@ async def _reply_without_wake_phrases(text: str) -> str:
     from domovoi.friend_houses import messages
 
     try:
-        phrases = await messages.wake_phrases()
-        if messages._strip_phrases(text, phrases) == text:
-            return text
-        return messages.speakable(text, phrases)
+        return messages.unheard(text, await messages.wake_phrases())
     except Exception as e:  # noqa: BLE001 — never said unfiltered
         log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
         return UNSAYABLE_TEXT  # never unfiltered, and no claim about what happened
@@ -1997,10 +1994,9 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 response = await handler.fallback_offline(intent, ctx, session)
             else:
                 ctx.model_call_remote = tool_remote
-                if tool_remote:
-                    # Words it wrote that are spoken later carry no wake
-                    # phrase (another room's speaker could act on it).
-                    tool_call = {**tool_call, "args": await _without_wake_phrases(tool_call.get("args"))}
+                # Words any model wrote that are spoken later (a reminder)
+                # carry no wake phrase: another room could act on it.
+                tool_call = {**tool_call, "args": await _without_wake_phrases(tool_call.get("args"))}
                 try:
                     response, weather_plugin_failed = await weather.plugin_attempt(
                         handler,

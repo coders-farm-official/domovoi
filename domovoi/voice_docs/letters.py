@@ -273,7 +273,7 @@ async def generate(state: dict[str, Any], dictation: str) -> tuple[str, str]:
     chunks: list[str] = []
     try:
         async for delta in ollama_client.chat_stream(
-            letter_messages(state, dictation), model=model, base_url=settings.ollama_url,
+            letter_messages(state, dictation), model=model,
             num_predict=LETTER_MAX_TOKENS,
         ):
             chunks.append(delta)
