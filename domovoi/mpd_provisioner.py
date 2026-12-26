@@ -978,6 +978,7 @@ async def _ensure_container(
             except OwnershipUnknown:
                 verdict = "defer: Docker can say whose the player is"
         if verdict == "not-ours":
+            _conf_refused[room_id] = had or ""
             _conf_pending.pop(room_id, None)    # not this house's to remake: never retried
             _conf_quiet_since.pop(room_id, None)
             _conf_pending_since.pop(room_id, None)
@@ -1247,10 +1248,6 @@ async def retry_conf_pending() -> str | None:
                 quiet = _conf_quiet_since.setdefault(room_id, now)
                 if now - quiet < CONF_QUIET_SEC:
                     continue
-            else:
-                log.warning("music player for room=%s has played for %d hours on an older "
-                            "mpd.conf; it is made again now (its music stops once)",
-                            room_id, int(CONF_DEADLINE_SEC // 3600))
             # Judged first, holding nothing: the room is held (which the
             # container guard skips) only to remake it, and the sweeper never
             # starts a player, so a stopped one waits for its own heal and a
@@ -1264,6 +1261,10 @@ async def retry_conf_pending() -> str | None:
                 continue
             if verdict != "recreate":
                 continue
+            if overdue:
+                log.warning("music player for room=%s has played for %d hours on an older "
+                            "mpd.conf; it is made again now (its music stops once)",
+                            room_id, int(CONF_DEADLINE_SEC // 3600))
             # The room's lock, as every make takes it: a retirement waits for
             # this one (and removes the new player) or has run already.
             async with _room_lock(room_id):
@@ -1284,9 +1285,7 @@ async def retry_conf_pending() -> str | None:
                         raise
             if room_id not in _conf_pending:
                 _conf_quiet_since.pop(room_id, None)
-                if await _conf_label(container) == fp:
-                    return room_id
-                _leave_refused(room_id, had)        # not this house's to remake
+                return room_id
         except Exception as e:  # noqa: BLE001 — the next tick tries again
             _warn_hourly(f"conf-retry:{room_id}",
                          "music player for room=%s not made again with the new mpd.conf: %s",
