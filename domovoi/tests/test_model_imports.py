@@ -58,6 +58,7 @@ ELSEWHERE = {
     "domovoi/plugins_runtime/update_check.py": "plugin update checks",
     "domovoi/recipes/fetch.py": "recipe pages",
     "domovoi/satellite_media/fetchers.py": "satellite media downloads",
+    "domovoi/satellite_setup.py": "satellite setup downloads",
     "domovoi/webkit.py": "the dashboard's request types",
     "domovoi/handlers/spoken_audio.py": "spoken books and podcasts",
     "domovoi/podcast_artwork.py": "podcast pictures",
@@ -87,6 +88,12 @@ ELSEWHERE = {
     "web/backend/model_slot_client.py": "the core's model queue",
 }
 
+#: A bundled add-on's own network code is outside the gate, so it is listed.
+PLUGINS_ELSEWHERE = {
+    "plugins/radio/domovoi_plugin_radio/clients/icy_metadata.py": "station titles",
+    "plugins/radio/domovoi_plugin_radio/clients/shazam_stream.py": "a station's audio",
+    "plugins/radio/domovoi_plugin_radio/relay.py": "station audio relayed to rooms",
+}
 #: Calls that hand out an HTTP client without the caller importing a library.
 _FACTORIES = {"async_client", "sync_client", "client_class", "HttpFactory"}
 #: Every send in a file that reaches a model server, by what it is called on.
@@ -106,7 +113,7 @@ SENDS = {
         "self._inner.handle_async_request": 1, "super().send": 1,  # under the client's judged last step
     },
     "domovoi/ai_features.py": {"super()._send_single_request": 2},  # the judged last step
-    "domovoi/model_place.py": {"client.stream": 3, "self._inner.handle_async_request": 1},
+    "domovoi/model_place.py": {"client.stream": 4, "self._inner.handle_async_request": 1},
     "domovoi/chat_video/runner.py": {"c.post": 1},
     "domovoi/smart_memory.py": {"c.post": 1},
     "domovoi/handlers/homelab.py": {},
@@ -141,12 +148,19 @@ def _imports(source: str) -> bool:
     return False
 
 
+def _is_factory(name: str) -> bool:
+    # A wrapper that returns a client is named for it.
+    return name in _FACTORIES or name.endswith("http_client")
+
+
 def _factory_users() -> set[str]:
     """Files that build an HTTP client without importing a library."""
     return {
         name for name, source in _sources().items()
         if name != "domovoi/egress.py"
-        and any(ast.unparse(call.func).split(".")[-1] in _FACTORIES for call in _calls(source))
+        and (any(_is_factory(ast.unparse(call.func).split(".")[-1]) for call in _calls(source))
+             or any(isinstance(node, ast.ImportFrom) and any(_is_factory(a.name) and a.asname for a in node.names)
+                    for node in ast.walk(ast.parse(source))))
     }
 
 
@@ -188,6 +202,14 @@ def _calls(source: str):
 def test_a_client_factory_is_used_only_by_listed_files() -> None:
     listed = set(SENDS_WORDS) | set(NAMES_ONLY) | set(ELSEWHERE)
     assert _factory_users() - listed == set(), "it builds an HTTP client: list it"
+
+
+def test_a_bundled_add_on_with_its_own_network_code_is_listed() -> None:
+    found = {
+        path.relative_to(ROOT).as_posix() for path in (ROOT / "plugins").rglob("*.py")
+        if "tests" not in path.parts and _imports(path.read_text(encoding="utf-8"))
+    }
+    assert found == set(PLUGINS_ELSEWHERE), "say here that it reaches no model server"
 
 
 def test_every_send_in_a_file_that_reaches_a_model_is_counted() -> None:

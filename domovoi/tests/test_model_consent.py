@@ -1631,6 +1631,10 @@ def test_the_scan_checks_never_wait_on_the_loop(monkeypatch) -> None:
 # the request is held.
 
 
+#: Non-empty: the recorder says "no such model" on /api but lists and serves it.
+split: list[bool] = []
+
+
 @pytest.fixture
 def recorder(monkeypatch, tmp_path):
     """A model server under any path that records what reaches it."""
@@ -1639,25 +1643,29 @@ def recorder(monkeypatch, tmp_path):
     got: list[tuple[str, str]] = []
     asked: list[tuple[str, str]] = []
     cloud_alias = [False]
+    split.clear()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
-        def _send(self, body):
-            self.send_response(200)
+        def _send(self, body, status=200):
+            self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self):
-            self._send(b'{"models": [], "data": []}')
+            listing = {"models": [], "data": [{"id": "house:latest"}] if split else []}
+            self._send(json.dumps(listing).encode())
 
         def do_POST(self):
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             model = str(json.loads(raw or b"{}").get("model") or "")
             if self.path.endswith("/api/show"):
                 asked.append((self.path, model))
+                if split:
+                    return self._send(json.dumps({"error": f"model '{model}' not found"}).encode(), 404)
                 return self._send(b'{"remote_host": "https://ollama.com"}' if cloud_alias[0] else b"{}")
             got.append((self.path, model))
             if self.path.endswith("/v1/chat/completions"):
@@ -1749,7 +1757,8 @@ async def test_every_client_reaches_exactly_what_was_judged(recorder, monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["a model at home", "an alias of a cloud model", "a cloud model", "AI off"])
+@pytest.mark.parametrize("case", ["a model at home", "an alias of a cloud model", "a cloud model", "AI off",
+                                  "served but said to be missing"])
 @pytest.mark.parametrize("written", [
     "127.0.0.1:{port}", "http://localhost:{port}/", "http://127.0.0.1:{port}/api/ollama",
     "http://127.0.0.1:{port}/v1/x",
@@ -1760,6 +1769,8 @@ async def test_another_server_type_reaches_exactly_what_was_judged(recorder, mon
     port, got, asked, cloud_alias = recorder
     model = CLOUD if case == "a cloud model" else "house"
     cloud_alias[0] = case == "an alias of a cloud model"
+    if case == "served but said to be missing":
+        split.append(True)
     url = llm_endpoint.normalize_url(written.format(port=port))
     _as_openai(monkeypatch, url, model)
     prefix = url.split("://", 1)[1].partition("/")[2]
@@ -2274,3 +2285,174 @@ async def test_a_form_the_parser_cant_read_is_not_sent(model_server, body) -> No
     with pytest.raises(model_place.ModelUnchecked):
         await model_place.judge_request(request)
 
+
+# ─── Follow-ups to the batch 8 reviews ────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_an_idle_runner_does_not_ask_where_the_models_run_every_round(monkeypatch) -> None:
+    from domovoi.media_understanding import runner
+
+    asked: list[str] = []
+    monkeypatch.setattr(model_place, "library_state", lambda role: asked.append(role) or True)
+    monkeypatch.setattr(runner, "analysers", lambda: [])
+    r = runner.Runner.__new__(runner.Runner)
+    r._requeue_key = None
+    r._vision_model = lambda: "llava"
+    await r.requeue_if_changed()
+    await r.requeue_if_changed()
+    assert len(asked) == 2
+    r._places_asked -= runner.PLACE_RECHECK_SEC + 1
+    await r.requeue_if_changed()
+    assert len(asked) == 4
+    r._vision_model = lambda: "other"  # a change is looked at at once
+    await r.requeue_if_changed()
+    assert len(asked) == 6
+
+
+def test_what_is_said_first_does_not_wait_for_a_server_that_has_answered(monkeypatch) -> None:
+    class _NoThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:11434")
+    monkeypatch.setattr(model_place.threading, "Thread", _NoThread)
+    asked: list[str] = []
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: asked.append(model))
+    key = ("http://127.0.0.1:11434", "llama3.2:3b", "known")
+    model_place._said[key] = (time.monotonic() - 3600, False)
+    assert model_place.waiting_line("qa") is None and asked == []
+    # The send still asks, and an old "at home" isn't taken for an answer.
+    assert model_place.refusal_for("llama3.2:3b") is not None and asked == ["llama3.2:3b"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "raised"), [
+    (model_place.ModelWaiting("held"), True), (model_place.ModelUnchecked("off"), True),
+    (ConnectionError("off"), True), (RuntimeError("garbled"), False),
+])
+async def test_memory_extraction_that_never_reached_a_model_is_not_an_empty_result(error, raised) -> None:
+    client = ollama.RealOllamaClient.__new__(ollama.RealOllamaClient)
+    client._qa_model = "m"
+
+    async def chat(**_):
+        raise error
+
+    client._qa_chat = chat
+    if raised:
+        with pytest.raises(type(error)):
+            await client.extract_memories("user: I like jazz")
+    else:
+        assert await client.extract_memories("user: I like jazz") == []
+
+
+def test_a_dotted_home_name_is_agreed_to_as_the_gate_will_see_it(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer, llm_endpoint
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    for key in llm_endpoint.FIELDS.values():
+        monkeypatch.delenv(key, raising=False)
+    resolving(monkeypatch, {"box.example.com": ["192.168.1.7"], "gpu.lan": ["192.168.1.8"]})
+    body = {"kind": "openai", "url": "http://box.example.com:8000", "model": "big"}
+    _, needed = llm_endpoint.plan_save(body)
+    assert [c["code"] for c in needed] == ["leaves-computer", "model-internet"]
+    assert "This agrees to: big at http://box.example.com:8000." in needed[0]["text"]
+    _, needed = llm_endpoint.plan_save({**body, "url": "http://gpu.lan:8000"})
+    assert [c["code"] for c in needed] == ["leaves-computer"]
+    assert llm_endpoint.online_by_name("http://box.example.com:8000")
+    assert not llm_endpoint.online_by_name("http://gpu.lan:8000") and not llm_endpoint.online_by_name(None)
+    with egress.override_policy("never"):
+        try:
+            _, needed = llm_endpoint.plan_save(body)
+        except llm_endpoint.Refused:
+            needed = []
+    assert "model-internet" not in [c["code"] for c in needed]
+
+
+def test_a_question_given_up_on_forgets_what_the_server_said_before(monkeypatch) -> None:
+    release = threading.Event()
+    monkeypatch.setattr(model_place, "_probe_timeout", lambda: 0.0)
+    monkeypatch.setattr(model_place, "_ask", lambda *a: release.wait(10))
+    monkeypatch.setattr(model_place, "_odd", {("http://127.0.0.1:1", "m")})
+    try:
+        assert model_place.ask_ollama("http://127.0.0.1:1", "m") is None
+        assert model_place._odd == set()
+    finally:
+        release.set()
+
+
+def test_a_server_whose_other_questions_always_fail_ends_in_a_card(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    _as_openai(monkeypatch, url, "house")
+    server_show[url][:] = [404, b"404 page not found"]
+    monkeypatch.setattr(model_place, "_is_ollama", lambda *a: model_place._FAILING)
+    monkeypatch.setattr(model_place, "_UNSAID_SEC", 0.0)
+    for _ in range(model_place._UNSAID_TRIES - 1):
+        model_place._said.clear()
+        assert model_place.consent_refusal("qa") is None
+    model_place._said.clear()
+    assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
+
+
+@pytest.mark.parametrize(("statuses", "expected"), [
+    ({500, 502}, "failing"), ({503}, "later"), ({500, 429}, "later"),
+])
+def test_only_500_and_502_can_count_as_every_time(statuses, expected) -> None:
+    import httpx
+
+    replies = iter(sorted(statuses) * 4)
+    transport = httpx.MockTransport(lambda request: httpx.Response(next(replies)))
+    with httpx.Client(transport=transport) as client:
+        assert model_place._is_ollama(client, "http://x:1", {}, {}, time.monotonic() + 5) == expected
+
+
+def test_a_remote_models_arguments_are_cut() -> None:
+    args = router_mod._capped({"message": "a" * 5000, "items": ["b" * 5000] * 200, "minutes": 5})
+    assert len(args["message"]) == router_mod._REMOTE_ARG_CHARS and args["minutes"] == 5
+    assert len(args["items"]) == 100 and len(args["items"][0]) == router_mod._REMOTE_ARG_CHARS
+
+
+@pytest.mark.asyncio
+async def test_a_refused_connection_is_remembered_under_the_servers_name() -> None:
+    import httpx
+
+    def refuse(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    ollama._unreachable_until.clear()
+    gate = ollama._reach_gate(httpx.MockTransport(refuse))
+    request = httpx.Request("POST", "http://192.0.2.7:8000/v1/chat/completions",
+                            extensions={"sni_hostname": "gpu.lan"})
+    try:
+        with pytest.raises(httpx.ConnectError):
+            await gate.handle_async_request(request)
+        assert ollama.known_unreachable("http://gpu.lan:8000")
+    finally:
+        ollama._unreachable_until.clear()
+
+
+def test_a_password_with_a_space_or_a_quote_is_not_logged() -> None:
+    from domovoi import log_privacy
+
+    for written in ('http://u:pa ss@h:11434/x', 'http://u:pa"ss@h/x', "http://u:pa'ss@h"):
+        assert "pa" not in log_privacy.scrub(written).split("@")[0].split("://")[1]
+    for untouched in ("see http://host:11434 and mail a@b.c", '"http://host:80" x@y'):
+        assert log_privacy.scrub(untouched) == untouched
+
+
+def test_the_keep_alive_touch_keeps_the_servers_path() -> None:
+    from domovoi.sdk.http import _touch_url
+
+    assert _touch_url("http://nas/ollama/api/chat") == "http://nas/ollama/api/generate"
+    assert _touch_url("http://nas:11434/v1/chat/completions") == "http://nas:11434/api/generate"
+
+
+def test_a_name_in_another_alphabet_is_one_address_however_it_is_written() -> None:
+    import httpx
+
+    written = "http://b\u00fcro.lan:8080"
+    assert model_place.address(written) == model_place.address(str(httpx.URL(written + "/api/chat")))

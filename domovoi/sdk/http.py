@@ -152,7 +152,9 @@ def _touch_url(url: str) -> str:
     """The same Ollama's native generate path, where :func:`_send_touch`
     sends its body of ``{model, keep_alive}`` (always with keep_alive)."""
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}/api/generate"
+    cut = max(parts.path.rfind("/api/"), parts.path.rfind("/v1/"))
+    prefix = parts.path[:cut] if cut >= 0 else ""
+    return f"{parts.scheme}://{parts.netloc}{prefix}/api/generate"
 
 
 async def _send_touch(model: str, keep_alive: Any, url: str) -> None:

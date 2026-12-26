@@ -75,7 +75,8 @@ async def _current_read_or_404(read_id: str) -> dict[str, Any]:
 async def read_for_path(path: str = Query(..., min_length=1, max_length=1000)) -> dict[str, Any]:
     rel = scan_path(path)
     latest = await store.current_or_none(await store.latest_for_path(rel))
-    return {"read": await store.read_json_for(latest), "can_read": runner.can_read()}
+    # In a thread: it may look up a model server's name.
+    return {"read": await store.read_json_for(latest), "can_read": await asyncio.to_thread(runner.can_read)}
 
 
 class ReadBody(BaseModel):
@@ -85,7 +86,7 @@ class ReadBody(BaseModel):
 @router.post("/v1/scan/reads", dependencies=DEVICE, status_code=201)
 async def start_read(body: ReadBody) -> dict[str, Any]:
     rel = scan_path(body.path)
-    if not runner.can_read():
+    if not await asyncio.to_thread(runner.can_read):
         raise HTTPException(status_code=409, detail="This server can't read scans yet.")
     path = runner.resolve(rel)
     if path is None:

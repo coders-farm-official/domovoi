@@ -9,6 +9,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **What was said while the AI server was off isn't skipped any more.** <!-- manual: none (a fix; nothing to do) -->
+  Domovoi reads it for things worth remembering once the server is back.
 * **Mute now ends a chat or a question too.** Muting a satellite during <!-- manual: rooms -->
   "let's chat", or while it waits for your answer, ends that; after you
   unmute it waits for its wake word. It also stops a wake-word recording.
