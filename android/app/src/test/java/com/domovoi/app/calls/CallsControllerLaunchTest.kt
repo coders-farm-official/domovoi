@@ -193,6 +193,62 @@ class CallsControllerLaunchTest {
         assertEquals("not missed", emptyList<String>(), seen.missed)
     }
 
+    private fun CallsController.houseCancels(reason: String = "timeout") =
+        call("handle", LineEvent.Cancelled(id, reason), server, 6370)
+
+    @Test fun aCallDeclinedHereIsNotMissedWhenTheHouseCancelsIt() {
+        val seen = Recorded()
+        val calls = rungAtHome(seen)
+        calls.decline(id)
+        calls.houseCancels()
+        assertEquals(emptyList<String>(), seen.missed)
+    }
+
+    @Test fun aRoomThatHungUpAfterAnswerWasPressedIsNotAMissedCall() {
+        val seen = Recorded()
+        val calls = rungAtHome(seen)
+        calls.pressed()
+        calls.houseCancels("caller_ended")
+        assertEquals(null, calls.incoming.value)
+        assertEquals(CallsText.AUDIO_FAILED, calls.notice.value)
+        assertEquals(emptyList<String>(), seen.missed)
+    }
+
+    @Test fun anAnswerThatCantGoSaysWhyAndKeepsTheRing() {
+        val calls = rungAtHome(Recorded())
+        assertEquals("no line to send it on", false, calls.answer(id))
+        assertEquals(CallsText.AUDIO_FAILED, calls.notice.value)
+        assertEquals(ring, calls.incoming.value)
+    }
+
+    @Test fun aShortDropKeepsTheRingAndTheLineTakesItUpAgain() {
+        val seen = Recorded()
+        val calls = rungAtHome(seen)
+        assertEquals(true, calls.call("holdHomeRing"))
+        assertEquals("still up", ring, calls.incoming.value)
+        val machine = RingLineMachine("phone", "SHA256:x", ByteArray(32))
+        machine.onText("""{"type":"challenge","challenge":"ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM"}""")
+        machine.onText("""{"type":"listening","calls":1}""")
+        setField(calls, "line", RingLineClient(okhttp3.OkHttpClient(), okhttp3.Request.Builder().url(server).build(), machine) {})
+        calls.call("handle", LineEvent.Listening, server, 6370)
+        assertEquals(null, calls.field<String?>("heldRing"))
+        assertEquals(true, machine.answer(id) != null)
+        assertEquals(emptyList<String>(), seen.missed)
+    }
+
+    @Test fun aRingOfTheAppsListenMovesToTheRingOnlyLinkThatReplacedIt() {
+        val seen = Recorded()
+        val calls = launch(CallsSettingsTest.Fake(), carriesAudio = false, notices = seen)
+        val replacing = AwayRingLink(open = { NoLink }, keep = { true }, onEvent = {}, inCall = { false })
+        val newLink = object : CallLink by NoLink {}
+        setField(replacing, "current", newLink)
+        setField(calls, "awayLink", replacing)
+        calls.call("onAwayEvent", AwayCallEvent.Rang(ring), NoLink, server)
+        calls.call("dropAwayRing", NoLink, true)
+        assertEquals(ring, calls.incoming.value)
+        assertEquals(emptyList<String>(), seen.missed)
+    }
+
     private object NoLink : CallLink {
         override suspend fun call(request: kotlinx.serialization.json.JsonObject):
             kotlinx.coroutines.channels.ReceiveChannel<com.domovoi.app.away.HouseReply> = error("nothing is asked")

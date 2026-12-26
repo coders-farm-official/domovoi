@@ -130,6 +130,16 @@ class AwaySessionTest {
         }
     }
 
+    @Test fun aCheckOnADeadOpenLinkGivesUpAndSaysSo() = runBlocking {
+        // Reads and answers pings, never the request.
+        FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, requestMs = 300)
+            s.acquire()
+            assertEquals(false, kotlinx.coroutines.withTimeout(10_000) { s.lightCheck() })
+            assertEquals(AwayLink.Failed(AwayText.UNREACHABLE), s.link.value)
+        }
+    }
+
     @Test fun aFrameFromTheHouseIsProofAndAClosedLinkDropsIt() = runBlocking {
         FakeHouse { c ->
             c.next()

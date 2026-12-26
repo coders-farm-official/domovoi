@@ -413,6 +413,37 @@ class AwayCallsTest {
         assertTrue(link.closed)
     }
 
+    @Test fun standingDownForTheHomeLineSaysNothingAndAWakeEndsTheWait() = runBlocking {
+        var homeListening = true
+        var opens = 0
+        val ends = mutableListOf<StreamEnd>()
+        val waits = mutableListOf<Long>()
+        val waiting = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        lateinit var rl: AwayRingLink
+        rl = AwayRingLink(
+            open = {
+                opens++
+                if (homeListening) throw HomeLineStandDown()
+                rl.stop()
+                FakeLink { emptyList() }
+            },
+            keep = { true }, onEvent = {}, inCall = { false },
+            sleep = { waits += it; waiting.send(Unit); kotlinx.coroutines.awaitCancellation() },
+            onEnd = { ends += it },
+        )
+        val run = async { rl.run() }
+        withTimeout(5_000) { waiting.receive() }
+        // A network change while the home line still looks alive: down again.
+        rl.wake()
+        withTimeout(5_000) { waiting.receive() }
+        homeListening = false
+        rl.wake()
+        withTimeout(5_000) { run.await() }
+        assertEquals(3, opens)
+        assertEquals("never a long back-off", listOf(AwayRingLink.STAND_DOWN_MS, AwayRingLink.STAND_DOWN_MS), waits)
+        assertTrue("the house is never said unreachable for it", ends.isEmpty())
+    }
+
     @Test fun aLinkClosedTwiceGivesItsHoldBackOnce() = runBlocking {
         var released = 0
         val inner = FakeLink { emptyList() }
