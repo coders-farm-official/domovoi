@@ -13,6 +13,6 @@
   },
   "dependencies": {
     "@hyperswarm/secret-stream": "6.9.2",
-    "udx-native": "1.22.2"
+    "udx-native": "1.22.3"
   }
 }
