@@ -9,6 +9,11 @@ import XCTest
 @MainActor
 final class ApiReadTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     private let server = "http://10.0.0.42:6369"
 
     /// A read over a fetch the test drives: it answers whatever `answer`
@@ -18,15 +23,12 @@ final class ApiReadTests: XCTestCase {
         answer: Shared<Result<String, DomovoiError>>,
         calls: Shared<Int>,
         eventTypes: Set<String> = [],
-        parkUntil: Shared<Bool>? = nil
+        parkUntil: HeldGate? = nil
     ) -> ApiRead<String> {
         ApiRead(base: { base.current }, eventTypes: eventTypes) {
             calls.mutate { $0 += 1 }
             if let parkUntil {
-                for _ in 0..<settleYieldLimit {
-                    if parkUntil.current { break }
-                    await Task.yield()
-                }
+                try? await parkUntil.wait(cancellable: false)
             }
             return try answer.current.get()
         }
@@ -100,7 +102,7 @@ final class ApiReadTests: XCTestCase {
         let base = Shared(server)
         let answer = Shared<Result<String, DomovoiError>>(.success("first"))
         let calls = Shared(0)
-        let gate = Shared(false)
+        let gate = HeldGate()
         let read = read(base: base, answer: answer, calls: calls, parkUntil: gate)
 
         read.refresh()
@@ -108,7 +110,7 @@ final class ApiReadTests: XCTestCase {
         answer.set(.success("second"))
         read.refresh()
         await yieldUntil { calls.current == 2 }
-        gate.set(true)
+        gate.open()
         await yieldUntil { read.data != nil }
         XCTAssertEqual("second", read.data, "the cancelled fetch does not publish over the live one")
     }
@@ -233,13 +235,10 @@ final class ApiReadTests: XCTestCase {
         let base = Shared(server)
         let answer = Shared<Result<String, DomovoiError>>(.success("one"))
         let calls = Shared(0)
-        let park = Shared(false)
+        let park = HeldGate()
         let read = ApiRead(base: { base.current }, clock: { clock.current }) {
             calls.mutate { $0 += 1 }
-            for _ in 0..<settleYieldLimit {
-                if park.current { break }
-                await Task.yield()
-            }
+            try? await park.wait(cancellable: false)
             return try answer.current.get()
         }
         XCTAssertEqual(.max, read.dataAgeMs(), "nothing has asked for it at all")
@@ -261,7 +260,7 @@ final class ApiReadTests: XCTestCase {
         XCTAssertEqual(1_200, read.dataAgeMs())
 
         // And once a value lands, that is what the age is measured from.
-        park.set(true)
+        park.open()
         await yieldUntil { read.data != nil }
         XCTAssertEqual(2_200, read.dataAt)
         clock.set(2_500)
@@ -275,10 +274,6 @@ final class ApiReadTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("the read never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, "the read", file: file, line: line)
     }
 }

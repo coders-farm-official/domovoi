@@ -19,17 +19,18 @@ import XCTest
 @MainActor
 final class ImagesPictureTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     private func settleUntil(
         _ done: @MainActor () -> Bool,
         _ what: String = "the viewer",
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     func testItAsksForThePluginsFileRouteWithTheNameEscapedWhole() async {
@@ -94,16 +95,15 @@ final class ImagesPictureTests: XCTestCase {
     /// released, so the race runs in the order that breaks a model with no
     /// epoch rather than in whichever order the scheduler happens to pick.
     func testASlowFirstFetchCannotOverwriteARetrysAnswer() async {
-        let release = Shared<Bool>(false)
+        let release = HeldGate()
         let calls = Shared<Int>(0)
+        let answeredLate = Shared<Int>(0)
         let model = ImagesPictureModel(name: "robot-01.png") { _ in
             let mine = calls.mutate { (count: inout Int) -> Int in count += 1; return count }
             if mine == 1 {
-                for _ in 0..<settleYieldLimit {
-                    if release.current { break }
-                    await Task.yield()
-                }
+                try? await release.wait(cancellable: false)
                 // The old answer, and the one that must land nowhere.
+                answeredLate.mutate { $0 += 1 }
                 throw DomovoiError.unreachable("house A dropped the connection")
             }
             return imagesBigEnough()
@@ -117,8 +117,10 @@ final class ImagesPictureTests: XCTestCase {
         await settleUntil { model.load != .loading }
         XCTAssertEqual(.bytes(imagesBigEnough()), model.load, "the retry's answer is the one on screen")
 
-        release.set(true)
-        // Give the first continuation every chance to do the wrong thing.
+        release.open()
+        // The late answer has been given (a count, not a guess), then its
+        // continuation gets every chance to do the wrong thing.
+        await settleUntil { answeredLate.current == 1 }
         for _ in 0..<2000 { await Task.yield() }
         XCTAssertEqual(
             .bytes(imagesBigEnough()),

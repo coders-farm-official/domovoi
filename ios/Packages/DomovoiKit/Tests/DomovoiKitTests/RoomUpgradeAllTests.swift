@@ -220,7 +220,7 @@ final class RoomUpgradeAllTests: XCTestCase {
         let run = RoomUpgradeAll(deps: house.deps())
         let first = Task { @MainActor in try await run.run([(id: "a", name: "Kitchen Pi")]) }
         // The first is under way (and held at its first read).
-        while !run.busy { await Task.yield() }
+        await settleOnWall({ run.busy }, "the first run under way")
         let second = try await run.run([(id: "a", name: "Kitchen Pi")])
         XCTAssertNil(second)
         house.lock.withLock { house.hold = false }

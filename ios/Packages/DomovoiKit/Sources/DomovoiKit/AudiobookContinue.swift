@@ -34,33 +34,60 @@ import Foundation
 /// rig finds it instead of writing `{ _ in }` again.
 enum BookTimeout {
 
-    /// A `sleep` the caller can hold shut: it yields rather than waiting on a
-    /// clock, so a case costs no real time, and it ends only on cancellation
-    /// — which is what ``bounded(ms:sleep:_:)`` does to the losing child.
+    /// A `sleep` the caller can hold shut: it waits on no clock, so a case
+    /// costs no real time, and it ends only on cancellation — which is what
+    /// ``bounded(ms:sleep:_:)`` does to the losing child.
     ///
-    /// **Bounded, not infinite.** `yields` is a ceiling far above anything a
-    /// case waits for, and reaching it lets the timeout fire. An unbounded
-    /// loop would turn a `work` that never finishes into a run that hangs
-    /// forever rather than one that fails, and a hung train is worse evidence
-    /// than a red one.
+    /// **No ceiling of its own.** It used to count fifty thousand yields and
+    /// then return, which let the timeout fire over a read that was still in
+    /// flight: a count of yields is a measure of CPU turns, not of time, and
+    /// on a loaded runner a stubbed read (which needs another thread to
+    /// answer) can need more turns than that. It suspends until cancelled
+    /// instead. A `work` that never finishes would therefore hold the call
+    /// open, but the callers' work is a read over a session whose own
+    /// request timeout ends it, and cancelling the race ends the sleep.
     ///
     /// ### Test-only API in a shipping file, and what holds it
     ///
     /// Nothing in the app calls this: every caller is a test rig, and it
-    /// lives here rather than beside them for the reason above — so that the
-    /// next rig finds it. Its own rules are measured in `BookTimeoutTests`,
-    /// which is where review 3 of the 2026-11-03 batch asked for them: the
-    /// case this helper fixed is intermittent **by nature**, so reverting
-    /// this body to `{ _ in }` made `AudiobooksModelTests` red only 2 of 6
-    /// runs. A guard that fires a third of the time is one the next reader
-    /// deletes, so `BookTimeoutTests` asserts the two things that fail every
-    /// time instead: that a `work` which only yields beats the bound, and
-    /// that this sleep does not return until it is cancelled.
-    static func heldShut(yields: Int = 50_000) -> @Sendable (Int64) async throws -> Void {
-        { _ in
-            for _ in 0..<yields {
-                try Task.checkCancellation()
-                await Task.yield()
+    /// lives here rather than beside them so that the next rig finds it.
+    /// Its own rules are measured in `BookTimeoutTests`, which is where
+    /// review 3 of the 2026-11-03 batch asked for them: the case this helper
+    /// fixed is intermittent **by nature**, so `BookTimeoutTests` asserts the
+    /// things that fail every time instead: that a `work` which only yields
+    /// beats the bound, that this sleep does not return until it is
+    /// cancelled, and that it does not give up after any count of turns.
+    static func heldShut() -> @Sendable (Int64) async throws -> Void {
+        { _ in try await Hold().wait() }
+    }
+
+    /// One suspended wait that only cancellation ends. `@unchecked Sendable`:
+    /// the continuation slot and the cancelled flag are read and written only
+    /// inside `lock`, which is never held across a suspension or a resume.
+    private final class Hold: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Error>?
+        private var cancelled = false
+
+        func wait() async throws {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                    // Decided under the lock, so a cancel that lands before
+                    // the continuation is stored is seen here.
+                    let early = lock.withLock { () -> Bool in
+                        if cancelled { return true }
+                        continuation = c
+                        return false
+                    }
+                    if early { c.resume(throwing: CancellationError()) }
+                }
+            } onCancel: {
+                let held = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+                    cancelled = true
+                    defer { continuation = nil }
+                    return continuation
+                }
+                held?.resume(throwing: CancellationError())
             }
         }
     }

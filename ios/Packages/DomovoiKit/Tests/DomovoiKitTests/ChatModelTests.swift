@@ -34,29 +34,7 @@ final class ChatModelTests: XCTestCase {
     /// `FilesModelTests` uses, and for the same reason: a real sleep makes a
     /// test that waits on wall-clock time, and a wait with no gate makes one
     /// that cannot assert "nothing has been asked for yet".
-    private final class Waits: Sendable {
-        let asked = Shared<[Int64]>([])
-        let gaveUp = Shared<Bool>(false)
-        private let opened = Shared<Bool>(false)
-
-        func release() { opened.set(true) }
-
-        var sleeper: @Sendable (Int64) async throws -> Void {
-            let asked = self.asked
-            let opened = self.opened
-            let gaveUp = self.gaveUp
-            return { ms in
-                asked.mutate { $0.append(ms) }
-                for _ in 0..<settleYieldLimit {
-                    if opened.current { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                gaveUp.set(true)
-                throw CancellationError()
-            }
-        }
-    }
+    private typealias Waits = SleepGate
 
     /// A house with four threads: two live, one archived, one with no
     /// messages — and a models answer, a transcript and a stream.
@@ -429,12 +407,10 @@ final class ChatModelTests: XCTestCase {
         model.typed("pl")
         model.typed("pla")
         model.typed("plan")
-        // **Settled on the waits, not on a yield count.** The gate's spin runs
-        // off the main actor, so a long `nothingHappens()` lets it reach its
-        // own bound, give up, and fire the search it was holding — the trap
-        // `FilesModelTests.Waits.gaveUp` was added for, which cost this test a
-        // round. Four keystrokes have asked for four waits; the only way a
-        // search could have gone out is through one of them returning.
+        // **Settled on the waits, not on a yield count**: four keystrokes
+        // have asked for four waits, and the only way a search could have
+        // gone out is through one of them returning (the gate holds a wait
+        // until it is released, however long this takes).
         await settleUntil({ waits.asked.current.count == 4 }, "the four debounces")
         XCTAssertTrue(
             house.seen.current.filter { $0.contains("q=") }.isEmpty,
@@ -442,7 +418,6 @@ final class ChatModelTests: XCTestCase {
         )
         waits.release()
         await settleUntil({ model.hits != nil })
-        XCTAssertFalse(waits.gaveUp.current, "a wait ran out, so the count below proves nothing")
         let searches = house.seen.current.filter { $0.contains("q=") }
         XCTAssertEqual(1, searches.count, "one search for four keystrokes: \(searches)")
         XCTAssertEqual("GET /api/chat/threads?q=plan", searches.first)

@@ -25,6 +25,11 @@ private let sheetGrid = """
 @MainActor
 final class DocumentsSheetModelTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     /// `size` is what the **listing** says, which is what the fallback now
     /// reads before it fetches anything (round 2's review, S4). `nil` is a
     /// listing that did not carry one.
@@ -38,11 +43,7 @@ final class DocumentsSheetModelTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     // MARK: - the wrapper and the grid
@@ -560,11 +561,13 @@ final class DocumentsSheetModelTests: XCTestCase {
     /// this class of bug is caught.
     func testARawAnswerThatLandsAfterARetryIsDropped() async throws {
         let calls = Calls()
-        let letTheRawLand = Shared<Bool>(false)
+        let letTheRawLand = HeldGate()
+        let rawAnswered = Shared<Int>(0)
         let sheetFails = Shared<Bool>(true)
         let model = sheet("takings.csv", calls: calls) { _, path in
             if path.hasPrefix("/api/documents/raw/") {
-                while !letTheRawLand.current { await Task.yield() }
+                try? await letTheRawLand.wait(cancellable: false)
+                rawAnswered.mutate { $0 += 1 }
                 return Data("week,sales\nWHISTLES,12\n".utf8)
             }
             if sheetFails.current { throw sheetRefusal(500, body: "openpyxl fell over") }
@@ -581,7 +584,10 @@ final class DocumentsSheetModelTests: XCTestCase {
         sheetFails.set(false)
         model.read()
         await settleUntil({ model.cell(row: 0, column: 0) == "from the house" }, "the retry")
-        letTheRawLand.set(true)
+        letTheRawLand.open()
+        // The late answer has been given (a count, not a guess), then its
+        // continuation gets every chance to do the wrong thing.
+        await settleOnWall({ rawAnswered.current == 1 }, "the late raw answer")
         for _ in 0..<3000 { await Task.yield() }
 
         XCTAssertEqual("from the house", model.cell(row: 0, column: 0))
@@ -594,11 +600,13 @@ final class DocumentsSheetModelTests: XCTestCase {
     /// read again must not mark the newer grid saved — it was never sent.
     func testAGridReloadedInsideASaveIsNotMarkedSaved() async throws {
         let calls = Calls()
-        let letThePutLand = Shared<Bool>(false)
+        let letThePutLand = HeldGate()
+        let putAnswered = Shared<Int>(0)
         let answer = Shared<String>(sheetGrid)
         let model = sheet(calls: calls) { method, _ in
             if method == "PUT" {
-                while !letThePutLand.current { await Task.yield() }
+                try? await letThePutLand.wait(cancellable: false)
+                putAnswered.mutate { $0 += 1 }
                 return Data(#"{"rel_path":"a spreadsheet.xlsx"}"#.utf8)
             }
             return Data(answer.current.utf8)
@@ -614,7 +622,8 @@ final class DocumentsSheetModelTests: XCTestCase {
         answer.set(#"{"rel_path":"a spreadsheet.xlsx","rows":[[{"v":"Someone else's"}]],"max_rows":1000,"max_cols":60}"#)
         model.read()
         await settleUntil({ model.cell(row: 0, column: 0) == "Someone else's" }, "the reread")
-        letThePutLand.set(true)
+        letThePutLand.open()
+        await settleOnWall({ putAnswered.current == 1 }, "the late save answer")
         for _ in 0..<3000 { await Task.yield() }
 
         // The reread's grid is what is on screen and what `dirty` compares
