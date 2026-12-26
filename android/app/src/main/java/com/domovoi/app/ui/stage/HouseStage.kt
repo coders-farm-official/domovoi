@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,9 +65,9 @@ import com.domovoi.app.calls.CallSheet
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.delay
 
-/** Full: an empty conversation or the call screen. Compact: above a list of
- *  chats. Strip: when messages or the keyboard are on screen. */
-enum class StageSize { Full, Compact, Strip }
+/** Full: an empty conversation or chat list, and the call screen. Strip:
+ *  when messages, chats or the keyboard are on screen. */
+enum class StageSize { Full, Strip }
 
 /** Said once per state across the screens that show it. */
 private val announcements = AnnounceMemory()
@@ -102,9 +103,12 @@ internal fun HouseStage(
     muted: Boolean = false,
     speaker: Boolean = false,
     paper: Color = Domovoi.colors.canvas,
+    /** The open sheet: held by a caller that draws the stage in more than one
+     *  place, so the keyboard closing doesn't close it. */
+    openSheet: MutableState<StageAction?> = remember { mutableStateOf(null) },
     onAction: (StageAction) -> Unit = {},
 ) {
-    var sheet by remember { mutableStateOf<StageAction?>(null) }
+    var sheet by openSheet
     val fontScale = LocalDensity.current.fontScale
     val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val screenHeight = LocalConfiguration.current.screenHeightDp
@@ -135,7 +139,10 @@ internal fun HouseStage(
 
     if (size == StageSize.Strip) {
         Row(
-            modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 4.dp),
+            modifier.fillMaxWidth()
+                .heightIn(min = 56.dp, max = if (keyboardUp) 96.dp else maxOf(56, screenHeight * 3 / 10).dp)
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -154,7 +161,6 @@ internal fun HouseStage(
         val artHeight = when {
             fontScale > 1.7f -> 0.dp
             fontScale > 1.3f || screenHeight < 480 -> 80.dp
-            size == StageSize.Compact -> 110.dp
             else -> 168.dp
         }
         Column(
@@ -202,7 +208,10 @@ private fun StageWords(
     LaunchedEffect(spokenNow) {
         live = false
         delay(1_000)
-        live = announcements.shouldAnnounce("${view.stage.wire}|${view.slow}|$headline", System.currentTimeMillis())
+        val fresh = announcements.shouldAnnounce("${view.stage.wire}|${view.slow}|$headline", System.currentTimeMillis())
+        // The 30 s quiet is for chat's connecting and waiting; a call the
+        // person placed again says how it went again.
+        live = fresh || view.stage.call
         spoken = spokenNow
     }
     Column(

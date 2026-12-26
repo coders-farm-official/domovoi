@@ -16,7 +16,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.LocalDensity
 import com.domovoi.app.ui.stage.ChatStatusInput
-import com.domovoi.app.ui.stage.ConnectedChip
 import com.domovoi.app.ui.stage.HouseStage
 import com.domovoi.app.ui.stage.StageAction
 import com.domovoi.app.ui.stage.StageSize
@@ -990,10 +989,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         // Nothing said yet and room to show it: the whole stage; else a strip.
         val fullStage = entries.isEmpty() && !keyboardUp
         ChatHeader(title, frame.chip, ChatPlaceKind.Server, frame.onBack, actions = {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Pill(AWAY_MARKER, Tone.Brand)
-                if (status.connected && stage == null) ConnectedChip()
-            }
+            Pill(AWAY_MARKER, Tone.Brand)
         })
         com.domovoi.app.away.awayAiOffNotice(aiOff, aiOffNotice)?.let { AiOffNotice(it) }
         status.line?.let {
@@ -1008,6 +1004,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         val onlyWaiting = entries.singleOrNull { it.sending }
         var trying by remember { mutableStateOf(false) }
         var dismissed by remember(stage?.stage) { mutableStateOf(false) }
+        val openSheet = remember { mutableStateOf<StageAction?>(null) }
         @Composable
         fun stagePanel(view: StageView, size: StageSize) {
             val shownSize = if (dismissed) StageSize.Strip else size
@@ -1023,6 +1020,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                     }
                 },
                 enabled = { it != StageAction.TryNow || !trying },
+                openSheet = openSheet,
             ) { a ->
                 when (a) {
                     StageAction.TryNow -> {
@@ -1030,7 +1028,10 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                         scope.launch {
                             try {
                                 // A read only: never sends anything by itself.
-                                if (session.lightCheck()) hooks.askReply()
+                                if (session.lightCheck()) {
+                                    line = null
+                                    hooks.askReply()
+                                }
                             } finally {
                                 trying = false
                             }

@@ -69,8 +69,5 @@ class CallStatusTest {
         val v = cantCallView(CallWhy.NO_AUDIO)
         assertEquals(Stage.CantCall, v.stage)
         assertEquals(CallWhy.NO_AUDIO, v.text)
-        assertTrue(cantCallCanRetry(CallWhy.UNREACHABLE))
-        assertTrue(cantCallCanRetry(CallWhy.CHECKING))
-        assertTrue(!cantCallCanRetry(CallWhy.NO_ROOMS))
     }
 }

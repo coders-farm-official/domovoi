@@ -23,7 +23,27 @@ class StageRulesTest {
         assertEquals(listOf(StageAction.DontSend), StageView(Stage.Restarting).actions)
         assertEquals(listOf(StageAction.DontSend, StageAction.WhySlow), StageView(Stage.Restarting, slow = true).actions)
         assertEquals(listOf(StageAction.WhySlow), StageView(Stage.Connecting, slow = true).actions)
-        assertEquals(listOf(StageAction.HangUp), StageView(Stage.Asking, slow = true).actions)
+        // The microphone may be live before the room answers: Mute stays.
+        assertEquals(
+            listOf(StageAction.Mute, StageAction.Speaker, StageAction.HangUp),
+            StageView(Stage.Asking, slow = true).actions,
+        )
+    }
+
+    @Test fun gettingReadyAfterAFailedTryOffersTryNowAndNoWait() {
+        val view = StageView(Stage.GettingReady, stalled = true, slow = true)
+        assertEquals(listOf(StageAction.TryNow, StageAction.WhySlow), view.actions)
+        assertEquals(StageView(Stage.GettingReady).nextIds, view.nextIds)
+    }
+
+    /** The call screen's window provides no LocalApp: reading it there crashes. */
+    @Test fun theCallScreenPassesCallsToTheWatch() {
+        val file = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallActivity.kt") }.first { it.isFile }
+        val text = file.readText()
+        assertTrue("AwayCallWatch(calls)" in text)
+        assertFalse("AwayCallWatch()" in text)
+        assertFalse("LocalApp" in text)
     }
 
     @Test fun theSameStateWithinHalfAMinuteIsSilent() {

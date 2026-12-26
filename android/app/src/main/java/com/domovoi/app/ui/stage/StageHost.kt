@@ -6,7 +6,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.delay
 
 /** True once [stage] has been on screen long enough for its slow line. */
@@ -54,10 +53,4 @@ internal fun rememberChatStageView(status: ChatStatus, readyAt: Long?): StageVie
         ready && status.connected -> StageView(Stage.Ready)
         else -> null
     }
-}
-
-/** The header's mark once the chat's link to the house is up. */
-@Composable
-internal fun ConnectedChip() {
-    StatusChip(Stage.Ready.badge, Stage.Ready.tone, stringResource(Stage.Ready.badgeWord))
 }

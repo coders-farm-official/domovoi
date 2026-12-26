@@ -59,6 +59,18 @@ class ChatStatusTest {
         assertEquals(Stage.Off, stage(AwayLink.Idle, AwayText.AWAY_OFF, failedUnderMessage = true).view?.stage)
     }
 
+    @Test fun aReplyStreamingAfterARetryIsNotWaiting() {
+        val s = stage(AwayLink.Connected, waiting = 2)
+        assertNull(s.view)
+        assertTrue(s.connected)
+    }
+
+    @Test fun onlyAFailedGettingReadyIsStalled() {
+        assertTrue(stage(failed(AwayText.STARTING)).view!!.stalled)
+        assertTrue(stage(note = AwayText.STARTING).view!!.stalled)
+        assertFalse(stage(AwayLink.Connecting(starting = true)).view!!.stalled)
+    }
+
     @Test fun theSoftNoteKeepsItsOwnSentence() {
         val view = stage(note = AwayText.MAY_NOT_BE_SET_UP).view!!
         assertEquals(listOf(R.string.stage_setup_maybe_next), view.nextIds)
@@ -72,7 +84,6 @@ class ChatStatusTest {
 
     @Test fun onlyAConnectedLinkWithNothingInTheWayIsConnected() {
         assertTrue(stage(AwayLink.Connected).connected)
-        assertFalse(stage(AwayLink.Connected, waiting = 1).connected)
         assertFalse(stage(AwayLink.Connected, note = AwayText.AWAY_OFF).connected)
         assertFalse(stage(AwayLink.Connected, line = "a history that couldn't be read").connected)
         assertFalse(stage(AwayLink.Idle).connected)

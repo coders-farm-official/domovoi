@@ -3,7 +3,6 @@ package com.domovoi.app.ui.stage
 import com.domovoi.app.R
 import com.domovoi.app.calls.AwayCallState
 import com.domovoi.app.calls.AwayCallText
-import com.domovoi.app.calls.CallWhy
 
 /*
  * A call from away's real states (AwayCallEngine) to the designed ones.
@@ -54,6 +53,3 @@ private fun endedView(line: String, connected: Boolean): StageView {
 
 /** The header's Call button can't call: the one reason. */
 fun cantCallView(why: String): StageView = StageView(Stage.CantCall, text = why)
-
-/** Reasons that looking again can change. */
-fun cantCallCanRetry(why: String): Boolean = why == CallWhy.UNREACHABLE || why == CallWhy.CHECKING

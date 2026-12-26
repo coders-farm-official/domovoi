@@ -98,12 +98,13 @@ enum class Stage(
     ),
     Asking(
         "asking", StageScene.Asking, StageBadge.Bell, StageTone.Wait, R.string.stage_badge_ringing,
-        R.string.stage_asking_head, R.string.stage_asking_next, listOf(StageAction.HangUp),
+        R.string.stage_asking_head, R.string.stage_asking_next, listOf(StageAction.Mute, StageAction.Speaker, StageAction.HangUp),
         R.string.stage_asking_slow, 20 * SECOND, call = true,
     ),
     CallConnecting(
         "call_connecting", StageScene.CallConnecting, StageBadge.Spin, StageTone.Wait, R.string.stage_badge_connecting,
-        R.string.stage_call_connecting_head, R.string.stage_call_connecting_next, listOf(StageAction.HangUp),
+        R.string.stage_call_connecting_head, R.string.stage_call_connecting_next,
+        listOf(StageAction.Mute, StageAction.Speaker, StageAction.HangUp),
         R.string.stage_call_connecting_slow, 10 * SECOND, call = true,
     ),
     InCall(
@@ -143,30 +144,34 @@ enum class Stage(
 
 /** A state as shown: [name] fills the headline (a room's name), [text] is a
  *  sentence from the house or the app shown as the "what's next" line, and
- *  [lines] further fixed lines (in a call: muted, future-proof). */
+ *  [lines] further fixed lines (in a call: muted, future-proof). [stalled]:
+ *  the dial has ended and nothing retries by itself (getting ready after a
+ *  failed try): "Try now" is offered and no slow line asks anyone to wait. */
 data class StageView(
     val stage: Stage,
     val name: String = "",
     val text: String? = null,
     val lines: List<Int> = emptyList(),
     val slow: Boolean = false,
+    val stalled: Boolean = false,
 ) {
     /** The "what's next" string ids: the slow one in place of the first once it is time. */
     val nextIds: List<Int>
         get() = when {
             text != null -> emptyList()
             lines.isNotEmpty() -> lines
-            slow && stage.slow != 0 -> listOf(stage.slow)
+            slow && !stalled && stage.slow != 0 -> listOf(stage.slow)
             stage.next != 0 -> listOf(stage.next)
             else -> emptyList()
         }
 
     /** The buttons: a chat state that has turned slow also offers "Why is this slow?". */
     val actions: List<StageAction>
-        get() = if (slow && !stage.call && stage.slow != 0 && StageAction.WhySlow !in stage.actions) {
-            stage.actions + StageAction.WhySlow
-        } else {
-            stage.actions
+        get() = when {
+            stalled -> listOf(StageAction.TryNow) + stage.actions
+            slow && !stage.call && stage.slow != 0 && StageAction.WhySlow !in stage.actions ->
+                stage.actions + StageAction.WhySlow
+            else -> stage.actions
         }
 }
 

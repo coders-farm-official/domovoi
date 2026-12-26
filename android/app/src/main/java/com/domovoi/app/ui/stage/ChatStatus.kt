@@ -46,14 +46,15 @@ private fun terminalView(line: String?): StageView? = when (line) {
 private fun failureView(line: String?): StageView? = when (line) {
     AwayText.UNREACHABLE -> StageView(Stage.CantReach)
     AwayText.NOT_ANSWERING -> StageView(Stage.NotAnswering)
-    AwayText.STARTING -> StageView(Stage.GettingReady)
+    AwayText.STARTING -> StageView(Stage.GettingReady, stalled = true)
     else -> null
 }
 
 fun chatStatus(i: ChatStatusInput): ChatStatus {
     val failed = (i.link as? AwayLink.Failed)?.line
     (terminalView(failed) ?: terminalView(i.note))?.let { return ChatStatus(it) }
-    if (i.waiting > 0) return ChatStatus(StageView(if (i.goodbye) Stage.Restarting else Stage.Waiting))
+    // A retried message whose reply is streaming is not waiting for the house.
+    if (i.waiting > 0 && i.link != AwayLink.Connected) return ChatStatus(StageView(if (i.goodbye) Stage.Restarting else Stage.Waiting))
     return when (val link = i.link) {
         is AwayLink.Connecting ->
             if (i.answered) {

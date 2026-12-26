@@ -2,7 +2,6 @@ package com.domovoi.app.calls
 
 import android.Manifest
 import com.domovoi.app.ui.stage.cantCallView
-import com.domovoi.app.ui.stage.cantCallCanRetry
 import com.domovoi.app.ui.stage.StatusChip
 import com.domovoi.app.ui.stage.StageTone
 import com.domovoi.app.ui.stage.StageSize
@@ -66,8 +65,8 @@ import kotlinx.coroutines.awaitCancellation
 /** While this is on screen, the app's own away listen is wanted
  *  ([CallsController.setAwayWatch]). */
 @Composable
-internal fun AwayCallWatch() {
-    val calls = LocalApp.current.calls
+internal fun AwayCallWatch(calls: CallsController = LocalApp.current.calls) {
+    // [calls] is passed by the call screen, whose window provides no LocalApp.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(calls, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -150,12 +149,6 @@ internal fun AwayCallButton() {
         } else {
             null
         }
-        // Looks again; the reason shown follows what comes back.
-        val retry: (@Composable () -> Unit)? = if (why != null && cantCallCanRetry(why)) {
-            { TextButton(onClick = { calls.recheckAway() }) { Text(stringResource(R.string.stage_try_now)) } }
-        } else {
-            null
-        }
         AlertDialog(
             onDismissRequest = { open = false },
             title = title,
@@ -187,7 +180,6 @@ internal fun AwayCallButton() {
                 }
             },
             confirmButton = { TextButton(onClick = { open = false }) { Text("Close") } },
-            dismissButton = retry,
         )
     }
 }

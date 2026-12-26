@@ -197,6 +197,10 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
         val scope = rememberCoroutineScope()
         var trying by remember { mutableStateOf(false) }
         var dismissed by remember(stage?.stage) { mutableStateOf(false) }
+        val openSheet = remember { mutableStateOf<StageAction?>(null) }
+        // Not shown yet (a connect under a second old): nothing, rather than
+        // "no chats yet" for a house still being reached.
+        if (stage == null && status.view != null) listStage = { }
         if (stage != null) {
             listStage = { asked ->
                 val size = if (dismissed || WindowInsets.ime.getBottom(LocalDensity.current) > 0) StageSize.Strip else asked
@@ -205,6 +209,7 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
                     size,
                     actions = stage.actions.filter { it != StageAction.Ok || size != StageSize.Strip },
                     enabled = { it != StageAction.TryNow || !trying },
+                    openSheet = openSheet,
                 ) { a ->
                     when (a) {
                         StageAction.TryNow -> {
@@ -611,8 +616,10 @@ internal fun ChatHome(
             }
             Spacer(Modifier.height(8.dp))
         }
+        val stageInList = shown.isEmpty() && !searching && !showArchived
+        if (!stageInList) awayStage?.invoke(StageSize.Strip)
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val stage = awayStage.takeUnless { searching || showArchived }
+            val stage = awayStage.takeIf { stageInList }
             when {
                 searching && hits == null -> Unit
                 // In the empty list's place: "no chats yet" would be untrue
@@ -634,7 +641,6 @@ internal fun ChatHome(
                     if (searching || showArchived) null else emptyHint,
                 )
                 else -> LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
-                    stage?.let { item(key = "away-stage") { it(StageSize.Compact) } }
                     items(shown, key = { "${it.place.key}:${it.id}" }) { row ->
                         SwipeToArchive(row, onArchive = { act(row, if (row.archived) ACTION_UNARCHIVE else ACTION_ARCHIVE) }) {
                             ChatRowCard(

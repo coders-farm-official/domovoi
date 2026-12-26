@@ -212,16 +212,15 @@ private fun AwayStage(
     val context = LocalContext.current
     val status = callStatus(state, muted, calls.away.endedInCall) ?: return
     val view = status.copy(slow = rememberSlow(status.stage))
-    val ready by calls.awayCallsReady.collectAsState()
     // "Try again" is for a call this phone made: the room it called.
     val room = calls.lastCalledRoom().takeUnless { calls.away.endedAnswered }
     val mayRetry = StageAction.TryAgain in view.stage.actions && room != null
-    // The button needs the house listening again; it shows once it is.
-    if (mayRetry) AwayCallWatch()
+    // The house listens again while this shows; a tap before it does says why.
+    if (mayRetry) AwayCallWatch(calls)
     HouseStage(
         view,
         StageSize.Full,
-        actions = view.actions.filter { it != StageAction.TryAgain || (mayRetry && ready) },
+        actions = view.actions.filter { it != StageAction.TryAgain || mayRetry },
         muted = muted,
         speaker = speaker,
     ) { a ->
