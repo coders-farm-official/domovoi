@@ -728,25 +728,48 @@ final class AudiobooksModelTests: XCTestCase {
         }
     }
 
-    /// The debounce, as a gate a test opens. Bounded rather than spinning for
-    /// ever, which would hang the suite instead of failing a case.
-    private final class Waits: Sendable {
+    /// The debounce, as a gate a test opens. A wait suspends until
+    /// ``release()`` or until its task is cancelled, however many scheduler
+    /// turns that takes: a budget of turns (the first version) ran out under
+    /// load, threw, and so ended the model's debounce without applying the
+    /// needle. A case that never releases fails on its own `settleUntil`.
+    private final class Waits: @unchecked Sendable {
         let asked = Shared<[Int64]>([])
-        private let opened = Shared<Bool>(false)
+        private let lock = NSLock()
+        private var opened = false
+        private var next = 0
+        private var held: [Int: CheckedContinuation<Void, Error>] = [:]
 
-        func release() { opened.set(true) }
+        func release() {
+            let waiting = lock.withLock { () -> [CheckedContinuation<Void, Error>] in
+                opened = true
+                defer { held.removeAll() }
+                return Array(held.values)
+            }
+            for waiter in waiting { waiter.resume() }
+        }
 
         var sleeper: @Sendable (Int64) async throws -> Void {
-            let asked = self.asked
-            let opened = self.opened
-            return { ms in
+            { [self] ms in
                 asked.mutate { $0.append(ms) }
-                for _ in 0..<settleYieldLimit {
-                    if opened.current { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
+                let id = lock.withLock { () -> Int in next += 1; return next }
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                        // Decided under the lock, so a release or a cancel
+                        // that lands before the continuation is stored is
+                        // seen here and not lost.
+                        let verdict = lock.withLock { () -> Result<Void, Error>? in
+                            if opened { return .success(()) }
+                            if Task.isCancelled { return .failure(CancellationError()) }
+                            held[id] = c
+                            return nil
+                        }
+                        if let verdict { c.resume(with: verdict) }
+                    }
+                } onCancel: {
+                    let waiter = lock.withLock { held.removeValue(forKey: id) }
+                    waiter?.resume(throwing: CancellationError())
                 }
-                throw CancellationError()
             }
         }
     }
@@ -916,6 +939,44 @@ final class AudiobooksModelTests: XCTestCase {
 
         XCTAssertEqual([250], Array(Set(waits.asked.current)), "250 ms, as Android waits")
         XCTAssertEqual(true, queries(to: "/api/audiobooks").last?.contains("q=quill"))
+    }
+
+    /// The gate has to hold a wait for as long as the test takes to release
+    /// it. The first gate gave up after ``settleYieldLimit`` scheduler turns
+    /// (it ran off the main actor, where a yield returns at once), threw
+    /// `CancellationError`, and the model, which ends a debounce whose wait
+    /// threw, never applied the needle: under load the test's `briefly()` took
+    /// longer than that. Here the release comes only after the wait has been
+    /// asked for and after far more turns than the old budget, so the order
+    /// does not depend on timing.
+    func testAWaitStaysHeldUntilItIsReleasedHoweverLongThatTakes() async throws {
+        let waits = Waits()
+        let sleeper = waits.sleeper
+        let held = Task { try await sleeper(250) }
+        await settleUntil({ !waits.asked.current.isEmpty }, "the wait being asked")
+        for _ in 0..<(settleYieldLimit * 4) { await Task.yield() }
+
+        waits.release()
+
+        try await held.value
+        XCTAssertEqual([250], waits.asked.current)
+    }
+
+    /// A wait that is cancelled while held ends with a throw and does not
+    /// stay in the gate, and a wait asked after the release returns at once.
+    func testAHeldWaitEndsWhenCancelledAndALateWaitReturnsAtOnce() async throws {
+        let waits = Waits()
+        let sleeper = waits.sleeper
+        let held = Task { try await sleeper(250) }
+        await settleUntil({ !waits.asked.current.isEmpty }, "the wait being asked")
+        held.cancel()
+        do {
+            try await held.value
+            XCTFail("a cancelled wait must throw")
+        } catch is CancellationError {}
+
+        waits.release()
+        try await sleeper(250)
     }
 
     /// A new sort or needle is a new list, and it opens at the top — the bug
