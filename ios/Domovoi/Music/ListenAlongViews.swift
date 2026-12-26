@@ -213,7 +213,7 @@ struct ListenAlongBar: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(minHeight: 44)
+            .frame(minWidth: word ? nil : 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -282,7 +282,9 @@ struct ListenLyricsSheet: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .navigationTitle(MusicMoreStrings.lyrics + " · " + (listen.shownRoom ?? ""))
+            .navigationTitle(
+                listen.shownRoom.flatMap { $0.isEmpty ? nil : $0 }.map { MusicMoreStrings.lyrics + " · " + $0 } ?? MusicMoreStrings.lyrics
+            )
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

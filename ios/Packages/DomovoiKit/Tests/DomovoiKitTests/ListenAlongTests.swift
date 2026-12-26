@@ -27,6 +27,10 @@ final class ListenAlongTests: XCTestCase {
     /// A house: answers per path, and what was posted.
     final class House: @unchecked Sendable {
         let answers = Mutex<[String: [StubURLProtocol.Answer]]>([:])
+        /// Called (on the stub's thread, after the answer is chosen and before
+        /// it is returned) for every request that isn't the health check. A
+        /// test blocks one here to hold a read in flight.
+        let hook = Mutex<(@Sendable (String) -> Void)?>(nil)
 
         func on(_ path: String, _ answer: StubURLProtocol.Answer...) {
             answers.withLock { $0[path, default: []].append(contentsOf: answer) }
@@ -40,7 +44,7 @@ final class ListenAlongTests: XCTestCase {
                     let challenge = (parts.queryItems ?? []).first { $0.name == "challenge" }?.value
                     return .json((try? TestIdentity.real.healthBody(challenge: challenge)) ?? "{}")
                 }
-                return answers.withLock { all -> StubURLProtocol.Answer in
+                let chosen = answers.withLock { all -> StubURLProtocol.Answer in
                     guard var list = all[path], !list.isEmpty else {
                         return path == "/api/music/now-playing" ? .json("[]") : .json("{}")
                     }
@@ -49,6 +53,8 @@ final class ListenAlongTests: XCTestCase {
                     all[path] = list
                     return first
                 }
+                hook.withLock { $0 }?(path)
+                return chosen
             }
         }
     }

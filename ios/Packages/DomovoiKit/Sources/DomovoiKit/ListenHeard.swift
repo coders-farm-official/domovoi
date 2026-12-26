@@ -167,19 +167,29 @@ public enum ListenLyricsRules {
 public final class ListenLyricsOffer {
 
     public private(set) var offered = false
+    /// The song `offered` is about: the button never shows on another song's answer.
+    private var askedTrack: Int64?
     private var settledTrack: Int64?
 
     public init() {}
 
-    /// Whether the button is drawn for `trackID`.
+    /// Whether the button is drawn for `trackID`: hidden until this song has
+    /// a definite answer.
     public func shows(trackID: Int64?) -> Bool {
-        ListenLyricsRules.showsButton(trackID: trackID, offered: offered)
+        ListenLyricsRules.showsButton(trackID: trackID, offered: offered && askedTrack == trackID)
     }
 
     /// Ask about `trackID` (nil: a stream or a file outside the library, so
     /// nothing to ask). A track already answered is not asked again.
     public func refresh(trackID: Int64?, store: MusicLyricsStore) async {
-        guard let trackID, settledTrack != trackID else { return }
+        guard let trackID else { return }
+        if askedTrack != trackID {
+            // Another song: nothing is known of it yet.
+            askedTrack = trackID
+            offered = false
+            settledTrack = nil
+        }
+        guard settledTrack != trackID else { return }
         let result = await store.forTrack(trackID)
         guard !Task.isCancelled else { return }
         offered = ListenLyricsRules.offered(was: offered, result: result)

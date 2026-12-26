@@ -177,6 +177,10 @@ public final class ListenAlongModel {
     private let lockScreen: (any PlayerNowPlayingPublisher)?
     private let events: AppContainer?
     private let wait: @Sendable (Double) async throws -> Void
+    /// The now-playing poll's own wait, apart from ``wait`` (which a test
+    /// lets return at once for the reconnect's short delays).
+    private let pollWait: @Sendable (Double) async throws -> Void
+    private var pollTask: Task<Void, Never>?
     private let clock: @Sendable () -> Int64
     private var lag = HeardLag()
 
@@ -212,7 +216,8 @@ public final class ListenAlongModel {
         lockScreen: (any PlayerNowPlayingPublisher)?,
         events: AppContainer? = nil,
         wait: @Sendable @escaping (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
-        clock: @Sendable @escaping () -> Int64 = TokenHealth.monotonicMs
+        clock: @Sendable @escaping () -> Int64 = TokenHealth.monotonicMs,
+        pollWait: @Sendable @escaping (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) {
         self.client = client
         self.deviceID = deviceID
@@ -222,6 +227,7 @@ public final class ListenAlongModel {
         self.events = events
         self.wait = wait
         self.clock = clock
+        self.pollWait = pollWait
         audio.onDropped = { [weak self] in self?.streamDropped() }
         audio.onPlaying = { [weak self] in
             self?.reconnectAttempt = 0
@@ -436,6 +442,24 @@ public final class ListenAlongModel {
         }
     }
 
+    /// Read now-playing every ``ListenAlongRules/nowPlayingSec`` while
+    /// listening (Android's poll): the first read lands before the stream has
+    /// buffered, so the phone's delay is only measured by a later one. Started
+    /// again on a hand-off (a read in flight belongs to the room left), and
+    /// stopped by ``finish(saying:)``.
+    private func startNowPlayingPoll() {
+        pollTask?.cancel()
+        let mine = generation
+        let pollWait = self.pollWait
+        pollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await pollWait(ListenAlongRules.nowPlayingSec) } catch { return }
+                guard let self, self.generation == mine, self.phase == .listening else { return }
+                await self.readNowPlaying()
+            }
+        }
+    }
+
     // MARK: - the stream
 
     private func streamDropped() {
@@ -476,6 +500,7 @@ public final class ListenAlongModel {
             }
         }
         startHeartbeat()
+        startNowPlayingPoll()
         publishLockScreen()
         Task { @MainActor [weak self] in await self?.readNowPlaying() }
     }
@@ -488,19 +513,23 @@ public final class ListenAlongModel {
         if let state = answer.state { self.state = state }
         // Another room's player now: its song isn't known yet, and what was
         // heard of the last one is no help.
-        if hostRoom != before, before != nil { forgetHeard() }
+        var handedOff = hostRoom != before && before != nil
+        if handedOff { forgetHeard() }
         listeners = answer.listeners
         heartbeatSec = ListenAlongRules.heartbeatSec(answer.heartbeatSec)
         let next = given ?? houseStream(answer.streamURL)
         if let next, force || next.absoluteString != streamURL {
             // A stream that replaces another is a hand-off (the very first one
             // of a session has no reading to forget).
-            if streamURL != nil { forgetHeard() }
+            if streamURL != nil { forgetHeard(); handedOff = true }
             streamURL = next.absoluteString
             reconnectAttempt = 0
             reconnecting = false
             audio.start(next)
         }
+        // A read in flight is about the room (or stream) left: its poll ends
+        // and a new one starts, and nothing of that read is kept.
+        if handedOff, pollTask != nil { startNowPlayingPoll() }
         publishLockScreen()
     }
 
@@ -518,6 +547,7 @@ public final class ListenAlongModel {
         let was = phase
         generation += 1
         heartbeatTask?.cancel(); heartbeatTask = nil
+        pollTask?.cancel(); pollTask = nil
         reconnectTask?.cancel(); reconnectTask = nil
         if let eventSink, let events {
             events.removeStateEventSink(eventSink)
@@ -552,11 +582,13 @@ public final class ListenAlongModel {
     public func readNowPlaying() async {
         guard phase == .listening, let host = hostRoom else { return }
         let mine = generation
+        let stream = streamURL
         guard let rooms = try? await client.get("/api/music/now-playing", as: [NowPlayingRoom].self),
               generation == mine else { return }
-        // A hand-off while this was being read: it is about the room left,
-        // and none of it is kept.
-        guard hostRoom == host else { return }
+        // A hand-off while this was being read (another room's player, or the
+        // same room's stream replaced): it is about what was left, and none
+        // of it is kept.
+        guard hostRoom == host, streamURL == stream else { return }
         reads += 1
         let hostCard = rooms.first { $0.roomID == host } ?? rooms.first { $0.roomID == room }
         guard let card = hostCard else { return }

@@ -31,7 +31,40 @@ final class ListenAlongLyricsTests: XCTestCase {
 
     // MARK: - the rig
 
+    /// The now-playing poll's wait, released by hand: one `tick()` is one
+    /// interval passing. No real time anywhere.
+    final class PollGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var permits = 0
+        private var waiting: [CheckedContinuation<Void, Error>] = []
+        /// How many waits have been asked for.
+        private(set) var asked = 0
+
+        func wait() async throws {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                    lock.lock()
+                    asked += 1
+                    if permits > 0 { permits -= 1; lock.unlock(); c.resume() }
+                    else { waiting.append(c); lock.unlock() }
+                }
+            } onCancel: {
+                lock.lock(); let all = waiting; waiting = []; lock.unlock()
+                all.forEach { $0.resume(throwing: CancellationError()) }
+            }
+        }
+
+        func tick() {
+            lock.lock()
+            if waiting.isEmpty { permits += 1; lock.unlock() }
+            else { let c = waiting.removeFirst(); lock.unlock(); c.resume() }
+        }
+
+        var waiters: Int { lock.lock(); defer { lock.unlock() }; return waiting.count }
+    }
+
     private struct Rig {
+        let gate: PollGate
         let model: ListenAlongModel
         let audio: RecordingListenAlongAudio
         let clock: Shared<Int64>
@@ -45,7 +78,7 @@ final class ListenAlongLyricsTests: XCTestCase {
         return #"{"room_id":"\#(room)","state":"\#(state)","elapsed_sec":\#(elapsed),\#(id)"song":{"title":"Roses","artist":"Outkast","duration_sec":200}}"#
     }
 
-    private func rig(_ house: ListenAlongTests.House, ahead: Int64? = 2_000) -> Rig {
+    private func rig(_ house: ListenAlongTests.House, ahead: Int64? = 2_000, timeout: Double = 1) -> Rig {
         house.install()
         let store = InMemoryShellStore(serverURL: server, token: "household-abc")
         store.trustServer(server, identity: TestIdentity.real.pin)
@@ -54,11 +87,12 @@ final class ListenAlongLyricsTests: XCTestCase {
             vault: TokenVault(items: InMemoryKeychain()),
             lock: HouseholdLock(),
             clock: { 0 },
-            configuration: StubURLProtocol.session(timeout: 1)
+            configuration: StubURLProtocol.session(timeout: timeout)
         )
         let audio = RecordingListenAlongAudio()
         audio.ahead = ahead
         let clock = Shared<Int64>(1_000)
+        let gate = PollGate()
         let model = ListenAlongModel(
             client: container.client,
             deviceID: "ios-0011223344556677",
@@ -68,9 +102,10 @@ final class ListenAlongLyricsTests: XCTestCase {
             // The heartbeat loop and any long wait never return; a reconnect's
             // short one does.
             wait: { sec in if sec >= 5 { try await Task.sleep(for: .seconds(3600)) } },
-            clock: { clock.current }
+            clock: { clock.current },
+            pollWait: { _ in try await gate.wait() }
         )
-        return Rig(model: model, audio: audio, clock: clock, container: container)
+        return Rig(gate: gate, model: model, audio: audio, clock: clock, container: container)
     }
 
     private func joined(host: String = "kitchen", url: String? = nil) -> StubURLProtocol.Answer {
@@ -351,7 +386,10 @@ final class ListenAlongLyricsTests: XCTestCase {
         model.start()
         defer { model.stop() }
         XCTAssertTrue(model.isHidden)
-        XCTAssertFalse(ListenLyricsRules.showsButton(trackID: r.model.heard?.trackID, offered: true))
+        // Whatever the offer says, no track means no button.
+        let offer = ListenLyricsOffer()
+        await offer.refresh(trackID: r.model.heard?.trackID, store: MusicLyricsStore(container: r.container, clock: { 0 }))
+        XCTAssertFalse(offer.shows(trackID: r.model.heard?.trackID))
     }
 
     func testAHouseThatGivesNoLyricsHidesThePanelAndTheButton() async {
@@ -433,5 +471,151 @@ final class ListenAlongLyricsTests: XCTestCase {
         guard case .loaded(let doc) = result else { return XCTFail("a doc") }
         XCTAssertEqual(.noLyrics, doc.state(), "the view says \"no lyrics for this song\"")
         XCTAssertEqual("no lyrics for this song", MusicMoreStrings.noLyricsForThisSong)
+    }
+
+    // MARK: - the poll (1.6.2 review)
+
+    /// Spin the main actor until `done`, by yielding (no timer).
+    private func pump(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ done: @MainActor () -> Bool) async {
+        await settleUntil(done, what, file: file, line: line)
+    }
+
+    func testTheFirstReadIsUnmeasuredAndThePollMeasuresItWithinOneInterval() async {
+        // The join's read lands before the stream has buffered: no delay known.
+        let r = await listening(elapsed: 12, ahead: nil)
+        XCTAssertEqual(false, r.model.heard?.measured)
+        XCTAssertEqual(12.0, r.model.heard?.positionSec ?? -1, accuracy: 0.001, "the room's raw clock")
+        await pump("the poll waits") { r.gate.waiters == 1 }
+        let reads = r.model.reads
+
+        // The stream fills; one interval passes.
+        r.audio.ahead = 2_000
+        r.gate.tick()
+        await pump("the poll read") { r.model.reads > reads }
+
+        XCTAssertEqual(true, r.model.heard?.measured)
+        XCTAssertEqual(10.0, r.model.heard?.positionSec ?? -1, accuracy: 0.001)
+        XCTAssertEqual("listening:kitchen", r.model.lyricsNudgeKey)
+        XCTAssertEqual(3, ListenAlongRules.nowPlayingSec, "Android's NOW_PLAYING_MS")
+    }
+
+    func testThePollStopsWhenListeningEnds() async {
+        let r = await listening()
+        await pump("the poll waits") { r.gate.waiters == 1 }
+        r.model.leave()
+        await pump("the poll is cancelled") { r.gate.waiters == 0 }
+        let reads = r.model.reads
+        r.gate.tick()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(reads, r.model.reads, "no read after leaving")
+    }
+
+    func testAHandOffRestartsThePollAndKeepsNothingOfTheOldRead() async {
+        let house = ListenAlongTests.House()
+        house.on("/api/music/listen/join", joined())
+        house.on("/api/music/listen/heartbeat", .json("""
+        {"listening":true,"room_id":"kitchen","host_room":"den","stream_url":"\(streamDen)","state":"play",
+         "listeners":[],"heartbeat_sec":15}
+        """))
+        house.on("/api/music/now-playing", .json("[\(nowPlaying())]"))
+        let r = rig(house)
+        _ = await r.model.joinNow("kitchen")
+        await pump("a reading") { r.model.heard != nil }
+        await pump("the poll waits") { r.gate.waiters == 1 }
+        await r.model.beat()
+        XCTAssertNil(r.model.heard)
+        await pump("the new poll waits") { r.gate.waiters == 1 }
+    }
+
+    /// A read that began before the stream was replaced, on the same host, is
+    /// dropped: it is about the stream left.
+    func testAReadStartedBeforeASameHostStreamReplacementIsDropped() async {
+        let house = ListenAlongTests.House()
+        house.on("/api/music/listen/join", joined())
+        house.on("/api/music/listen/heartbeat", .json("""
+        {"listening":true,"room_id":"kitchen","host_room":"kitchen","stream_url":"\(streamDen)","state":"play",
+         "listeners":[],"heartbeat_sec":15}
+        """))
+        house.on("/api/music/now-playing",
+                 .json("[\(nowPlaying(track: 7, elapsed: 12))]"),    // the join's read
+                 .json("[\(nowPlaying(track: 7, elapsed: 100))]"),   // held in flight, stale
+                 .json("[\(nowPlaying(track: 9, elapsed: 3))]"))     // after the replacement
+        let r = rig(house, timeout: 30)
+        _ = await r.model.joinNow("kitchen")
+        await pump("a reading") { r.model.heard != nil }
+
+        // The stub answers one request at a time unless told otherwise, and
+        // this test holds one open while another is made.
+        StubURLProtocol.answerConcurrently()
+        let started = Shared<Bool>(false)
+        let ranOut = Shared<Bool>(false)
+        let release = DispatchSemaphore(value: 0)
+        house.hook.withLock {
+            $0 = { path in
+                guard path == "/api/music/now-playing", !started.current else { return }
+                started.set(true)
+                if release.wait(timeout: .now() + 10) == .timedOut { ranOut.set(true) }
+            }
+        }
+        let held = Task { @MainActor in await r.model.readNowPlaying() }
+        await pump("the read is held in flight") { started.current }
+
+        await r.model.beat()   // the same room's stream is replaced; its own read lands
+        XCTAssertEqual(9, r.model.heard?.trackID)
+        release.signal()
+        await held.value
+
+        XCTAssertEqual(9, r.model.heard?.trackID, "the stale read, begun before the replacement, is not kept")
+        XCTAssertFalse(ranOut.current, "the held read was released, not timed out")
+    }
+
+    // MARK: - the offer follows the song, and the retry as the view drives it
+
+    func testTheOfferNeverShowsOnThePreviousSongsAnswer() async {
+        StubURLProtocol.reset()
+        let house = ListenAlongTests.House()
+        house.on("/api/music/listen/join", joined())
+        house.on("/api/music/now-playing", .json("[\(nowPlaying(track: 12))]"))
+        house.on("/api/music/library/12/lyrics", .json(doc(12)))
+        let r = rig(house)
+        _ = await r.model.joinNow("kitchen")
+        let store = MusicLyricsStore(container: r.container, clock: { 0 })
+        let offer = ListenLyricsOffer()
+        await offer.refresh(trackID: 12, store: store)
+        XCTAssertTrue(offer.shows(trackID: 12))
+        XCTAssertFalse(offer.shows(trackID: 13), "song 13 has no answer yet")
+        XCTAssertFalse(offer.shows(trackID: nil))
+    }
+
+    /// The view's own loop: ask again whenever `reads` has moved. The first
+    /// lyrics read fails; the poll's next read lets the second succeed.
+    func testARetryDrivenByTheModelsReadsShowsTheButton() async {
+        StubURLProtocol.reset()
+        let house = ListenAlongTests.House()
+        house.on("/api/music/listen/join", joined())
+        house.on("/api/music/now-playing", .json("[\(nowPlaying(track: 12))]"))
+        house.on("/api/music/library/12/lyrics",
+                 .json(#"{"detail":"upstream trouble"}"#, status: 500), .json(doc(12)))
+        let r = rig(house)
+        _ = await r.model.joinNow("kitchen")
+        await pump("a reading") { r.model.heard != nil }
+        let store = MusicLyricsStore(container: r.container, clock: { 0 })
+        let offer = ListenLyricsOffer()
+
+        var lastReads = -1
+        func drive() async {
+            guard r.model.reads != lastReads else { return }
+            lastReads = r.model.reads
+            await offer.refresh(trackID: r.model.heard?.trackID, store: store)
+        }
+        await drive()
+        XCTAssertFalse(offer.shows(trackID: 12), "the first read failed")
+
+        await pump("the poll waits") { r.gate.waiters == 1 }
+        let reads = r.model.reads
+        r.gate.tick()
+        await pump("the poll read") { r.model.reads > reads }
+        await drive()
+        XCTAssertTrue(offer.shows(trackID: 12), "retried on the next read, and it answered")
     }
 }

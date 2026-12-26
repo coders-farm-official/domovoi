@@ -96,7 +96,9 @@ public final class AVListenAlongAudio: ListenAlongAudio {
             guard range.isValid, CMTimeRangeContainsTime(range, time: now) else { continue }
             let ahead = CMTimeGetSeconds(CMTimeSubtract(CMTimeRangeGetEnd(range), now))
             guard ahead.isFinite, ahead >= 0 else { return nil }
-            return Int64((ahead * 1000).rounded())
+            // Clamped before the conversion: a bad range must not overflow it
+            // (the lag ignores anything at or past the cap anyway).
+            return Int64((min(ahead, Double(HeardLag.maxAheadMs) / 1000) * 1000).rounded())
         }
         return nil
     }
