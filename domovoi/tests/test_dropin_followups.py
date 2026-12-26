@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import json
 import types
+from typing import Any
 
 import numpy as np
 import pytest
@@ -592,6 +593,233 @@ async def test_a_turn_outside_a_call_still_learns(turn) -> None:
     turn.reply = Response(text="It's noon.")
     await _say(turn.garage)
     assert "learn" not in turn.identify_kw[-1]
+
+
+async def test_a_turn_heard_on_another_room_s_microphone_learns_nothing(turn) -> None:
+    turn.reply = Response(text="It's noon.")
+    real = turn.garage._process_utterance
+
+    async def from_the_kitchen(pcm: bytes, **kw: Any) -> None:
+        await real(pcm, **{**kw, "audio_room_id": KITCHEN, "mic_satellite_id": "k_far"})
+
+    turn.garage._process_utterance = from_the_kitchen  # type: ignore[method-assign]
+    await _say(turn.garage)
+    assert turn.identify_kw[-1] == {"room_id": GARAGE, "satellite_id": "k_far",
+                                    "learn": False}
+
+
+def test_a_passed_on_command_from_a_muted_microphone_starts_no_call() -> None:
+    from domovoi.handlers.dropin import _MUTED_TEXT
+
+    ctx = Context(room_id=GARAGE, mic_muted=True)
+    reply = DropInHandler()._start("kitchen", ctx)
+    assert reply.text == _MUTED_TEXT and reply.dropin_action is None
+
+
+# ─── a command finished by another device, this one muted ─────────────────
+
+
+def _passed_on(sess: StreamSession) -> None:
+    """Run ``sess``'s next turns as ones passed on from its muted mic."""
+    real = sess._process_utterance
+
+    async def run(pcm: bytes, **kw: Any) -> None:
+        await real(pcm, **{**kw, "passed_on": True})
+
+    sess._process_utterance = run  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("handler", ["chat_mode", "documents", "music"])
+async def test_a_passed_on_turn_opens_no_chat_and_no_followup(turn, handler) -> None:
+    """The muted satellite gets nothing that would open its microphone at
+    the unmute: no `chat_start`, no follow-up, no drop-in."""
+    opened: list[str] = []
+
+    async def chat_start() -> None:
+        opened.append("chat_start")
+
+    turn.garage._maybe_send_chat_start = chat_start  # type: ignore[method-assign]
+    turn.reply = Response(text="Go on.", expect_followup=True, matched_handler=handler)
+    _passed_on(turn.garage)
+    frames = await _say(turn.garage)
+    assert next(f for f in frames if f["type"] == "response_end")["expect_followup"] is False
+    assert opened == [] and not turn.garage.conversational_mode
+    assert not [f for f in frames if f["type"] in ("chat_start", "dropin_start")]
+    assert turn.garage._followup_hold_until == 0.0
+
+
+async def test_a_passed_on_turn_ends_a_chat_rather_than_keep_it(turn, monkeypatch) -> None:
+    from uuid import uuid4
+
+    exits: list[bool] = []
+
+    class _Sessions:
+        def __init__(self, _s):
+            pass
+
+        async def get_context(self, _sid):
+            return {"conversational_mode": True}
+
+    async def chat_turn(self: StreamSession, **kw: Any) -> None:
+        exits.append(kw["exiting"])
+
+    monkeypatch.setattr(streaming, "SessionRepository", _Sessions)
+    monkeypatch.setattr(StreamSession, "_run_chat_turn", chat_turn)
+    turn.garage.session_id = uuid4()
+    _passed_on(turn.garage)
+    await _say(turn.garage)
+    assert exits == [True]
+
+
+async def test_lets_chat_from_a_muted_microphone_is_refused() -> None:
+    from domovoi.handlers import chat_mode
+
+    ctx = Context(room_id=GARAGE, mic_muted=True)
+    reply = await chat_mode.ChatModeHandler()._enter(ctx, None)  # no database reached
+    assert reply.text == chat_mode._MUTED_TEXT and not reply.expect_followup
+
+
+async def test_a_letter_from_a_muted_microphone_is_not_started() -> None:
+    from types import SimpleNamespace
+
+    from domovoi.handlers import documents
+
+    ctx = Context(room_id=GARAGE, mic_muted=True)
+    reply = await documents.DocumentsHandler()._start_letter(
+        SimpleNamespace(kind="letter"), ctx, None)
+    assert reply.text == documents._MUTED_LETTER_TEXT and not reply.expect_followup
+
+
+async def test_a_person_is_not_rung_from_a_muted_microphone() -> None:
+    from domovoi.handlers.dropin import _MUTED_TEXT
+
+    reply = await DropInHandler()._call_person(1, "Sam", Context(room_id=GARAGE, mic_muted=True))
+    assert reply.text == _MUTED_TEXT and reply.dropin_action is None
+
+
+async def test_a_yes_from_a_muted_microphone_connects_nothing(monkeypatch) -> None:
+    from domovoi import dropin_common
+    from domovoi.handlers.dropin import _MUTED_TEXT
+
+    settled: list[str] = []
+    monkeypatch.setattr(dropin_common, "ask_open", lambda *a: True)
+    monkeypatch.setattr(dropin_common, "settle_ask", lambda app, room, ask, how: settled.append(how))
+    ctx = Context(room_id=GARAGE, mic_muted=True, app=_app())
+    reply = await DropInHandler().handle_confirmation(
+        "core.dropin_invite", {"initiator_room": KITCHEN, "ask_id": 1}, True, ctx, None)
+    assert reply.text == _MUTED_TEXT and reply.dropin_action is None
+    assert settled == [dropin_common.ASK_DECLINED]
+
+
+# ─── the server ends listening when a device says it was muted ────────────
+
+
+MUTED = {"type": "capture_cancel", "reason": "muted"}
+
+
+async def test_a_mute_ends_the_chat_of_a_satellite_that_does_not(turn) -> None:
+    sat = turn.garage
+    sat.conversational_mode = True
+    await sat._on_control(MUTED)
+    assert not sat.conversational_mode
+    assert {"type": "chat_end", "reason": "muted"} in _texts(sat.ws)
+
+
+@pytest.mark.parametrize("trigger", ["chat", "followup"])
+async def test_after_a_mute_nothing_is_heard_until_a_wake_word(turn, trigger) -> None:
+    """An old satellite that goes on listening after its unmute."""
+    sat = turn.garage
+    turn.reply = Response(text="It's noon.")
+    await sat._on_control(MUTED)
+    await sat._on_control({"type": "utterance_start", "trigger": trigger, "utt": 2})
+    for _ in range(10):
+        await sat._on_audio(b"\x00\x10" * 480)
+    assert not sat.utterance_active and sat.audio_buf == bytearray()
+    await sat._on_control({"type": "utterance_end", "utt": 2})
+    assert sat._response_task is None and turn.identify_kw == []
+    await _say(sat, utt=3)                         # a wake word: heard again
+    assert len(turn.identify_kw) == 1
+
+
+async def test_a_mute_during_the_reply_opens_no_followup_or_chat(turn, monkeypatch) -> None:
+    sat = turn.garage
+
+    async def muted_meanwhile(intent, ctx, session):
+        await sat._on_control(MUTED)
+        return Response(text="Go on.", expect_followup=True)
+
+    monkeypatch.setattr(streaming, "route", muted_meanwhile)
+    frames = await _say(sat)
+    assert next(f for f in frames if f["type"] == "response_end")["expect_followup"] is False
+    assert sat._followup_hold_until == 0.0
+
+
+async def test_a_muted_device_gets_no_late_chat_start(turn, monkeypatch) -> None:
+    from uuid import uuid4
+
+    keys: dict[str, Any] = {"chat_start_pending": True}
+
+    class _Sessions:
+        def __init__(self, _s):
+            pass
+
+        async def get_context(self, _sid):
+            return dict(keys)
+
+        async def set_context_key(self, _sid, key, value):
+            keys[key] = value
+
+    monkeypatch.setattr(streaming, "SessionRepository", _Sessions)
+    sat = turn.garage
+    sat.session_id = uuid4()
+    await sat._on_control(MUTED)
+    await sat._maybe_send_chat_start()
+    assert not [f for f in _texts(sat.ws) if f["type"] == "chat_start"]
+    assert keys["chat_start_pending"] is None and not sat.conversational_mode
+
+
+async def test_a_mute_stops_a_wake_word_recording(turn) -> None:
+    sat = turn.garage
+    sat.wake_recording = True  # type: ignore[assignment]
+    await sat._on_control(MUTED)
+    assert sat.wake_recording is None
+
+
+async def test_another_room_s_microphone_enrols_nobody(monkeypatch) -> None:
+    from uuid import uuid4
+
+    from domovoi.handlers import voice_profile
+
+    far = Context(room_id=GARAGE, far_mic=True, session_id=uuid4(),
+                  embedding_bytes=np.ones(voice_profile.EMBEDDING_DIM, dtype=np.float32).tobytes())
+    # No clip for an introduction, no "was that you?".
+    assert voice_profile._turn_clip(far, expected=None, first=True) is None
+    ident = _ident(best=(0.50 + settings.voice_profile_match_threshold) / 2)
+    voice_profile._ROOM_CHECK_ASKED.clear()
+    assert voice_profile._room_check_wanted(far, Response(text="It's noon."), ident) is None
+
+    # "My name is …" saves nothing and says why.
+    handler = voice_profile.VoiceProfileHandler()
+
+    async def as_said(self, name, session):
+        return name
+
+    monkeypatch.setattr(voice_profile.VoiceProfileHandler, "_stored_form", as_said)
+    reply = await handler._start_self_intro("Sam", far, None)
+    assert "didn't save your voice" in reply.text and not reply.expect_followup
+
+    # Nothing is buffered for somebody else's introduction.
+    buffered: list[str] = []
+
+    async def spy(*_a, **_kw):
+        buffered.append("x")
+
+    monkeypatch.setattr(voice_profile, "buffer_unknown_voice_turn", spy)
+    await streaming.run_voice_profile_hooks(
+        None, response=Response(text="It's noon."), ctx=far, ident=ident,
+        person_id=None, transcript="what time is it", audio_seconds=2.0,
+    )
+    assert buffered == []
 
 
 # ─── 7. the whole sequence, on the real router ────────────────────────────

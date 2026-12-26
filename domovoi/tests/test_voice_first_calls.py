@@ -147,8 +147,10 @@ async def test_a_plugins_story_request_yields_to_a_voice_turn():
         return httpx.Response(200, json={"response": f"passage {len(sent)}"})
 
     async with HttpFactory().client(transport=httpx.MockTransport(ollama)) as c:
+        # No model named, as plugins usually send it: the house's own.
         call = asyncio.create_task(c.post("http://127.0.0.1:11434/api/generate", json={"prompt": "once"}))
-        await first_in.wait()
+        # Bounded: a request that never leaves must fail the test, not hang it.
+        await asyncio.wait_for(first_in.wait(), 5)
         started, release = asyncio.Event(), asyncio.Event()
         turn = asyncio.create_task(_hold_turn(started, release))
         await started.wait()

@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 
+from domovoi import model_place
 from domovoi import ai_features
 from domovoi.clients.ollama import get_ollama_client
 from domovoi.log_privacy import said
@@ -77,6 +78,9 @@ async def classify_third_party_match(
     # tell" answer, without asking the model.
     if ai_features.turned_off():
         return 0.5
+    # A remote model doesn't decide what the house asks aloud.
+    if model_place.is_remote("qa"):
+        return 0.0
 
     prompt = _PROMPT_TEMPLATE.format(
         intro_text=intro_text.strip(),

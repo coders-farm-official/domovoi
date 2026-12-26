@@ -30,6 +30,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from domovoi import model_place
+from domovoi import llm_endpoint
 from domovoi import ai_features, egress
 from domovoi.handlers.shared.lyric_search import align, lyric_query
 from domovoi.handlers.shared.spoken_names import (
@@ -226,7 +228,7 @@ async def _ask_model(user: str) -> str:
     from domovoi.clients import ollama
     from domovoi.config import settings
 
-    url = settings.ollama_url
+    url = llm_endpoint.server_url()
     # A house whose internet answer is No sends nothing to a model that
     # isn't local, and a dead Ollama is not waited for.
     if settings.use_stubs or egress.check_destination(url) is not None or ollama.known_unreachable(url):
@@ -235,7 +237,7 @@ async def _ask_model(user: str) -> str:
     size = 0
     stream = ollama.chat_stream(
         [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}],
-        settings.ollama_model,
+        llm_endpoint.model("qa"),
         connect_timeout=3.0,
         think=False,
         num_predict=300,
@@ -257,15 +259,15 @@ async def guess_songs(words: str, *, artist: str | None = None) -> list[SongGues
     """Up to :data:`MAX_GUESSES` songs the words may be from; ``[]`` with
     the AI switch off, too few words, a slow or failing model, or a reply
     that makes no sense. Never raises."""
-    if not ai_features.enabled():
+    # A model on another computer doesn't pick what the house then asks
+    # about (and isn't sent the words).
+    if not ai_features.enabled() or model_place.is_remote("qa"):
         return []
     heard = clean_text(words, MAX_WORDS_CHARS)
     if not enough_words(heard):
         return []
     by = _clean_field(artist) if artist else None
-    from domovoi.config import settings
-
-    key = (settings.ollama_model, heard.casefold(), (by or "").casefold())
+    key = (llm_endpoint.model("qa"), heard.casefold(), (by or "").casefold())
     now = time.monotonic()
     hit = _cache.get(key)
     if hit is not None and hit[0] > now:

@@ -94,6 +94,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from domovoi import house_id
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -505,7 +506,7 @@ def caller_device_id(request: Request, body_device_id: Optional[str] = None) -> 
         body_device_id,
         request.headers.get("X-Device-Id"),
         request.query_params.get("device_id"),
-        request.cookies.get(DEVICE_ID_COOKIE),
+        house_id.read_cookie(request.cookies, DEVICE_ID_COOKIE),
     ):
         ident = valid_device_id(candidate)
         if ident is not None:

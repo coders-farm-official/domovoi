@@ -25,6 +25,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from domovoi import llm_endpoint
 from domovoi import config_env_writer
 
 #: Where the number is written.
@@ -97,6 +98,8 @@ def refusal(ollama_url: str) -> str | None:
     """The plain sentence why AI can't be turned on here, or None when it
     can."""
     line = threshold()
+    if llm_endpoint.active():
+        ollama_url = llm_endpoint.current().url
     if line is None or models_elsewhere(ollama_url):
         return None
     if (_value("AI_ANY_MEMORY") or "").strip().lower() in ("1", "true", "yes", "on"):

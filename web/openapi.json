@@ -12852,6 +12852,25 @@
         }
       }
     },
+    "/api/satellites/update-all/stop": {
+      "post": {
+        "tags": [
+          "satellites"
+        ],
+        "summary": "Update All Stop",
+        "operationId": "update_all_stop_api_satellites_update_all_stop_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/satellites/update-all/after-update": {
       "post": {
         "tags": [
@@ -33174,6 +33193,101 @@
         }
       }
     },
+    "/api/models/endpoint": {
+      "get": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Get Endpoint",
+        "operationId": "get_endpoint_api_models_endpoint_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Set Endpoint",
+        "operationId": "set_endpoint_api_models_endpoint_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndpointBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/models/endpoint/test": {
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Test Endpoint",
+        "operationId": "test_endpoint_api_models_endpoint_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EndpointBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/models/catalog": {
       "get": {
         "tags": [
@@ -33204,7 +33318,7 @@
           "models"
         ],
         "summary": "Get Installed",
-        "description": "Installed-on-disk Ollama models (``/api/tags``) joined with which are\nloaded in VRAM right now (``/api/ps``). ``ollama_reachable`` is false when\nthe local Ollama server is down \u2014 the page then shows an offline notice\ninstead of an empty 'no models' state (they're different situations).\n\n``ollama_version``: the configured Ollama's version against the oldest\nDomovoi runs on (``ollama_client.server_version``): ``{version, ok, min}``,\n``ok`` False when it is older, None when it can't be told. The page says\nso in words, for an Ollama the household brings itself.",
+        "description": "Installed-on-disk Ollama models (``/api/tags``) joined with which are\nloaded in VRAM right now (``/api/ps``). ``ollama_reachable`` is false when\nthe local Ollama server is down \u2014 the page then shows an offline notice\ninstead of an empty 'no models' state (they're different situations).\n\n``ollama_version``: the configured Ollama's version against the oldest\nDomovoi runs on (``ollama_client.server_version``): ``{version, ok, min}``,\n``ok`` False when it is older, None when it can't be told. The page says\nso in words, for an Ollama the household brings itself.\n\nWith another model server (``kind: \"openai\"``) the list is that\nserver's: names only, nothing loaded, no version.",
         "operationId": "get_installed_api_models_installed_get",
         "responses": {
           "200": {
@@ -34436,6 +34550,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/house": {
+      "get": {
+        "summary": "Which House",
+        "description": "``{house_id, known_browser}``. The id is random and says only \"the\nsame house as before\" (domovoi/house_id.py). Open, and asked by the\ndashboard with no cookie and no header before it sends anything that\nnames the person. ``known_browser`` is true only when the request\ncarries a device key this house holds a hash of, or a household token it\ntakes together with the id of a browser it has a row for (the dashboard\nasks those ways only to tell \"our token changed\" from \"another house\");\na caller learns nothing it did not already hold or could not list.",
+        "operationId": "which_house_api_house_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Which House Api House Get"
                 }
               }
             }
@@ -36723,6 +36858,11 @@
       },
       "ConfigUpdateRequest": {
         "properties": {
+          "confirm_internet_model": {
+            "type": "boolean",
+            "title": "Confirm Internet Model",
+            "default": false
+          },
           "changes": {
             "additionalProperties": true,
             "type": "object",
@@ -37819,6 +37959,92 @@
           "base_version"
         ],
         "title": "EditBody"
+      },
+      "EndpointBody": {
+        "properties": {
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "tool_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Model"
+          },
+          "vision_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vision Model"
+          },
+          "confirm": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Confirm"
+          }
+        },
+        "type": "object",
+        "title": "EndpointBody"
       },
       "EnrichRematchBody": {
         "properties": {
@@ -46330,6 +46556,11 @@
       },
       "SetActiveBody": {
         "properties": {
+          "confirm_internet_model": {
+            "type": "boolean",
+            "title": "Confirm Internet Model",
+            "default": false
+          },
           "role": {
             "type": "string",
             "title": "Role"

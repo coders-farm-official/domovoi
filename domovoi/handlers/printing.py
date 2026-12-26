@@ -777,9 +777,14 @@ class PrintingHandler(Handler):
             # The scan reader answers (spoken summary, whether there's more).
             said, more = said if isinstance(said, tuple) else (said, False)
             if more and path and ctx.session_id is not None and ctx.answerable:
-                return await self._ask(ctx, session, SCAN_READ_ALL, said + " Should I read all of it?",
-                                       {"path": path})
-            return self._reply(ctx, said)
+                reply = await self._ask(ctx, session, SCAN_READ_ALL, said + " Should I read all of it?",
+                                        {"path": path})
+            else:
+                reply = self._reply(ctx, said)
+            # What a scan says stays out of the history a model is given.
+            reply.history_text = "I told you what a scan says."
+            reply.outside_text = True
+            return reply
         if kind == SCAN_READ_ALL:
             if not affirmative:
                 return self._reply(ctx, "OK. It's in Documents, under Scans.")

@@ -51,6 +51,8 @@ Core-internal.
 
 from __future__ import annotations
 
+import asyncio
+
 import base64
 import io
 import json
@@ -62,6 +64,8 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import text
 
+from domovoi import model_place
+from domovoi import llm_endpoint
 from domovoi import ai_features, executors, image_safety
 from domovoi.db.session import session_scope
 from domovoi.media_understanding import geocode, search
@@ -353,9 +357,7 @@ Vision = Callable[[bytes], Awaitable[str]]
 
 
 def vision_model() -> str:
-    from domovoi.config import settings
-
-    return (settings.ollama_vision_model or "").strip()
+    return llm_endpoint.model("vision").strip()
 
 
 #: The library's pictures are never sent off this network (security review
@@ -365,22 +367,9 @@ CODE_VISION_NOT_LOCAL = "vision-model-not-local"
 
 
 def vision_is_local(model: str | None = None) -> bool:
-    """Whether the vision slot (``model``, default the configured one) runs
-    on this network: not an Ollama cloud model, and ``OLLAMA_URL`` names a
-    local host (:func:`domovoi.egress.is_local_host`, never resolved)."""
-    from urllib.parse import urlsplit
-
-    from domovoi import egress
-    from domovoi.config import settings
-
-    name = str(model if model is not None else (settings.ollama_vision_model or "")).strip().lower()
-    if name.endswith("-cloud") or name.endswith(":cloud"):
-        return False
-    try:
-        host = urlsplit(str(settings.ollama_url or "")).hostname or ""
-    except ValueError:
-        return False
-    return egress.is_local_host(host)
+    """Whether the vision slot (``model``, default the configured one) may be
+    given the library's pictures (:func:`model_place.library_ok`)."""
+    return model_place.library_ok("vision", model)
 
 
 async def ollama_vision(jpeg: bytes) -> str:
@@ -391,13 +380,14 @@ async def ollama_vision(jpeg: bytes) -> str:
     model = vision_model()
     if not model:
         raise Skip(CODE_VISION_MISSING)
-    if not vision_is_local(model):
+    if not await asyncio.to_thread(vision_is_local, model):
         raise Skip(CODE_VISION_NOT_LOCAL)
     msgs = [{"role": "user", "content": PHOTO_PROMPT, "images": [base64.b64encode(jpeg).decode("ascii")]}]
     out: list[str] = []
     try:
         async for d in ollama.chat_stream(msgs, model=model, think=False,
                                           num_ctx=settings.ollama_vision_num_ctx or None,
+                                          **({"home_only": True} if llm_endpoint.active() else {}),
                                           num_predict=VISION_NUM_PREDICT, temperature=0.2,
                                           format=PHOTO_SCHEMA):
             out.append(d)
@@ -508,12 +498,15 @@ class PhotoCaptionAnalyser:
         """Captions out of date for ``model`` / ``ai_on`` back in the queue."""
         if not ai_on or not model:
             return 0
+        # Skipped because the server was elsewhere: tried again once it is home.
+        home = CODE_VISION_NOT_LOCAL if await asyncio.to_thread(vision_is_local, model) else "ai-off"
         ids = [int(r[0]) for r in (await s.execute(text(
             "SELECT st.item_id FROM media_item_stages st JOIN media_items m ON m.id = st.item_id "
             "WHERE st.analyser = :a AND m.kind = 'image' AND ("
-            "  (st.state = 'skipped' AND st.error_code IN (:off, :missing))"
+            "  (st.state = 'skipped' AND st.error_code IN (:off, :missing, :home))"
             "  OR (st.state = 'done' AND m.vision_model IS NOT NULL AND m.vision_model <> :model))"),
-            {"a": self.name, "off": "ai-off", "missing": CODE_VISION_MISSING, "model": model})).all()]
+            {"a": self.name, "off": "ai-off", "missing": CODE_VISION_MISSING, "home": home,
+             "model": model})).all()]
         if not ids:
             return 0
         await s.execute(text(

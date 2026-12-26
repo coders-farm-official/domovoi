@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import json
 import logging
 import re
@@ -66,6 +67,8 @@ from typing import Any, Awaitable, Callable
 
 from sqlalchemy import text
 
+from domovoi import model_place
+from domovoi import llm_endpoint
 from domovoi import ai_features
 from domovoi.chat_video import context, media, plan
 from domovoi.db.session import session_scope
@@ -111,6 +114,9 @@ CODE_TOO_BIG = "video-too-big"
 CODE_STT_OFF = "stt-off"
 CODE_VISION_MISSING = "vision-model-missing"
 CODE_FACES_OFF = "faces-off"
+#: The model server isn't on the home network: what was said in a video, and
+#: its file name, are not sent to it.
+CODE_SUMMARY_NOT_LOCAL = "summary-model-not-local"
 CODE_UNSUPPORTED = "video-format-unsupported"
 
 #: The containers and picture codecs a library video may be (security
@@ -353,9 +359,8 @@ Vision = Callable[[bytes], Awaitable[str]]
 
 
 def vision_model() -> str:
-    from domovoi.config import settings
 
-    return (settings.ollama_vision_model or "").strip()
+    return llm_endpoint.model("vision").strip()
 
 
 async def ollama_frame(jpeg: bytes) -> str:
@@ -368,13 +373,14 @@ async def ollama_frame(jpeg: bytes) -> str:
         raise Skip(CODE_VISION_MISSING)
     from domovoi.media_understanding.photos import CODE_VISION_NOT_LOCAL, vision_is_local
 
-    if not vision_is_local(model):
+    if not await asyncio.to_thread(vision_is_local, model):
         raise Skip(CODE_VISION_NOT_LOCAL)
     msgs = [{"role": "user", "content": FRAME_PROMPT, "images": [base64.b64encode(jpeg).decode("ascii")]}]
     out: list[str] = []
     try:
         async for d in ollama.chat_stream(msgs, model=model, think=False,
                                           num_ctx=settings.ollama_vision_num_ctx or None,
+                                          **({"home_only": True} if llm_endpoint.active() else {}),
                                           num_predict=FRAME_NUM_PREDICT, temperature=0.2):
             out.append(d)
     except ollama.OllamaChatError as e:
@@ -594,6 +600,20 @@ class VideoFramesAnalyser:
     def wanted(self, item: Item, sw: dict[str, Any]) -> bool:
         return True
 
+    async def requeue(self, s: Any, model: str, ai_on: bool) -> int:
+        """Frames skipped for an internet model, once it is home again, and
+        those videos' summaries, which were written without them."""
+        from domovoi.media_understanding.photos import CODE_VISION_NOT_LOCAL, vision_is_local
+
+        if not ai_on or not model or not await asyncio.to_thread(vision_is_local, model):
+            return 0
+        await s.execute(text(
+            "UPDATE media_item_stages SET state = 'pending', progress = '{}'::jsonb, attempts = 0, "
+            "spent_s = 0, error_code = NULL, updated_at = now() WHERE analyser = :summary AND state = 'done' "
+            "AND item_id IN (SELECT item_id FROM media_item_stages WHERE analyser = :a AND state = 'skipped' "
+            "AND error_code = :c)"), {"summary": SUMMARY, "a": self.name, "c": CODE_VISION_NOT_LOCAL})
+        return await requeue_skipped(s, self.name, CODE_VISION_NOT_LOCAL)
+
     async def _described(self, item_id: int) -> dict[int, float]:
         async with session_scope() as s:
             rows = (await s.execute(text(
@@ -659,6 +679,23 @@ class VideoFramesAnalyser:
             await ctx.save(p)
 
 
+async def requeue_skipped(s: Any, analyser: str, code: str) -> int:
+    """Put back the items ``analyser`` skipped with ``code``."""
+    ids = [int(r[0]) for r in (await s.execute(text(
+        "SELECT item_id FROM media_item_stages WHERE analyser = :a AND state = 'skipped' "
+        "AND error_code = :c"), {"a": analyser, "c": code})).all()]
+    if not ids:
+        return 0
+    await s.execute(text(
+        "UPDATE media_item_stages SET state = 'pending', progress = '{}'::jsonb, attempts = 0, spent_s = 0, "
+        "error_code = NULL, updated_at = now() WHERE analyser = :a AND item_id = ANY(:ids)"),
+        {"a": analyser, "ids": ids})
+    await s.execute(text(
+        "UPDATE media_items SET state = 'pending', attempts = 0, error_code = NULL, new_arrival = false, "
+        "updated_at = now() WHERE id = ANY(:ids) AND state = 'done'"), {"ids": ids})
+    return len(ids)
+
+
 class VideoSummaryAnalyser:
     """A summary of the whole video and a suggested title."""
 
@@ -674,6 +711,12 @@ class VideoSummaryAnalyser:
 
     def wanted(self, item: Item, sw: dict[str, Any]) -> bool:
         return True
+
+    async def requeue(self, s: Any, model: str, ai_on: bool) -> int:
+        """Summaries skipped for an internet server, once it is home again."""
+        if not ai_on or not await asyncio.to_thread(model_place.library_ok, "qa"):
+            return 0
+        return await requeue_skipped(s, self.name, CODE_SUMMARY_NOT_LOCAL)
 
     async def run(self, item: Item, ctx: StepContext) -> None:
         scan = await _scan(item)
@@ -693,6 +736,11 @@ class VideoSummaryAnalyser:
             [{"at_s": f["at_s"], "description": f["caption"]} for f in frames])
         user += "\nThen, on its own last line, write \"Title:\" and a short title for the video of at most eight words."
         write = self.write or ctx.runner.brains.write
+        if self.write is None:
+            if not await asyncio.to_thread(model_place.library_ok, "qa"):
+                raise Skip(CODE_SUMMARY_NOT_LOCAL)
+            if llm_endpoint.active():
+                write = functools.partial(write, home_only=True)
         raw = await _Uncharged(ctx).model_step(lambda: write(system, user, context.SUMMARY_NUM_PREDICT + 30))
         summary, title = parse_summary(raw, code)
         if not summary:
@@ -710,9 +758,8 @@ class VideoSummaryAnalyser:
 
 
 def _chat_model() -> str | None:
-    from domovoi.config import settings
 
-    return (settings.ollama_model or "").strip() or None
+    return llm_endpoint.model("qa").strip() or None
 
 
 # ─── reading: the timeline ────────────────────────────────────────────────

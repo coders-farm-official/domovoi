@@ -225,6 +225,24 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "happening, check Settings → Chat & AI → Models and use Report a problem.",
         "models",
     ),
+    "model_not_added": _e(
+        "That model isn't one of this house's",
+        "It runs on the internet, or Domovoi can't tell that it doesn't, so only an admin can have the "
+        "house use it: Settings → Chat & AI → Models.",
+        "models",
+    ),
+    "model_internet_off": _e(
+        "Internet access is off",
+        "The model picked runs on the internet, or Domovoi can't tell that it doesn't, and your "
+        "internet answer is No. Pick a model that runs at home (Settings → Chat & AI → Models).",
+        "models",
+    ),
+    "model_waiting": _e(
+        "The AI is waiting for an admin",
+        "The model picked runs on the internet and nobody has agreed to it, so nothing is sent to it. An "
+        "admin can agree, or pick a model that runs at home: Settings → Chat & AI → Models.",
+        "models",
+    ),
     "empty_reply": _e(
         "The model gave an empty answer",
         "The model finished without saying anything. Send the message again, or ask it in other "

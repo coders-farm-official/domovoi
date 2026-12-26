@@ -610,7 +610,12 @@ async def _settle():
 
 @pytest.mark.asyncio
 async def test_completions_get_a_touch_once_answered(touches, monkeypatch):
+    from domovoi import model_place
     from domovoi.sdk.http import HttpFactory
+
+    # No Ollama here to say where these models run: they are at home.
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: False)
+    monkeypatch.setattr(model_place, "_said", {})
 
     monkeypatch.setattr(settings, "use_stubs", False)
     async with HttpFactory().client(transport=httpx.MockTransport(touches.handler)) as c:
@@ -629,7 +634,12 @@ async def test_completions_get_a_touch_once_answered(touches, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_no_touch_under_stubs_for_another_model_or_an_unload(touches, monkeypatch):
+    from domovoi import model_place
     from domovoi.sdk.http import HttpFactory
+
+    # No Ollama here to say where these models run: they are at home.
+    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: False)
+    monkeypatch.setattr(model_place, "_said", {})
 
     async with HttpFactory().client(transport=httpx.MockTransport(touches.handler)) as c:
         await c.post(touches.url, json={"model": "llama3.2:3b", "prompt": "hi"})     # USE_STUBS
@@ -649,6 +659,10 @@ def test_no_core_path_uses_the_openai_compatible_endpoints():
     hits = []
     for path in _py_files():
         if path.name == "http.py" and path.parent.name == "sdk":
+            continue
+        # Another kind of model server (domovoi/llm_endpoint.py): it has no
+        # keep_alive, and Domovoi doesn't manage what it keeps loaded.
+        if path.name == "openai_compat.py":
             continue
         for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             code = line.split("#", 1)[0]

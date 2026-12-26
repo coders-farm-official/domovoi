@@ -69,7 +69,12 @@ class _Whisper:
 
 
 @pytest.fixture
-def satellite(tmp_path, monkeypatch):
+def satellite(db_session, tmp_path, monkeypatch):
+    # db_session for its emptying of the lane database, not for the session:
+    # the app's timer watcher announces every due row to every connected
+    # room, so a reminder an earlier test left (a 5 AM alarm in the garage,
+    # set on a pinned past date) was said in this one where "Saved as ..."
+    # was expected.
     docs = tmp_path / "Documents"
     docs.mkdir()
     (docs / "House rules.md").write_text("# House rules\n\nShoes off at the door. Quiet after ten.\n",
