@@ -181,6 +181,9 @@ public final class ListenAlongModel {
     /// lets return at once for the reconnect's short delays).
     private let pollWait: @Sendable (Double) async throws -> Void
     private var pollTask: Task<Void, Never>?
+    /// Which loop ``pollTask`` holds, so an old loop that ends late can't
+    /// clear a newer one's reference.
+    private var pollEpoch = 0
     private let clock: @Sendable () -> Int64
     private var lag = HeardLag()
 
@@ -452,11 +455,16 @@ public final class ListenAlongModel {
     private func startNowPlayingPoll() {
         guard pollTask == nil else { return }
         let pollWait = self.pollWait
+        pollEpoch &+= 1
+        let epoch = pollEpoch
         pollTask = Task { @MainActor [weak self] in
             // Ends only when cancelled (``finish(saying:)``) or the model is
             // gone. A tick while the phone is moving to another room
             // (`.joining`) reads nothing and the loop goes on.
-            defer { self?.pollTask = nil }
+            // If the loop ever ends, free the slot so `begin` can start one,
+            // but only if it is still this loop's: after `finish` and a new
+            // `begin`, the slot belongs to the new loop.
+            defer { if self?.pollEpoch == epoch { self?.pollTask = nil } }
             while !Task.isCancelled {
                 do { try await pollWait(ListenAlongRules.nowPlayingSec) } catch { return }
                 guard let self else { return }
