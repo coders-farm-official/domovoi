@@ -80,8 +80,8 @@ class PhoneDocJobTest {
     }
 
     private fun controller(
-        jobEngine: (() -> LlmEngine)? = null,
         dispatcher: CoroutineDispatcher = Dispatchers.Default,
+        jobEngine: (() -> LlmEngine)? = null,
     ): AssistantController {
         llm.files.forEach { f -> store.fileFor(llm, f).apply { parentFile!!.mkdirs(); writeBytes(ByteArray(f.size.toInt())) } }
         store.markInstalled(llm)
