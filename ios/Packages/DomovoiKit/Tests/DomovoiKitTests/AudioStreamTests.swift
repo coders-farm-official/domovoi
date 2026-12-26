@@ -372,10 +372,40 @@ final class AudioStreamTests: XCTestCase {
         XCTAssertEqual(2, model.queue.count)
     }
 
-    /// A play on a cold gate starts with bare addresses, takes the proof, and
-    /// hands the engine the same place with the token in.
-    func testAColdGateTakesTheProofAndRebuildsWithTheToken() async {
-        answerHealth()
+    // MARK: - a cold gate
+
+    /// A client whose gate has proved nothing, over a house whose
+    /// `/api/health` answer the case holds until it says (bounded, so a case
+    /// that forgets to release fails on an assertion rather than hanging).
+    private struct ColdHouse {
+        let model: PlayerModel
+        let engine: FakePlayerEngine
+        let health: HealthGate
+    }
+
+    private final class HealthGate: @unchecked Sendable {
+        private let gate = DispatchSemaphore(value: 0)
+        private let seen = Shared<Int>(0)
+        var arrivals: Int { seen.current }
+        func release() { gate.signal() }
+        func hold(_ request: URLRequest) {
+            seen.mutate { $0 += 1 }
+            _ = gate.wait(timeout: .now() + 10)
+        }
+    }
+
+    private func coldHouse() -> ColdHouse {
+        StubURLProtocol.answerConcurrently()
+        let health = HealthGate()
+        StubURLProtocol.dispatch { request in
+            guard let url = request.url,
+                  let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  parts.path == "/api/health"
+            else { return .json("{}", status: 404) }
+            health.hold(request)
+            let challenge = parts.queryItems?.first { $0.name == "challenge" }?.value
+            return .json((try? TestIdentity.real.healthBody(challenge: challenge)) ?? "{}")
+        }
         let client = container(store(token: tokenA)).client   // no proof taken yet
         let engine = FakePlayerEngine()
         let model = PlayerModel(
@@ -383,10 +413,96 @@ final class AudioStreamTests: XCTestCase {
             session: RecordingPlayerAudioSession(), nowPlaying: RecordingNowPlayingPublisher(),
             clock: PlayerTestClock(nowMs: 10_000)
         )
+        return ColdHouse(model: model, engine: engine, health: health)
+    }
 
-        model.play([PlayerSeed.transmission], startAt: 0)
-        XCTAssertFalse(engine.lastSetItems[0].contains("device_token"), "nothing proved yet")
+    private var setItemCalls: (FakePlayerEngine) -> Int {
+        { e in e.calls.filter { if case .setItems = $0 { return true } else { return false } }.count }
+    }
 
-        await settleOnWall({ engine.lastSetItems.first?.contains("device_token=\(self.tokenA)") == true }, "the rebuilt address")
+    /// A play on a cold gate whose first item has not loaded starts with bare
+    /// addresses, takes the proof, and hands the engine the same place again
+    /// with the token in.
+    func testAColdGateTakesTheProofAndRebuildsWithTheToken() async {
+        let h = coldHouse()
+        h.engine.slowLoads = true     // the bare item has not loaded
+
+        h.model.play([PlayerSeed.transmission], startAt: 0)
+        XCTAssertFalse(h.engine.lastSetItems[0].contains("device_token"), "nothing proved yet")
+        await settleOnWall({ h.health.arrivals > 0 }, "the proof being asked for", limit: 120)
+        h.health.release()
+
+        await settleOnWall(
+            { h.engine.lastSetItems.first?.contains("device_token=\(self.tokenA)") == true },
+            "the rebuilt address", limit: 120
+        )
+    }
+
+    /// The rebuild is at the place the caller meant: a resumed podcast whose
+    /// bare item has not loaded reports 0, and must not start over.
+    func testTheRebuildKeepsTheResumeOffsetNotTheEnginesClock() async {
+        let h = coldHouse()
+        h.engine.slowLoads = true
+
+        h.model.play([PlayerSeed.episode], startAt: 0, resumeSec: 1_234)
+        h.engine.currentTimeSec = 0   // a source that failed or has not loaded
+        await settleOnWall({ h.health.arrivals > 0 }, "the proof being asked for", limit: 120)
+        h.health.release()
+        await h.model.settleProofForTests()
+
+        XCTAssertTrue(h.engine.lastSetItems[0].contains("device_token=\(tokenA)"))
+        XCTAssertEqual(1_234, h.engine.lastOffset)
+        XCTAssertEqual(2, setItemCalls(h.engine))
+    }
+
+    /// A house that is not behind a proxy plays the bare address: once the
+    /// item is playing, taking the proof changes nothing and nothing is
+    /// re-buffered.
+    func testAnItemAlreadyPlayingIsLeftAlone() async {
+        let h = coldHouse()                       // the fake plays at once
+
+        h.model.play([PlayerSeed.transmission], startAt: 0)
+        XCTAssertEqual(.playing, h.engine.status)
+        await settleOnWall({ h.health.arrivals > 0 }, "the proof being asked for", limit: 120)
+        h.health.release()
+        await h.model.settleProofForTests()
+
+        XCTAssertEqual(1, setItemCalls(h.engine), "no rebuild for an item that is playing")
+        XCTAssertFalse(h.engine.lastSetItems[0].contains("device_token"))
+    }
+
+    /// A pause while the proof is being taken stays a pause: the rebuild
+    /// hands the engine the sources and does not play.
+    func testAPauseDuringTheProofIsNotResumed() async {
+        let h = coldHouse()
+        h.engine.slowLoads = true
+
+        h.model.play([PlayerSeed.transmission], startAt: 0)
+        await settleOnWall({ h.health.arrivals > 0 }, "the proof being asked for", limit: 120)
+        h.model.pause()
+        h.engine.status = .idle       // paused before it ever loaded
+        let plays = h.engine.playCount
+        h.health.release()
+        await h.model.settleProofForTests()
+
+        XCTAssertTrue(h.engine.lastSetItems[0].contains("device_token=\(tokenA)"), "still rebuilt with the token")
+        XCTAssertEqual(plays, h.engine.playCount, "nobody asked it to play again")
+        XCTAssertFalse(h.model.isPlaying)
+    }
+
+    /// A skip takes the proof the same way a play does: from a phone song
+    /// (nothing gated, so nothing was asked) to a library song on a cold gate.
+    func testASkipOnAColdGateTakesTheProofToo() async {
+        let h = coldHouse()
+        h.engine.slowLoads = true
+        h.model.play([PlayerSeed.phoneSong, PlayerSeed.transmission], startAt: 0)
+        XCTAssertEqual(0, h.health.arrivals, "a phone song needs no proof")
+
+        h.model.next()
+        await settleOnWall({ h.health.arrivals > 0 }, "the proof being asked for", limit: 120)
+        h.health.release()
+        await h.model.settleProofForTests()
+
+        XCTAssertTrue(h.engine.lastSetItems[0].contains("device_token=\(tokenA)"))
     }
 }

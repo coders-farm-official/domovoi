@@ -588,7 +588,6 @@ public final class PlayerModel {
         engine.play()
         isPlaying = true
         refreshNowPlaying()
-        proofThenRebuild()
         return left
     }
 
@@ -975,6 +974,7 @@ public final class PlayerModel {
         if keepPlaying && wantsPlay { engine.play() }
         updatePosition()
         syncShowsPause()
+        proofThenRebuild(offsetSec: offsetSec, keepPlaying: keepPlaying)
     }
 
     private func syncShowsPause() {
@@ -1021,23 +1021,31 @@ public final class PlayerModel {
         engine.play()
         isPlaying = true
         refreshNowPlaying()
-        proofThenRebuild()
     }
-
-    /// The task that takes the server's proof after a play that found none.
-    private var proofRebuild: Task<Void, Never>?
 
     /// A cold identity gate (nothing proved on this network yet, or the
     /// proof ran out) leaves an audio address with **no token**
     /// (``AudioStream``), which a house behind its own proxy answers with a
-    /// 401 and the player with silence. The play entries are synchronous, so
-    /// the proof is taken right after them: only when the current item has a
-    /// gated address, the phone is paired and the gate says no (a warm gate
-    /// costs nothing), then the engine is handed the same place again with
-    /// the token in. ``DomovoiClient/prepareIdentity(forAddress:wsUpgrade:)``
-    /// has its own time bound; a proof that fails, or a token that is still
-    /// not allowed (a wait, room mode), leaves the bare addresses as they are.
-    private func proofThenRebuild() {
+    /// 401 and the player with silence. Every move that hands the engine its
+    /// sources ends in ``rebuildEngine(offsetSec:keepPlaying:)``, and that
+    /// calls this once, so a play, a skip, a part advance and a seek all take
+    /// the proof the same way.
+    ///
+    /// It acts only when the phone is paired, the current item has a gated
+    /// address and the gate says "not proved" (a warm gate costs nothing).
+    /// It takes the proof (``DomovoiClient/prepareIdentity(forAddress:wsUpgrade:)``
+    /// has its own time bound), and then hands the engine the same sources
+    /// again **only if the bare item is not doing fine**: failed, or still
+    /// not ready. A house that is not behind a proxy plays the bare address,
+    /// and a rebuild would re-buffer it; the next natural rebuild picks the
+    /// token up.
+    ///
+    /// The rebuild is at `offsetSec`, the place the caller meant, not at the
+    /// engine's clock: an item that failed or has not loaded reports 0, and
+    /// a resumed book or podcast must not start over (nor save 0). Whether it
+    /// plays is read again after the wait, so a pause in the meantime stays a
+    /// pause. A rebuild by anyone else cancels this one.
+    private func proofThenRebuild(offsetSec: Double, keepPlaying: Bool) {
         proofRebuild?.cancel()
         proofRebuild = nil
         guard let item = current, client.deviceToken != nil else { return }
@@ -1055,9 +1063,19 @@ public final class PlayerModel {
                   (now.uid, self.index, self.partIndex, self.playHereGen) == stamp,
                   paths.contains(where: { AudioStream.hasToken($0, client: self.client) })
             else { return }
-            self.rebuildEngine(offsetSec: self.engine.currentTimeSec, keepPlaying: true)
+            switch self.engine.status {
+            case .idle, .failed: break
+            case .readyToPlay, .playing: return
+            }
+            self.rebuildEngine(offsetSec: offsetSec, keepPlaying: keepPlaying)
         }
     }
+
+    /// The proof-then-rebuild task, for a case that has to wait for it.
+    func settleProofForTests() async { await proofRebuild?.value }
+
+    /// The task that takes the server's proof after a rebuild that found none.
+    private var proofRebuild: Task<Void, Never>?
 
     private func advanceItem() {
         guard index < queue.count - 1 else { return }
@@ -1497,7 +1515,12 @@ public final class PlayerModel {
             index = plan.keptIndex
             // The engine still holds the removed entries behind it, with the
             // old house's `device_token` in their addresses (``AudioStream``):
-            // they would play when this one ends. Hand it what is left.
+            // they would play when this one ends. Hand it what is left. A
+            // rebuild, not a trim of the queued items: the protocol has no
+            // removal, and the model's `engineBase` / the engine's own
+            // `currentIndex` are worked out from the sources the engine was
+            // last handed, so removing some behind its back would leave the
+            // two out of step. The cost is one re-buffer of the playing item.
             rebuildEngine(offsetSec: engine.currentTimeSec, keepPlaying: true)
         }
         refreshNowPlaying()
