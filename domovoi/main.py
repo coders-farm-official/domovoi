@@ -2148,17 +2148,18 @@ async def health(
                 if source is not None:
                     join_problems.identity_checked(source)
         else:
-            log.warning(
-                "refused to sign the identity proof for %s: it is not an "
-                "address of this server. Only if someone set a satellite up "
-                "with that address (a name, a NAT or a port-forward that "
-                "reaches this server) does it belong in TRUSTED_HOSTS; "
-                "otherwise something between a satellite and this server may "
-                "be relaying its questions, and it must not be listed.", addr,
-            )
-            # And where an admin looks: Settings → Rooms says it too. Not for
-            # a caller from outside: they would choose what it says.
+            # Nothing is logged or shown on Rooms for a caller from outside
+            # the home: they would choose what it says.
             if request is None or not outside_gate.is_outside(request):
+                log.warning(
+                    "refused to sign the identity proof for %s: it is not an "
+                    "address of this server. Only if someone set a satellite up "
+                    "with that address (a name, a NAT or a port-forward that "
+                    "reaches this server) does it belong in TRUSTED_HOSTS; "
+                    "otherwise something between a satellite and this server may "
+                    "be relaying its questions, and it must not be listed.", addr,
+                )
+                # And where an admin looks: Settings → Rooms says it too.
                 join_problems.addr_refused(addr)
             block: dict[str, Any] = identity.public_document()
             block["challenge"] = challenge
