@@ -224,9 +224,18 @@ final class PlayerHarness {
         self.session = session
         self.nowPlaying = publisher
         self.clock = clock
+        // Not `liveDeviceID ?? { deviceID }`: Swift 6.2 infers the literal
+        // as `@Sendable` and then refuses the non-Sendable optional.
+        let fixedID = deviceID
+        let readID: @MainActor () -> String
+        if let liveDeviceID {
+            readID = liveDeviceID
+        } else {
+            readID = { fixedID }
+        }
         self.model = PlayerModel(
             client: container.client,
-            deviceID: liveDeviceID ?? { deviceID },
+            deviceID: readID,
             engine: engine,
             session: session,
             nowPlaying: publisher,
