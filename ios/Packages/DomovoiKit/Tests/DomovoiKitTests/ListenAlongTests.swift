@@ -105,11 +105,12 @@ final class ListenAlongTests: XCTestCase {
                 waits.add(sec)
                 if sec >= 5 { try await Task.sleep(for: .seconds(3600)) }
             },
-            // The now-playing poll: parked, like the heartbeat. A test reads
-            // now-playing by hand; no real 3 s timer is left sleeping behind
-            // a finished test.
+            // The now-playing poll: parked, like the heartbeat; a test reads
+            // now-playing by hand.
             pollWait: { _ in try await Task.sleep(for: .seconds(3600)) }
         )
+        // No heartbeat, reconnect or poll task outlives its test.
+        addTeardownBlock { @MainActor in if model.isActive { await model.leaveNow() } }
         return Rig(model: model, audio: audio, session: session, lock: lock, waits: waits)
     }
 

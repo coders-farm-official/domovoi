@@ -33,34 +33,38 @@ final class ListenAlongLyricsTests: XCTestCase {
 
     /// The now-playing poll's wait, released by hand: one `tick()` is one
     /// interval passing. No real time anywhere.
+    /// The poll's wait, driven by the test: `tick()` lets one wait return. An
+    /// `AsyncStream` underneath, so a cancelled wait just ends (no stored
+    /// continuations to resume).
     final class PollGate: @unchecked Sendable {
         private let lock = NSLock()
-        private var permits = 0
-        private var waiting: [CheckedContinuation<Void, Error>] = []
+        private var iterating = 0
+        private var asked_ = 0
+        private let ticks: AsyncStream<Void>
+        private let feed: AsyncStream<Void>.Continuation
+
+        init() {
+            (ticks, feed) = AsyncStream<Void>.makeStream(bufferingPolicy: .unbounded)
+        }
+
         /// How many waits have been asked for.
-        private(set) var asked = 0
+        var asked: Int { lock.lock(); defer { lock.unlock() }; return asked_ }
+        /// How many waits are suspended now.
+        var waiters: Int { lock.lock(); defer { lock.unlock() }; return iterating }
 
         func wait() async throws {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                    lock.lock()
-                    asked += 1
-                    if permits > 0 { permits -= 1; lock.unlock(); c.resume() }
-                    else { waiting.append(c); lock.unlock() }
-                }
-            } onCancel: {
-                lock.lock(); let all = waiting; waiting = []; lock.unlock()
-                all.forEach { $0.resume(throwing: CancellationError()) }
-            }
+            bump(1, asked: 1)
+            defer { bump(-1, asked: 0) }
+            for await _ in ticks { return }
+            throw CancellationError()
         }
 
-        func tick() {
-            lock.lock()
-            if waiting.isEmpty { permits += 1; lock.unlock() }
-            else { let c = waiting.removeFirst(); lock.unlock(); c.resume() }
+        private func bump(_ waiting: Int, asked: Int) {
+            lock.lock(); defer { lock.unlock() }
+            iterating += waiting; asked_ += asked
         }
 
-        var waiters: Int { lock.lock(); defer { lock.unlock() }; return waiting.count }
+        func tick() { feed.yield() }
     }
 
     private struct Rig {
@@ -105,6 +109,7 @@ final class ListenAlongLyricsTests: XCTestCase {
             clock: { clock.current },
             pollWait: { _ in try await gate.wait() }
         )
+        addTeardownBlock { @MainActor in if model.isActive { await model.leaveNow() } }
         return Rig(gate: gate, model: model, audio: audio, clock: clock, container: container)
     }
 
@@ -510,21 +515,25 @@ final class ListenAlongLyricsTests: XCTestCase {
         XCTAssertEqual(reads, r.model.reads, "no read after leaving")
     }
 
-    func testAHandOffRestartsThePollAndKeepsNothingOfTheOldRead() async {
+    func testAfterAHandOffTheNextPollReadsTheNewHostAndTheLoopIsTheSameOne() async {
         let house = ListenAlongTests.House()
         house.on("/api/music/listen/join", joined())
         house.on("/api/music/listen/heartbeat", .json("""
         {"listening":true,"room_id":"kitchen","host_room":"den","stream_url":"\(streamDen)","state":"play",
          "listeners":[],"heartbeat_sec":15}
         """))
-        house.on("/api/music/now-playing", .json("[\(nowPlaying())]"))
+        house.on("/api/music/now-playing", .json("[\(nowPlaying()),\(nowPlaying("den", track: 9))]"))
         let r = rig(house)
         _ = await r.model.joinNow("kitchen")
         await pump("a reading") { r.model.heard != nil }
         await pump("the poll waits") { r.gate.waiters == 1 }
         await r.model.beat()
-        XCTAssertNil(r.model.heard)
-        await pump("the new poll waits") { r.gate.waiters == 1 }
+        XCTAssertEqual(1, r.gate.waiters, "the same loop is still waiting")
+        let asked = r.gate.asked
+        r.gate.tick()
+        await pump("the next poll read the new host") { r.model.heard?.trackID == 9 }
+        XCTAssertEqual("den", r.model.hostRoom)
+        await pump("the same loop waits again") { r.gate.asked == asked + 1 && r.gate.waiters == 1 }
     }
 
     /// A read that began before the stream was replaced, on the same host, is

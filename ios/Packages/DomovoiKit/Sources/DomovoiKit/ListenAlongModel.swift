@@ -444,11 +444,13 @@ public final class ListenAlongModel {
 
     /// Read now-playing every ``ListenAlongRules/nowPlayingSec`` while
     /// listening (Android's poll): the first read lands before the stream has
-    /// buffered, so the phone's delay is only measured by a later one. Started
-    /// again on a hand-off (a read in flight belongs to the room left), and
-    /// stopped by ``finish(saying:)``.
+    /// buffered, so the phone's delay is only measured by a later one. One
+    /// loop per session: started by ``begin``, stopped only by
+    /// ``finish(saying:)``. A hand-off doesn't touch it; each tick reads the
+    /// current host and stream, and ``readNowPlaying`` drops an answer about
+    /// one left.
     private func startNowPlayingPoll() {
-        pollTask?.cancel()
+        guard pollTask == nil else { return }
         let mine = generation
         let pollWait = self.pollWait
         pollTask = Task { @MainActor [weak self] in
@@ -513,23 +515,22 @@ public final class ListenAlongModel {
         if let state = answer.state { self.state = state }
         // Another room's player now: its song isn't known yet, and what was
         // heard of the last one is no help.
-        var handedOff = hostRoom != before && before != nil
-        if handedOff { forgetHeard() }
+        if hostRoom != before && before != nil { forgetHeard() }
         listeners = answer.listeners
         heartbeatSec = ListenAlongRules.heartbeatSec(answer.heartbeatSec)
         let next = given ?? houseStream(answer.streamURL)
         if let next, force || next.absoluteString != streamURL {
             // A stream that replaces another is a hand-off (the very first one
             // of a session has no reading to forget).
-            if streamURL != nil { forgetHeard(); handedOff = true }
+            if streamURL != nil { forgetHeard() }
             streamURL = next.absoluteString
             reconnectAttempt = 0
             reconnecting = false
             audio.start(next)
         }
-        // A read in flight is about the room (or stream) left: its poll ends
-        // and a new one starts, and nothing of that read is kept.
-        if handedOff, pollTask != nil { startNowPlayingPoll() }
+        // A read in flight is about the room (or stream) left: it is dropped
+        // when it lands (``readNowPlaying``), and the poll's next tick reads
+        // the new host.
         publishLockScreen()
     }
 
