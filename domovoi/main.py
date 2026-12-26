@@ -4713,21 +4713,12 @@ async def admin_version_restart(body: _RestartBody | None = None) -> dict[str, A
     away it would roll itself back."""
     if await container_freeze.is_frozen() and await _restart_would_apply():
         await container_freeze.require_unfrozen("update_apply")
-    import time
-
-    def refused(why: str) -> dict[str, Any]:
-        return {"ok": False, "mode": self_restart.restart_mode(), "units": [], "delay_sec": None,
-                "error": why, "in_progress": False}
-
     try:
         async with _update_all().house_moving():
-            # One room's own Upgrade button too, not only a run.
-            table = getattr(app.state, "satellite_upgrades", None) or {}
-            if any(satellite_upgrades.running(table, room, time.time()) for room in list(table)):
-                return refused("a room satellite is being upgraded right now; try again in a few minutes")
             return await self_restart.restart(restart_anyway=bool(body and body.restart_anyway))
     except satellite_update_all.Refused as e:
-        return refused(str(e))
+        return {"ok": False, "mode": self_restart.restart_mode(), "units": [], "delay_sec": None,
+                "error": str(e), "in_progress": False}
 
 
 async def _restart_would_apply() -> bool:
@@ -5218,6 +5209,7 @@ async def _request_satellite_upgrade(room_id: str, expect: str | None = None) ->
 
     # One room's own button: held like a run while the house is changing (a
     # run makes these checks itself).
+    looked = time.monotonic()
     if expect is None:
         why = await _update_all().single_refusal()
         if why is not None:
@@ -5240,7 +5232,7 @@ async def _request_satellite_upgrade(room_id: str, expect: str | None = None) ->
         upgrades = app.state.satellite_upgrades = {}
     now = time.time()
     # Looked at again with no await before the record.
-    if expect is None and _update_all().moving_now():
+    if expect is None and _update_all().moving_now(looked):
         raise HTTPException(status_code=409, detail="the house is being updated right now; "
                                                     "try again in a few minutes")
     under_way = satellite_upgrades.running(upgrades, room_id, now)

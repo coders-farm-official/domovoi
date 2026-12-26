@@ -1136,7 +1136,7 @@ class ReminderHandler(Handler):
             message=message,
             room_id=ctx.satellite_room_id,
         )
-        return self._reply(ctx, await say_saved(reply))
+        return self._reply(ctx, await say_saved(reply) or "Okay, I've set that.")
     async def _create(
         self,
         message: str | None,
@@ -1180,7 +1180,7 @@ class ReminderHandler(Handler):
             room_id=ctx.satellite_room_id,
         )
         return Response(
-            text=await say_saved(reply),
+            text=await say_saved(reply) or "Okay, I've set that reminder.",
             session_id=ctx.session_id,
             matched_handler=self.name,
         )
@@ -1216,7 +1216,7 @@ class ReminderHandler(Handler):
             msg, expires = rows[0]
             due = _spoken_due(expires)
             return Response(
-                text=await say_saved(f"{due[:1].upper()}{due[1:]}: {msg}."),
+                text=await say_saved(f"{due[:1].upper()}{due[1:]}: {msg}.") or "You have reminders set, but I couldn't read them out just now.",
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
@@ -1228,7 +1228,7 @@ class ReminderHandler(Handler):
             text=await say_saved(
                 f"You have {len(rows)} reminders. The next one, "
                 f"{_spoken_due(first_exp)}: {first_msg}. After that: {second_msg}."
-            ),
+            ) or "You have reminders set, but I couldn't read them out just now.",
             session_id=ctx.session_id,
             matched_handler=self.name,
         )

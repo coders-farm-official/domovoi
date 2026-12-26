@@ -452,7 +452,10 @@ class UpdateAll:
         satellite is mid-upgrade, and the run
         starts no other meanwhile."""
         run = (self._state or {}).get("run") or {}
-        if self._busy_running() and any(i.get("state") == UPGRADING for i in run.get("items", [])):
+        # One room's own Upgrade too, not only a run's.
+        table = getattr(self.app.state, "satellite_upgrades", None) or {}
+        if ((self._busy_running() and any(i.get("state") == UPGRADING for i in run.get("items", [])))
+                or any(satellite_upgrades.running(table, room, time.time()) for room in list(table))):
             raise Refused("a room satellite is being upgraded right now; try again in a few minutes")
         self._moving += 1
         try:
@@ -479,12 +482,14 @@ class UpdateAll:
             return _HELD["host_update"]
         return _FINISH_FIRST if await self.house_changing() else None
 
-    def moving_now(self) -> bool:
+    def moving_now(self, since: float) -> bool:
         """Without an await: the house's files are being changed, or a
-        restart was just accepted."""
+        restart was accepted after ``since`` (a ``time.monotonic`` taken
+        before :meth:`single_refusal`, which covers the earlier ones)."""
         from domovoi import self_restart
 
-        return bool(self._moving) or self_restart._request_pending(None)
+        asked = self_restart._REQUEST
+        return bool(self._moving) or (asked is not None and asked[0] >= since)
 
     # ── what needs doing ───────────────────────────────────────────────
 

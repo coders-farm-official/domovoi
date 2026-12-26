@@ -323,3 +323,24 @@ async def test_a_stored_chat_from_before_a_mute_is_ended_on_the_device_too(monke
     assert any(f.get("type") == "chat_end" and f.get("reason") == "muted" for f in ws.sent_text)
     async with session_scope() as s:
         assert not (await SessionRepository(s).get_context(sid)).get("conversational_mode")
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_chat_that_cannot_be_cleared_stays_marked_over(monkeypatch) -> None:
+    ws, sess = _turn_session(monkeypatch)
+    async with session_scope() as s:
+        repo = SessionRepository(s)
+        sid = await repo.get_or_create(None, "kitchen")
+        await repo.set_context_key(sid, "conversational_mode", True)
+    sess.session_id = sid
+
+    async def failing() -> bool:
+        return False
+
+    monkeypatch.setattr(sess, "_clear_chat_mode", failing)
+    await sess._on_device_muted()
+    await sess._process_utterance(b"\x00" * 3_200, trigger="wake_word")
+
+    assert sess._chat_muted_out is True and sess.conversational_mode is False
+    assert any(f.get("type") == "chat_end" for f in ws.sent_text)

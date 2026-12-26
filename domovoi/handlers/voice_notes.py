@@ -277,7 +277,7 @@ class VoiceNotesHandler(Handler):
         bodies = [r[2] for r in rows]
         if len(bodies) == 1:
             return Response(
-                text=await say_saved(f"One note: {bodies[0]}."),
+                text=await say_saved(f"One note: {bodies[0]}.") or "I couldn't read that out just now.",
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
@@ -285,7 +285,7 @@ class VoiceNotesHandler(Handler):
             text=await say_saved(
                 f"{len(bodies)} notes. The most recent: {bodies[0]}. "
                 f"Before that: {bodies[1]}."
-            ),
+            ) or "I couldn't read that out just now.",
             session_id=ctx.session_id,
             matched_handler=self.name,
         )
@@ -302,7 +302,7 @@ class VoiceNotesHandler(Handler):
             )
         _id, _room, body, _at = latest
         return Response(
-            text=await say_saved(f"Your last note: {body}."),
+            text=await say_saved(f"Your last note: {body}.") or "I couldn't read that out just now.",
             session_id=ctx.session_id,
             matched_handler=self.name,
         )

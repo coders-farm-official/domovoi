@@ -160,7 +160,7 @@ class RepeatHandler(Handler):
         from domovoi.friend_houses.messages import say_saved
 
         return Response(
-            text=await say_saved(last),
+            text=await say_saved(last) or "I couldn't say that again just now.",
             session_id=ctx.session_id,
             matched_handler=self.name,
             history_text=stand_in,

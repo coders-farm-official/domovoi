@@ -6534,7 +6534,7 @@ class StreamSession:
                 log.warning("stream %s: session context unreadable for the long-capture "
                             "check: %s", self.room_id, e)
                 ctx_data = {}
-            if ctx_data.get("conversational_mode"):
+            if ctx_data.get("conversational_mode") and not self._chat_muted_out:
                 return overheard.Verdict(overheard.ROUTE, transcript)
             pending = ctx_data.get("pending_confirmation")
         return overheard.screen(
@@ -7149,16 +7149,26 @@ class StreamSession:
                 # end a chat opened after the mute.
                 muted_out, self._chat_muted_out = self._chat_muted_out, False
                 if self.session_id is not None:
-                    async with session_scope() as s:
-                        chat_ctx = await SessionRepository(s).get_context(
-                            self.session_id
-                        )
-                    if muted_out and chat_ctx.get("conversational_mode"):
-                        # A talked-over "let's chat" left it stored: the
-                        # mute ended that chat, on the device too.
-                        await self._clear_chat_mode()
-                        await self.send_chat_end(reason="muted")
-                        chat_ctx = {**chat_ctx, "conversational_mode": None}
+                    try:
+                        async with session_scope() as s:
+                            chat_ctx = await SessionRepository(s).get_context(
+                                self.session_id
+                            )
+                        if muted_out and chat_ctx.get("conversational_mode"):
+                            # A talked-over "let's chat" left it stored: the
+                            # mute ended that chat, on the device too.
+                            chat_ctx = {**chat_ctx, "conversational_mode": None}
+                            if await self._clear_chat_mode() is False:
+                                self._chat_muted_out = True     # again next turn
+                            await self.send_chat_end(reason="muted")
+                    except BaseException as e:
+                        # Whatever fails, the chat ends: the mark is kept.
+                        if muted_out:
+                            self._chat_muted_out = True
+                            self.conversational_mode = False
+                            if isinstance(e, Exception):
+                                await self.send_chat_end(reason="muted")
+                        raise
                     # Refresh the in-memory mirror from the authoritative DB flag
                     # (covers a reconnect that re-bound this session mid-chat).
                     # Not put back by a turn that read it before a mute.
@@ -8422,11 +8432,12 @@ class StreamSession:
 
     # ── Conversational chat mode (Feature 8) ─────────────────────────────
 
-    async def _clear_chat_mode(self) -> None:
+    async def _clear_chat_mode(self) -> bool:
         """Tear down conversational chat mode for this session: cancel the
         silence watchdog, drop the in-memory mirror, and clear the
         ``sessions.context`` flags so the next turn routes as a normal command.
         Idempotent + best-effort (a context-write hiccup never crashes a turn).
+        False when the stored flags could not be cleared.
         The single teardown path used by the exit phrase, the inbound
         ``chat_end`` frame, the silence watchdog, and an ensure_agent failure."""
         self.conversational_mode = False
@@ -8442,7 +8453,7 @@ class StreamSession:
         if sil is not None and not sil.done() and sil is not asyncio.current_task():
             sil.cancel()
         if self.session_id is None:
-            return
+            return True
         try:
             async with session_scope() as s:
                 repo = SessionRepository(s)
@@ -8451,6 +8462,8 @@ class StreamSession:
                 await repo.set_context_key(self.session_id, "chat_start_pending", None)
         except Exception as e:
             log.warning("chat: clearing chat mode failed: %s", e)
+            return False
+        return True
 
     async def _chat_silence_watchdog(self, timeout: float) -> None:
         """Auto-exit an abandoned chat open-mic after ``timeout`` seconds with no

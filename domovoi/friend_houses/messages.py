@@ -703,10 +703,11 @@ _STOCK_WAKE_PHRASES = ("hey jarvis", "alexa", "hey mycroft", "hey rhasspy", "dom
                        "jarvis", "mycroft", "rhasspy")
 
 
-async def wake_phrases() -> list[str]:
-    """Every phrase a speaker in this house might wake to: the stock and
-    published words, the assistant's own name, and the household's trained
-    words."""
+#: The household's trained words as last read.
+_LAST_TRAINED: set[str] = set()
+
+
+def _builtin_wake_phrases() -> set[str]:
     phrases = set(_STOCK_WAKE_PHRASES)
     try:
         from domovoi import wake_default
@@ -723,14 +724,28 @@ async def wake_phrases() -> list[str]:
         phrases.update(n for n in phone_voice._wake_names() if n)
     except Exception:  # noqa: BLE001
         pass
+    return phrases
+
+
+def known_wake_phrases() -> list[str]:
+    """:func:`wake_phrases` without asking the database."""
+    return sorted(_builtin_wake_phrases() | _LAST_TRAINED, key=len, reverse=True)
+
+
+async def wake_phrases() -> list[str]:
+    """Every phrase a speaker in this house might wake to: the stock and
+    published words, the assistant's own name, and the household's trained
+    words (as last read, when they can't be read now)."""
+    global _LAST_TRAINED
     try:
         async with _db() as s:
-            for (phrase,) in await s.execute(text("SELECT phrase FROM wake_words")):
-                if phrase:
-                    phrases.add(str(phrase).lower())
-    except Exception:  # noqa: BLE001 — the built-in phrases still apply
+            _LAST_TRAINED = {
+                str(phrase).lower()
+                for (phrase,) in await s.execute(text("SELECT phrase FROM wake_words")) if phrase
+            }
+    except Exception:  # noqa: BLE001 — the built-in and last-read phrases still apply
         pass
-    return sorted(phrases, key=len, reverse=True)
+    return known_wake_phrases()
 
 
 def safe_name(name: str, phrases: list[str]) -> str:

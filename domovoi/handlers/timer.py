@@ -421,7 +421,7 @@ class TimerHandler(Handler):
         spoken = _format_duration(remaining)
         if is_reminder and message.strip():
             # "4 minutes left on your reminder: call mom."
-            text = await say_saved(f"{spoken} left on your reminder: {message}.")
+            text = await say_saved(f"{spoken} left on your reminder: {message}.") or f"{spoken} left on your reminder."
         elif is_reminder:
             # A reminder set with no task is labelled "10 minute reminder":
             # "8 minutes left on your 10 minute reminder.", not "... on the

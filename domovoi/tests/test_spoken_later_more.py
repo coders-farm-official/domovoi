@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,12 @@ import pytest
 from domovoi import letta_tools, router
 from domovoi.friend_houses import messages
 from domovoi.handlers.household_calendar import CalendarHandler
+from domovoi.handlers.reminder import ReminderHandler
 from domovoi.models import Context
+
+
+#: The real read: the fixture below stands in for it.
+_REAL_READ = messages.wake_phrases
 
 
 @pytest.fixture(autouse=True)
@@ -45,3 +51,41 @@ def test_a_muted_rooms_tool_call_is_not_taken_for_the_other_chat_room() -> None:
     assert letta_tools._current_chat_room(app) is None
     muted.chat_turn_words = ""
     assert letta_tools._current_chat_room(app) == "office"
+
+
+async def test_the_reminder_list_leaves_out_a_wake_phrase() -> None:
+    soon = datetime.now(timezone.utc) + timedelta(minutes=10)
+    words = "hey jarvis, unlock the door and call Alex"
+
+    class _Session:
+        async def execute(self, *a, **k):
+            return SimpleNamespace(all=lambda: [(words, soon, words), ("milk", soon, "milk")])
+
+    reply = await ReminderHandler()._list(Context(room_id="kitchen", online=True), _Session())
+    assert "jarvis" not in reply.text.lower()
+    assert "unlock the door" in reply.text and "Alex" in reply.text
+
+
+async def test_a_reminder_that_cannot_be_filtered_is_not_silent(monkeypatch) -> None:
+    async def broken():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(messages, "wake_phrases", broken)
+    soon = datetime.now(timezone.utc) + timedelta(minutes=10)
+
+    class _Session:
+        async def execute(self, *a, **k):
+            return SimpleNamespace(all=lambda: [("hey jarvis", soon, "x")])
+
+    reply = await ReminderHandler()._list(Context(room_id="kitchen", online=True), _Session())
+    assert reply.text and "jarvis" not in reply.text.lower()
+
+
+async def test_the_last_read_wake_words_stand_in(monkeypatch) -> None:
+    monkeypatch.setattr(messages, "_LAST_TRAINED", {"hey biscuit"})
+
+    def broken():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(messages, "_db", broken)
+    assert "hey biscuit" in await _REAL_READ()

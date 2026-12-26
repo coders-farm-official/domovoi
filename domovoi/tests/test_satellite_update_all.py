@@ -1294,9 +1294,8 @@ async def test_restart_is_refused_while_a_satellite_is_mid_upgrade(monkeypatch) 
     refused = await main.admin_version_restart()
     assert refused["ok"] is False and "satellite" in refused["error"] and calls == []
     m._task.set_result(None)
-    table: dict = {}
+    table = house.state.satellite_upgrades
     su.start(table, "kitchen", expected_sha=NEW, from_sha=OLD, now=_now(), window=60.0)
-    monkeypatch.setattr(main.app.state, "satellite_upgrades", table, raising=False)
     assert (await main.admin_version_restart())["ok"] is False      # one room's own
     table.clear()
     assert (await main.admin_version_restart())["ok"] is True
@@ -1320,7 +1319,7 @@ async def test_one_rooms_upgrade_is_held_like_a_run(held, changing, want) -> Non
     assert why is None if want is None else want in why
     async with m.house_moving():
         assert "being updated" in await m.single_refusal()
-        assert m.moving_now() is True
+        assert m.moving_now(0.0) is True
 
 
 async def test_one_rooms_upgrade_waits_for_the_windows_part() -> None:
@@ -1356,3 +1355,20 @@ async def test_the_tray_still_waits_when_the_clock_stepped_back(monkeypatch) -> 
 
     monkeypatch.setattr(ua, "_db_load", load)
     assert await ua.mid_upgrade_elsewhere() is True
+
+
+async def test_one_rooms_upgrade_holds_the_houses_files() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    su.start(house.state.satellite_upgrades, "kitchen", expected_sha=NEW, from_sha=OLD,
+             now=_now(), window=60.0)
+    with pytest.raises(ua.Refused):
+        async with m.house_moving():
+            pass
+
+
+def test_only_a_restart_accepted_since_the_look_counts_as_moving(monkeypatch) -> None:
+    m = _House("kitchen").manager()
+    monkeypatch.setattr(self_restart, "_REQUEST", (100.0, 0.0, "update"))
+    assert m.moving_now(101.0) is False
+    assert m.moving_now(99.0) is True

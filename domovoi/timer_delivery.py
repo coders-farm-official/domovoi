@@ -1071,6 +1071,7 @@ class TimerDelivery:
         self._closed = False
         # The house's wake words, as last read (:meth:`_unheard`).
         self._wake_phrases: list[str] | None = None
+        self._wake_read: asyncio.Task[None] | None = None
 
     # ── wiring ──────────────────────────────────────────────────────────
 
@@ -1823,11 +1824,17 @@ class TimerDelivery:
             self.on_room_connected(room)
 
     async def _load_wake_phrases(self) -> None:
-        """Read as timers go off, not as each is said: a slow database
-        never holds an alarm's words."""
+        """Read them as timers go off, waiting only a moment: a slow database
+        never holds an alarm, which then uses the last read."""
+        if self._wake_read is None or self._wake_read.done():
+            self._wake_read = asyncio.create_task(self._read_wake_phrases(),
+                                                  name="timer-wake-words")
+        await asyncio.wait({self._wake_read}, timeout=0.2)
+
+    async def _read_wake_phrases(self) -> None:
         try:
-            self._wake_phrases = await asyncio.wait_for(wake_words.wake_phrases(), 3.0)
-        except Exception as e:  # noqa: BLE001 — the last read, or the stock ones
+            self._wake_phrases = await wake_words.wake_phrases()
+        except Exception as e:  # noqa: BLE001 — the last read stays
             log.warning("timer fires: couldn't read the wake words: %s", type(e).__name__)
 
     def _unheard(self, line: str, kind: str) -> str:
@@ -1835,7 +1842,7 @@ class TimerDelivery:
         filtered still says that something went off."""
         try:
             said = wake_words.unheard_whole(
-                line, self._wake_phrases or list(wake_words._STOCK_WAKE_PHRASES))
+                line, self._wake_phrases or wake_words.known_wake_phrases())
         except Exception as e:  # noqa: BLE001 — never said unfiltered
             log.warning("timer fires: couldn't filter a line: %s", type(e).__name__)
             said = ""
