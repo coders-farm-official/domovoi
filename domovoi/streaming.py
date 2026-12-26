@@ -1658,11 +1658,16 @@ async def consume_music_failed(app: Any, room_id: str, ctrl: dict[str, Any]) -> 
     # out matches no resumable entry below either.
     from domovoi.player_relay import url_hash
 
+    # A warning only for a device that proved its key: otherwise the words
+    # are anybody's (domovoi/untrusted_text.py).
+    live = (getattr(app.state, "active_sessions", None) or {}).get(room_id)
+    proved = getattr(live, "token_authenticated", False)
+    log.info("music: the satellite's reason: %r", reason or "?")
     log.warning(
         "music: satellite in room=%s could not play %s (%s attempt(s)): %r",
         room_id, url_hash(url) if url else "?",
         attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else "?",
-        reason or "?",
+        (reason or "?") if proved else "not shown: the satellite hasn't proved its key",
     )
     if not url:
         return
@@ -4452,8 +4457,14 @@ class StreamSession:
                     )
             else:
                 log.warning(
-                    "pairing: validation error for room=%s: %s", self.satellite_id, e
+                    "pairing: validation error for room=%s: %s",
+                    self._named(), type(e).__name__,
                 )
+            # A key that couldn't be checked is never taken on trust: the
+            # lenient fallback is for a device that brought none, or a
+            # database that has no pairing table yet.
+            if presented is not None and not _is_missing_pairing_table(e):
+                return False
             return not settings.satellite_pairing_strict
 
     async def _bind_room(self) -> bool:

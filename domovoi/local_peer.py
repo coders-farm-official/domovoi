@@ -21,7 +21,8 @@ used. The tray, the Mac app's helper and a browser at ``http://localhost`` or
 
 What this can't see: a proxy or tunnel on the PC that keeps the upstream's
 own loopback ``Host`` and adds no header at all (a bare nginx ``proxy_pass``
-to ``127.0.0.1``) looks like this PC (docs/SECURITY_PRIVACY.md).
+to ``127.0.0.1``), and any plain TCP forwarder (``netsh portproxy``,
+``socat``, ``ssh -R``), looks like this PC (docs/SECURITY_PRIVACY.md).
 
 Every Windows account on the PC shares that loopback: the shared-PC trust
 boundary in docs/WINDOWS_HOST.md. A route that relies on this check alone

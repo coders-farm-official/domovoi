@@ -1070,7 +1070,10 @@ class SupportSessions:
         except AttributeError:
             pass
         if count <= REFUSED_LOG_FIRST or count % 100 == 0:
-            short = sid[:8] if isinstance(sid, str) else "?"
+            # The frame's own words, kept only in the shapes they have.
+            short = sid[:8] if isinstance(sid, str) and re.fullmatch(r"[0-9a-f]{8,64}", sid) else "?"
+            if not (isinstance(kind, str) and re.fullmatch(r"support_[a-z_]{1,24}", kind)):
+                kind = "?"
             log.warning("support: refused a %s frame from %s for session %s: %s (%d refused)",
                         str(kind)[:32], satellite_of(sat) or "?", short, why, count)
 

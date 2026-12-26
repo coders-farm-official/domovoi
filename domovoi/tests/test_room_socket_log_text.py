@@ -51,3 +51,40 @@ def test_a_first_hellos_free_fields_are_cut_to_what_they_are() -> None:
     assert streaming._shown_mac(7) is None
     assert streaming._shown_sat_type("voice") == "voice"
     assert streaming._shown_sat_type("Call 555-0100!") == "voice"
+
+
+HALF = "\ud800key"      # what {"pairing_token": "\\ud800key"} decodes to
+
+
+def test_half_a_surrogate_pair_is_hashed_not_raised() -> None:
+    from domovoi import admin_auth
+
+    assert admin_auth.token_sha256(HALF) != admin_auth.token_sha256("key")
+
+
+@pytest.mark.parametrize("strict", [True, False])
+async def test_a_key_that_cannot_be_checked_is_never_taken_on_trust(monkeypatch, strict) -> None:
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from domovoi import streaming
+
+    @asynccontextmanager
+    async def broken():
+        raise OSError("the database did not answer")
+        yield
+
+    async def send(_msg):
+        return None
+
+    async def read_names():
+        return None
+
+    monkeypatch.setattr(streaming, "session_scope", broken)
+    monkeypatch.setattr(streaming.settings, "satellite_pairing_strict", strict)
+    me = SimpleNamespace(
+        ws=SimpleNamespace(scope={}), satellite_id="attic", token_authenticated=False,
+        _safe_send_text=send, _read_names=read_names, _named=lambda: "attic")
+    assert await streaming.StreamSession._validate_pairing(me, {"pairing_token": "k"}) is False
+    # A device that brought none keeps the lenient house's old behaviour.
+    assert await streaming.StreamSession._validate_pairing(me, {}) is (not strict)

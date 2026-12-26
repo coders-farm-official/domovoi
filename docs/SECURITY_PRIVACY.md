@@ -107,7 +107,8 @@ only for pictures and sound.
 **"This PC" behind a proxy on the server.** The tray's and the helper's
 routes answer a request from the server itself, on a loopback `Host`, with no
 forwarding header. A proxy on that computer that adds nothing and passes on a
-loopback `Host` (a bare nginx `proxy_pass http://127.0.0.1:6370;` does) is
+loopback `Host` (a bare nginx `proxy_pass http://127.0.0.1:6370;` does, and so
+does any plain TCP forwarder: `netsh portproxy`, `socat`, `ssh -R`) is
 indistinguishable from the computer itself. Add the `X-Forwarded-For` line
 above to it.
 

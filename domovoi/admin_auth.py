@@ -554,8 +554,11 @@ async def set_password(session: AsyncSession, password: str) -> None:
 
 
 def token_sha256(token: str) -> str:
-    """The stored form of a bearer token (§7.3: only the sha256 persists)."""
-    return hashlib.sha256(token.encode()).hexdigest()
+    """The stored form of a bearer token (§7.3: only the sha256 persists).
+    Never raises: a JSON frame can carry half a surrogate pair, which plain
+    UTF-8 refuses to encode, and an error in a credential check is a path of
+    its own. Such a string matches no real token."""
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 _sha256 = token_sha256  # internal alias
