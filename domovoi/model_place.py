@@ -489,6 +489,8 @@ def refusal_for(model: str, url: str | None = None) -> str | None:
     """Why nothing about the household may go to ``model`` on the server at
     ``url`` now, or None when it may. Unknown counts as not. Blocks."""
     name = str(model or "").strip()
+    if name and not egress.internet_turned_off() and agreed(name, url):
+        return None  # agreed to: nothing to ask anyone about
     where = None
     if name:
         other = url is not None and server_id(url) != server_id(server_url())
@@ -497,8 +499,6 @@ def refusal_for(model: str, url: str | None = None) -> str | None:
         return None
     if egress.internet_turned_off():
         return UNSURE_LINE if where is None else INTERNET_OFF_LINE
-    if name and agreed(name, url):
-        return None
     return UNSURE_WAITING_LINE if where is None else WAITING_LINE
 
 

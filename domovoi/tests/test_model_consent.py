@@ -471,6 +471,23 @@ def test_a_job_with_no_model_is_not_waiting(monkeypatch) -> None:
     assert model_place.consent_refusal("vision") is None
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [
+    {"model": CLOUD, "prompt": SECRET}, {"prompt": SECRET},
+])
+async def test_a_refused_request_fails_at_once(model_server, body) -> None:
+    """The gate answers; it never waits for an admin."""
+    import asyncio
+
+    import httpx
+
+    url, got = model_server
+    async with httpx.AsyncClient(event_hooks={"request": [ai_features.async_request_hook]}) as client:
+        with pytest.raises(model_place.ModelWaiting):
+            await asyncio.wait_for(client.post(f"{url}/api/generate", json=body), 10)
+    assert got == []
+
+
 def test_a_change_of_model_or_server_asks_again(model_server) -> None:
     url, _ = model_server
     assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
