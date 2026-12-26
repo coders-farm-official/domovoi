@@ -16,6 +16,7 @@ import json
 import httpx
 import pytest
 
+from domovoi.config import settings
 from domovoi import llm_activity
 
 
@@ -145,14 +146,19 @@ def test_the_cores_ollama_client_carries_the_counter() -> None:
 def test_chat_stream_counts_while_it_streams(monkeypatch) -> None:
     from domovoi.clients import ollama
 
+    from domovoi import model_place
+
+    # Consent is its own test (test_model_consent.py); this server is made up.
+    monkeypatch.setattr(model_place, "refusal_for", lambda model, url=None: None)
+    monkeypatch.setattr(model_place, "held_already", lambda model, url: None)
+    monkeypatch.setattr(settings, "ollama_url", "http://ollama.test:11434")
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",
                         lambda **kw: real(transport=httpx.MockTransport(_ollama), **kw))
     seen: list[int] = []
 
     async def go():
-        async for _delta in ollama.chat_stream([{"role": "user", "content": "hi"}], model="m",
-                                               base_url="http://ollama.test:11434"):
+        async for _delta in ollama.chat_stream([{"role": "user", "content": "hi"}], model="m"):
             seen.append(llm_activity.in_flight())
         assert llm_activity.in_flight() == 0
 

@@ -107,6 +107,9 @@ class Context(BaseModel):
     # up / down" bumps against the satellite's real level. None when the Pi
     # hasn't reported one yet.
     satellite_volume: int | None = None
+    # Set while a call from a model that isn't on this computer runs
+    # (domovoi/model_place.py): a handler holds back what it may not touch.
+    model_call_remote: bool = False
     # The voice this room's satellite reports speaking in (voices
     # registry), stamped from ``app.state.satellite_voice[room_id]``. None
     # when the Pi hasn't reported a voice → the registry default is used.
@@ -188,6 +191,13 @@ class Context(BaseModel):
     # introduction; "stop" / "hang up" end the call first
     # (router._route_turn). The streaming layer sets it; False elsewhere.
     in_call: bool = False
+    # The audio came from a microphone in another room than ``room_id``
+    # (another device heard best, domovoi/wake_claims.py): who spoke is
+    # still recognized, but no voice print is made or changed from it.
+    far_mic: bool = False
+    # This device's microphone was muted mid-command and another one finished
+    # hearing it: nothing that opens a live microphone here may start.
+    mic_muted: bool = False
     # "phone" for a push-to-talk turn from the app's chat mic
     # (domovoi/phone_voice.py); None for a satellite, /v1/intent and the
     # dashboard. A phone is its own device (owner decisions 2026-10-08):

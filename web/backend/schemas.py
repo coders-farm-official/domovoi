@@ -1640,6 +1640,8 @@ class ConfigUpdateRequest(BaseModel):
     # CORE-7: a config push is a handful of keys, not a payload. The
     # bound is on the NUMBER of keys (pydantic's max_length for a dict);
     # the transport cap on the whole body is in domovoi/transport_guard.py.
+    # Agreed that a model this save picks runs on the internet.
+    confirm_internet_model: bool = False
     changes: dict[str, Any] = Field(..., max_length=MAX_CONFIG_CHANGES)
     # Settings → Privacy → Internet: hand-set settings that should follow the
     # household's internet answer again (their .env line is commented out).

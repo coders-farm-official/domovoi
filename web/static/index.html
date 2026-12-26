@@ -76,6 +76,9 @@
        sheet_editor.jsx the first time a sheet is opened. -->
   <script src="/vendor/marked/marked.min.js"></script>
 
+  <!-- This page asks which house it is talking to before it sends anything
+       that names the person (auth.js House). -->
+  <script>window.DomovoiAsksHouse = true;</script>
   <script type="text/babel" data-presets="react" src="auth.js"></script>
   <!-- Turns rendered markdown back into data before any page shows it.
        Must load before doc_editor.jsx, which refuses to preview without it. -->

@@ -28,7 +28,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from domovoi import admin_auth, egress, git_version, self_restart, windows_side
+from domovoi import admin_auth, egress, git_version, satellite_update_all, self_restart, windows_side
 from domovoi.container_guard import freeze as container_freeze
 from domovoi.main import app as core_app
 
@@ -770,6 +770,11 @@ def linux(monkeypatch):
     monkeypatch.setattr(git_version, "current_sha", current_sha)
     monkeypatch.setattr(self_restart, "restart", restart)
     monkeypatch.setattr(windows_side, "_applied_sha", lambda: s["applied"])
+
+    async def mid_upgrade():
+        return s.get("mid_upgrade", False)
+
+    monkeypatch.setattr(satellite_update_all, "mid_upgrade_elsewhere", mid_upgrade)
     return s
 
 
@@ -789,6 +794,61 @@ async def test_the_pull_records_the_cores_commit_as_its_rollback_baseline(linux,
     monkeypatch.setattr(git_version, "pull", pull)
     r = await windows_side.linux_update()
     assert r["started"] and seen == ["a" * 40]
+
+
+def test_a_claimed_step_counts_as_running_until_it_is_answered(monkeypatch) -> None:
+    t = [1_800_000_000.0]
+    monkeypatch.setattr(windows_side, "_now", lambda: t[0])
+    assert windows_side.step_running() is False
+    req, _ = windows_side.make_request(on_this_pc=True)
+    assert windows_side.step_running() is False          # asked, not started
+    token = windows_side.claim_request(req["id"])
+    windows_side.clear_request()                         # the new version reported early
+    assert windows_side.step_running() is True
+    windows_side.record_result({"outcome": "ok", "request_id": req["id"], "claim": token}, None)
+    assert windows_side.step_running() is False
+    windows_side.record_result({"outcome": "ok"}, None)  # the tray menu's own run
+    assert windows_side.step_running() is False
+    req, _ = windows_side.make_request(on_this_pc=True)
+    windows_side.claim_request(req["id"])
+    t[0] += windows_side.STEP_RUNNING_MAX_SEC + 1
+    assert windows_side.step_running() is False          # that tray is gone
+
+
+def test_a_new_windows_side_with_no_setup_outcome_yet_is_at_work(monkeypatch) -> None:
+    t = 1_800_000_000.0
+    monkeypatch.setattr(windows_side, "_now", lambda: t)
+    side = {"version": "1.6.2", "written_at": windows_side._iso(t - 60), "setup": {"version": "1.6.1"}}
+    monkeypatch.setattr(windows_side, "read_side", lambda: side)
+    assert windows_side.setup_at_work() is True
+    side["setup"] = {"version": "1.6.2"}
+    assert windows_side.setup_at_work() is False
+    side["setup"], side["written_at"] = {"version": "1.6.1"}, windows_side._iso(t + 30)
+    assert windows_side.setup_at_work() is True             # Windows' clock ahead
+    side["written_at"] = windows_side._iso(t - 4 * 3600)
+    assert windows_side.setup_at_work() is False
+
+
+@pytest.mark.asyncio
+async def test_the_tray_update_is_marked_while_it_runs(linux, monkeypatch) -> None:
+    """The core starts no satellite upgrade meanwhile."""
+    seen = []
+
+    async def pull():
+        seen.append(windows_side.linux_update_running())
+        linux["calls"].append("pull")
+        return linux["pull"]
+
+    monkeypatch.setattr(git_version, "pull", pull)
+    await windows_side.linux_update()
+    assert seen == [True] and windows_side.linux_update_running() is False
+
+
+@pytest.mark.asyncio
+async def test_the_tray_update_waits_for_a_satellite_mid_upgrade(linux) -> None:
+    linux["mid_upgrade"] = True
+    r = await windows_side.linux_update()
+    assert not r["ok"] and "satellite" in r["error"] and linux["calls"] == []
 
 
 @pytest.mark.asyncio

@@ -673,6 +673,10 @@ def record_result(body: dict, target_tag: str | None, host: str = "windows") -> 
         "after_linux": bool(req["after_linux"]) if answered else (rid is None and body.get("after_linux") is True),
     }
     _write_json("result.json", doc)
+    if claimed:
+        # Kept (a repeated report still proves itself), marked answered: a
+        # later result for no request mustn't make it look unanswered.
+        _write_json(f"claim-{rid}.json", {**(_read_json(f"claim-{rid}.json") or {}), "answered": True})
     if req is not None and claimed and rid == req["id"]:
         clear_request()
     if outcome == "no_signed_setup" and target_tag and claimed:
@@ -742,6 +746,47 @@ def core_boot_sha() -> str | None:
     return sha if isinstance(sha, str) and re.match(r"^[0-9a-f]{7,64}(-dirty)?\Z", sha) else None
 
 
+#: A claimed step with no answer for this long is a tray that went away.
+STEP_RUNNING_MAX_SEC = 60 * 60
+#: How long a new Windows side may take to say how its Setup went.
+SETUP_AT_WORK_MAX_SEC = 3 * 3600
+
+
+def setup_at_work() -> bool:
+    """Whether a newer DomovoiHost has reported itself but not yet how its
+    Setup's bring-up went (``setup`` still names the version before it):
+    true however Setup was started. Root's file, so nothing local fakes it."""
+    side = read_side()
+    setup = (side or {}).get("setup")
+    if not setup or not setup.get("version") or setup["version"] == side["version"]:
+        return False
+    try:
+        written = datetime.fromisoformat(str(side.get("written_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    # Windows wrote the time: WSL's clock can lag it a little (after sleep).
+    return -600 <= _now() - written.timestamp() < SETUP_AT_WORK_MAX_SEC
+
+
+def step_running() -> bool:
+    """Whether a tray has claimed the Windows (Mac) step and not yet said how
+    it went: its installer may still be at work."""
+    d = state_dir()
+    answered = (_read_json("result.json") or {}).get("request_id")
+    for claim in d.glob("claim-*.json") if d.is_dir() else ():
+        rid = claim.name[len("claim-"):-len(".json")]
+        doc = _read_json(claim.name) or {}
+        if doc.get("answered"):
+            continue
+        try:
+            at = datetime.fromisoformat(str(doc.get("at")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if rid != answered and 0 <= _now() - at.timestamp() < STEP_RUNNING_MAX_SEC:
+            return True
+    return False
+
+
 # ─── the state, for the card and for the tray ───────────────────────────
 
 
@@ -774,7 +819,8 @@ async def _facts() -> dict:
     elif target["tag"] in unsigned:
         why = "unsigned_release"
     request = await asyncio.to_thread(read_request)
-    if request is not None and why is not None and not busy:
+    # "no_release" can be git not answering: no reason to drop the request.
+    if request is not None and why not in (None, "no_release") and not busy:
         # Nothing left to finish (the Windows side caught up, say).
         await asyncio.to_thread(clear_request)
         request = None
@@ -855,6 +901,18 @@ async def card_state() -> dict:
 
 # ─── the tray's Linux part (run by DomovoiHost) ─────────────────────────
 
+#: A mark older than this is a run that was killed, not one going on.
+LINUX_UPDATE_MARK_SEC = 15 * 60
+_MARK = "linux-update.json"
+
+
+def linux_update_running() -> bool:
+    """Whether :func:`linux_update` is at work in its own process, so the
+    core starts no satellite upgrade meanwhile."""
+    doc = _read_json(_MARK)
+    at = doc.get("at") if isinstance(doc, dict) else None
+    return isinstance(at, (int, float)) and 0 <= _now() - at < LINUX_UPDATE_MARK_SEC
+
 
 def _applied_sha() -> str | None:
     """The commit the update unit last applied and saw healthy
@@ -869,6 +927,24 @@ def _applied_sha() -> str | None:
 
 
 async def linux_update() -> dict:
+    """:func:`_linux_update`, marked while it runs (and not at all while a
+    satellite is being upgraded)."""
+    from domovoi import satellite_update_all
+
+    try:
+        _write_json(_MARK, {"at": _now()})
+    except OSError as e:
+        log.warning("windows side: can't mark the update as running: %s", e)
+    try:
+        if await satellite_update_all.mid_upgrade_elsewhere():
+            return {"ok": False, "started": False, "nothing_new": False,
+                    "error": "a room satellite is being upgraded right now; try again in a few minutes"}
+        return await _linux_update()
+    finally:
+        _remove(_MARK)
+
+
+async def _linux_update() -> dict:
     """The dashboard's update, in its order, for an administrator of the PC
     (DomovoiHost runs this as the service user after the elevated helper's
     request): refused while the container guard holds updates or one is

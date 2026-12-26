@@ -344,6 +344,9 @@ PHRASES: dict[str, tuple] = {
     # test house hasn't got: marked like "tell the kitchen ...".
     "call Mom": ("dropin", "llm", {}),
     "call the kitchen": ("dropin", "llm", {}),
+    # Fast paths that need the house's rooms, as "call the kitchen" does.
+    "listen in on the nursery": ("dropin", "llm", {}),
+    "talk to the living room": ("dropin", "llm", {}),
     "any messages": ("friend_houses", "fast", {}),
     "read my messages": ("friend_houses", "fast", {}),
     "hang up": ("dropin", "fast", {}),

@@ -347,6 +347,9 @@ const MediaUnderstandingPanel = () => {
         Domovoi can look at your photos and videos on this server, so you can find them by what is in them.
         {' '}Nothing leaves the house and nothing is written into your files. It works at night, and pauses whenever someone talks to Domovoi.
       </div>
+      {data.not_sent && (
+        <div role="status" style={{ fontSize: 13, color: 'var(--warn-ink, var(--warn))' }}>{data.not_sent}</div>
+      )}
 
       <Card title="Progress">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>

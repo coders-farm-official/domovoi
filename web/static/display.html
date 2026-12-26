@@ -24,6 +24,9 @@
   <script src="/vendor/react/react-dom.production.min.js"></script>
   <script src="/vendor/babel/babel.min.js"></script>
 
+  <!-- This page asks which house it is talking to before it sends anything
+       that names the person (auth.js House). -->
+  <script>window.DomovoiAsksHouse = true;</script>
   <script type="text/babel" data-presets="react" src="auth.js"></script>
   <script type="text/babel" data-presets="react" src="data.js"></script>
   <script type="text/babel" data-presets="react" src="display.jsx"></script>
