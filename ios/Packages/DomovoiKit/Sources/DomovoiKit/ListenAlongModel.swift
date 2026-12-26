@@ -529,7 +529,6 @@ public final class ListenAlongModel {
         }
         // A read in flight is about the room (or stream) left: its poll ends
         // and a new one starts, and nothing of that read is kept.
-        if handedOff, pollTask != nil { startNowPlayingPoll() }
         publishLockScreen()
     }
 
