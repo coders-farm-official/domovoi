@@ -3863,7 +3863,10 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   and the question of where a model runs and the request itself are built from
   that. A server that answers like an Ollama, at the address given or at the
   root of that computer and port, is judged as one; only a server that is
-  positively not an Ollama is judged by its address. The check is repeated
+  positively not an Ollama (not found, or a readable answer that isn't the
+  one) is judged by its address; a refused or unreadable answer is not that.
+  "No such model" is believed only in Ollama's own words, naming the model.
+  A file or form upload is judged by the model it names, else the house's. The check is repeated
   after a request has waited its turn, and, for plugins' clients, on what is
   finally sent.
 * **What this rests on convention:** which files may use a network library is

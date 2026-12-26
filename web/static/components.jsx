@@ -4345,7 +4345,18 @@ const ModelWaitingCard = ({ admin }) => {
   const [err, setErr] = React.useState(null);
   const waiting = ((data && data.internet_models) || []).filter((m) => m.ask);
   const note = data && data.server_note;
-  if (!admin || (!waiting.length && !note)) return null;
+  const unchecked = ((data && data.internet_models) || []).find((m) => m.check);
+  if (!admin || (!waiting.length && !note && !unchecked)) return null;
+  if (!waiting.length && !note) {
+    return (
+      <div role="alert" className="model-waiting" style={{ padding: 12, border: '1px solid var(--warn)', borderRadius: 8, marginBottom: 12 }}>
+        <strong>The AI is waiting.</strong>
+        <div style={{ margin: '4px 0 8px' }}>{unchecked.check}</div>
+        <Button onClick={() => refresh()}>try again</Button>{' '}
+        <Button onClick={() => { window.location.hash = '#settings/models'; }}>open Models</Button>
+      </div>
+    );
+  }
   if (!waiting.length) {
     return (
       <div role="alert" className="model-waiting" style={{ padding: 12, border: '1px solid var(--warn)', borderRadius: 8, marginBottom: 12 }}>

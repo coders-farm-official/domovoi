@@ -1012,9 +1012,15 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
             {online.filter((m) => m.off).map((m) => (
               <div key={m.role}>{`${m.model} for ${m.role}: nothing is sent to it (${m.off}).`}</div>
             ))}
-            {online.some((m) => !m.ask && !m.off) && (
+            {online.some((m) => m.check) && (
               <div>
-                {`On the internet now (or Domovoi can’t tell that it isn’t): ${online.filter((m) => !m.ask && !m.off).map((m) => `${m.model} for ${m.role}`).join(', ')}. `
+                {online.find((m) => m.check).check}{' '}
+                <Button onClick={() => onSaved()}>try again</Button>
+              </div>
+            )}
+            {online.some((m) => !m.ask && !m.off && !m.check) && (
+              <div>
+                {`On the internet now (or Domovoi can’t tell that it isn’t): ${online.filter((m) => !m.ask && !m.off && !m.check).map((m) => `${m.model} for ${m.role}`).join(', ')}. `
                   + 'What you say and type for those jobs leaves your house.'}
               </div>
             )}

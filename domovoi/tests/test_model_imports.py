@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +59,14 @@ ELSEWHERE = {
     "domovoi/recipes/fetch.py": "recipe pages",
     "domovoi/satellite_media/fetchers.py": "satellite media downloads",
     "domovoi/webkit.py": "the dashboard's request types",
+    "domovoi/handlers/spoken_audio.py": "spoken books and podcasts",
+    "domovoi/podcast_artwork.py": "podcast pictures",
+    "domovoi/sdk/facade.py": "hands plugins the client of sdk/http.py",
+    "domovoi/sdk/testing.py": "plugin tests",
+    "domovoi/update_notice.py": "update notices",
+    "domovoi/workers/library_cover_art.py": "cover art",
+    "web/backend/api/podcasts.py": "podcast lookups",
+    "web/backend/plugin_host.py": "the web plugins' client, built on ai_features.client_class",
     "domovoi/workers/library_enricher.py": "music metadata",
     "domovoi/workers/podcast_feed_poller.py": "podcast feeds",
     "web/backend/api/acquisitions.py": "calls the core",
@@ -77,6 +86,34 @@ ELSEWHERE = {
     "web/backend/main.py": "calls the core",
     "web/backend/model_slot_client.py": "the core's model queue",
 }
+
+#: Calls that hand out an HTTP client without the caller importing a library.
+_FACTORIES = {"async_client", "sync_client", "client_class", "HttpFactory"}
+#: Every send in a file that reaches a model server, by what it is called on.
+#: A new one is added here on purpose, with its gate.
+SENDS = {
+    "domovoi/clients/ollama.py": {
+        "openai_compat.stream": 1,   # takes the judged target
+        "c.stream": 2,               # chat_stream (judged), a model download
+        "c.request": 1, "c.post": 1,  # model names only
+        "self._client.chat": 3,      # behind consent_transport
+        "self._inner.handle_async_request": 1,  # the slot transport
+    },
+    "domovoi/clients/openai_compat.py": {"self.client.stream": 1, "call.stream": 2},  # judged target, or a listing
+    "domovoi/clients/letta.py": {},
+    "domovoi/sdk/http.py": {
+        "c.post": 1,  # keeps a model loaded: its name only
+        "self._inner.handle_async_request": 1, "super().send": 1,  # under the client's judged last step
+    },
+    "domovoi/ai_features.py": {"super()._send_single_request": 2},  # the judged last step
+    "domovoi/model_place.py": {"client.stream": 2, "self._inner.handle_async_request": 1},
+    "domovoi/chat_video/runner.py": {"c.post": 1},
+    "domovoi/smart_memory.py": {"c.post": 1},
+    "domovoi/handlers/homelab.py": {},
+    "web/backend/api/models.py": {},
+}
+_SEND_CALLS = {"post", "put", "patch", "stream", "request", "send", "chat", "generate", "embed",
+               "_send_single_request", "handle_async_request"}
 
 #: A model request's path, and the fields that carry words.
 _SEND_PATH = re.compile(r"\}/(?:api/(?:chat|generate|embed|embeddings)|v1/(?:chat/completions|completions|embeddings))$")
@@ -104,11 +141,20 @@ def _imports(source: str) -> bool:
     return False
 
 
+def _factory_users() -> set[str]:
+    """Files that build an HTTP client without importing a library."""
+    return {
+        name for name, source in _sources().items()
+        if name != "domovoi/egress.py"
+        and any(ast.unparse(call.func).split(".")[-1] in _FACTORIES for call in _calls(source))
+    }
+
+
 def test_every_file_that_can_reach_the_network_is_listed() -> None:
     found = {name for name, source in _sources().items() if _imports(source)}
     listed = set(SENDS_WORDS) | set(NAMES_ONLY) | set(ELSEWHERE)
     assert found - listed == set(), "say here whether it reaches a model server, and how it is held"
-    assert listed - found == set(), "no longer imports a network library: take it off the list"
+    assert listed - found - _factory_users() == set(), "no longer uses the network: take it off the list"
     assert len(listed) == len(SENDS_WORDS) + len(NAMES_ONLY) + len(ELSEWHERE)
 
 
@@ -133,3 +179,24 @@ def test_no_other_file_sends_words_to_a_model() -> None:
                 keys = {k.value for k in node.keys if isinstance(k, ast.Constant)}
                 if "model" in keys:
                     assert not keys & _WORDS, (name, node.lineno)
+
+
+def _calls(source: str):
+    return [node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)]
+
+
+def test_a_client_factory_is_used_only_by_listed_files() -> None:
+    listed = set(SENDS_WORDS) | set(NAMES_ONLY) | set(ELSEWHERE)
+    assert _factory_users() - listed == set(), "it builds an HTTP client: list it"
+
+
+def test_every_send_in_a_file_that_reaches_a_model_is_counted() -> None:
+    assert set(SENDS) == set(SENDS_WORDS) | set(NAMES_ONLY)
+    sources = _sources()
+    for name, expected in SENDS.items():
+        found = Counter(
+            ast.unparse(call.func) for call in _calls(sources[name])
+            if isinstance(call.func, ast.Attribute) and call.func.attr in _SEND_CALLS
+            and ast.unparse(call.func.value) not in ("router", "app")
+        )
+        assert dict(found) == expected, f"{name}: say which gate holds the new send"

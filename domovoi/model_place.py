@@ -26,6 +26,8 @@ import asyncio
 import ipaddress
 import hashlib
 import json
+import re
+import sys
 import logging
 import os
 import posixpath
@@ -35,7 +37,7 @@ import threading
 import time
 from dataclasses import InitVar, dataclass, replace
 from datetime import datetime, timezone
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 import httpx
 
@@ -176,9 +178,25 @@ def route(url: object) -> dict[str, object]:
     return {"trust_env": proxied(url), "verify": ca()}
 
 
-def _says_no_such_model(status: int, payload: object) -> bool:
-    return (status == 404 and isinstance(payload, dict)
-            and "not found" in str(payload.get("error") or "").lower())
+def _says_no_such_model(status: int, payload: object, model: str) -> bool:
+    """Ollama's own answer for a model it doesn't have, naming that model. A
+    gateway's "Not Found" is not it."""
+    if status != 404 or not isinstance(payload, dict):
+        return False
+    name = re.escape(model.removesuffix(":latest"))
+    return re.fullmatch(rf"""model ['"]{name}(:latest)?['"] not found(, try pulling it first)?""",
+                        str(payload.get("error") or ""), re.IGNORECASE) is not None
+
+
+def _says_no_such_thing(status: int, payload: object) -> bool:
+    """An answer that shows there is no such question there: not found, or
+    readable JSON that isn't the one. Anything else (refused, a redirect, an
+    unreadable body) shows nothing."""
+    return status in (404, 405, 501) or (status == 200 and isinstance(payload, dict))
+
+
+#: A probe answered with a passing error.
+_LATER = "later"
 
 
 def _transient(status: int) -> bool:
@@ -186,26 +204,40 @@ def _transient(status: int) -> bool:
     return status in (408, 429) or (status >= 500 and status != 501)
 
 
+def _time_left(deadline: float) -> float:
+    """What is left of the one time limit a whole question has."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise httpx.ReadTimeout("the model server took too long to answer")
+    return left
+
+
 def _is_ollama(client: httpx.Client, base: str, headers: dict[str, str],
-               extensions: dict[str, object]) -> bool | None:
+               extensions: dict[str, object], deadline: float) -> bool | str | None:
     """Whether the server answers like an Ollama on its other two questions,
-    at the configured base or at the root of that computer and port; None
-    when it doesn't answer them."""
+    at the configured base or at the root of that computer and port: True;
+    False when it positively isn't one; :data:`_LATER` for a passing error;
+    None when that can't be told."""
     address_ = httpx.URL(base)
-    unanswered = False
+    later = unreadable = False
     for root in dict.fromkeys((base, str(address_.copy_with(path="/")).rstrip("/"))):
         for path, field in (("/api/version", "version"), ("/api/tags", "models")):
-            with client.stream("GET", root + path, headers=headers, extensions=extensions) as answer:
-                unanswered = unanswered or _transient(answer.status_code)
-                if answer.status_code != 200:
+            with client.stream("GET", root + path, headers=headers, extensions=extensions,
+                               timeout=_time_left(deadline)) as answer:
+                status = answer.status_code
+                if _transient(status):
+                    later = True
                     continue
-                payload = _bounded_json(answer)
-            if isinstance(payload, dict) and field in payload:
+                payload = _bounded_json(answer, deadline) if status == 200 else None
+            if status == 200 and isinstance(payload, dict) and field in payload:
                 return True
-    return None if unanswered else False
+            unreadable = unreadable or not _says_no_such_thing(status, payload)
+    if later:
+        return _LATER
+    return None if unreadable else False
 
 
-def _bounded_json(response: httpx.Response) -> object:
+def _bounded_json(response: httpx.Response, deadline: float) -> object:
     """The answer's JSON, read no further than the probe's limit; None when
     it is longer or isn't JSON."""
     body = b""
@@ -213,6 +245,7 @@ def _bounded_json(response: httpx.Response) -> object:
         body += piece
         if len(body) > _PROBE_MAX_BYTES:
             return None
+        _time_left(deadline)
     try:
         return json.loads(body)
     except (ValueError, UnicodeDecodeError):
@@ -221,38 +254,52 @@ def _bounded_json(response: httpx.Response) -> object:
 
 def _other_server_says(client: httpx.Client, key: tuple[str, str], response: httpx.Response,
                        target: str, headers: dict[str, str],
-                       extensions: dict[str, object]) -> bool | str | None:
+                       extensions: dict[str, object], deadline: float) -> bool | str | None:
     """The answer from a server configured as another kind. A definite one
     is Ollama's. Otherwise only a server that is positively not an Ollama is
-    left to its address: an Ollama that won't say is not known."""
+    left to its address."""
     status = response.status_code
-    payload = _bounded_json(response)
+    payload = None if _transient(status) else _bounded_json(response, deadline)
+    _time_left(deadline)
     if status == 200 and isinstance(payload, dict) and "error" not in payload:
         _odd.discard(key)
         return bool(payload.get("remote_host") or payload.get("remote_model"))
-    if _says_no_such_model(status, payload):
+    if _says_no_such_model(status, payload, key[1]):
         _odd.discard(key)
         return MISSING
     _odd.discard(key)
     if _transient(status):
         return None  # "not now": asked again, and nothing is agreed to meanwhile
-    kind = _is_ollama(client, target[: -len("/api/show")], headers, extensions)
-    if kind is False:
+    kind = _is_ollama(client, target[: -len("/api/show")], headers, extensions, deadline)
+    _time_left(deadline)
+    if kind == _LATER:
+        return None
+    if kind is False and _says_no_such_thing(status, payload):
         _odd.add(key)  # positively not an Ollama: judged by its address
-    elif kind:
-        _broken.add(key)  # an Ollama that refuses the question: an admin is asked
+    else:
+        _broken.add(key)  # it won't say and may be one: an admin is asked
     return None
 
 
 def ask_ollama(url: str, model: str) -> bool | str | None:
     """What the Ollama at ``url`` says ``model`` is: True for a cloud model,
-    False for one on that computer, None when it can't say now."""
+    False for one on that computer, None when it can't say now. The whole
+    question has one time limit, however slowly the server answers."""
+    limit = _probe_timeout()
+    deadline = time.monotonic() + limit
+    answer: list[bool | str | None] = []
+    asking = threading.Thread(target=lambda: answer.append(_ask(url, model, deadline)), daemon=True)
+    asking.start()
+    asking.join(limit + 0.5)
+    return answer[0] if answer else None
+
+
+def _ask(url: str, model: str, deadline: float) -> bool | str | None:
 
     base = url if "://" in url else dialled(url)
     key = (url, model)
     _broken.discard(key)
     limit = _probe_timeout()
-    deadline = time.monotonic() + limit
     # A computer that is off fails fast; a slow answer is still waited for.
     bounds = httpx.Timeout(limit, connect=min(limit, _CONNECT_SEC))
     headers = {"Accept-Encoding": "identity"}
@@ -284,7 +331,7 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
                 # Starting up, or overloaded: ask again later, as for a
                 # server that is off.
                 if other_kind:
-                    return _other_server_says(client, key, response, target, headers, extensions)
+                    return _other_server_says(client, key, response, target, headers, extensions, deadline)
                 if status >= 500 or status in (408, 429):
                     return None
                 if status != 200 and not 400 <= status < 500:
@@ -308,9 +355,9 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
         payload = json.loads(body)
     except (ValueError, UnicodeDecodeError):
         payload = None
-    if status == 404 and isinstance(payload, dict) and "not found" in str(payload.get("error") or "").lower():
-        # Ollama's own "model 'x' not found"; another server's bare 404 (no
-        # such route) says nothing about the model.
+    if _says_no_such_model(status, payload, model):
+        # Another server's bare 404 (no such route) says nothing about the
+        # model.
         _odd.discard(key)
         return MISSING
     if status != 200 or not isinstance(payload, dict):
@@ -330,15 +377,22 @@ def _on_loop() -> bool:
     return True
 
 
+def _stubbed() -> bool:
+    """Whether a model may be taken on trust: only in the test suite. A
+    USE_STUBS left on in a real house doesn't switch the check off."""
+    from domovoi.config import settings
+
+    return settings.use_stubs and "pytest" in sys.modules
+
+
 def _model_state(url: str, model: str, *, wait: bool, offering: bool = False) -> bool | None:
     """Whether ``model`` on the Ollama at ``url`` runs elsewhere (a cloud
     model): True, False, or None when that isn't known (yet). ``wait``: ask
     now rather than answer None while another computer is asked."""
     if cloud_name(model):
         return True
-    from domovoi.config import settings
 
-    if not model or settings.use_stubs:
+    if not model or _stubbed():
         return False
     key = (url, model)
     hit = _said.get(key)
@@ -557,7 +611,13 @@ def _means_its_own_computer(host: str | None) -> bool:
     letta = host_of(settings.letta_base_url)
     if not letta or this_computer(letta):
         return False
-    return not host or host in _CONTAINER_NAMES or this_computer(host)
+    if not host or host in _CONTAINER_NAMES or host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError:
+        return False  # this house's own network address is this house
+    return parsed.is_loopback or parsed.is_unspecified
 
 
 def agent_is_internet(model: object, endpoint: object) -> bool:
@@ -611,9 +671,8 @@ def offline_refusal(role: str, model: str | None = None, *, url: str | None = No
     run at home isn't used; else None. Blocks."""
     if not egress.internet_turned_off():
         return None
-    from domovoi.config import settings
 
-    if settings.use_stubs and not cloud_name(model or llm_endpoint.model(role)):
+    if _stubbed() and not cloud_name(model or llm_endpoint.model(role)):
         return None
     where = placement(role, model, url=url)
     if where in (COMPUTER, HOME) or (where is None and not unclear(model or llm_endpoint.model(role), url)):
@@ -957,12 +1016,6 @@ class JudgedTarget:
     def url(self, path: str) -> str:
         return self.base.rstrip("/") + path
 
-    @property
-    def question_url(self) -> str:
-        """Where this server is asked where the model runs: the same base the
-        content goes to."""
-        return self.url("/api/show")
-
     def covers(self, url: object) -> bool:
         """Whether ``url`` is a request to this target's server."""
         return address(url) == address(self.base) and under(url, self.base)
@@ -1045,6 +1098,29 @@ def _request_fields(content: bytes) -> object:
     return body
 
 
+_UPLOAD_TYPES = ("multipart/form-data", "application/x-www-form-urlencoded", "application/octet-stream")
+_FORM_MODEL = re.compile(rb'''name="?model"?[^\r\n]*\r\n(?:[^\r\n]+\r\n)*\r\n([^\r\n]*)''', re.IGNORECASE)
+
+
+def _upload_fields(request: httpx.Request, content: bytes) -> dict[str, str] | None:
+    """A file or form upload's model, when the body is one and can't be read
+    as JSON (which Ollama does whatever the type says); else None."""
+    kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if (kind not in _UPLOAD_TYPES or request.headers.get("content-encoding")
+            or content.lstrip()[:1] in (b"{", b"[")):
+        return None
+    if kind == "multipart/form-data":
+        named = {m.decode("utf-8", "replace") for m in _FORM_MODEL.findall(content)}
+    elif kind == "application/x-www-form-urlencoded":
+        pairs = parse_qsl(content.decode("utf-8", "replace"))
+        named = {value for name, value in pairs if name.casefold() == "model"}
+    else:
+        named = set()
+    if len(named) > 1:
+        raise ModelUnchecked("a model request names two models")
+    return {"model": named.pop()} if named else {}
+
+
 async def judge_request(request: httpx.Request, base: str | None = None) -> None:
     """Judge an httpx request to the model server at ``base`` (default: the
     request's own host and port): every one with a body, whatever its fields,
@@ -1055,7 +1131,9 @@ async def judge_request(request: httpx.Request, base: str | None = None) -> None
     content = await request.aread()
     if not content:
         return
-    body = _request_fields(content)
+    body = _upload_fields(request, content)
+    if body is None:
+        body = _request_fields(content)
     # A request that names no model (a plugin's usually) is the house's own
     # model for that kind of call, and is judged as that one.
     model = str(body.get("model") or "") if isinstance(body, dict) else ""
@@ -1113,6 +1191,10 @@ def earlier_consent(model: str, server: str = "") -> dict[str, str]:
     }
 
 
+CANT_CHECK_LINE = ("Domovoi can't check the model server right now, so the AI waits. "
+                   "Check that the server is running, then try again.")
+
+
 def internet_models() -> list[dict[str, str]]:
     """The jobs whose model runs on the internet now, for the notices."""
     from domovoi.config import settings
@@ -1133,11 +1215,19 @@ def internet_models() -> list[dict[str, str]]:
             entry = {"role": label, "model": name}
             if role == "chat_voice":
                 entry["off"] = "chat mode stays off"
+                letta = host_of(settings.letta_base_url)
+                if letta and not this_computer(letta):
+                    entry["off"] = ("chat mode stays off. Its server is on another computer: set "
+                                    "LETTA_OLLAMA_BASE_URL to a network address, not localhost, and remove "
+                                    "the old chat agents")
             elif egress.internet_turned_off():
                 entry["off"] = "internet access is turned off"
             elif not agreed(name):
                 entry["ask"] = earlier_consent(name, server_id(server_url()))
             out.append(entry)
+        elif where is None and role != "chat_voice" and not agreed(name):
+            # Held, with nothing to agree to yet: said, with a way to try again.
+            out.append({"role": label, "model": name, "check": CANT_CHECK_LINE})
     return out
 
 
