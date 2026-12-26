@@ -9,6 +9,17 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android: photos and videos no longer look empty after "allow all"** <!-- manual: none (nothing new to do; the question now appears where it should) -->
+  (next Android app release). On Android 14, allowing all videos could leave
+  your photos showing "empty folder", or the other way round, with no way to
+  allow them. The app now asks for both together, and offers **allow access**
+  when it isn't allowed to see what the screen would show.
+* **Android: the "move to…" list in Files stays put, with "move here" always on <!-- manual: none (moving a file works as the manual already says) -->
+  screen** (next Android app release). With the phone's animations turned off
+  it could vanish when you opened a folder and leave the screen unresponsive.
+  The video player also has no more light strips above and below, and opening
+  Settings no longer loads the voice before you have downloaded one.
+
 * **Android room mode: muting and unmuting during a reply no longer lets it <!-- manual: none (mute already means mute; nothing new to do) -->
   listen again without the wake word** (next Android app release).
 

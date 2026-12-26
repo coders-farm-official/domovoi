@@ -61,13 +61,18 @@ internal fun CallDialog(
     Dialog(onDismissRequest = onDismissRequest, properties = properties) { CallBarFrame(content) }
 }
 
-/** A [ModalBottomSheet] with the Hang up bar at its top. */
+/**
+ * A [ModalBottomSheet] with the Hang up bar at its top. It opens fully: a
+ * half-open sheet hid its last button below the screen, and when its content
+ * changed with Android's animations off it could slide away and leave its
+ * scrim swallowing every tap.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CallSheet(
     onDismissRequest: () -> Unit,
     containerColor: Color,
-    sheetState: SheetState = rememberModalBottomSheetState(),
+    sheetState: SheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismissRequest, sheetState = sheetState, containerColor = containerColor) {

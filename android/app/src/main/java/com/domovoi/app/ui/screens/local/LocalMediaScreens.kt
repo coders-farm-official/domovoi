@@ -7,8 +7,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.collectAsState
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +60,8 @@ import com.domovoi.app.data.LocalVideo
 import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.QueueWindow
 import com.domovoi.app.ui.components.EmptyState
+import com.domovoi.app.ui.components.MediaPermission
+import com.domovoi.app.ui.components.rememberMediaPermission
 import com.domovoi.app.ui.components.PageHeader
 import com.domovoi.app.ui.components.fmtDur
 import com.domovoi.app.ui.screens.videos.FeedVideo
@@ -84,28 +84,21 @@ import kotlinx.coroutines.withContext
  * button on each row; without one (the local shell) they are unchanged.
  */
 
-/** Ask-once permission gate shared by both screens. */
+/** Permission gate shared by both screens. */
 @Composable
 private fun PermissionGate(
     permission: String,
     emptyTitle: String,
-    content: @Composable () -> Unit,
+    content: @Composable (MediaPermission) -> Unit,
 ) {
-    val context = LocalContext.current
-    var granted by remember { mutableStateOf(LocalMedia.hasPermission(context, permission)) }
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted = it || LocalMedia.hasPermission(context, permission) }
-
-    if (granted) {
-        content()
+    val access = rememberMediaPermission(permission)
+    if (access.readable) {
+        content(access)
     } else {
         EmptyState(
             emptyTitle,
             "domovoi needs permission to read media on this device",
-            action = {
-                Button(onClick = { launcher.launch(permission) }) { Text("allow access") }
-            },
+            action = { Button(onClick = access.ask) { Text("allow access") } },
         )
     }
 }
@@ -285,25 +278,26 @@ internal fun LocalVideosScreen(
             Spacer(Modifier.height(10.dp))
         }
         PermissionGate(LocalMedia.videoPermission(), "no access to device videos") {
-            LocalVideosGrid(upload)
+            LocalVideosGrid(upload, it)
         }
     }
 }
 
 @Composable
-private fun LocalVideosGrid(upload: DeviceUploader?) {
+private fun LocalVideosGrid(upload: DeviceUploader?, access: MediaPermission) {
     val context = LocalContext.current
     /** Index of the tapped video; the feed's order is the grid's. */
     var feedStart by remember { mutableStateOf<Int?>(null) }
     var centerKey by remember { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
     // The phone's videos a page at a time (data/LocalMedia.kt).
-    val pager = rememberPager<LocalVideo>("local-videos", keyOf = { it.id }) { _, req ->
+    val pager = rememberPager<LocalVideo>("local-videos", access.asked, keyOf = { it.id }) { _, req ->
         withContext(Dispatchers.IO) { LocalMedia.pageVideos(context, req) }
     }
     val paged by pager.state.collectAsState()
     val videos: List<LocalVideo>? = if (paged.loaded) paged.items else null
     LoadMoreNearEnd(gridState, pager)
+    LaunchedEffect(access.stale) { if (access.stale > 0) pager.reload() }
     // Back from the feed: put the video it ended on in the middle of the grid.
     LaunchedEffect(centerKey) {
         val key = centerKey ?: return@LaunchedEffect
@@ -315,6 +309,12 @@ private fun LocalVideosGrid(upload: DeviceUploader?) {
         videos == null -> Text(
             "reading device videos…",
             style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted,
+        )
+        // Only a selection is shared, and it holds no video: not "no videos".
+        videos.isNullOrEmpty() && access.onlySelected -> EmptyState(
+            "no videos to show",
+            "only the photos and videos you chose are shared with domovoi",
+            action = { Button(onClick = access.ask) { Text("allow access") } },
         )
         videos.isNullOrEmpty() -> EmptyState(
             "no videos on this device",

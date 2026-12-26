@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import com.domovoi.app.backup.mediaReadPermissions
 import com.domovoi.app.net.Page
 import com.domovoi.app.net.PageRequest
 
@@ -47,23 +48,44 @@ object LocalMedia {
         else Manifest.permission.READ_EXTERNAL_STORAGE
 
     /**
-     * Whether [permission] is held. On Android 14+ a photos or videos
-     * permission also counts as held when the person allowed only the ones
-     * they selected (READ_MEDIA_VISUAL_USER_SELECTED, declared for phone
-     * backup): MediaStore then lists just those, which is what the person
-     * chose to show.
+     * Whether what [permission] guards can be read: it is held, or (photos and
+     * videos on Android 14+) the person allowed only the ones they selected
+     * (READ_MEDIA_VISUAL_USER_SELECTED, declared for phone backup), so
+     * MediaStore lists just those.
      */
     fun hasPermission(context: Context, permission: String): Boolean =
-        grantedOrSelected(Build.VERSION.SDK_INT, permission) {
-            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-        }
+        readable(Build.VERSION.SDK_INT, permission) { granted(context, it) }
 
-    /** [hasPermission]'s rule, pure (JVM-tested). */
-    internal fun grantedOrSelected(sdk: Int, permission: String, granted: (String) -> Boolean): Boolean {
+    /** Readable only through the person's selection: [permission] itself is not
+     *  held, so the screen keeps offering to ask for it. */
+    fun onlySelected(context: Context, permission: String): Boolean =
+        hasPermission(context, permission) && !granted(context, permission)
+
+    private fun granted(context: Context, permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * [hasPermission]'s rule, pure (JVM-tested). The selection counts only when
+     * neither READ_MEDIA_IMAGES nor READ_MEDIA_VIDEO is held: "allow all" for
+     * one kind grants READ_MEDIA_VISUAL_USER_SELECTED too, and that says
+     * nothing about the other kind.
+     */
+    internal fun readable(sdk: Int, permission: String, granted: (String) -> Boolean): Boolean {
         if (granted(permission)) return true
-        val visual = permission == Manifest.permission.READ_MEDIA_IMAGES || permission == Manifest.permission.READ_MEDIA_VIDEO
-        return visual && sdk >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        if (!isVisual(permission) || sdk < 34 || !granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)) return false
+        return !granted(Manifest.permission.READ_MEDIA_IMAGES) && !granted(Manifest.permission.READ_MEDIA_VIDEO)
     }
+
+    /**
+     * What to ask Android for when a screen needs [permission]. Photos and
+     * videos are asked for together: Android shows them as one question, and
+     * asking for one alone left the other looking empty.
+     */
+    internal fun permissionsToAsk(sdk: Int, permission: String): Array<String> =
+        if (isVisual(permission)) mediaReadPermissions(sdk) else arrayOf(permission)
+
+    private fun isVisual(permission: String): Boolean =
+        permission == Manifest.permission.READ_MEDIA_IMAGES || permission == Manifest.permission.READ_MEDIA_VIDEO
 
     /**
      * One page of the phone's music, title order, [q] matching title, artist
