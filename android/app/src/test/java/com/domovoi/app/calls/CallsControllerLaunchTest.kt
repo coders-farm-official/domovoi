@@ -249,6 +249,13 @@ class CallsControllerLaunchTest {
         assertEquals(emptyList<String>(), seen.missed)
     }
 
+    @Test fun aDeclineAfterAnswerLeavesNothingBeingAnswered() {
+        val calls = rungAtHome(Recorded())
+        calls.pressed()
+        calls.decline(id)
+        assertEquals(null, calls.field<Any?>("answering"))
+    }
+
     private object NoLink : CallLink {
         override suspend fun call(request: kotlinx.serialization.json.JsonObject):
             kotlinx.coroutines.channels.ReceiveChannel<com.domovoi.app.away.HouseReply> = error("nothing is asked")

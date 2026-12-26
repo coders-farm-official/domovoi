@@ -108,6 +108,11 @@ class CallsController(
 
     /** A home ring kept for [RING_HOLD_MS] while the line reconnects. */
     @Volatile private var heldRing: String? = null
+    @Volatile private var holdJob: Job? = null
+    @Volatile private var declineWhenBack: Ring? = null
+
+    /** A ring the home line took up without the house having sent it there. */
+    @Volatile private var adoptedRing: Ring? = null
 
     /** The call id of the ring the home line raised last. */
     @Volatile private var homeRing: String? = null
@@ -473,6 +478,7 @@ class CallsController(
         if (ring.callId != homeRing) {
             if (!mayAdopt || line?.adopt(ring) != true) return false
             homeRing = ring.callId
+            adoptedRing = ring
         }
         return true
     }
@@ -896,7 +902,7 @@ class CallsController(
         // The line's socket is the old network's, and can sit "listening" for
         // minutes: closed, so that it looks again. Never under a ring or an
         // answer on it.
-        if (_listening.value && _incoming.value == null && answering == null) line?.close()
+        if (_listening.value && _incoming.value == null) line?.close()
         awayLink?.wake()
     }
 
@@ -922,6 +928,8 @@ class CallsController(
         _listening.value = false
         // Stopped on purpose (a switch, an unpair, turned off): quietly.
         heldRing = null
+        declineWhenBack = null
+        answering = null
         dropHomeRing(lineEnded = false)
         awayLink?.wake()
     }
@@ -949,7 +957,8 @@ class CallsController(
         // A second drop doesn't start the time over.
         if (heldRing == ring.callId) return true
         heldRing = ring.callId
-        scope.launch {
+        holdJob?.cancel()
+        holdJob = scope.launch {
             delay(RING_HOLD_MS)
             if (heldRing == ring.callId && _incoming.value?.callId == ring.callId) {
                 heldRing = null
@@ -961,10 +970,18 @@ class CallsController(
 
     /** The line is back: it takes its held ring up again. */
     private fun resumeHeldRing() {
+        declineWhenBack?.let { said ->
+            if (line?.adopt(said) == true) {
+                line?.decline(said.callId)
+                declineWhenBack = null
+            }
+        }
         val held = heldRing ?: return
         val ring = _incoming.value?.takeIf { it.callId == held } ?: return
         if (line?.adopt(ring) != true) return
+        adoptedRing = ring
         heldRing = null
+        holdJob?.cancel()
     }
 
     private suspend fun lineLoop() {
@@ -982,10 +999,11 @@ class CallsController(
             val server = serverKey()
             val end = runLineOnce(server)
             _listening.value = false
-            // The home line lost the house: the away link looks now.
-            awayLink?.wake()
+            // The home line lost the house: the away link looks now. Not on
+            // each failed try after, which would undo its back-off.
+            if (wasListening) awayLink?.wake()
             // A short drop keeps the ring a moment (L6); anything else ends it.
-            if (!(end is LineEnd.Dropped && holdHomeRing())) dropHomeRing(lineEnded = true)
+            if (!(end is LineEnd.Dropped && end.code == null && holdHomeRing())) dropHomeRing(lineEnded = true)
             if (end is LineEnd.Dropped && wasListening) attempt = 0
             when (val next = RingLinePolicy.after(end, attempt, reregistered)) {
                 is LineNext.Retry -> {
@@ -1132,6 +1150,8 @@ class CallsController(
                     else if (_incoming.value?.callId == ev.callId) _incoming.value = null
                     answering = null
                     _notice.value = CallsText.answerLost(ev.code)
+                    val taken = adoptedRing?.takeIf { it.callId == ev.callId }
+                    if (taken != null && ev.code == "not_ringing") sayMissed(taken.callId, taken.from.label)
                 }
             }
         }
@@ -1188,6 +1208,12 @@ class CallsController(
     fun decline(callId: String) {
         // The house still sends its cancel to a phone that said no.
         missed.first(callId)
+        if (answering?.ring?.callId == callId) answering = null
+        // Declined while the line reconnects: told once it is back.
+        if (heldRing == callId) {
+            declineWhenBack = _incoming.value?.takeIf { it.callId == callId }
+            heldRing = null
+        }
         val viaAway = awayRing?.takeIf { it.first == callId }
         if (viaAway != null) {
             awayRing = null

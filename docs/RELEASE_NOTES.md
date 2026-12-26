@@ -420,8 +420,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   or intercom, in chat, or by a routine: the dashboard shows a notice, a room
   or phone that asked by voice or chat hears or reads "Your message for the
   kitchen wasn't said: …", and a routine's run log is updated. The Android app
-  (next app release) says "after the call" and shows the sender a notice if it
-  was never said. The iPhone app does not report back yet: it says "announced"
+  (next app release) reports back too: it says an announcement will be said
+  when the call ends, and shows the sender a notice if it never was. The iPhone app does not report back yet: it says "announced"
   for a room that is on a call; that comes with a later release. Needs the
   V127 migration. The words of the announcement are not stored, so a restart
   drops it (you are told).

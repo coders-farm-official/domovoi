@@ -267,6 +267,8 @@ class AwaySession(
         val via = AwayCarrier()
         return try {
             val conn = connection()
+            val asked = clock()
+            val busy = conn.openRequests > 0
             // On its own job: a write stuck on a dead link can't be cancelled,
             // only closed under.
             val asking = CoroutineScope(SupervisorJob() + Dispatchers.IO).async { client.list(archived = false, via = via) }
@@ -276,7 +278,7 @@ class AwaySession(
                 asking.cancel()
             }
             if (answered == null) {
-                dropDead(conn)
+                if (!stillHeard(conn, asked, busy)) dropDead(conn)
                 return false
             }
             via.house?.let(::noteHouseAnswered)
@@ -292,6 +294,15 @@ class AwaySession(
             keepWorseFailure(before)
             false
         }
+    }
+
+    /** Whether a link whose check ran out of time may well be alive: the
+     *  house was heard from since it was asked, or it was [busy] with another
+     *  request (a picture going up can hold the check back) and was heard not
+     *  long ago. */
+    private fun stillHeard(conn: AwayConnection, asked: Long, busy: Boolean): Boolean {
+        val heard = _heard.value?.takeIf { it.server == conn.house } ?: return false
+        return heard.atMs > asked || (busy && clock() - heard.atMs < BUSY_QUIET_MS)
     }
 
     /** A connection that stopped answering: gone, and said so. */
@@ -655,6 +666,9 @@ class AwaySession(
 
         /** A chat list over a slow onion answers well within this. */
         const val REQUEST_MS = 30_000L
+
+        /** The longest a busy link may be silent and still be kept. */
+        const val BUSY_QUIET_MS = 90_000L
 
         /** How long after a house was last known to be starting (or the
          *  phone's first failed try) "getting ready" may still be said. */
