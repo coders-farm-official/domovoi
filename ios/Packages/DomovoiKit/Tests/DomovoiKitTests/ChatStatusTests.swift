@@ -186,4 +186,98 @@ final class ChatStatusTests: XCTestCase {
         quick.update(ok, now: 1_500)
         XCTAssertNil(quick.view(ok, now: 1_500))
     }
+
+    // MARK: the shared state (1.6.2, an iPhone fix Android can follow)
+
+    @MainActor func testTheSlowLineKeepsItsCountWhenAnotherScreenAsks() {
+        // The list and a conversation share one ChatStageState: opening a chat
+        // doesn't start the count again.
+        let state = ChatStageState()
+        let w = stage(waiting: 1)
+        state.update(w, now: 0)
+        state.update(w, now: 100_000)   // the other screen's panel, later
+        XCTAssertEqual(state.view(w, now: 89_999)?.slow, false)
+        XCTAssertEqual(state.view(w, now: 90_000)?.slow, true)
+    }
+
+    @MainActor func testAFailedTryShowsOnTheStateItEndedInEvenIfTheStateMovedDuringIt() {
+        let state = ChatStageState()
+        let first = stage(.failed(AwayStrings.unreachable))
+        let second = stage(.failed(AwayStrings.houseNotAnswering))
+        XCTAssertEqual(first.view?.stage, .cantReach)
+        XCTAssertEqual(second.view?.stage, .notAnswering)
+        state.update(first, now: 0)
+        XCTAssertTrue(state.beginTry())
+        XCTAssertFalse(state.beginTry(), "one at a time")
+        XCTAssertEqual(state.view(first, now: 10)?.retried, 0)
+        // The state moved while it ran, then the try failed.
+        state.update(second, now: 500)
+        state.endTry(.notReached, now: 600)
+        XCTAssertFalse(state.trying)
+        let v = state.view(second, now: 700)
+        XCTAssertEqual(v?.retried, 1)
+        XCTAssertTrue(v?.nextLines.contains(StageStrings.tryFailed) == true)
+        // Another failure is a new count, so it is said again.
+        XCTAssertTrue(state.beginTry())
+        state.endTry(.notReached, now: 1_000)
+        XCTAssertEqual(state.view(second, now: 1_100)?.retried, 2)
+    }
+
+    @MainActor func testTheTriedAgainLineGoesAtTenSecondsOrTheNextStateChange() {
+        let state = ChatStageState()
+        let s = stage(.failed(AwayStrings.unreachable))
+        state.update(s, now: 0)
+        XCTAssertTrue(state.beginTry())
+        state.endTry(.notReached, now: 1_000)
+        XCTAssertEqual(state.deadlines(s, now: 1_000), [11_000])
+        XCTAssertEqual(state.view(s, now: 10_999)?.retried, 1)
+        XCTAssertEqual(state.view(s, now: 11_000)?.retried, 0)
+        XCTAssertEqual(state.deadlines(s, now: 11_000), [])
+
+        // Or sooner: the state changes.
+        XCTAssertTrue(state.beginTry())
+        state.endTry(.notReached, now: 20_000)
+        XCTAssertEqual(state.view(s, now: 21_000)?.retried, 2)
+        let w = stage(waiting: 1)
+        state.update(w, now: 22_000)
+        XCTAssertEqual(state.view(w, now: 22_000)?.retried, 0)
+        state.update(s, now: 23_000)
+        XCTAssertEqual(state.view(s, now: 23_000)?.retried, 0, "gone for good, not back with the state")
+    }
+
+    @MainActor func testATryThatWorkedOrHadNothingToTryLeavesNoLine() {
+        let state = ChatStageState()
+        let s = stage(.failed(AwayStrings.unreachable))
+        state.update(s, now: 0)
+        XCTAssertTrue(state.beginTry())
+        state.endTry(.reached, now: 500)
+        XCTAssertEqual(state.view(s, now: 600)?.retried, 0)
+        // No link: no try happened, so nothing says one did (and it isn't
+        // "still running" either).
+        XCTAssertTrue(state.beginTry())
+        state.endTry(.notTried, now: 700)
+        XCTAssertFalse(state.trying)
+        XCTAssertEqual(state.view(s, now: 800)?.retried, 0)
+        XCTAssertEqual(state.failedCount, 0)
+    }
+
+    @MainActor func testTheCountdownBecomesOneEndTimeSoTheMomentsAreSteady() {
+        let state = ChatStageState()
+        let s = stage(.connecting(starting: true))
+        state.update(s, secondsLeft: 40, now: 0)
+        let first = state.deadlines(s, now: 0)
+        XCTAssertEqual(state.readyAt, 40_000)
+        // Re-read each second as the countdown runs down (and a render a
+        // little late): the same end time, the same moments.
+        for t in stride(from: Int64(1_000), through: 12_000, by: 1_000) {
+            state.update(s, secondsLeft: 40 - Int(t / 1_000), now: t + 37)
+            XCTAssertEqual(state.deadlines(s, now: 0), first, "at \(t)")
+            XCTAssertEqual(state.readyAt, 40_000)
+        }
+        // A real change of the house's mind moves it; no countdown drops it.
+        state.update(s, secondsLeft: 120, now: 13_000)
+        XCTAssertEqual(state.readyAt, 133_000)
+        state.update(s, secondsLeft: nil, now: 14_000)
+        XCTAssertNil(state.readyAt)
+    }
 }

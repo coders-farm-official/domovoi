@@ -36,10 +36,14 @@ public protocol ChatAwayLink: AnyObject, Sendable {
     /// nothing waits any more or a try got through (`false`). While it
     /// waits, the link says "the house is silent" once, not on every try.
     func retryStretch(_ on: Bool)
+    /// "Try now" (1.6.2): the cheapest request that proves the house answers,
+    /// one `chat.list` for the newest chat. Reads and sends nothing else.
+    func probe() async throws
 }
 
 extension ChatAwayLink {
     public func retryStretch(_ on: Bool) {}
+    public func probe() async throws { _ = try await threads(archived: false) }
 
     /// A link that can't tell when the request is written says so at the
     /// start of the try (the safe side: it may have been).
@@ -418,6 +422,14 @@ public final class AwayChatClient: ChatAwayLink {
     }
 
     // MARK: ChatAwayLink
+
+    /// One `chat.list` page of one chat. If the connection is closed or
+    /// failed this redials, as any request does: the same single connect the
+    /// controller makes (a connect already running is joined, never doubled),
+    /// and a hold-off the house asked for is respected.
+    public func probe() async throws {
+        _ = try await resp(.list(archived: false, limit: 1, cursor: nil))
+    }
 
     public func threads(archived: Bool) async throws -> ChatThreadList {
         var all: [Any] = []

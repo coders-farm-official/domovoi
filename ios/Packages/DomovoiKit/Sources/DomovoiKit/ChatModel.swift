@@ -1671,22 +1671,28 @@ extension ChatModel {
         }
     }
 
-    /// The stage's "Try now" (1.6.2): one read-only request over the away link
-    /// (the chat list). It never sends a message and never retries one. When it
-    /// worked the header follows it (``awayAnswered``), the list is read again,
-    /// and a reply that was cut off is asked for. True when the house answered.
-    public func awayTryNow() async -> Bool {
-        guard let link = awayBox.link else { return false }
+    /// Whether "Try now" has a link to try (away chat is up as far as this
+    /// model knows). Without one nothing is offered: there is nothing to try.
+    public var canTryNow: Bool { awayBox.link != nil }
+
+    /// The stage's "Try now" (1.6.2): ONE request over the away link, a
+    /// `chat.list` for the newest chat (``ChatAwayLink/probe()``). It reads
+    /// nothing else and never sends or retries a message, and it asks for no
+    /// stream. If the connection is closed or failed it redials, as any
+    /// request does (one connect, shared with the controller's own); a
+    /// hold-off the house asked for is respected. When the house answered the
+    /// header follows it (``awayAnswered``); the list and any cut-off reply are
+    /// picked up by the usual triggers (``awayTrigger(_:headerFailed:)``).
+    public func awayTryNow() async -> AwayTryResult {
+        guard let link = awayBox.link else { return .notTried }
         do {
-            _ = try await link.threads(archived: false)
+            try await link.probe()
         } catch {
             awayAnswered?(error)
-            return false
+            return .notReached
         }
         awayAnswered?(nil)
-        threads.refresh()
-        if awayReplyDropped, !sending, let openThread { loadMessages(openThread, resume: true) }
-        return true
+        return .reached
     }
 
     /// Stop this phone's reply in the open chat (`chat.cancel`). The stream
@@ -2589,4 +2595,14 @@ extension ChatModel {
             if next != self.unsentChats { self.unsentChats = next }
         }
     }
+}
+
+/// How a press of "Try now" ended.
+public enum AwayTryResult: Equatable, Sendable {
+    /// The house answered.
+    case reached
+    /// A try was made and the house didn't answer.
+    case notReached
+    /// There was nothing to try (no link): no try happened, so nothing says one did.
+    case notTried
 }

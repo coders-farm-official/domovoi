@@ -19,6 +19,7 @@ final class ChatModelAwayTests: XCTestCase {
             ServerEvent(name: "done", data: #"{"id":11,"role":"assistant","content":"Eggs"}"#),
         ]
         var sentPicture: AwayPicture?
+        var probeError: (any Error)?
 
         private func note(_ s: String) { lock.lock(); calls.append(s); lock.unlock() }
         var seen: [String] { lock.lock(); defer { lock.unlock() }; return calls }
@@ -63,6 +64,11 @@ final class ChatModelAwayTests: XCTestCase {
             ServerEvent(name: "delta", data: #"{"type":"delta","text":"Lentils are"}"#),
             ServerEvent(name: "done", data: #"{"id":13,"role":"assistant","content":"Lentils are legumes."}"#),
         ]
+
+        func probe() async throws {
+            note("probe")
+            if let probeError { throw probeError }
+        }
 
         func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart {
             note("lookup \(chatID) \(messageID) \(decision)")
@@ -237,5 +243,53 @@ final class ChatModelAwayTests: XCTestCase {
         _ = t.apply(ServerEvent(name: "delta", data: #"{"text":"so far"}"#))
         XCTAssertEqual(t.messages.last?.content, "so far")
         t.beginSend(content: "", atISO: "x", pictures: 1)
+    }
+
+    // MARK: Try now (1.6.2)
+
+    func testTryNowIsOneProbeAndNeverASend() async {
+        let m = model()
+        let link = FakeLink()
+        m.useAway(link)
+        let settled = await awayEventually { link.seen.contains("list true") }
+        XCTAssertTrue(settled)
+        let before = link.seen.count
+        var answers: [Bool] = []
+        m.awayAnswered = { answers.append($0 == nil) }
+        XCTAssertTrue(m.canTryNow)
+        let result = await m.awayTryNow()
+        XCTAssertEqual(result, .reached)
+        XCTAssertEqual(Array(link.seen.dropFirst(before)), ["probe"], "one request, nothing else")
+        XCTAssertFalse(link.seen.contains { $0.hasPrefix("send") || $0.hasPrefix("resume") || $0.hasPrefix("lookup") })
+        XCTAssertEqual(answers, [true], "the header follows the house's answer")
+    }
+
+    func testTryNowThatTheHouseDidntAnswerSaysSoAndSendsNothing() async {
+        let m = model()
+        let link = FakeLink()
+        link.probeError = AwayClosed.lost
+        m.useAway(link)
+        let settled = await awayEventually { link.seen.contains("list true") }
+        XCTAssertTrue(settled)
+        var failed = 0
+        m.awayAnswered = { if $0 != nil { failed += 1 } }
+        let result = await m.awayTryNow()
+        XCTAssertEqual(result, .notReached)
+        XCTAssertEqual(failed, 1)
+        XCTAssertFalse(link.seen.contains { $0.hasPrefix("send") })
+    }
+
+    func testTryNowWithNoLinkIsNotATryAndIsNotOffered() async {
+        let m = model()
+        XCTAssertFalse(m.canTryNow)
+        let result = await m.awayTryNow()
+        XCTAssertEqual(result, .notTried, "nothing was tried, so nothing says it was")
+        let state = ChatStageState()
+        let s = ChatStatusMap.status(ChatStatusInput(link: .failed(AwayStrings.unreachable)))
+        state.update(s, now: 0)
+        XCTAssertTrue(state.beginTry())
+        state.endTry(result, now: 10)
+        XCTAssertEqual(state.view(s, now: 20)?.retried, 0)
+        XCTAssertFalse(state.view(s, now: 20)?.nextLines.contains(StageStrings.tryFailed) ?? true)
     }
 }

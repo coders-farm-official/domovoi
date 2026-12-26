@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // ===========================================================================
 // Away chat's real states to the designed ones (1.6.2), as Android's
@@ -207,5 +208,98 @@ public struct ChatStageClock: Sendable {
             out.append(until)
         }
         return out.filter { $0 > now }.sorted()
+    }
+}
+
+
+/// The chat stage's time and "Try now" state, kept once for the whole away
+/// chat (the controller holds it), so the list and a conversation share one
+/// clock: a slow line doesn't start over when the person opens a chat (1.6.2;
+/// an iPhone fix Android can follow).
+///
+/// The house's countdown is turned into an end time ONCE per state and kept
+/// (it is the number of seconds left, which changes every second): the
+/// deadlines and the view stay steady while it runs.
+///
+/// "Try now": the result of a try the person pressed is always shown and said,
+/// even if the state moved while it ran. A failure adds "We tried again just
+/// now and still couldn't get through." to the state it ended in; that line
+/// goes at the next change of state or after ``triedLineMs``, whichever is
+/// first. A press with nothing to try (no link) says nothing: no try happened.
+@MainActor @Observable
+public final class ChatStageState {
+    /// How long "We tried again just now…" stays.
+    public static let triedLineMs: Int64 = 10_000
+    /// A new countdown reading moves a kept end time only past this much.
+    static let countdownSlackMs: Int64 = 2_500
+
+    private var clock = ChatStageClock()
+    /// The house's countdown end (ms), kept steady.
+    public private(set) var readyAt: Int64?
+    /// A try the person pressed is running.
+    public private(set) var trying = false
+    /// How many tries have failed (never goes back, so each is announced).
+    public private(set) var failedCount = 0
+    private var failedAt: Int64?
+    private var failedStage: Stage?
+    private var lastStage: Stage?
+
+    public init() {}
+
+    /// Tell it the status as it is now, and the countdown the house gave
+    /// (seconds from now), each time either may have changed.
+    public func update(_ status: ChatStatus, secondsLeft: Int? = nil, now: Int64) {
+        let stage = status.view?.stage
+        if stage != lastStage { readyAt = nil; lastStage = stage }
+        if let secondsLeft {
+            let candidate = now + Int64(secondsLeft) * 1000
+            if let kept = readyAt, abs(kept - candidate) <= Self.countdownSlackMs {
+                // The same countdown, a second older: keep the end time.
+            } else {
+                readyAt = candidate
+            }
+        } else {
+            readyAt = nil
+        }
+        clock.update(status, now: now)
+        if failedStage != nil, failedStage != stage { failedAt = nil; failedStage = nil }
+    }
+
+    /// The stage on screen at `now`, with the "tried again" line while it is due.
+    public func view(_ status: ChatStatus, now: Int64) -> StageView? {
+        guard var v = clock.view(status, readyAt: readyAt, now: now) else { return nil }
+        if !trying, let at = failedAt, failedStage == v.stage, now >= at, now - at < Self.triedLineMs {
+            v.retried = failedCount
+        }
+        return v
+    }
+
+    /// The moments the screen changes by itself (see ``ChatStageClock``), and
+    /// the end of the "tried again" line.
+    public func deadlines(_ status: ChatStatus, now: Int64) -> [Int64] {
+        var out = clock.deadlines(status, readyAt: readyAt, now: now)
+        if let at = failedAt, failedStage == status.view?.stage, at + Self.triedLineMs > now { out.append(at + Self.triedLineMs) }
+        return out.sorted()
+    }
+
+    /// A press of Try now begins. False: one is already running.
+    public func beginTry() -> Bool {
+        guard !trying else { return false }
+        trying = true
+        return true
+    }
+
+    /// The try ended. A failure belongs to the state the screen is in NOW (the
+    /// last one ``update(_:secondsLeft:now:)`` was told), not the one it
+    /// started in.
+    public func endTry(_ result: AwayTryResult, now: Int64) {
+        trying = false
+        guard result == .notReached, let stage = lastStage else {
+            if result == .reached { failedAt = nil; failedStage = nil }
+            return
+        }
+        failedCount += 1
+        failedAt = now
+        failedStage = stage
     }
 }

@@ -170,7 +170,15 @@ struct HouseStageView: View {
 
     // MARK: VoiceOver
 
-    private var announceKey: String { "\(view.stage.wire)|\(view.slow)|\(view.retried)|\(view.headline)|\(view.spoken)" }
+    /// What makes a new announcement: a change of STATE (and who it is with),
+    /// never muting, the speaker or a timer flipping inside a call (the mute
+    /// button says its own). In chat the slow line is said once when it
+    /// appears, and a failed Try now again.
+    private var announceKey: String {
+        view.stage.isCall
+            ? "\(view.stage.wire)|\(view.headline)"
+            : "\(view.stage.wire)|\(view.slow)|\(view.retried)|\(view.headline)"
+    }
 
     /// Said politely once a state has lasted a second.
     private func announce() async {
