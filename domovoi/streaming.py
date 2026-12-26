@@ -4501,6 +4501,13 @@ class StreamSession:
                 continue
             await sess._safe_send_text({"type": "room", "room": await sess._room_info()})
 
+    def swallow_stream_tail(self) -> None:
+        """A quiet stream of this device was let go while it was still
+        sending (wake_claims): what follows, up to its `quiet_end`, goes
+        nowhere. Bounded, for a device that never sends one."""
+        self._call_swallow_until = max(
+            self._call_swallow_until, time.monotonic() + CALL_DROPPED_STREAM_SEC)
+
     def room_speech_playing(self) -> bool:
         """This device's latest answer or announcement is still playing on
         the room's synced playout (wake_claims: a wake now is a barge-in)."""
@@ -11082,7 +11089,17 @@ class StreamSession:
                 arbiter_turn=handover.turn.id,
             )
         )
-        self._response_task.add_done_callback(lambda _t, h=handover: h.close())
+        said_before = self._audio_sent_sec
+
+        def over(task: asyncio.Task, h: "wake_claims.Handover" = handover) -> None:
+            h.close()
+            # Cancelled before anything was said (a call took the device, a
+            # new wake): never answered, so it no longer counts as answered.
+            # The turn catches its own cancel, hence `cancelling()`.
+            if (task.cancelled() or task.cancelling()) and self._audio_sent_sec == said_before:
+                self._turn_discarded(h.turn.id)
+
+        self._response_task.add_done_callback(over)
         # Until its audio has arrived, it is a command still being said.
         self._passed_task = self._response_task
 

@@ -145,6 +145,8 @@ class Stream:
     kept: bool = False
     #: Its `quiet_end`'s reason.
     reason: str = ""
+    #: At least one frame of it has arrived.
+    heard: bool = False
     #: The room the microphone was in when the stream began.
     room_id: str = ""
 
@@ -306,6 +308,15 @@ class Arbiter:
         s.done.set()
         if getattr(s.session, "quiet_stream", None) is s:
             s.session.quiet_stream = None
+            self._hush_tail(s)
+
+    @staticmethod
+    def _hush_tail(s: Stream) -> None:
+        """A stream let go before its `quiet_end` may have frames on the
+        way: they are the stream's, never a call's or anyone else's."""
+        hush = getattr(s.session, "swallow_stream_tail", None)
+        if s.heard and not s.ended and callable(hush):
+            hush()
 
     def _tell_stop(self, s: Stream) -> None:
         self._post(s, {"type": "end_capture", "claim": s.claim})
@@ -580,9 +591,13 @@ class Arbiter:
         self._prune()
         t = self._turn_with(s)
         if t is None:
-            # Its turn is gone: nothing will take this stream again.
+            # Its turn is gone: nothing will take this stream again. This
+            # frame is the stream's own if it had been sending.
+            unfinished = s.heard and not s.ended
+            self._hush_tail(s)
             self.end_quiet_stream(session)
-            return False
+            return unfinished
+        s.heard = True
         if s.dropped:
             return True  # not picked: the rest of it, up to quiet_end, goes
         if t.winner is None:

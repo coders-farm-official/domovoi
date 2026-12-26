@@ -1789,3 +1789,147 @@ async def test_a_passed_on_turn_that_is_discarded_no_longer_counts_as_answered(
     await phone._on_control(_end() if heard_it_whole else _end("limit"))
     await _settle(owner)
     assert len(arb.ended) == (1 if heard_it_whole else 0)
+
+
+# ─── a passed-on turn that comes to nothing, and dropped streams ──────────
+
+
+class _Passed:
+    """A Handover as `_pass_turn` gets it, its audio ready or never coming."""
+
+    handed, usable, satellite_id, room_id = True, True, "k_phone", "kitchen"
+
+    def __init__(self, *, arrives: bool) -> None:
+        self.turn = SimpleNamespace(id="t9")
+        self.stream = SimpleNamespace(reason="vad_silence_after_speech")
+        self.arrives, self.closed = arrives, False
+
+    async def pcm(self, timeout: float = 0.0) -> bytes:
+        if not self.arrives:
+            await asyncio.Event().wait()
+        return VOICE * 10
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _answered(app: Any) -> list[str]:
+    return [e[3] for e in wake_claims.arbiter(app).ended]
+
+
+def _noted(app: Any) -> None:
+    arb = wake_claims.arbiter(app)
+    arb.ended.append((frozenset({"kitchen"}), arb.clock(), "k_sat", "t9"))
+
+
+async def test_a_cancelled_passed_on_turn_stops_counting_as_answered() -> None:
+    app = _app()
+    owner = _session(app, "k_sat", "kitchen")
+    _noted(app)
+    passed = _Passed(arrives=False)
+    owner._pass_turn(passed, "wake_word")  # type: ignore[arg-type]
+    await _ticks()
+    assert _answered(app) == ["t9"]
+    owner._drop_for_call()                          # a call takes the device
+    await asyncio.gather(owner._response_task, return_exceptions=True)
+    await _ticks()
+    assert passed.closed and _answered(app) == []
+
+
+@pytest.mark.parametrize("said", [False, True])
+async def test_a_passed_on_turn_cancelled_in_the_turn_itself(monkeypatch, said) -> None:
+    """The turn catches its own cancel; only one that said nothing is taken back."""
+    async def turn(self: StreamSession, pcm: bytes, **kw: Any) -> None:
+        if said:
+            self._note_audio_sent(32_000, 16_000)
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return
+
+    monkeypatch.setattr(StreamSession, "_process_utterance_turn", turn)
+    app = _app()
+    owner = _session(app, "k_sat", "kitchen")
+    _noted(app)
+    owner._pass_turn(_Passed(arrives=True), "wake_word")  # type: ignore[arg-type]
+    for _ in range(10):
+        await asyncio.sleep(0)
+    owner._response_task.cancel()
+    await asyncio.gather(owner._response_task, return_exceptions=True)
+    await _ticks()
+    assert _answered(app) == (["t9"] if said else [])
+
+
+@pytest.mark.parametrize("how", ["blank", "background_talk"])
+async def test_a_passed_on_turn_discarded_as_nothing_stops_counting(monkeypatch, how) -> None:
+    from domovoi import overheard
+
+    class _Whisper:
+        async def transcribe(self, pcm: bytes) -> str:
+            return "" if how == "blank" else "and then he said to her"
+
+        async def transcribe_wav_bytes(self, wav: bytes) -> str:
+            return await self.transcribe(wav)
+
+    async def ignored(self: StreamSession, transcript: str, **kw: Any) -> Any:
+        return SimpleNamespace(action=overheard.IGNORE, long=True, capped=True,
+                               text=transcript, why="test")
+
+    async def nothing(self: StreamSession, *a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(streaming, "get_whisper_client", lambda: _Whisper())
+    monkeypatch.setattr(StreamSession, "_resume_music_after_failed_turn", nothing)
+    if how == "background_talk":
+        monkeypatch.setattr(StreamSession, "_screen_overheard", ignored)
+        monkeypatch.setattr(StreamSession, "_ignore_overheard", nothing)
+    app = _app()
+    owner = _session(app, "k_sat", "kitchen")
+    _noted(app)
+    # A barge-in's blank is dropped silently (a wake word's says so aloud).
+    owner._pass_turn(_Passed(arrives=True), "barge_in")  # type: ignore[arg-type]
+    await asyncio.wait_for(owner._response_task, 10)
+    assert _answered(app) == []
+
+
+async def test_a_discarded_turn_s_dropped_stream_never_reaches_a_call(turns) -> None:
+    app = _app()
+    owner, phone = await _shared_turn(app)
+    arb = wake_claims.arbiter(app)
+    t = arb.turns[0]
+    t.winner = "k_sat"
+    stream = phone.quiet_stream
+    stream.dropped = True                           # not picked; no quiet_end yet
+    arb.unanswered(t.id)
+    assert phone.quiet_stream is None
+    peer = _session(app, "k_hall", "hall")
+    heard: list[bytes] = []
+
+    async def send_bytes(data: bytes) -> None:
+        heard.append(data)
+
+    peer.ws.send_bytes = send_bytes
+    phone.dropin_peer = peer                        # joined a call just after
+    await phone._on_audio(VOICE)
+    assert heard == []
+    await phone._on_control({**TURNS["quiet_end"], "reason": "stopped"})
+    await phone._on_audio(VOICE)
+    assert heard == [VOICE]                         # the call's own audio again
+
+
+async def test_the_frame_that_finds_its_turn_gone_is_not_relayed(turns) -> None:
+    app = _app()
+    owner, phone = await _shared_turn(app)
+    arb = wake_claims.arbiter(app)
+    arb.turns.clear()
+    peer = _session(app, "k_hall", "hall")
+    heard: list[bytes] = []
+
+    async def send_bytes(data: bytes) -> None:
+        heard.append(data)
+
+    peer.ws.send_bytes = send_bytes
+    phone.dropin_peer = peer
+    await phone._on_audio(VOICE)
+    await phone._on_audio(VOICE)
+    assert heard == [] and phone.quiet_stream is None
