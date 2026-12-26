@@ -1621,7 +1621,11 @@ async def retry_reply(thread_id: int, request: Request, viewer: Viewer = VIEWER)
             refuse_ai_off()
         if why is not None:
             return _retry_refused("model_waiting", why)
+        # The message's own model pick is checked again, as when it was sent.
         override = st.get("override")
+        refused = await _picked_model_refusal(override)
+        if refused is not None:
+            return refused  # the waiting reply stays
         answered = await _answer(
             thread_id, thread.person_id, has_images=bool(asked_images), question=last[1].content or "",
             thread_title=thread.title, request=request, documents=list(last[1].documents or []),

@@ -478,7 +478,7 @@ def model_server_of(url: str) -> str | None:
             written = urlsplit(text).port is not None
         except ValueError:
             continue
-        if where == known:
+        if where == known and model_place.under(url, server):
             return server if "://" in server else "http://" + server
         if not written and where == (known[0], OLLAMA_DEFAULT_PORT):
             break  # judged where it actually goes, below

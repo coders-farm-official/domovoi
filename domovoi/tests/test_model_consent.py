@@ -772,7 +772,10 @@ async def test_double_check_searches_the_persons_words_for_a_remote_model(monkey
         raise AssertionError("the remote model worded the search")
 
     monkeypatch.setattr(handler, "_search", search)
-    monkeypatch.setattr(handler, "_ai_off", lambda ctx: None)
+    async def on(ctx):
+        return None
+
+    monkeypatch.setattr(handler, "_ai_off", on)
     monkeypatch.setattr(handler, "_last_response_kept_out", no)
     monkeypatch.setattr(handler, "_read_last_assistant_response", last)
     monkeypatch.setattr(handler, "_extract_claim", extract)
@@ -1244,6 +1247,15 @@ async def test_trying_again_after_agreeing_asks_the_question_with_its_documents(
     assert await chat.retry_reply(thread, None, viewer=None) == "streamed"
     assert asked[0]["documents"] == [{"name": "lease.txt"}] and asked[0]["user_row_id"] == question
     assert "replace_id" not in asked[0]
+    # A pick the house no longer uses is refused, as when it was sent.
+    asked.clear()
+    async with SessionLocal() as s2:
+        await s2.execute(text("UPDATE chat_messages SET stats = CAST(:s AS JSONB) WHERE thread_id = :t "
+                              "AND role = 'assistant'"),
+                         {"t": thread, "s": '{"model_role": "model_waiting", "override": "old:120b-cloud"}'})
+        await s2.commit()
+    refused = await chat.retry_reply(thread, None, viewer=None)
+    assert refused.status_code == 409 and b"model_not_added" in refused.body and not asked
 
 
 # ─── After the review of #335 ─────────────────────────────────────────────
@@ -1379,4 +1391,92 @@ def test_chat_voice_mode_builds_its_own_client(monkeypatch) -> None:
     letta.RealLettaClient()
     client = made[0]["httpx_client"]
     assert client.follow_redirects is False and client.trust_env is False
+
+
+# ─── After the review of #336 ─────────────────────────────────────────────
+
+OTHER_PATHS = [("/other/v1/chat/completions", False), ("/ollamax/api/generate", False),
+               ("/ollama/../other/api/generate", False), ("/api/generate", False)]
+MODEL_PATHS = [("/ollama/api/generate", True), ("//ollama//v1/chat/completions", True),
+               ("/ollama%2Fapi%2Fgenerate", True), ("/ollama/%2e%2e/other", True), ("/x/../ollama/api/chat", True)]
+
+
+@pytest.mark.parametrize(("path", "model_server"), OTHER_PATHS + MODEL_PATHS)
+@pytest.mark.asyncio
+async def test_only_requests_under_the_configured_path_are_the_model_server(
+    monkeypatch, tmp_path, path, model_server,
+) -> None:
+    import httpx
+
+    from domovoi import config_env_writer
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("OLLAMA_URL", "http://nas/ollama/")
+    monkeypatch.setattr(settings, "ollama_url", "http://nas/ollama/")
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    url = f"http://nas{path}"
+    assert ai_features.is_ollama(url) is model_server
+    request = httpx.Request("POST", url, json={"prompt": SECRET})
+    if path == "/ollama/../other/api/generate":
+        assert request.url.path.startswith("/other")  # as it is sent
+    if model_server:
+        with pytest.raises(model_place.ModelWaiting):
+            await ai_features.async_request_hook(request)
+        with ai_features.override(False), pytest.raises(ai_features.AITurnedOff):
+            await ai_features.async_request_hook(request)
+    else:  # another service on that computer: neither held nor blocked
+        await ai_features.async_request_hook(request)
+        with ai_features.override(False):
+            await ai_features.async_request_hook(request)
+
+
+def test_an_address_with_a_path_keeps_it_in_its_identity() -> None:
+    assert model_place.server_id("http://nas/ollama/") == "http://nas:80/ollama"
+    assert model_place.server_id("http://nas//ollama/api/generate") == "http://nas:80/ollama"
+    assert model_place.under("http://nas/anything", "http://nas")
+
+
+@pytest.mark.parametrize("second", ["a save", "a withdrawal"])
+def test_two_writes_at_once_lose_nothing(monkeypatch, tmp_path, second) -> None:
+    from domovoi import config_env_writer
+
+    path = tmp_path / ".env"
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", path)
+    model_place.remember_agreed([CLOUD], url="http://127.0.0.1:11434")
+    key = model_place.agreement_rows()[0]["key"]
+    reading = threading.Event()
+    real = config_env_writer._replace_file
+
+    def slow(target, content):
+        reading.set()
+        time.sleep(0.5)  # the second writer arrives in the middle of this one
+        real(target, content)
+
+    monkeypatch.setattr(config_env_writer, "_replace_file", slow)
+    first = threading.Thread(target=config_env_writer.write_env_values, args=({"ollama_model": "a"},))
+    if second == "a save":
+        other = threading.Thread(target=config_env_writer.write_env_values, args=({"ollama_tool_model": "b"},))
+    else:
+        other = threading.Thread(target=model_place.withdraw, args=(key,))
+    first.start()
+    assert reading.wait(5)
+    other.start()
+    first.join(10)
+    other.join(10)
+    assert config_env_writer.get_value("ollama_model") == "a"
+    if second == "a save":
+        assert config_env_writer.get_value("ollama_tool_model") == "b"
+        assert model_place.agreed(CLOUD, "http://127.0.0.1:11434")
+    else:
+        assert model_place.agreement_rows() == []
+
+
+def test_a_stored_model_pick_is_checked_again() -> None:
+    import inspect
+
+    from web.backend.api import chat
+
+    source = inspect.getsource(chat.retry_reply)
+    assert source.index('st.get("override")') < source.index("_picked_model_refusal(override)")
+    assert source.index("_picked_model_refusal(override)") < source.index("answered = await _answer(")
 
