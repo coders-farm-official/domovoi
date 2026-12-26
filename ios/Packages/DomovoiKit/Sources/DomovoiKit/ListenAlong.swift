@@ -235,6 +235,11 @@ public enum ListenAlongStrings {
     public static let lyrics = "Lyrics"
     /// A join refused with no sentence of the house's.
     public static func couldNotJoin(_ room: String) -> String { "Couldn't listen along in \(room)." }
+    /// A phone with no device id at this house (it hasn't introduced itself
+    /// there): said plainly, so the person knows it is not the room.
+    public static func noDeviceID(_ room: String) -> String {
+        "Couldn't listen along in \(room): this phone isn't set up with this house yet."
+    }
     /// The heartbeat said stop with no message.
     public static func stopped(_ room: String) -> String { "The music in \(room) stopped." }
     /// The house forgot this phone and the room no longer plays.

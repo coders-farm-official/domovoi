@@ -179,6 +179,10 @@ public final class ListenAlongModel {
     /// leave carry this one, whatever ``deviceID`` says by then, the way
     /// ``joinedServer`` is kept: a leave still reaches the row it joined as.
     private var sessionDeviceID: String?
+    /// The audio, the audio session and the lock screen are taken. Torn down by
+    /// this, not by ``phase``: a join that begins while listening sets `.joining`
+    /// and, if it then fails, must still stop what is really playing.
+    private var engaged = false
     private let audio: any ListenAlongAudio
     private let session: any PlayerAudioSessionControl
     private let lockScreen: (any PlayerNowPlayingPublisher)?
@@ -318,7 +322,14 @@ public final class ListenAlongModel {
         guard generation == mine else { return false }
         let id = deviceID()
         guard !ServerCredentials.isBlank(id) else {
-            finish(saying: silently ? ListenAlongStrings.notListening : ListenAlongStrings.couldNotJoin(room))
+            finish(saying: silently ? ListenAlongStrings.notListening : ListenAlongStrings.noDeviceID(room))
+            return false
+        }
+        // A silent rejoin inside a session posts through the client, which
+        // follows the live server: if the app has moved house since the
+        // session joined, it must not post this phone to the new one.
+        if silently, serverMoved {
+            finish(saying: nil)
             return false
         }
         sessionDeviceID = id
@@ -347,13 +358,24 @@ public final class ListenAlongModel {
         }
     }
 
+    /// The app talks to another house than the session joined. Heartbeat,
+    /// leave and control go through the client, which follows the live server,
+    /// so until ``serverChanged(to:)`` runs (from the shell's refresh) they
+    /// must not be sent: the old house drops the phone after 60 s on its own.
+    private var serverMoved: Bool {
+        guard let joinedServer, let now = currentServer?() else { return false }
+        return now != joinedServer
+    }
+
     /// Leave: the phone stops, the rooms play on. The house's 404
     /// `not_listening` is the same outcome (it had forgotten the phone).
     public func leave() {
         guard isActive else { return }
         let client = self.client
         let body = ListenAlongBodies.device(sessionDeviceID ?? deviceID())
+        let moved = serverMoved
         finish(saying: nil)
+        guard !moved else { return }
         Task {
             do throws(DomovoiError) {
                 try await client.send(method: "POST", path: ListenAlongPath.leave, body: body)
@@ -370,7 +392,9 @@ public final class ListenAlongModel {
     @discardableResult
     public func leaveNow() async -> DomovoiError? {
         let body = ListenAlongBodies.device(sessionDeviceID ?? deviceID())
+        let moved = serverMoved
         finish(saying: nil)
+        if moved { return nil }
         do throws(DomovoiError) {
             try await client.send(method: "POST", path: ListenAlongPath.leave, body: body)
             return nil
@@ -398,6 +422,7 @@ public final class ListenAlongModel {
 
     public func control(_ action: MusicTransportAction) {
         guard phase == .listening, let host = hostRoom, action != .stop else { return }
+        if serverMoved { finish(saying: nil); return }
         // Shown at once; the heartbeat and the push say what really happened.
         if action == .pause { state = "pause" }
         if action == .resume { state = "play" }
@@ -425,6 +450,7 @@ public final class ListenAlongModel {
     /// and the end-to-end check call it directly.
     public func beat() async {
         guard phase == .listening else { return }
+        if serverMoved { finish(saying: nil); return }
         let mine = generation
         let answer: ListenAlongAnswer
         let id = sessionDeviceID ?? deviceID()
@@ -539,6 +565,7 @@ public final class ListenAlongModel {
         self.room = answer.roomID ?? room
         apply(answer, url: url, force: !wasListening)
         if !wasListening {
+            engaged = true
             joinedServer = currentServer?()
             // The rule: joining pauses the phone's own playback.
             pauseLocal?()
@@ -605,7 +632,7 @@ public final class ListenAlongModel {
             events.removeStateEventSink(eventSink)
             self.eventSink = nil
         }
-        if was == .listening {
+        if was == .listening || engaged {
             audio.stop()
             lockScreen?.publish(nil)
             lockScreen?.setEnabled([])
@@ -613,6 +640,7 @@ public final class ListenAlongModel {
             session.deactivate()
             reclaimLockScreen?()
         }
+        engaged = false
         phase = .idle
         room = nil
         hostRoom = nil
