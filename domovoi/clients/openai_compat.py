@@ -114,16 +114,20 @@ class _Call:
         endpoint: llm_endpoint.Endpoint,
         read_timeout: float,
         transport: httpx.AsyncBaseTransport | None,
+        base: str | None = None,
     ) -> None:
         self.endpoint = endpoint
+        #: The judged base for a request with content; a listing uses the
+        #: saved address. Both are canonical already: nothing is rewritten.
+        self.dial = base or endpoint.url
         self.read_timeout = read_timeout
         self.transport = transport
 
     async def __aenter__(self) -> "_Call":
         try:
             target = await asyncio.to_thread(
-                llm_endpoint.check, self.endpoint.url, plain_http_ok=self.endpoint.plain_http_ok,
-                internet_ok=self.endpoint.internet_ok, home_only=self.endpoint.home_only,
+                llm_endpoint.check, self.dial, plain_http_ok=self.endpoint.plain_http_ok,
+                internet_ok=self.endpoint.internet_ok, home_only=self.endpoint.home_only, canonical=True,
             )
         except llm_endpoint.Refused as e:
             raise Blocked(e) from None
@@ -342,7 +346,7 @@ async def complete(
     """One whole reply, as ``{"message": {"content", "tool_calls"}}``."""
     endpoint, model = _endpoint_of(target), target.model
     body = _body(model, messages, stream=False, tools=tools, options=options, format=format)
-    async with _Call(endpoint, read_timeout, transport) as call:
+    async with _Call(endpoint, read_timeout, transport, base=target.base) as call:
         for attempt in range(4):
             try:
                 payload = await _json(
@@ -374,7 +378,7 @@ async def stream(
     endpoint, model = _endpoint_of(target), target.model
     body = _body(model, messages, stream=True, options=options, format=format)
     deadline = time.monotonic() + STREAM_TOTAL_SEC
-    async with _Call(endpoint, read_timeout or STREAM_IDLE_SEC, transport) as call:
+    async with _Call(endpoint, read_timeout or STREAM_IDLE_SEC, transport, base=target.base) as call:
         for attempt in range(4):
             async with call.stream("POST", "/v1/chat/completions", body) as response:
                 if response.status_code != 200:

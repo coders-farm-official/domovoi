@@ -499,9 +499,9 @@ async def chat_stream(
             yield delta
         return
 
-    # Where it goes, and whether it may, in one answer from the gate.
-    target = await model_place.judge(model, base=dialled(settings.ollama_url))
-    url = target.url("/api/chat")
+    # What is already known to be held doesn't wait in the queue for nothing;
+    # the gate itself is asked after the wait, just before sending.
+    model_place.held_already(model, dialled(settings.ollama_url))
     body: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
     # The call's own context window (the chat's calls with pictures), else
     # the same one as the voice pipeline's QA calls; unset (0) sends
@@ -527,43 +527,47 @@ async def chat_stream(
     # A generation in flight for as long as this stream is open
     # (domovoi/llm_activity.py: on a Mac, speech is heard on the processor
     # meanwhile).
-    async with (model_slots.slot(priority, f"chat {model}"), llm_activity.generating("chat_stream"),
-                httpx.AsyncClient(timeout=timeout, **model_place.route(url)) as c):
-        while True:
-            async with c.stream("POST", url, json=body) as resp:
-                if 300 <= resp.status_code < 400:  # a redirect isn't followed
-                    raise OllamaChatError(resp.status_code, model_place.REDIRECT_LINE, ours=True)
-                if resp.status_code >= 400:
-                    # Ollama says what went wrong in the body ({"error": "model
-                    # \"x\" not found, try pulling it first"}); raise_for_status
-                    # would throw that away and keep only the status and the URL.
-                    detail = _error_detail(await resp.aread())
-                    if "think" in body and resp.status_code == 400 and "think" in detail.lower():
-                        log.warning(
-                            "ollama refused the think flag for %s (%s); asking again without it",
-                            model, detail,
-                        )
-                        del body["think"]
-                        continue
-                    raise OllamaChatError(resp.status_code, detail)
-                async for line in resp.aiter_lines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        chunk = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if chunk.get("error"):
-                        raise OllamaChatError(None, str(chunk["error"]))
-                    delta = (chunk.get("message") or {}).get("content")
-                    if delta:
-                        yield delta
-                    if chunk.get("done"):
-                        if stats is not None:
-                            stats.update({k: chunk[k] for k in _DONE_STATS if chunk.get(k) is not None})
-                        return
-                return
+    async with (model_slots.slot(priority, f"chat {model}"), llm_activity.generating("chat_stream")):
+        # Where it goes, and whether it may, in one answer from the gate, now:
+        # an agreement withdrawn or AI turned off while it waited counts.
+        target = await model_place.judge(model, base=dialled(settings.ollama_url))
+        url = target.url("/api/chat")
+        async with httpx.AsyncClient(timeout=timeout, **model_place.route(url)) as c:
+            while True:
+                async with c.stream("POST", url, json=body) as resp:
+                    if 300 <= resp.status_code < 400:  # a redirect isn't followed
+                        raise OllamaChatError(resp.status_code, model_place.REDIRECT_LINE, ours=True)
+                    if resp.status_code >= 400:
+                        # Ollama says what went wrong in the body ({"error": "model
+                        # \"x\" not found, try pulling it first"}); raise_for_status
+                        # would throw that away and keep only the status and the URL.
+                        detail = _error_detail(await resp.aread())
+                        if "think" in body and resp.status_code == 400 and "think" in detail.lower():
+                            log.warning(
+                                "ollama refused the think flag for %s (%s); asking again without it",
+                                model, detail,
+                            )
+                            del body["think"]
+                            continue
+                        raise OllamaChatError(resp.status_code, detail)
+                    async for line in resp.aiter_lines():
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            chunk = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if chunk.get("error"):
+                            raise OllamaChatError(None, str(chunk["error"]))
+                        delta = (chunk.get("message") or {}).get("content")
+                        if delta:
+                            yield delta
+                        if chunk.get("done"):
+                            if stats is not None:
+                                stats.update({k: chunk[k] for k in _DONE_STATS if chunk.get(k) is not None})
+                            return
+                    return
 
 
 def _error_detail(body: bytes) -> str:

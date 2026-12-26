@@ -3858,6 +3858,18 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   picked, an Ollama there is asked where the model runs. The clients that
   send take that judged server and model (only the gate makes one). Words any
   model wrote are spoken without a wake phrase, checked as they will sound.
+* **One address.** Whatever wrote a server's address (the dashboard, `.env`,
+  the environment, a restored backup), it is put in one form as it is read,
+  and the question of where a model runs and the request itself are built from
+  that. A server that answers like an Ollama, at the address given or at the
+  root of that computer and port, is judged as one; only a server that is
+  positively not an Ollama is judged by its address. The check is repeated
+  after a request has waited its turn, and, for plugins' clients, on what is
+  finally sent.
+* **What this rests on convention:** which files may use a network library is
+  listed in `domovoi/tests/test_model_imports.py`; code in a listed file, a
+  library loaded at run time, and a plugin's own HTTP client are not held by
+  the gate.
 * **Only an admin adds a model on the internet.** A chat message can't pick one
   the house doesn't use, whatever it says it agrees to.
 * **Spoken scans and photo results** are left out of the history a model is

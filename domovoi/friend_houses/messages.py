@@ -846,7 +846,10 @@ def _strip_loose(said: str, phrases: list[str]) -> str:
                 for k in range(i, j + 1):
                     drop[k] = True
                 break
-    return " ".join(w for w, d in zip(words, drop) if not d)
+    # Line breaks are pauses in speech (a news briefing's stories): kept.
+    pieces = re.findall(r"\s*\S+", said)
+    kept = "".join(piece for piece, d in zip(pieces, drop) if not d)
+    return re.sub(r"[^\S\n]+", " ", kept).strip()
 
 
 def _strip_phrases(said: str, phrases: list[str]) -> str:
