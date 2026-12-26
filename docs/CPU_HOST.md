@@ -961,9 +961,9 @@ Ollama model choices are as you left them.
 
 ---
 
-A model that runs on the internet, an Ollama cloud model included, is
-agreed to before it is used, and is not used at all with the internet answer
-**No**.
+A model that runs on the internet, an Ollama cloud model included, is sent
+nothing until an admin agrees to it, even one chosen before an update, and is
+not used at all with the internet answer **No**.
 
 ---
 

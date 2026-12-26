@@ -305,6 +305,14 @@ def _tool_calls(message: dict[str, Any], finish: Any) -> list[dict[str, Any]]:
     return out
 
 
+async def _require_consent(endpoint: llm_endpoint.Endpoint, model: str) -> None:
+    """Nothing to a model on the internet nobody agreed to: this server and
+    this model."""
+    from domovoi import model_place
+
+    await model_place.require(model, endpoint.url)
+
+
 async def complete(
     endpoint: llm_endpoint.Endpoint, model: str, messages: list[dict[str, Any]], *,
     read_timeout: float, tools: list[dict[str, Any]] | None = None,
@@ -314,6 +322,7 @@ async def complete(
     """One whole reply, as ``{"message": {"content", "tool_calls"}}``."""
     body = _body(model, messages, stream=False, tools=tools, options=options, format=format)
     async with _Call(endpoint, read_timeout, transport) as call:
+        await _require_consent(endpoint, model)
         for attempt in range(4):
             try:
                 payload = await _json(
@@ -345,6 +354,7 @@ async def stream(
     body = _body(model, messages, stream=True, options=options, format=format)
     deadline = time.monotonic() + STREAM_TOTAL_SEC
     async with _Call(endpoint, read_timeout or STREAM_IDLE_SEC, transport) as call:
+        await _require_consent(endpoint, model)
         for attempt in range(4):
             async with call.stream("POST", "/v1/chat/completions", body) as response:
                 if response.status_code != 200:

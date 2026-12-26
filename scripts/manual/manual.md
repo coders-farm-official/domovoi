@@ -138,6 +138,16 @@ page says so before it saves. A model on another computer can only start
 simple things (timers, reminders, lists, music and the like); say the usual
 phrases for everything else.
 
+**A model on the internet waits for your yes.** Nothing is sent to it until
+an admin agrees, even one the house was using before an update. Until then
+rooms and chat say an admin needs to agree on the dashboard; timers, music
+and other direct commands keep working. Agree on Home, Health or the Models
+page, or pick a model that runs at home. What you have agreed to is listed
+there, with **stop using this** to take it back. While the model that works
+out commands is waiting, say the usual phrases: a loosely worded request is
+answered with "an admin needs to agree". Chat voice mode also needs a memory
+model that runs at home.
+
 **AI chat and questions are optional.** The installers ask whether to
 include them, and an admin can turn them off or on at any time under **AI
 chat and questions** in [Settings → Chat & AI → Models](#settings/models).

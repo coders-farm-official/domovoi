@@ -145,6 +145,10 @@ def test_the_cores_ollama_client_carries_the_counter() -> None:
 def test_chat_stream_counts_while_it_streams(monkeypatch) -> None:
     from domovoi.clients import ollama
 
+    from domovoi import model_place
+
+    # Consent is its own test (test_model_consent.py); this server is made up.
+    monkeypatch.setattr(model_place, "refusal_for", lambda model, url=None: None)
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",
                         lambda **kw: real(transport=httpx.MockTransport(_ollama), **kw))

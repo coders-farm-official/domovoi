@@ -480,6 +480,12 @@ const ChatMessage = ({ m, threadId, onCopy, admin, onLookup, onHeadsUp, busy, st
               ? <ChatLookups.Card m={m} busy={busy} onDecide={onLookup}/>
               : <div className="chat-md" dangerouslySetInnerHTML={{ __html: window.chatMarkdownHtml(m.content || '') }}/>}
             {!m.pending && m.media && window.ChatMedia && <window.ChatMedia.Cards media={m.media}/>}
+            {!m.pending && m.stats && m.stats.model_role === 'model_waiting' && Auth.isLoggedIn && Auth.isLoggedIn() && (
+              // Only an admin can agree, so only an admin is offered the way.
+              <div style={{ marginTop: 6 }}>
+                <Button onClick={() => { window.location.hash = '#settings/models'; }}>open Models to agree</Button>
+              </div>
+            )}
             {m.pending && m.status === 'waiting_for_voice' && !m.content && (
               <span className="mono chat-doc-checking">a spoken answer goes first…</span>
             )}

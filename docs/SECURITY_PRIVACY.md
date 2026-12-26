@@ -3841,11 +3841,18 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   about counts. With the internet answer **No** such a model is refused with
   that reason, not used. The Models page names every job whose model is on the
   internet, however it was set.
-* **Attachments to a model chosen earlier:** its words already go there.
-  Pictures, documents and videos aren't sent (chat attachments and any later
-  turn of a chat that has one, a phone's "use home server", letter photos)
-  until an admin agrees on the Models page, kept per model and server; the
-  reply says so.
+* **Nothing leaves without consent,** a model chosen before Domovoi asked
+  included: until an admin agrees to that model on that server, it gets no
+  words, memories, history, pictures or documents, spoken or typed, from the
+  house, its background jobs or a plugin's request to the house's model
+  server. Rooms and chat say an admin needs to agree; direct commands work.
+  Another model or server is asked about again, on an OpenAI-style server
+  too. Admins see what was agreed (model, server, when, from which sign-in) on
+  the Models page and can take it back there; both are logged. Model requests
+  follow no redirects. A server that can't say where a model runs counts as
+  not agreed and gets the same question. The check sits where the
+  request is made (`model_place.require`). A plugin that uses its own HTTP
+  client, or talks to a model service of its own, is outside it.
 * **Only an admin adds a model on the internet.** A chat message can't pick one
   the house doesn't use, whatever it says it agrees to.
 * **Spoken scans and photo results** are left out of the history a model is

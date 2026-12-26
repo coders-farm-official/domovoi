@@ -237,10 +237,10 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "internet answer is No. Pick a model that runs at home (Settings → Chat & AI → Models).",
         "models",
     ),
-    "attachments_held": _e(
-        "Attachments weren't sent",
-        "The AI model runs on the internet and nobody has agreed to send it pictures, documents or "
-        "videos. An admin can agree in Settings → Chat & AI → Models, or pick a model that runs at home.",
+    "model_waiting": _e(
+        "The AI is waiting for an admin",
+        "The model picked runs on the internet and nobody has agreed to it, so nothing is sent to it. An "
+        "admin can agree, or pick a model that runs at home: Settings → Chat & AI → Models.",
         "models",
     ),
     "empty_reply": _e(

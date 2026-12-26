@@ -15,6 +15,7 @@ import pytest
 import httpx
 from httpx import ASGITransport, AsyncClient
 
+from domovoi import model_place
 from domovoi import ai_memory, config_env_writer, egress, llm_endpoint, model_slots, net_safety
 from domovoi.clients import ollama, openai_compat
 from domovoi.config import settings
@@ -119,6 +120,10 @@ def use(url: str, **extra) -> None:
     config_env_writer.write_env_values({
         "llm_kind": "openai", "llm_openai_url": url, "llm_openai_model": "big", **extra,
     })
+    if extra.get("llm_internet_ok"):
+        # A save over the internet keeps the agreement for its models.
+        model_place.remember_agreed(
+            ["big", *(v for k, v in extra.items() if k.endswith("model") and v)], url=url)
 
 
 def resolving(monkeypatch, table: dict[str, list[str]]) -> None:

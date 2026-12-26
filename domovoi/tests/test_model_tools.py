@@ -184,7 +184,7 @@ NEVER_REMOTE = [
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("handler", "args"), NEVER_REMOTE)
 async def test_a_remote_model_cannot_start_it_even_if_it_was_offered(monkeypatch, handler, args) -> None:
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
     ran = forbid(monkeypatch, handler)
     # As if a bug had offered everything.
     monkeypatch.setattr(router_mod, "offered_tool_schemas", lambda t: [h.tool_schema for h in HANDLERS])
@@ -205,7 +205,7 @@ async def test_a_remote_model_cannot_start_it_even_if_it_was_offered(monkeypatch
     ("library", {"action": "count"}),
 ])
 async def test_the_allowed_tools_still_work_for_a_remote_model(monkeypatch, handler, args) -> None:
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
     ran = forbid(monkeypatch, handler)
     # Offered whatever the words cue: this is about the check before running.
     monkeypatch.setattr(router_mod, "offered_tool_schemas", lambda t: [HANDLER_BY_NAME[handler].tool_schema])

@@ -694,6 +694,8 @@ def _failure(exc: BaseException, model: str, role: str) -> tuple[str, str]:
         model_place.INTERNET_OFF_LINE, model_place.UNSURE_LINE,
     ):
         return "model_internet_off", exc.detail  # our own plain reason
+    if isinstance(exc, model_place.ModelWaiting):
+        return "model_waiting", str(exc)
     if isinstance(exc, ollama_client.OllamaChatError):
         said = exc.detail.lower()
         if exc.status == 404 or "not found" in said:
@@ -990,50 +992,25 @@ _MODEL_CONTENT_SQL = (
 
 #: A reply from the thread's first photo or video results on may quote what
 #: was in them (captions, text in pictures): a model that may not have the
-#: library (``:away``) is given a stand-in for it. The same from the first
-#: attachment on for a model not yet agreed to (``:held``).
+#: library (``:away``) is given a stand-in for it.
 def _from_library_sql() -> str:
     return (
     "CASE WHEN role = 'assistant' AND id >= COALESCE("
-    "(SELECT min(m.id) FROM chat_messages m WHERE m.thread_id = :id AND ("
-    "(CAST(:away AS BOOLEAN) AND m.stats ? 'media') OR (CAST(:held AS BOOLEAN) AND " + _attached_sql() + "))), "
+    "(SELECT min(m.id) FROM chat_messages m WHERE m.thread_id = :id AND CAST(:away AS BOOLEAN) "
+    "AND m.stats ? 'media'), "
     "9223372036854775807) THEN CAST(:left_out AS TEXT) ELSE " + _MODEL_CONTENT_SQL + " END"
     )
 
 
-def _attached_sql() -> str:
-    """Whether a message (``m``) came with a picture, a document or a video."""
-    return (
-        "(COALESCE(m.images, CAST('[]' AS JSONB)) <> CAST('[]' AS JSONB) "
-        "OR COALESCE(m.documents, CAST('[]' AS JSONB)) <> CAST('[]' AS JSONB) "
-        "OR EXISTS (SELECT 1 FROM chat_video_jobs v WHERE v.message_id = m.id))"
-    )
-_LEFT_OUT = "[an earlier answer about photos or attachments, left out]"
+_LEFT_OUT = "[an earlier answer about the household's photos, left out]"
 
 
 def _house_model(name: str) -> bool:
-    """Whether ``name`` is a model the house already answers chats with,
-    however Ollama lets it be written ("x", "x:latest", "library/x",
-    "registry.ollama.ai/library/x"). The tool model alone isn't one: it is
-    only given the words of commands, never a chat's history."""
-
-    def named(model: str) -> str:
-        short = model.strip().lower().removeprefix("registry.ollama.ai/").removeprefix("library/")
-        return short.removesuffix(":latest")
-
-    return named(name) in {named(llm_endpoint.model(r)) for r in ("qa", "vision")}
-
-
-async def _thread_has_attachments(thread_id: int) -> bool:
-    async with session_scope() as s:
-        return (await s.execute(text(
-            "SELECT 1 FROM chat_messages m WHERE m.thread_id = :id AND " + _attached_sql() + " LIMIT 1"
-        ), {"id": thread_id})).first() is not None
-
-
-async def _held(model: str | None) -> bool:
-    """Whether attachments may not go to ``model``."""
-    return await asyncio.to_thread(model_place.attachments_refusal, "qa", model or None) is not None
+    """Whether ``name`` is a model the house already answers chats with. The
+    tool model alone isn't one: it is only given the words of commands, never
+    a chat's history."""
+    return model_place.model_name(name) in {
+        model_place.model_name(llm_endpoint.model(r)) for r in ("qa", "vision")}
 
 
 async def _away(model: str | None) -> bool:
@@ -1070,8 +1047,6 @@ async def _history_for_model(
     messages are beyond what Domovoi can keep in mind" divider).
     ``model``: who it is for (:func:`_from_library_sql`)."""
     away = await _away(model)
-    held = await _held(model)
-    with_images = with_images and not held
     async with session_scope() as s:
         rows = (
             await s.execute(
@@ -1086,7 +1061,7 @@ async def _history_for_model(
                     """
                 ),
                 {"id": thread_id, "lim": _HISTORY_LIMIT, "skip": exclude_id,
-                 "outside": OUTSIDE_TEXT_PLACEHOLDER, "away": away, "held": held, "left_out": _LEFT_OUT},
+                 "outside": OUTSIDE_TEXT_PLACEHOLDER, "away": away, "left_out": _LEFT_OUT},
             )
         ).all()
     fitted = _fit_history(
@@ -1840,17 +1815,15 @@ async def _answer(
         # Everything from here is the chat model's: documents, help,
         # lookups, the model (a house command was the hop's, above).
         refuse_ai_off()
-    # A model on the internet nobody has agreed to send attachments to: a
-    # message with one, and any turn of a chat that has one (its words,
-    # documents and videos are all about it), is answered by saying so. A
-    # fixed card that asks no model ("print this") still works.
-    held_why = await asyncio.to_thread(
-        model_place.attachments_refusal, "vision" if has_images and not override else "qa", model)
-    if (held_why is not None and not (dturn is not None and dturn.immediate is not None)
-            and (has_images or documents or await _thread_has_attachments(thread_id))):
+    # A model on the internet nobody has agreed to is sent nothing: the reply
+    # says so. A fixed card that asks no model ("print this") still works, and
+    # a model that can't be checked is left to the gate at the request.
+    waiting = await asyncio.to_thread(
+        model_place.consent_refusal, "vision" if has_images and not override else "qa", model)
+    if waiting is not None and not (dturn is not None and dturn.immediate is not None):
         if replace_id is not None:  # "try again": the reply it had stays
-            return _retry_refused("attachments_held", held_why)
-        return await _immediate_reply(thread_id, held_why, {"model_role": "attachments_held"})
+            return _retry_refused("model_waiting", waiting)
+        return await _immediate_reply(thread_id, waiting, {"model_role": "model_waiting"})
     if not has_images and replace_id is None and dturn is None:
         previous = await _docs.previous_question(thread_id, before_id=user_row_id)
         plan = await _docs.plan_reply(thread_id, question, documents or [], previous, heads_up)
@@ -3286,7 +3259,7 @@ async def _write_title(thread_id: int) -> None:
                     """
                 ),
                 {"id": thread_id, "outside": OUTSIDE_TEXT_PLACEHOLDER,
-                 "away": await _away(None), "held": await _held(None), "left_out": _LEFT_OUT},
+                 "away": await _away(None), "left_out": _LEFT_OUT},
             )
         ).all()
     # The first question, and the first good answer after it.

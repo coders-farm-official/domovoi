@@ -1894,6 +1894,13 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # Internet No and a model that isn't known to run at home: say why,
     # rather than use it.
     refused_model = await asyncio.to_thread(model_place.offline_refusal, "qa")
+    # A model nobody agreed to is waiting: say so. Fast paths ran above.
+    tool_waiting, qa_waiting = await asyncio.to_thread(
+        lambda: (model_place.waiting_line("tool"), model_place.waiting_line("qa")))
+    if refused_model is None and tool_waiting and (qa_waiting or not answers_without_tools(transcript)):
+        # A request the tool model would have taken is held, and said so
+        # rather than answered as if it had been done.
+        refused_model = tool_waiting
     if refused_model is not None:
         response = Response(
             text=refused_model, session_id=session_id, matched_handler=None, matched_path="qa",
@@ -1918,7 +1925,8 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # A capped capture (domovoi/overheard.py) never reaches the tool model:
     # an action must come from a fast path said at its start, not from
     # whatever the TV said after it. (A long one that ended on a pause does.)
-    if not answers_without_tools(transcript) and not ctx.capped_capture and not weather_plugin_failed:
+    if (not answers_without_tools(transcript) and not ctx.capped_capture and not weather_plugin_failed
+            and tool_waiting is None):
         tool_schemas = offered_tool_schemas(transcript)
         tool_client, warmth = await _ready_for(ollama_client, ctx, "tool")
         # None: the router model isn't installed — the Q&A model below
@@ -2037,6 +2045,17 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
             # The tool declined the call (it was not about what the tool
             # does after all): the Q&A model answers it below.
             log.info("tool %s declined %r; answering as Q&A", handler.name, said(intent.transcript))
+
+    if qa_waiting is not None:
+        response = Response(
+            text=qa_waiting, session_id=session_id, matched_handler=None, matched_path="qa",
+            online=ctx.online, expect_followup=False,
+        )
+        await _persist_turn(
+            session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,
+            matched_handler=None, matched_path="qa", latency_ms=_elapsed_ms(),
+        )
+        return response
 
     # 3. General Q&A (Ollama is local, so always available). Pass recent
     # turns from session context so multi-turn QA actually feels stateful —

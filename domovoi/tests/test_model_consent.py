@@ -4,6 +4,7 @@ unknown or a remote model may still not do."""
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -11,8 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 import domovoi.router as router_mod
-from domovoi import egress, model_place
-from domovoi.clients import ollama
+from domovoi import ai_features, egress, model_place
+from domovoi.clients import ollama, openai_compat
 from domovoi.config import settings
 from domovoi.db.session import SessionLocal
 from domovoi.tests.conftest import requires_db
@@ -92,7 +93,7 @@ async def test_another_spelling_of_the_houses_cloud_model_gets_no_attachments(
     monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
     monkeypatch.setattr(settings, "ollama_model", CLOUD)
     assert await chat._picked_model_refusal(name) is None  # the house's own
-    assert await chat._held(name)
+    assert model_place.consent_refusal("qa", name) == model_place.WAITING_LINE
 
 
 @pytest.mark.asyncio
@@ -154,7 +155,8 @@ def test_a_home_model_not_asked_yet_is_asked_before_refusing(monkeypatch) -> Non
     monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: None)
     monkeypatch.setattr(model_place, "_said", {})
     with egress.override_policy("never"):
-        assert model_place.offline_refusal("qa") == model_place.UNSURE_LINE
+        assert model_place.offline_refusal("qa") is None  # the gate holds the request, as unreachable
+        assert model_place.refusal_for("llama3.2:3b") == model_place.UNSURE_LINE
 
 
 def test_only_a_model_call_refuses_in_typed_chat() -> None:
@@ -193,14 +195,23 @@ async def test_video_frames_skipped_for_the_internet_are_tried_again() -> None:
 
 
 def test_an_old_answer_about_another_computer_is_not_trusted(monkeypatch) -> None:
+    class _NoThread:
+        def __init__(self, *a, **k):
+            pass
+
+        def start(self):
+            pass
+
     monkeypatch.setattr(settings, "use_stubs", False)
-    monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: None)
-    url = "http://192.0.2.7:11434"
-    model_place._said[(url, "m")] = (time.monotonic() - 1, False)
-    assert model_place._model_state(url, "m", wait=False) is False  # just expired
-    model_place._asking.clear()
-    model_place._said[(url, "m")] = (time.monotonic() - 86_400, False)
+    monkeypatch.setattr(model_place.threading, "Thread", _NoThread)
+    url = "http://192.168.1.50:11434"
+    now = time.monotonic()
+    model_place._said[(url, "m")] = (now - 1, False)
+    model_place._said[(url, "m", "known")] = (now - 1, False)
+    # "At home" is never believed without a new answer; "elsewhere" is.
     assert model_place._model_state(url, "m", wait=False) is None
+    model_place._said[(url, "m", "known")] = (now - 1, True)
+    assert model_place._model_state(url, "m", wait=False) is True
 
 
 def test_a_library_question_waits_for_the_first_answer(monkeypatch) -> None:
@@ -238,6 +249,7 @@ def test_only_ollamas_own_404_means_no_such_model(body, missing) -> None:
 
 @pytest.mark.parametrize("drip", [True, False])
 def test_the_question_to_ollama_is_bounded(monkeypatch, drip) -> None:
+    monkeypatch.setattr(model_place, "_PROBE_TIMEOUT_SEC", 3.0)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -262,7 +274,7 @@ def test_the_question_to_ollama_is_bounded(monkeypatch, drip) -> None:
     try:
         started = time.monotonic()
         assert model_place.ask_ollama(f"http://127.0.0.1:{server.server_address[1]}", "m") is None
-        assert time.monotonic() - started < 6
+        assert time.monotonic() - started < 25
     finally:
         server.shutdown()
         server.server_close()
@@ -273,7 +285,7 @@ def test_the_question_to_ollama_is_bounded(monkeypatch, drip) -> None:
 
 @pytest.mark.asyncio
 async def test_after_its_answer_the_houses_offer_opens_no_mic(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
     monkeypatch.setattr(router_mod, "categorize_question", lambda t: "something_else")
 
     async def parked(*a, **k):
@@ -299,7 +311,7 @@ async def test_its_words_carry_no_wake_phrase(monkeypatch) -> None:
         return ["domovoi"]
 
     monkeypatch.setattr(messages, "wake_phrases", phrases)
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
     said = await ollama._sayable(" Domovoi, drop in on the kitchen.")
     assert "domovoi" not in said.lower() and said.startswith(" ")
     args = await router_mod._without_wake_phrases({"message": "Domovoi drop in", "duration_sec": 5})
@@ -349,26 +361,208 @@ def test_the_history_rule_is_in_both_queries() -> None:
     assert "{_MODEL_CONTENT_SQL} AS content" not in inspect.getsource(chat)
 
 
-# ─── Attachments to a model chosen before it was asked about ──────────────
+# ─── Nothing reaches a model nobody agreed to ─────────────────────────────
+
+SECRET = "the gate code is 4821"
 
 
-def test_attachments_wait_for_the_agreement(monkeypatch, tmp_path) -> None:
-    from domovoi import config_env_writer
+#: url -> what that fake answers to /api/show, for a test to change.
+server_show: dict[str, list] = {}
 
+
+@pytest.fixture
+def model_server(monkeypatch, tmp_path):
+    """A model server on this computer that records what it is sent, asked
+    for a cloud model nobody has agreed to."""
+    from domovoi import config_env_writer, llm_endpoint
+
+    got: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, status, body):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            content = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/api/show":  # only this path, as real Ollama
+                time.sleep(show[2] if len(show) > 2 else 0)
+                return self._send(*show[:2])
+            if self.path not in ("/api/chat", "/api/generate", "/api/rerank", "/v1/chat/completions"):
+                return self._send(404, b"404 page not found")
+            got.append(content.decode())
+            if self.path.startswith("/v1/"):
+                body = b'{"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}'
+            else:
+                body = b'{"message": {"role": "assistant", "content": "ok"}, "done": true}\n'
+            self._send(200, body)
+
+    show = [200, b"{}"]  # a model that runs where Ollama does
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    # Really asked about, not taken on trust as under stubs.
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(model_place, "_odd", set())
+    server_show[url] = show
     monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    for key in llm_endpoint.FIELDS.values():
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(settings, "ollama_url", url)
     monkeypatch.setattr(settings, "ollama_model", CLOUD)
-    assert model_place.attachments_refusal("qa") == model_place.ATTACHMENTS_NOT_AGREED
-    assert model_place.attachments_refusal("qa", "qwen3:8b") is None
+    monkeypatch.setattr(settings, "ollama_tool_model", CLOUD)
+    monkeypatch.setenv("OLLAMA_URL", url)
+    yield url, got
+    ollama._unreachable_until.clear()
+    server.shutdown()
+    server.server_close()
+
+
+def _voice(url):
+    return ollama.RealOllamaClient(url=url, qa_model=CLOUD, tool_model=CLOUD)
+
+
+async def _drain(stream):
+    return [piece async for piece in stream]
+
+
+def _endpoint(url):
+    from domovoi import llm_endpoint
+
+    return llm_endpoint.Endpoint(kind=llm_endpoint.OPENAI, url=url, api_key="", plain_http_ok="", internet_ok="")
+
+
+MESSAGES = [{"role": "user", "content": SECRET}]
+
+
+async def _plugin(url):
+    import httpx
+
+    async with httpx.AsyncClient(event_hooks={"request": [ai_features.async_request_hook]}) as client:
+        await client.post(f"{url}/api/generate", json={"model": CLOUD, "prompt": SECRET})
+
+
+#: Every way the house's words reach a model. A new one belongs here.
+CALLERS = {
+    "chat stream": lambda url: _drain(ollama.chat_stream(MESSAGES, model=CLOUD)),
+    "tool routing": lambda url: _voice(url).route(SECRET, router_mod.offered_tool_schemas("")),
+    "answers": lambda url: _voice(url).qa(SECRET),
+    "answers with doubt": lambda url: _voice(url).qa_with_uncertainty(SECRET),
+    "streamed answers": lambda url: _drain(_voice(url).stream_qa(SECRET)),
+    "memory extraction": lambda url: _voice(url).extract_memories(SECRET),
+    "another server, whole": lambda url: openai_compat.complete(_endpoint(url), CLOUD, MESSAGES, read_timeout=5),
+    "another server, streamed": lambda url: _drain(
+        openai_compat.stream(_endpoint(url), CLOUD, MESSAGES, read_timeout=5)),
+    "a plugin": _plugin,
+}
+
+
+async def _call(name, url) -> None:
+    ollama._unreachable_until.clear()
+    try:
+        await CALLERS[name](url)
+    except Exception:  # noqa: BLE001 — what was sent is what is checked
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", list(CALLERS))
+async def test_nothing_reaches_a_model_before_an_admin_agrees(model_server, name) -> None:
+    url, got = model_server
+    await _call(name, url)
+    assert not any(SECRET in body for body in got), "sent without consent"
+    model_place.remember_agreed([CLOUD], url=url)
+    await _call(name, url)
+    assert any(SECRET in body for body in got), "the caller never sends: the check above proves nothing"
+
+
+@pytest.mark.asyncio
+async def test_any_body_is_held_whatever_its_fields(model_server) -> None:
+    import httpx
+
+    url, _ = model_server
+    post = f"{url}/api/rerank"
+    for body in ({"query": SECRET}, {"model": CLOUD, "documents": [SECRET]},
+                 {"model": CLOUD, "keep_alive": 0}):
+        with pytest.raises(model_place.ModelWaiting):
+            await model_place.require_request(httpx.Request("POST", post, json=body))
+    with pytest.raises(model_place.ModelWaiting):
+        await model_place.require_request(httpx.Request("POST", post, content=b"not json"))
+    # The listings, and asking about a model, carry nothing.
+    for path in ("/api/tags", "/api/show", "/api/version", "/v1/models"):
+        await model_place.require_request(httpx.Request("POST", url + path, json={"model": CLOUD}))
+
+
+def test_a_job_with_no_model_is_not_waiting(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ollama_vision_model", "")
+    assert model_place.consent_refusal("vision") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [
+    {"model": CLOUD, "prompt": SECRET}, {"prompt": SECRET},
+])
+async def test_a_refused_request_fails_at_once(model_server, body) -> None:
+    """The gate answers; it never waits for an admin."""
+    import httpx
+
+    url, got = model_server
+    async with httpx.AsyncClient(event_hooks={"request": [ai_features.async_request_hook]}) as client:
+        with pytest.raises(model_place.ModelWaiting):
+            await asyncio.wait_for(client.post(f"{url}/api/generate", json=body), 10)
+    assert got == []
+
+
+async def _plugin_says(url: str, **named: str) -> None:
+    """A plugin's model call that names no model."""
+    import httpx
+
+    async with httpx.AsyncClient(event_hooks={"request": [ai_features.async_request_hook]}) as client:
+        answer = await client.post(f"{url}/api/generate", json={"prompt": SECRET, **named})
+        assert answer.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [{}, {"model": "llama3.2:3b"}])
+async def test_a_plugin_call_goes_through_in_a_house_with_local_models(model_server, monkeypatch, named) -> None:
+    url, got = model_server
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "ollama_tool_model", "llama3.2:3b")
+    await _plugin_says(url, **named)  # no consent step, no refusal
+    assert any(SECRET in body for body in got)
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_call_with_no_model_waits_for_an_earlier_cloud_model(model_server) -> None:
+    url, got = model_server
+    with pytest.raises(model_place.ModelWaiting) as held:
+        await _plugin_says(url)
+    assert str(held.value) == model_place.WAITING_LINE and got == []
+    model_place.remember_agreed([CLOUD], url=url.replace("127.0.0.1", "localhost"))  # one server
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+
+
+def test_a_change_of_model_or_server_asks_again(model_server) -> None:
+    url, _ = model_server
+    assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
     entry = next(m for m in model_place.internet_models() if m["role"] == "questions")
-    assert "already goes to it" in entry["ask"]["text"]
-    model_place.remember_current()
-    assert model_place.attachments_refusal("qa") is None
+    assert "Nothing is sent to it until an admin agrees" in entry["ask"]["text"]
+    model_place.remember_current()  # kept in the settings file, so over a restart too
+    assert model_place.consent_refusal("qa") is None
     assert all("ask" not in m for m in model_place.internet_models())
-    # Another server, or another model, is asked about again.
-    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:10")
-    assert model_place.attachments_refusal("qa") == model_place.ATTACHMENTS_NOT_AGREED
+    assert model_place.consent_refusal("qa", f"library/{CLOUD}") is None
+    assert model_place.consent_refusal("qa", "other:120b-cloud") == model_place.WAITING_LINE
+    assert model_place.refusal_for(CLOUD, "http://127.0.0.1:10") == model_place.WAITING_LINE
+    assert model_place.consent_refusal("qa", "qwen3:8b") is None  # a model at home
     with egress.override_policy("never"):
-        assert model_place.attachments_refusal("qa") == model_place.INTERNET_OFF_LINE
+        assert model_place.consent_refusal("qa") == model_place.INTERNET_OFF_LINE
 
 
 def test_saving_a_model_with_the_agreement_keeps_it(monkeypatch, tmp_path) -> None:
@@ -376,35 +570,45 @@ def test_saving_a_model_with_the_agreement_keeps_it(monkeypatch, tmp_path) -> No
 
     monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
     assert model_place.config_consent({"ollama_model": CLOUD}, True) == ({}, [])
-    assert model_place.agreed("qa", CLOUD)
+    assert model_place.agreed(CLOUD)
 
 
-@requires_db
 @pytest.mark.asyncio
-async def test_a_thread_with_attachments_keeps_them_from_a_model_not_agreed_to(monkeypatch, tmp_path) -> None:
-    from sqlalchemy import text
+async def test_a_room_says_why_and_commands_still_work(house, monkeypatch) -> None:
+    """The house as it wakes after the update: a cloud model, never agreed."""
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    monkeypatch.setattr(settings, "ollama_tool_model", CLOUD)
 
-    from domovoi import config_env_writer
-    from web.backend.api import chat
+    class _NoModel:
+        def __getattr__(self, name):
+            raise AssertionError("asked")
 
-    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
-    async with SessionLocal() as s:
-        thread = (await s.execute(text(
-            "INSERT INTO chat_threads (title) VALUES ('t') RETURNING id"))).scalar_one()
-        for role, content, images in (
-            ("user", "what is this", '[{"token": "x", "name": "p.jpg"}]'),
-            ("assistant", "A bank letter, account 4821.", None),
-        ):
-            await s.execute(text(
-                "INSERT INTO chat_messages (thread_id, role, content, images) "
-                "VALUES (:t, :r, :c, CAST(:i AS JSONB))"), {"t": thread, "r": role, "c": content, "i": images})
-        await s.commit()
-    assert await chat._thread_has_attachments(thread)
-    held = [m["content"] for m in await chat._history_for_model(thread, model=CLOUD)]
-    assert not any("4821" in m for m in held)
-    model_place.remember_agreed([CLOUD])
-    sent = [m["content"] for m in await chat._history_for_model(thread, model=CLOUD, with_images=False)]
-    assert any("4821" in m for m in sent)
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _NoModel())
+    reply = await say("why is the sky blue")
+    assert reply.text == model_place.WAITING_LINE and reply.expect_followup is False
+    assert (await say("what time is it")).matched_handler is not None
+
+
+def test_only_the_gated_places_build_a_model_request() -> None:
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    builds = re.compile(r"""\}/api/(?:chat|generate|embed|embeddings)["']|["']/v1/(?:chat/completions|completions|embeddings)["']|from ollama import""")
+    allowed = {
+        "domovoi/clients/ollama.py", "domovoi/clients/openai_compat.py",
+        "domovoi/chat_video/runner.py",  # unloads a model: no words
+        "domovoi/smart_memory.py",  # sets how long a model stays loaded: no words
+        # The plugins' client: its requests pass the hook in ai_features, and
+        # its own touch carries only a model's name.
+        "domovoi/sdk/http.py",
+    }
+    found = {
+        path.relative_to(root).as_posix()
+        for base in ("domovoi", "web/backend") for path in (root / base).rglob("*.py")
+        if "tests" not in path.parts and builds.search(path.read_text(encoding="utf-8"))
+    }
+    assert found <= allowed, f"a new place sends to a model: gate it (model_place.require): {found - allowed}"
 
 
 # ─── Scans wait while the place is unknown ────────────────────────────────
@@ -591,7 +795,7 @@ async def test_the_other_attachment_routes_refuse_too(monkeypatch, tmp_path) -> 
         await chat_doc_jobs.start_private_job(file=None, question=""),
         await chat_letters.read_letter(None),
     ):
-        assert answer.status_code == 409 and b"attachments_held" in answer.body
+        assert answer.status_code == 409 and b"model_waiting" in answer.body
 
 
 def test_the_videos_text_is_behind_the_same_gate() -> None:
@@ -600,7 +804,7 @@ def test_the_videos_text_is_behind_the_same_gate() -> None:
     from web.backend.api import chat
 
     source = inspect.getsource(chat._answer)
-    assert source.index("attachments_refusal") < source.index("_videos.chat_rules")
+    assert source.index("consent_refusal") < source.index("_videos.chat_rules")
 
 
 # ─── A cloud name kept from an earlier setup ──────────────────────────────
@@ -643,7 +847,7 @@ async def test_a_reply_to_a_remote_call_carries_no_wake_phrase(house, monkeypatc
                         session_id=ctx.session_id, matched_handler=handler)
 
     monkeypatch.setattr(messages, "wake_phrases", phrases)
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
     monkeypatch.setattr(HANDLER_BY_NAME[handler], "execute_from_tool", echo)
     monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _Model(handler, args))
     reply = await say(LOOSE)
@@ -673,3 +877,248 @@ async def test_a_reply_that_cannot_be_filtered_claims_nothing(monkeypatch) -> No
     said = await router_mod._reply_without_wake_phrases("I didn't find domovoi drop in.")
     assert said == router_mod.UNSAYABLE_TEXT
     assert "Done" not in said and "domovoi" not in said.lower()
+
+
+# ─── After the review of #331 ─────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_carries_nothing_to_another_server(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    elsewhere: list[bytes] = []
+
+    class Elsewhere(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            elsewhere.append(self.rfile.read(int(self.headers["Content-Length"])))
+            self.send_response(200)
+            self.end_headers()
+
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+    other.daemon_threads = True
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+
+    class Redirects(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/api/show":
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+                return
+            self.send_response(307)
+            self.send_header("Location", f"http://127.0.0.1:{other.server_address[1]}{self.path}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    first = ThreadingHTTPServer(("127.0.0.1", 0), Redirects)
+    first.daemon_threads = True
+    threading.Thread(target=first.serve_forever, daemon=True).start()
+    start = f"http://127.0.0.1:{first.server_address[1]}"
+    monkeypatch.setattr(settings, "ollama_url", start)
+    try:
+        client = ollama.RealOllamaClient(url=start, qa_model="llama3.2:3b", tool_model="llama3.2:3b")
+        for call in (client.qa(SECRET), _drain(ollama.chat_stream(MESSAGES, model="llama3.2:3b"))):
+            try:
+                await asyncio.wait_for(call, 10)
+            except Exception:  # noqa: BLE001 — what was sent is what is checked
+                pass
+        assert elsewhere == []
+    finally:
+        for server in (first, other):
+            server.shutdown()
+            server.server_close()
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_cannot_say_gets_a_card_to_agree_on(model_server, monkeypatch) -> None:
+    url, got = model_server
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "ollama_tool_model", "llama3.2:3b")
+    server_show[url][:] = [404, b"404 page not found"]  # a proxy without /api/show
+    with pytest.raises(model_place.ModelWaiting) as held:
+        await _plugin_says(url)
+    assert str(held.value) == model_place.WAITING_LINE
+    assert model_place.waiting_line("qa") == model_place.WAITING_LINE
+    assert any("ask" in m for m in model_place.internet_models())
+    model_place.remember_current()
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+
+
+def test_an_agreement_is_listed_and_can_be_taken_back(model_server) -> None:
+    url, _ = model_server
+    model_place.remember_agreed([CLOUD], url=url, who="Kitchen laptop")
+    (row,) = model_place.agreement_rows()
+    assert (row["model"], row["who"]) == (CLOUD, "Kitchen laptop") and row["when"] and row["server"]
+    assert model_place.consent_refusal("qa") is None
+    assert model_place.withdraw(row["key"]) and not model_place.withdraw(row["key"])
+    assert model_place.agreement_rows() == []
+    assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
+
+
+def test_another_model_on_an_internet_server_is_asked_about(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer, llm_endpoint
+    from domovoi.tests.test_llm_endpoint import use
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    for key in llm_endpoint.FIELDS.values():
+        monkeypatch.delenv(key, raising=False)
+    resolving(monkeypatch, {"api.example.com": ["93.184.216.34"]})
+    url = "https://api.example.com"
+    use(url, llm_internet_ok=llm_endpoint.origin(url))
+    assert model_place.agreed("big", url) and not model_place.agreed("bigger", url)
+    _, needed = llm_endpoint.plan_save({"kind": "openai", "url": url, "model": "bigger"})
+    assert [c["code"] for c in needed] == ["model-internet"] and "bigger" in needed[0]["text"]
+    _, needed = llm_endpoint.plan_save({"kind": "openai", "url": url, "model": "big"})
+    assert needed == []
+
+
+def test_chat_mode_stays_off_when_its_memory_model_is_not_at_home(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "letta_embedding_model", "openai/text-embedding-3-small")
+    assert asyncio.run(model_place.chat_voice_refusal()) == model_place.CHAT_VOICE_ONLINE_LINE
+
+
+@pytest.mark.asyncio
+async def test_a_command_the_tool_model_would_take_is_held_and_said(house, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ollama_tool_model", CLOUD)
+
+    class _NoModel:
+        def __getattr__(self, name):
+            raise AssertionError("asked")
+
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _NoModel())
+    assert (await say(LOOSE)).text == model_place.WAITING_LINE
+
+
+# ─── A server that is slow, starting or off ───────────────────────────────
+
+
+def _says_nothing_about_consent() -> None:
+    assert model_place.waiting_line("qa") is None and model_place.consent_refusal("qa") is None
+    assert not any("ask" in m for m in model_place.internet_models())
+
+
+@pytest.mark.asyncio
+async def test_a_slow_local_server_is_still_waited_for(model_server, monkeypatch) -> None:
+    url, got = model_server
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    server_show[url][:] = [200, b"{}", 3.5]
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", ["off", "503", "500", "too slow"])
+@pytest.mark.parametrize("model", ["llama3.2:3b", CLOUD])
+async def test_trouble_is_not_a_question_for_an_admin(model_server, monkeypatch, trouble, model) -> None:
+    url, got = model_server
+    monkeypatch.setattr(model_place, "_PROBE_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(model_place, "_LOOP_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(settings, "ollama_model", model)
+    monkeypatch.setattr(settings, "ollama_tool_model", model)
+    monkeypatch.setattr(settings, "ollama_vision_model", model)
+    if trouble == "off":
+        url = "http://127.0.0.1:9"
+        monkeypatch.setattr(settings, "ollama_url", url)
+    else:
+        server_show[url][:] = [200, b"{}", 2.5] if trouble == "too slow" else [int(trouble), b"busy"]
+    with pytest.raises(Exception) as held:
+        await model_place.require(model, url)
+    assert got == []
+    if model == CLOUD:  # on the internet by its name: it needs the agreement
+        assert str(held.value) == model_place.WAITING_LINE
+    else:
+        assert isinstance(held.value, model_place.ModelUnchecked)
+        _says_nothing_about_consent()
+
+
+def _due_to_be_asked_again() -> None:
+    for key in [k for k in model_place._said if len(k) == 2]:
+        model_place._said[key] = (0.0, model_place._said[key][1])
+
+
+async def _judged_at_home(url, got, monkeypatch, *, due: bool = True) -> None:
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(model_place, "_PROBE_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(model_place, "_LOOP_TIMEOUT_SEC", 1.0)
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+    got.clear()
+    if due:
+        _due_to_be_asked_again()
+
+
+CLOUD_NOW = [200, b'{"remote_host": "https://ollama.com:443"}']
+
+
+@pytest.mark.asyncio
+async def test_a_name_pointed_at_a_cloud_model_is_held_at_the_very_next_request(model_server, monkeypatch) -> None:
+    url, got = model_server
+    await _judged_at_home(url, got, monkeypatch, due=False)  # the next request, no time passed
+    server_show[url][:] = CLOUD_NOW
+    with pytest.raises(model_place.ModelWaiting):
+        await _plugin_says(url)
+    # And stays held when the question then gets no answer.
+    server_show[url][:] = [200, b"{}", 2.5]
+    _due_to_be_asked_again()
+    with pytest.raises(model_place.ModelWaiting):
+        await _plugin_says(url)
+    assert got == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", [[200, b"{}", 2.5], [503, b"loading"]])
+async def test_a_model_judged_at_home_is_still_served_through_trouble(model_server, monkeypatch, trouble) -> None:
+    url, got = model_server
+    await _judged_at_home(url, got, monkeypatch)
+    server_show[url][:] = trouble
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+
+
+@pytest.mark.asyncio
+async def test_the_remembered_answer_runs_out(model_server, monkeypatch) -> None:
+    url, got = model_server
+    await _judged_at_home(url, got, monkeypatch)
+    for key in [k for k in model_place._said if len(k) == 3]:
+        model_place._said[key] = (time.monotonic() - model_place._STALE_SEC - 1, False)
+    server_show[url][:] = [503, b"loading"]
+    with pytest.raises(model_place.ModelUnchecked):
+        await _plugin_says(url)
+    assert got == []
+
+
+def test_a_computer_that_is_off_fails_fast_and_a_slow_answer_is_waited_for(monkeypatch) -> None:
+    import httpx
+
+    seen: list = []
+
+    class _Client:
+        def __init__(self, *, timeout, **k):
+            seen.append(timeout)
+
+        def __enter__(self):
+            raise httpx.ConnectTimeout("off")
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(model_place.httpx, "Client", _Client)
+    assert model_place.ask_ollama("http://192.168.1.50:11434", "m") is None
+    assert (seen[0].connect, seen[0].read) == (2.5, model_place._PROBE_TIMEOUT_SEC)
+
+
+def test_a_model_name_with_a_space_can_be_agreed_to(model_server) -> None:
+    url, _ = model_server
+    name = "My Models/qwen 3:cloud"
+    model_place.remember_agreed([name], url=url)
+    assert model_place.agreed(name, url)
+    assert model_place.agreement_rows()[0]["model"] == model_place.model_name(name)
+

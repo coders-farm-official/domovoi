@@ -172,7 +172,7 @@ def parked(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_title_nobody_said_is_not_asked_about(monkeypatch, parked) -> None:
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
 
     async def ask(args, ctx, session):
         assert ctx.model_call_remote
@@ -286,7 +286,7 @@ def test_another_computers_ollama_is_never_waited_for(monkeypatch) -> None:
     monkeypatch.setattr(model_place, "_asking", set())
     monkeypatch.setattr(model_place, "ask_ollama", slow)
     try:
-        assert model_place._cloud_model("http://192.0.2.7:11434", "m") is True
+        assert model_place._cloud_model("http://192.168.1.50:11434", "m") is True
         assert started.wait(5)
     finally:
         release.set()
@@ -296,7 +296,7 @@ def test_another_computers_ollama_is_never_waited_for(monkeypatch) -> None:
 async def test_a_remote_model_writes_nothing_for_every_room_and_guesses_no_song(monkeypatch) -> None:
     from domovoi.handlers.shared import lyric_guess
 
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
 
     async def asked(*a, **k):
         raise AssertionError("asked")

@@ -908,6 +908,10 @@
     },
     {
      "type": "p",
+     "text": "**A model on the internet waits for your yes.** Nothing is sent to it until an admin agrees, even one the house was using before an update. Until then rooms and chat say an admin needs to agree on the dashboard; timers, music and other direct commands keep working. Agree on Home, Health or the Models page, or pick a model that runs at home. What you have agreed to is listed there, with **stop using this** to take it back. While the model that works out commands is waiting, say the usual phrases: a loosely worded request is answered with \"an admin needs to agree\". Chat voice mode also needs a memory model that runs at home."
+    },
+    {
+     "type": "p",
      "text": "**AI chat and questions are optional.** The installers ask whether to include them, and an admin can turn them off or on at any time under **AI chat and questions** in [Settings → Chat & AI → Models](route:settings/models). Off, no routing, answer or vision model is used: voice commands still work on their usual phrases, and so do speech recognition, the voices and the wake word. See [When AI is off](node:ai-off)."
     }
    ],
