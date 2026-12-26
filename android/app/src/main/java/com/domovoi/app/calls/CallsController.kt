@@ -105,6 +105,14 @@ class CallsController(
     /** What a listen may say on screen: only of the house the app is on. */
     private val forHouse = ForHouse { norm(serverKey()) }
 
+    /** Held while the ring-only link says anything, and while it is stopped:
+     *  nothing it said gets in after [stopAwayLink] cleaned up. */
+    private val ringLock = Any()
+
+    /** The ring-only link whose answer set the Call buttons, or null when the
+     *  app's own listen answered since. */
+    @Volatile private var readyFrom: AwayRingLink? = null
+
     init {
         refreshSetting()
         // A server switch: the line is the old house's; the new one's own
@@ -116,9 +124,11 @@ class CallsController(
                 last = now
                 if (before != null && before != now) {
                     stopLine()
-                    silenceAwayRing()
-                    // The ring-only link was the old house's; the new house's own switch decides.
-                    stopAwayLink()
+                    synchronized(ringLock) {
+                        silenceAwayRing()
+                        // The ring-only link was the old house's; the new house's own switch decides.
+                        stopAwayLink()
+                    }
                     // A call left running has no screen holding it now: it ends with the house it was in.
                     endLiveCall()
                     forHouse.reset {
@@ -626,14 +636,6 @@ class CallsController(
     @Volatile private var awayLink: AwayRingLink? = null
     @Volatile private var awayJob: Job? = null
 
-    /** Held while the ring-only link says anything, and while it is stopped:
-     *  nothing it said gets in after [stopAwayLink] cleaned up. */
-    private val ringLock = Any()
-
-    /** The ring-only link whose answer set the Call buttons, or null when the
-     *  app's own listen answered since. */
-    @Volatile private var readyFrom: AwayRingLink? = null
-
     /** The ring-only link, while the home line isn't listening (a newer
      *  listen of this phone ends the older, so they never both hold one). */
     fun startAwayLink() {
@@ -741,8 +743,10 @@ class CallsController(
         if (key.isBlank()) return
         if (key == norm(serverKey())) {
             stopLine()
-            silenceAwayRing()
-            stopAwayLink()
+            synchronized(ringLock) {
+                silenceAwayRing()
+                stopAwayLink()
+            }
             endLiveCall()
             _awayHouse.value = AwayHouse()
             _ringAtHome.value = false
@@ -757,8 +761,10 @@ class CallsController(
     fun roomModeChanged() {
         if (HouseholdLock.roomModeActive) {
             stopLine()
-            silenceAwayRing()
-            stopAwayLink()
+            synchronized(ringLock) {
+                silenceAwayRing()
+                stopAwayLink()
+            }
             endLiveCall()
             CallRingService.stop(context)
             _status.value = CallsText.ROOM_MODE
@@ -1080,8 +1086,10 @@ class CallsController(
                     paired = false
                     endLiveCall()
                     stopLine()
-                    silenceAwayRing()
-                    stopAwayLink()
+                    synchronized(ringLock) {
+                        silenceAwayRing()
+                        stopAwayLink()
+                    }
                     CallRingService.stop(context)
                 }
             }

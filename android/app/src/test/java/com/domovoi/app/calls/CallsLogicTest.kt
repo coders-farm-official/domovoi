@@ -176,4 +176,17 @@ class CallsLogicTest {
         // Room mode, a forgotten house and an unpair still take an away ring.
         assertEquals(5, source.split("silenceAwayRing()\n").size - 1)
     }
+
+    /** Properties are made in source order, and the first init's
+     *  refreshSetting() reaches stopAwayLink(): what that locks on must
+     *  already be there, or the app dies as it starts. */
+    @Test fun whatTheFirstInitTouchesIsDeclaredAboveIt() {
+        val source = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
+        val init = source.indexOf("    init {")
+        listOf("private val ringLock", "private var readyFrom", "private val forHouse", "private val _ringWhenAway").forEach {
+            val at = source.indexOf(it)
+            assertTrue(it, at in 0 until init)
+        }
+    }
 }
