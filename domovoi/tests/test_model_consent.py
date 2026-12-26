@@ -488,6 +488,36 @@ async def test_a_refused_request_fails_at_once(model_server, body) -> None:
     assert got == []
 
 
+async def _plugin_says(url: str) -> None:
+    """A plugin's model call that names no model."""
+    import httpx
+
+    async with httpx.AsyncClient(event_hooks={"request": [ai_features.async_request_hook]}) as client:
+        await client.post(f"{url}/api/generate", json={"prompt": SECRET})
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_call_with_no_model_goes_through_in_a_house_with_local_models(
+    model_server, monkeypatch,
+) -> None:
+    url, got = model_server
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "ollama_tool_model", "llama3.2:3b")
+    await _plugin_says(url)  # no consent step, no refusal
+    assert any(SECRET in body for body in got)
+
+
+@pytest.mark.asyncio
+async def test_a_plugin_call_with_no_model_waits_for_an_earlier_cloud_model(model_server) -> None:
+    url, got = model_server
+    with pytest.raises(model_place.ModelWaiting) as held:
+        await _plugin_says(url)
+    assert str(held.value) == model_place.WAITING_LINE and got == []
+    model_place.remember_agreed([CLOUD], url=url.replace("127.0.0.1", "localhost"))  # one server
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+
+
 def test_a_change_of_model_or_server_asks_again(model_server) -> None:
     url, _ = model_server
     assert model_place.consent_refusal("qa") == model_place.WAITING_LINE

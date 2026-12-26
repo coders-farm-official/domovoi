@@ -429,9 +429,12 @@ def server_id(url: object) -> str:
     except ValueError:
         return text
     path = parts.path
+    host = (parts.hostname or "").lower()
+    if host in ("127.0.0.1", "::1"):
+        host = "localhost"  # one server, however this computer is written
     for marker in ("/api/", "/v1/"):
         path = path.split(marker, 1)[0]
-    return f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}:{port}{path.rstrip('/')}"
+    return f"{parts.scheme.lower()}://{host}:{port}{path.rstrip('/')}"
 
 
 def server_url() -> str:
@@ -551,8 +554,18 @@ async def require_request(request: httpx.Request, url: str | None = None) -> Non
         body = None
     if isinstance(body, dict) and not any(body.get(key) for key in _CONTENT_KEYS):
         return
+    # A request that names no model (a plugin's usually) is the house's own
+    # model for that kind of call, and is judged as that one.
     model = str(body.get("model") or "") if isinstance(body, dict) else ""
-    await require(model, url if url is not None else str(request.url))
+    await require(model or _house_default(body), url if url is not None else str(request.url))
+
+
+def _house_default(body: object) -> str:
+    """The house's model for a request like ``body``: pictures the vision
+    model, tools the tool model, else the Q&A model."""
+    fields = body if isinstance(body, dict) else {}
+    role = "vision" if fields.get("images") else "tool" if fields.get("tools") else "qa"
+    return llm_endpoint.model(role) or llm_endpoint.model("qa")
 
 
 def consent_transport(inner: httpx.AsyncBaseTransport, url: str) -> httpx.AsyncBaseTransport:
