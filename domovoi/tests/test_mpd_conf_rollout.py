@@ -284,6 +284,62 @@ async def test_a_room_that_never_goes_quiet_is_made_again_after_the_deadline(
     assert any("its music stops once" in r.getMessage() for r in caplog.records)
 
 
+# ─── the stream port goes IPv4 only ───────────────────────────────────────
+
+
+@pytest.mark.parametrize(("port", "published"), [
+    (8050, "0.0.0.0:8050:8001"), (8099, "0.0.0.0:8099:8001"),
+])
+def test_the_stream_is_published_on_ipv4_only(port, published) -> None:
+    assert mpd_provisioner.stream_publish(port) == published
+
+
+async def test_a_new_room_publishes_its_stream_on_ipv4_only(monkeypatch, tmp_path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label=None)
+    await ensure(tmp_path)
+    run = _run_args(docker)
+    assert [run[i + 1] for i, a in enumerate(run) if a == "-p"] == [
+        "127.0.0.1:6650:6600", "0.0.0.0:8050:8001"]
+
+
+def _before_this_change() -> str:
+    return mpd_provisioner.conf_fingerprint(mpd_provisioner.WAITS_FOR_QUIET_FROM)
+
+
+async def test_a_quiet_room_is_made_again_for_the_new_port(monkeypatch, tmp_path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label=_before_this_change())
+    await ensure(tmp_path)
+    assert docker.verbs() == ["stop", "rm", "run"]
+
+
+async def test_a_playing_room_is_never_cut_off_for_the_new_port(
+        monkeypatch, tmp_path, caplog) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label=_before_this_change(), playing=True)
+    await ensure(tmp_path)
+    mpd_provisioner._conf_pending_since["office"] -= mpd_provisioner.CONF_DEADLINE_SEC * 3
+    mpd_provisioner._WARNED_AT.pop("conf-wait:office", None)
+    with caplog.at_level(logging.WARNING, logger="domovoi.mpd_provisioner"):
+        assert await mpd_provisioner.retry_conf_pending() is None
+    await ensure(tmp_path, conf_overdue=True)
+    assert docker.verbs() == [] and "office" in mpd_provisioner.conf_pending()
+    said = " ".join(r.getMessage() for r in caplog.records)
+    assert "isn't updated yet" in said and "at the latest" not in said
+    docker.playing = False                                # it stops
+    assert await mpd_provisioner.retry_conf_pending() == "office"
+    assert docker.verbs() == ["stop", "rm", "run"]
+
+
+@pytest.mark.parametrize(("base", "said"), [
+    ("auto", False), ("", False), ("http://192.168.1.20", False), ("http://domovoi.local", False),
+    ("http://[fd00::10]", True), ("http://[2001:db8::1]", True),
+])
+def test_an_ipv6_stream_base_is_said(monkeypatch, caplog, base, said) -> None:
+    monkeypatch.setattr(mpd_provisioner.settings, "mpd_http_base", base)
+    with caplog.at_level(logging.WARNING, logger="domovoi.mpd_provisioner"):
+        mpd_provisioner.note_ipv6_stream_base()
+    assert any("IPv4 only" in r.getMessage() for r in caplog.records) is said
+
+
 async def test_the_deadline_never_overrides_a_freeze(monkeypatch, tmp_path) -> None:
     docker = FakeDocker(monkeypatch, tmp_path, label="old", playing=True)
     await ensure(tmp_path)

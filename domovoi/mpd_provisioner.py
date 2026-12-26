@@ -24,8 +24,13 @@ loopback — only, because its clients are the core and the web backend and
 both run on this host. ``settings.mpd_host``, the address those clients
 dial, is normalised to the SAME constant: an IPv4-only bind behind the
 dual-stack name ``localhost`` is unreachable via ``::1`` (F-046). The HTTP
-*stream* port (container 8001) stays published on every interface because
-the satellites pull the audio stream from it over the LAN. A container
+*stream* port (container 8001) is published on every IPv4 address
+(:data:`STREAM_BIND`) because the satellites and listening phones pull the
+audio from it over the LAN. It asks for no sign-in, so it isn't published on
+IPv6, where a home network may have nothing between it and the internet. A
+player made before that is made again like one with an older ``mpd.conf``,
+except that a playing room is never interrupted for it
+(:data:`WAITS_FOR_QUIET_FROM`). A container
 that predates this split (control port published on every interface) is
 recreated on its next ``_ensure_container`` pass; its data volume, and so
 its library DB and playlists, carries over.
@@ -43,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -50,6 +56,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
@@ -704,7 +711,21 @@ def _warn_hourly(key: str, msg: str, *args: object) -> None:
 # (the same rollout as a changed mpd.conf: at the core's start, a playing
 # room once it has been quiet for CONF_QUIET_SEC).
 
-RUN_SHAPE = "hardened-1"
+RUN_SHAPE = "stream-ipv4-1"
+#: The shape whose only difference from today's is where the stream port is
+#: published: a player with it is made again when its room is next quiet, and
+#: never while it plays (no CONF_DEADLINE_SEC). What stays open meanwhile is
+#: the room's music, so cutting it off would cost more than it saves.
+WAITS_FOR_QUIET_FROM = "hardened-1"
+#: Where a room's stream port is published: every IPv4 address (the LAN one
+#: whatever it becomes, loopback for the core's own probe, a VM's address),
+#: and no IPv6 one.
+STREAM_BIND = "0.0.0.0"
+
+
+def stream_publish(http_port: int) -> str:
+    """The ``docker run -p`` value for a room's stream port."""
+    return f"{STREAM_BIND}:{int(http_port)}:8001"
 #: The caps on one room's player. A large library's database and the
 #: decoders fit well inside them; MPD runs a handful of threads.
 RUN_MEMORY = "1g"
@@ -818,9 +839,9 @@ async def _create_container(
         "--restart", "unless-stopped",
         *hardening_args(user, run_groups()),
         # Control port: loopback only (see module docstring). Stream port:
-        # every interface — the Pis fetch the audio from it over the LAN.
+        # every IPv4 address — the Pis fetch the audio from it over the LAN.
         "-p", f"{_CONTROL_BIND}:{control_port}:6600",
-        "-p", f"{http_port}:8001",
+        "-p", stream_publish(http_port),
         "-v", f"{volume_name}:/var/lib/mpd",
         # Mount music dir read-only — host path comes straight from settings,
         # forward-slashed on Windows to match docker-compose behavior.
@@ -1063,14 +1084,20 @@ CONF_DEADLINE_SEC = 6 * 3600.0
 STOP_GRACE_SEC = 15
 
 
-def conf_fingerprint() -> str:
+def conf_fingerprint(run_shape: str | None = None) -> str:
     """A short fingerprint of today's mpd.conf (line endings aside, so a
     Windows checkout matches a Linux one) and of how the player is run
     (:data:`RUN_SHAPE`, and the account and groups it runs as: a player
     made before the core joined a NAS's group is made again with it)."""
     data = _MPD_CONF.read_bytes().replace(b"\r\n", b"\n")
-    shape = f"{RUN_SHAPE}|{run_user()}|{','.join(map(str, run_groups()))}"
+    shape = f"{run_shape or RUN_SHAPE}|{run_user()}|{','.join(map(str, run_groups()))}"
     return hashlib.sha256(data + b"\0run:" + shape.encode()).hexdigest()[:16]
+
+
+def _may_interrupt(had: str | None) -> bool:
+    """Whether a player labelled ``had`` may be made again while it plays,
+    once CONF_DEADLINE_SEC has passed."""
+    return had != conf_fingerprint(WAITS_FOR_QUIET_FROM)
 
 
 async def _conf_label(name: str) -> str | None:
@@ -1127,7 +1154,7 @@ async def _conf_verdict(room_id: str, name: str, state: str, control_port: int, 
         _warn_hourly(f"conf:{room_id}", "container %s for room=%s keeps its older mpd.conf: %s",
                      name, room_id, problem)
         return "refused", had
-    if overdue:
+    if overdue and _may_interrupt(had):
         return "recreate", had        # past CONF_DEADLINE_SEC: made again while it plays
     if state == "running" and await _room_playing(control_port) is not False:
         return "defer: it stops playing", had
@@ -1170,19 +1197,23 @@ async def retry_conf_pending() -> str | None:
             if had == fp:
                 _conf_pending.pop(room_id, None)
                 continue              # made again by someone else meanwhile
-            overdue = (time.monotonic() - _conf_pending_since.setdefault(room_id, time.monotonic())
-                       >= CONF_DEADLINE_SEC)
+            waited = time.monotonic() - _conf_pending_since.setdefault(room_id, time.monotonic())
+            overdue = waited >= CONF_DEADLINE_SEC and _may_interrupt(had)
             if not overdue:
                 if await _room_playing(ctrl) is not False:
                     _conf_quiet_since.pop(room_id, None)
                     # Not silent: once an hour into the log, and so onto
                     # Settings → System → Health's recent problems.
-                    left = CONF_DEADLINE_SEC - (time.monotonic() - _conf_pending_since[room_id])
+                    if _may_interrupt(had):
+                        left = CONF_DEADLINE_SEC - (time.monotonic() - _conf_pending_since[room_id])
+                        later = (", or in about %d hour(s) at the latest (its music then stops "
+                                 "once)" % max(1, round(left / 3600)))
+                    else:
+                        later = ""
                     _warn_hourly(f"conf-wait:{room_id}",
                                  "music player for room=%s isn't updated yet: it is playing. It is "
-                                 "updated once it has been stopped or paused for a minute, or in "
-                                 "about %d hour(s) at the latest (its music then stops once).",
-                                 room_id, max(1, round(left / 3600)))
+                                 "updated once it has been stopped or paused for a minute%s.",
+                                 room_id, later)
                     continue
                 now = asyncio.get_running_loop().time()
                 quiet = _conf_quiet_since.setdefault(room_id, now)
@@ -1527,6 +1558,22 @@ async def rebuild_image() -> dict:
     return {"image_id": image_id, "baseline": baseline, "rooms": rooms}
 
 
+def note_ipv6_stream_base() -> None:
+    """A hand-set ``MPD_HTTP_BASE`` naming an IPv6 address: nothing answers
+    there now, so say it rather than leave a silent room."""
+    base = (settings.mpd_http_base or "").strip()
+    try:
+        host = urlsplit(base).hostname or ""
+        version = ipaddress.ip_address(host.split("%", 1)[0]).version
+    except ValueError:
+        return
+    if version == 6:
+        log.warning(
+            "MPD_HTTP_BASE is an IPv6 address, but the rooms' music players answer on IPv4 "
+            "only: music will not play from that address. Set MPD_HTTP_BASE=auto (or to the "
+            "server's IPv4 address) and restart Domovoi.")
+
+
 async def warm_known_rooms() -> int:
     """Restart every previously-provisioned MPD container at startup.
 
@@ -1543,6 +1590,7 @@ async def warm_known_rooms() -> int:
     from domovoi.db.session import session_scope
 
     rooms_warmed = 0
+    note_ipv6_stream_base()
     await _load_room_volumes()
     async with session_scope() as session:
         result = await session.execute(

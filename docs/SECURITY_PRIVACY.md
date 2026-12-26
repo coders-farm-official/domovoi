@@ -110,12 +110,13 @@ core (`6370`). Other ports never reach it:
   Satellites and listen along play it straight from that port. If you forward
   or proxy these ports, anyone who reaches them hears what the room is
   playing. Don't.
-* **These stream ports listen on every address of the server, IPv6 included**,
-  unlike `6369` and `6370`. On the Windows install the firewall rules, and on
+* **These stream ports listen on every IPv4 address of the server** (not
+  IPv6), so anyone on your home Wi-Fi can hear what a room is playing. On the Windows install the firewall rules, and on
   the Mac install its packet-filter redirect, let only the home network in.
   A Linux install adds no firewall of its own, so your router is what keeps
-  them in, for IPv6 too: an ordinary firewall on the server (`ufw`, for one)
-  doesn't stop ports Docker publishes.
+  them in: an ordinary firewall on the server (`ufw`, for one)
+  doesn't stop ports Docker publishes. They used to listen on IPv6 too; a room that is playing during the update keeps its old port setting
+  until it next stops (its music is never cut for this).
 * **A plugin that runs its own server** (Jellyfin, RomM, Kiwix) publishes that
   server's port. Whatever sign-in that server has is all there is.
 
