@@ -22,8 +22,22 @@ internal class MediaPermission(
     /** How often the person has answered an ask: a key to re-list on, since a
      *  new selection changes nothing else. */
     val asked: Int,
+    /** Counts the returns to the screen after which a list already read may
+     *  be out of date ([listIsStale]): re-read it in place. */
+    val stale: Int,
     val ask: () -> Unit,
 )
+
+/** What one look at the permissions found. */
+internal data class MediaRead(val readable: Boolean, val onlySelected: Boolean)
+
+/**
+ * Whether a list read while things stood as [before] may be wrong [now], back
+ * on the screen: what may be read has changed, or it is a selection, which the
+ * person can change in Android's settings without any permission changing.
+ */
+internal fun listIsStale(before: MediaRead, now: MediaRead): Boolean =
+    now.readable && (now != before || now.onlySelected)
 
 /**
  * [MediaPermission] for [permission] (null: nothing needed), re-read on each
@@ -33,21 +47,24 @@ internal class MediaPermission(
 @Composable
 internal fun rememberMediaPermission(permission: String?): MediaPermission {
     val context = LocalContext.current
-    fun read(): Pair<Boolean, Boolean> =
-        if (permission == null) true to false
-        else LocalMedia.hasPermission(context, permission) to LocalMedia.onlySelected(context, permission)
+    fun read(): MediaRead =
+        if (permission == null) MediaRead(readable = true, onlySelected = false)
+        else MediaRead(LocalMedia.hasPermission(context, permission), LocalMedia.onlySelected(context, permission))
 
     var state by remember(permission) { mutableStateOf(read()) }
     var asked by remember { mutableIntStateOf(0) }
+    var stale by remember { mutableIntStateOf(0) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         state = read()
         asked++
     }
     LifecycleResumeEffect(permission) {
-        state = read()
+        val now = read()
+        if (listIsStale(state, now)) stale++
+        state = now
         onPauseOrDispose {}
     }
-    return MediaPermission(state.first, state.second, asked) {
+    return MediaPermission(state.readable, state.onlySelected, asked, stale) {
         if (permission != null) launcher.launch(LocalMedia.permissionsToAsk(Build.VERSION.SDK_INT, permission))
     }
 }

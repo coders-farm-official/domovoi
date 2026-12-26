@@ -297,6 +297,7 @@ private fun LocalVideosGrid(upload: DeviceUploader?, access: MediaPermission) {
     val paged by pager.state.collectAsState()
     val videos: List<LocalVideo>? = if (paged.loaded) paged.items else null
     LoadMoreNearEnd(gridState, pager)
+    LaunchedEffect(access.stale) { if (access.stale > 0) pager.reload() }
     // Back from the feed: put the video it ended on in the middle of the grid.
     LaunchedEffect(centerKey) {
         val key = centerKey ?: return@LaunchedEffect

@@ -1,6 +1,8 @@
 package com.domovoi.app.backup
 
 import com.domovoi.app.data.LocalMedia
+import com.domovoi.app.ui.components.MediaRead
+import com.domovoi.app.ui.components.listIsStale
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,6 +100,19 @@ class MediaAccessTest {
         assertFalse(readable(34, audio, selected))
         assertTrue(readable(34, audio, audio))
         assertFalse(readable(34, images))
+    }
+
+    @Test fun aListIsReadAgainOnReturnWhenAccessChangedOrIsASelection() {
+        val none = MediaRead(readable = false, onlySelected = false)
+        val some = MediaRead(readable = true, onlySelected = true)
+        val all = MediaRead(readable = true, onlySelected = false)
+        assertTrue("another selection looks the same to the permissions", listIsStale(some, some))
+        assertTrue("allowed all in settings", listIsStale(some, all))
+        assertTrue(listIsStale(all, some))
+        assertTrue(listIsStale(none, all))
+        assertFalse("nothing changed", listIsStale(all, all))
+        assertFalse("nothing to read", listIsStale(all, none))
+        assertFalse(listIsStale(none, none))
     }
 
     @Test fun photosAndVideosAreAskedForTogether() {

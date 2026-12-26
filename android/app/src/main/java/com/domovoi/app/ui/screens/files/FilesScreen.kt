@@ -266,6 +266,8 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
     val gridState = rememberLazyGridState()
     LoadMoreNearEnd(listState, pager)
     LoadMoreNearEnd(gridState, pager)
+    // Back on the screen with another selection of photos (Android's settings).
+    LaunchedEffect(access.stale) { if (access.stale > 0) pager.reload() }
     // Two different "no": the LIBRARY is read-only (editable=false), or THIS
     // DEVICE has been blocked by an admin (writable=false). Upload / move /
     // import need both. Deleting from the server is admin-gated and this app
