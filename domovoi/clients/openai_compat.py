@@ -322,9 +322,9 @@ async def complete(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """One whole reply, as ``{"message": {"content", "tool_calls"}}``."""
-    await _require_consent(endpoint, model)
     body = _body(model, messages, stream=False, tools=tools, options=options, format=format)
     async with _Call(endpoint, read_timeout, transport) as call:
+        await _require_consent(endpoint, model)
         for attempt in range(4):
             try:
                 payload = await _json(
@@ -353,10 +353,10 @@ async def stream(
     stats: dict[str, Any] | None = None, transport: httpx.AsyncBaseTransport | None = None,
 ) -> AsyncIterator[str]:
     """The reply's text as it is written (server-sent events)."""
-    await _require_consent(endpoint, model)
     body = _body(model, messages, stream=True, options=options, format=format)
     deadline = time.monotonic() + STREAM_TOTAL_SEC
     async with _Call(endpoint, read_timeout or STREAM_IDLE_SEC, transport) as call:
+        await _require_consent(endpoint, model)
         for attempt in range(4):
             async with call.stream("POST", "/v1/chat/completions", body) as response:
                 if response.status_code != 200:

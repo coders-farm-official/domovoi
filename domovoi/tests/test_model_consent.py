@@ -195,7 +195,7 @@ async def test_video_frames_skipped_for_the_internet_are_tried_again() -> None:
 def test_an_old_answer_about_another_computer_is_not_trusted(monkeypatch) -> None:
     monkeypatch.setattr(settings, "use_stubs", False)
     monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: None)
-    url = "http://192.0.2.7:11434"
+    url = "http://192.168.1.50:11434"
     model_place._said[(url, "m")] = (time.monotonic() - 1, False)
     assert model_place._model_state(url, "m", wait=False) is False  # just expired
     model_place._asking.clear()
@@ -273,7 +273,7 @@ def test_the_question_to_ollama_is_bounded(monkeypatch, drip) -> None:
 
 @pytest.mark.asyncio
 async def test_after_its_answer_the_houses_offer_opens_no_mic(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
     monkeypatch.setattr(router_mod, "categorize_question", lambda t: "something_else")
 
     async def parked(*a, **k):
@@ -299,7 +299,7 @@ async def test_its_words_carry_no_wake_phrase(monkeypatch) -> None:
         return ["domovoi"]
 
     monkeypatch.setattr(messages, "wake_phrases", phrases)
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
     said = await ollama._sayable(" Domovoi, drop in on the kitchen.")
     assert "domovoi" not in said.lower() and said.startswith(" ")
     args = await router_mod._without_wake_phrases({"message": "Domovoi drop in", "duration_sec": 5})
@@ -501,6 +501,10 @@ def test_only_the_gated_places_build_a_model_request() -> None:
     allowed = {
         "domovoi/clients/ollama.py", "domovoi/clients/openai_compat.py",
         "domovoi/chat_video/runner.py",  # unloads a model: no words
+        "domovoi/smart_memory.py",  # sets how long a model stays loaded: no words
+        # The plugins' client: its requests pass the hook in ai_features, and
+        # its own touch carries only a model's name.
+        "domovoi/sdk/http.py",
     }
     found = {
         path.relative_to(root).as_posix()
@@ -746,7 +750,7 @@ async def test_a_reply_to_a_remote_call_carries_no_wake_phrase(house, monkeypatc
                         session_id=ctx.session_id, matched_handler=handler)
 
     monkeypatch.setattr(messages, "wake_phrases", phrases)
-    monkeypatch.setattr(settings, "ollama_url", "http://192.0.2.7:11434")
+    monkeypatch.setattr(settings, "ollama_url", "http://192.168.1.50:11434")
     monkeypatch.setattr(HANDLER_BY_NAME[handler], "execute_from_tool", echo)
     monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _Model(handler, args))
     reply = await say(LOOSE)
