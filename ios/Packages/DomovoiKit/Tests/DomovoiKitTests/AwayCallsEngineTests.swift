@@ -1190,21 +1190,39 @@ final class AwayCallsModelTests: XCTestCase {
     }
 
     /// An ERR is the house ANSWERING (Android's StreamEnd.Refused): it is
-    /// reachable, and the button gives the house's own no-audio words.
-    func testAnErrorAnswerToTheListenIsTheHouseAnsweringNotUnreachable() async {
-        for code in ["unavailable", "rate"] {
+    /// reachable, and the button says the house's own sentence.
+    func testAnErrorAnswerToTheListenIsTheHousesOwnSentence() async {
+        let cases: [(code: String, detail: String, words: String)] = [
+            ("unavailable", "", "Your house is busy. Try again shortly."),
+            ("rate", "", "That's a lot of calls. Try again in a few minutes."),
+            ("rate", "Too many calls today.", "Too many calls today."),
+            ("unavailable", "The call helper is restarting.", "The call helper is restarting."),
+            ("bad_request", "", CallWhy.noAudio),
+        ]
+        for c in cases {
             setUpFresh()
-            link.replies["call.listen"] = .err(code, "")
+            link.replies["call.listen"] = .err(c.code, c.detail)
             memory.setRooms([kitchen], for: server)
             let m = model()
             m.update(away: true, active: true)
             m.linkChanged(link)
-            await waitFor("answered with \(code)") { m.listenAudio == false }
-            XCTAssertEqual(m.whyNotCall, CallWhy.noAudio, code)
-            XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable, code)
+            await waitFor("answered with \(c.code)") { m.listenAudio == false }
+            XCTAssertEqual(m.whyNotCall, c.words, "\(c.code) \(c.detail)")
+            XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable, c.code)
             await m.dial(kitchen)
-            XCTAssertNil(m.call, "\(code): no dial")
+            XCTAssertNil(m.call, "\(c.code): no dial")
         }
+    }
+
+    func testAListenRetryHonoursTheHousesRetryAfterWithinFiveSecondsAndAnHour() {
+        func wait(_ code: String, _ after: Int?) -> Int64 {
+            AwayCallsModel.relistenWait(for: AwayErr(code: code, detail: "", retryAfter: after))
+        }
+        XCTAssertEqual(wait("rate", 1), 5_000, "never faster than 5 s")
+        XCTAssertEqual(wait("rate", 90), 90_000)
+        XCTAssertEqual(wait("unavailable", 100_000), 3_600_000, "never longer than an hour")
+        XCTAssertEqual(wait("rate", nil), 30_000, "no retry_after: not every 5 s")
+        XCTAssertEqual(wait("unavailable", nil), 30_000)
     }
 
     func testAListenAnsweredAgainIsReachableAgain() async {

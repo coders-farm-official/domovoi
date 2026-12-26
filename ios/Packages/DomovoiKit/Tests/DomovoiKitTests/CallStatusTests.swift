@@ -134,6 +134,11 @@ final class CallStatusTests: XCTestCase {
         XCTAssertEqual(why(nil, rooms: nil), CallWhy.learnRooms)
         XCTAssertEqual(why(nil, rooms: 0), CallWhy.noRooms, "an empty list the house sent")
         XCTAssertNil(why(nil))
+        // The house's own sentence for refusing the listen: reachable, so it
+        // is said before any reach term (as Android's house.refused).
+        XCTAssertEqual(callBlocker(unavailable: .houseCantCarry, reach: .checking, busy: false,
+                                   refused: "Your house is busy. Try again shortly.", rooms: 2),
+                       "Your house is busy. Try again shortly.")
         // Busy beats the house's own words, as Android's does.
         XCTAssertEqual(why(.houseDoesntTakeCalls, busy: true), CallWhy.busy)
         // This phone can't, or isn't set up, beats busy.

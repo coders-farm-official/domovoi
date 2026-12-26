@@ -96,9 +96,11 @@ public enum AwayReach: Equatable, Sendable {
 /// iPhone-only facts sit where they belong: a room-mode phone right after
 /// "can't", and a link nothing holds up (`linkOff`) before reach. Android's
 /// house-refusal sentence is `houseDoesntTakeCalls` here (the signed status's
-/// `calls`), said as ``CallWhy/offAtHome``. `rooms`: nil when never learned,
+/// `calls`), said as ``CallWhy/offAtHome``; `refused` is the house's own
+/// sentence for an ERR to the listen. `rooms`: nil when never learned,
 /// else how many can take a call.
-public func callBlocker(unavailable: AwayCallUnavailable?, reach: AwayReach, busy: Bool, rooms: Int?) -> String? {
+public func callBlocker(unavailable: AwayCallUnavailable?, reach: AwayReach, busy: Bool,
+                        refused: String? = nil, rooms: Int?) -> String? {
     switch unavailable {
     case .notInThisBuild: return CallWhy.phoneCant
     case .roomMode: return CallWhy.roomMode
@@ -106,6 +108,9 @@ public func callBlocker(unavailable: AwayCallUnavailable?, reach: AwayReach, bus
     default: break
     }
     if busy { return CallWhy.busy }
+    // The house's own sentence for refusing the listen (Android's
+    // `house.refused`): it answered, so it is reachable, and it says why.
+    if let refused { return refused }
     if unavailable == .houseDoesntTakeCalls { return CallWhy.offAtHome }
     if unavailable == .linkOff { return CallWhy.linkOff }
     if reach == .unreachable { return CallWhy.unreachable }

@@ -499,6 +499,9 @@ public final class AwayCallsModel {
     /// The listen's connection ended or failed and no answer has come since
     /// (it is tried again): the house can't be reached until one does.
     private var listenDropped = false
+    /// The house's own sentence for refusing the listen, shown as the Call
+    /// button's reason until a listen answers.
+    private var listenRefusal: String?
 
     /// Whether to show the Call button: calls are on at the house, as this
     /// phone last heard (the signed status's `"calls"`), in a build that
@@ -518,7 +521,7 @@ public final class AwayCallsModel {
     /// on, a call elsewhere on the phone) is covered, so a tap either dials
     /// or says why (``callBlocker(unavailable:reach:busy:rooms:)``).
     public var whyNotCall: String? {
-        callBlocker(unavailable: unavailable, reach: effectiveReach, busy: busyNow,
+        callBlocker(unavailable: unavailable, reach: effectiveReach, busy: busyNow, refused: listenRefusal,
                     rooms: roomsLearned ? rooms.count : nil)
     }
 
@@ -613,6 +616,7 @@ public final class AwayCallsModel {
             // house (Android's `StreamEnd.Dropped`). An ERR is the house
             // answering, never this.
             var dropped = false
+            var wait = Self.relistenMs
             do {
                 let answers = try await link.callRequest(.callListen)
                 for try await answer in answers {
@@ -622,6 +626,7 @@ public final class AwayCallsModel {
                         let parsed = AwayCallListenAnswer.parse(body)
                         self.listenAudio = parsed?.audio ?? false
                         self.listenDropped = false
+                        self.listenRefusal = nil
                         if let t = parsed?.ringTimeoutSec, (5...120).contains(t) { self.ringTimeoutSec = t }
                         // The house's STUN list, before any call: the next
                         // call's candidates carry the phone's own internet
@@ -641,7 +646,12 @@ public final class AwayCallsModel {
                 // away calling until something changes.
                 guard let self, mine == self.listenToken else { return }
                 self.listenAudio = false
+                // The house answered with a refusal: reachable, and its own
+                // sentence (its `detail`, else the wire table's words) is the
+                // reason. `bad_request` is an older house: the no-audio words.
+                self.listenRefusal = err.code == "bad_request" ? nil : AwayCallStrings.line(err)
                 if err.code != "unavailable" && err.code != "rate" { retry = false }
+                wait = Self.relistenWait(for: err)
             } catch {
                 guard self != nil else { return }
                 dropped = true
@@ -658,7 +668,7 @@ public final class AwayCallsModel {
             if let c = self.call, c.phase == .ringing { self.endCall(c, CallsStrings.connectionLost, stop: .failed) }
             guard retry else { return }
             let sleep = self.deps.sleep
-            do { try await sleep(Self.relistenMs) } catch { return }
+            do { try await sleep(wait) } catch { return }
             guard mine == self.listenToken else { return }
             self.relisten()
         }
@@ -670,6 +680,17 @@ public final class AwayCallsModel {
         listenTask = nil
         listenAudio = nil
         listenDropped = false
+        listenRefusal = nil
+    }
+
+    /// How long to wait before listening again after the house refused the
+    /// listen (Android's `AwayCalls.after`): its `retry_after`, 5 s to 1 h; with
+    /// none, 30 s (its backoff's third step) rather than every 5 s. Less
+    /// traffic, never more.
+    static func relistenWait(for err: AwayErr) -> Int64 {
+        guard err.code == "unavailable" || err.code == "rate" else { return relistenMs }
+        guard let after = err.retryAfter else { return 30_000 }
+        return min(max(Int64(after) * 1000, 5_000), 3_600_000)
     }
 
     private func listenSaid(_ event: AwayCallListenEvent) {
