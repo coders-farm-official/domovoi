@@ -694,6 +694,8 @@ def _failure(exc: BaseException, model: str, role: str) -> tuple[str, str]:
         model_place.INTERNET_OFF_LINE, model_place.UNSURE_LINE,
     ):
         return "model_internet_off", exc.detail  # our own plain reason
+    if isinstance(exc, ollama_client.OllamaChatError) and exc.detail == model_place.REDIRECT_LINE:
+        return ERR_MODEL, exc.detail
     if isinstance(exc, model_place.ModelWaiting):
         return "model_waiting", str(exc)
     if isinstance(exc, ollama_client.OllamaChatError):
@@ -1478,7 +1480,8 @@ async def _reply_to_send(
 #: ``"media"``: a voice photo search sent to a phone) are not
 #: the chat model's to write again. A row with no ``model_role`` (from
 #: before V017) counts as the chat model's when it was typed.
-RETRYABLE_ROLES = frozenset({"chat", "vision", "override"})
+#: And the one that only said the model is waiting for an admin.
+RETRYABLE_ROLES = frozenset({"chat", "vision", "override", "model_waiting"})
 
 
 def reply_retryable(source: str | None, stats: Any) -> bool:
@@ -1559,7 +1562,7 @@ async def retry_reply(thread_id: int, request: Request, viewer: Viewer = VIEWER)
             await s.execute(
                 text(
                     """
-                    SELECT id, role, content, images, source, stats, device_id FROM chat_messages
+                    SELECT id, role, content, images, source, stats, device_id, documents FROM chat_messages
                      WHERE thread_id = :id ORDER BY id DESC LIMIT 2
                     """
                 ),
@@ -1578,6 +1581,32 @@ async def retry_reply(thread_id: int, request: Request, viewer: Viewer = VIEWER)
     if not asked_images and chat_memory.command(last[1].content or "") is not None:
         return await _memory_retry(thread_id, last[0].id, last[1].id, last[1].content or "", request)
     stop_title_jobs()
+    st = last[0].stats
+    if isinstance(st, str):
+        st = json.loads(st)
+    if isinstance(st, dict) and st.get("model_role") == "model_waiting":
+        # Nothing was asked the first time: ask it now as it was sent, its
+        # documents with it, once an admin has agreed.
+        why = await asyncio.to_thread(
+            model_place.consent_refusal, "vision" if asked_images else "qa")
+        if why is None and _ai_turned_off():
+            refuse_ai_off()
+        if why is not None:
+            return _retry_refused("model_waiting", why)
+        async with session_scope() as s:
+            gone = (await s.execute(
+                text("DELETE FROM chat_messages WHERE id = :id AND thread_id = :t AND role = 'assistant' "
+                     "RETURNING id"),
+                {"id": last[0].id, "t": thread_id},
+            )).first()
+            await s.commit()
+        if gone is None:
+            return _retry_refused("already_retried", "this reply was already tried again")
+        return await _answer(
+            thread_id, thread.person_id, has_images=bool(asked_images), question=last[1].content or "",
+            thread_title=thread.title, request=request, documents=list(last[1].documents or []),
+            user_row_id=last[1].id, no_router=True,
+        )
     # The thread is marked as retrying by the stream itself (_answer), so a
     # client that drops before the first byte leaves no mark behind.
     return await _answer(

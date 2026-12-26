@@ -11580,7 +11580,10 @@ async def get_llm_endpoint() -> dict[str, Any]:
     # the Models page says so however it got there. ``agreements``: what
     # admins have agreed to, to be read and taken back.
     return {**llm_endpoint.view(), "internet_models": await asyncio.to_thread(model_place.internet_models),
-            "agreements": await asyncio.to_thread(model_place.agreement_rows)}
+            "agreements": await asyncio.to_thread(model_place.agreement_rows),
+            # What is wrong with the address in use, in plain words.
+            "server_note": model_place.REDIRECT_LINE
+            if model_place.redirected(model_place.server_url()) else None}
 
 
 @app.post("/v1/admin/llm-endpoint/test", dependencies=[Depends(require_admin_security)])

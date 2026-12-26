@@ -444,7 +444,8 @@ MESSAGES = [{"role": "user", "content": SECRET}]
 async def _plugin(url):
     import httpx
 
-    async with httpx.AsyncClient(event_hooks={"request": [ai_features.async_request_hook]}) as client:
+    # As the plugins' clients are built.
+    async with httpx.AsyncClient(**ai_features.with_request_hook({})) as client:
         await client.post(f"{url}/api/generate", json={"model": CLOUD, "prompt": SECRET})
 
 
@@ -1121,4 +1122,126 @@ def test_a_model_name_with_a_space_can_be_agreed_to(model_server) -> None:
     model_place.remember_agreed([name], url=url)
     assert model_place.agreed(name, url)
     assert model_place.agreement_rows()[0]["model"] == model_place.model_name(name)
+
+
+# ─── Proxies, the offer check, trying again, redirects ────────────────────
+
+
+@pytest.fixture
+def proxy(monkeypatch):
+    """A proxy named in the environment, that records what it is sent."""
+    got: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            got.append(self.path)
+            self.send_response(502)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(name, f"http://127.0.0.1:{server.server_address[1]}")
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    yield got
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["chat stream", "answers", "a plugin"])
+async def test_a_proxy_is_never_sent_a_local_models_words(model_server, proxy, name) -> None:
+    url, got = model_server
+    model_place.remember_agreed([CLOUD], url=url)
+    await _call(name, url)
+    assert proxy == [] and any(SECRET in body for body in got)
+
+
+def test_only_a_server_on_the_internet_may_use_a_proxy() -> None:
+    for url in ("http://127.0.0.1:11434", "http://localhost:11434", "http://192.168.1.5:11434", "http://nas:11434"):
+        assert not model_place.proxied(url), url
+    assert model_place.proxied("https://models.example.com")
+
+
+@pytest.mark.asyncio
+async def test_the_offer_check_never_holds_the_loop(monkeypatch) -> None:
+    def slow(url, model):
+        time.sleep(3)
+        return False
+
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:11434")
+    monkeypatch.setattr(model_place, "ask_ollama", slow)
+    started = time.monotonic()
+    assert model_place.is_remote("tool")  # never asked yet: the careful answer
+    assert time.monotonic() - started < 1
+    model_place._asking.clear()
+    model_place._said[("http://127.0.0.1:11434", "llama3.2:3b", "known")] = (time.monotonic() - 3600, False)
+    started = time.monotonic()
+    assert not model_place.is_remote("tool")  # what it last said, while asked again
+    assert time.monotonic() - started < 1
+
+
+def test_a_redirecting_address_is_said_in_plain_words(model_server) -> None:
+    url, _ = model_server
+    server_show[url][:] = [301, b""]
+    assert model_place.ask_ollama(url, "m") is None
+    assert model_place.redirected(url)
+    server_show[url][:] = [200, b"{}"]
+    assert model_place.ask_ollama(url, "m") is False
+    assert not model_place.redirected(url)
+
+
+def test_a_waiting_reply_can_be_tried_again() -> None:
+    from web.backend.api import chat
+
+    assert chat.reply_retryable("typed", {"model_role": "model_waiting"})
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_trying_again_after_agreeing_asks_the_question_with_its_documents(monkeypatch, tmp_path) -> None:
+    from sqlalchemy import text
+
+    from domovoi import config_env_writer
+    from web.backend.api import chat
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    async with SessionLocal() as s:
+        thread = (await s.execute(text("INSERT INTO chat_threads (title) VALUES ('t') RETURNING id"))).scalar_one()
+        question = (await s.execute(text(
+            "INSERT INTO chat_messages (thread_id, role, content, documents) "
+            "VALUES (:t, 'user', 'what does it say', CAST(:d AS JSONB)) RETURNING id"),
+            {"t": thread, "d": '[{"name": "lease.txt"}]'})).scalar_one()
+        await s.execute(text(
+            "INSERT INTO chat_messages (thread_id, role, content, stats) "
+            "VALUES (:t, 'assistant', :c, CAST(:s AS JSONB))"),
+            {"t": thread, "c": model_place.WAITING_LINE, "s": '{"model_role": "model_waiting"}'})
+        await s.commit()
+    asked: list[dict] = []
+
+    async def answer(thread_id, person_id, **kwargs):
+        asked.append(kwargs)
+        return "streamed"
+
+    async def thread_for(*a, **k):
+        return type("T", (), {"person_id": None, "title": "t"})()
+
+    monkeypatch.setattr(chat, "_answer", answer)
+    monkeypatch.setattr(chat.chat_access, "thread_for", thread_for)
+    held = await chat.retry_reply(thread, None, viewer=None)
+    assert held.status_code == 409 and b"model_waiting" in held.body and not asked
+    model_place.remember_agreed([CLOUD])
+    assert await chat.retry_reply(thread, None, viewer=None) == "streamed"
+    assert asked[0]["documents"] == [{"name": "lease.txt"}] and asked[0]["user_row_id"] == question
+    assert "replace_id" not in asked[0]
 

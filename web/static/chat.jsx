@@ -378,7 +378,7 @@ const ChatDetailsDialog = ({ m, threadId, onCopy, onClose }) => {
 const CHAT_LONG_PRESS_MS = 500;
 
 const ChatMessage = ({ m, threadId, onCopy, admin, onLookup, onHeadsUp, busy, stoppedJob, onCarryOn, draftHooks = null,
-                       videoJobs = null, onStopVideo = null, onAnswer = null }) => {
+                       videoJobs = null, onStopVideo = null, onAnswer = null, onRetryHeld = null }) => {
   const isUser = m.role === 'user';
   const [menuAt, setMenuAt] = React.useState(null);
   const [details, setDetails] = React.useState(false);
@@ -480,6 +480,12 @@ const ChatMessage = ({ m, threadId, onCopy, admin, onLookup, onHeadsUp, busy, st
               ? <ChatLookups.Card m={m} busy={busy} onDecide={onLookup}/>
               : <div className="chat-md" dangerouslySetInnerHTML={{ __html: window.chatMarkdownHtml(m.content || '') }}/>}
             {!m.pending && m.media && window.ChatMedia && <window.ChatMedia.Cards media={m.media}/>}
+            {!m.pending && m.stats && m.stats.model_role === 'model_waiting' && m.retryable && onRetryHeld && (
+              // Once an admin has agreed, the same question is asked again.
+              <div style={{ marginTop: 6 }}>
+                <Button disabled={busy} onClick={() => onRetryHeld(m)}>try again</Button>
+              </div>
+            )}
             {!m.pending && m.stats && m.stats.model_role === 'model_waiting' && Auth.isLoggedIn && Auth.isLoggedIn() && (
               // Only an admin can agree, so only an admin is offered the way.
               <div style={{ marginTop: 6 }}>
@@ -1025,6 +1031,18 @@ const ChatPageMain = ({ ai = true }) => {
 
   // The answer to a permission card: the card shows it at once, and the
   // reply streams as a send does.
+  // "Try again" on a reply that only said the model is waiting for an admin.
+  const retryHeld = async () => {
+    if (sending || threadId == null) return;
+    setSending(true);
+    try {
+      await chatSendStream(threadId, {}, () => {}, null, null, { path: `/api/chat/threads/${threadId}/retry` });
+    } catch (e) {
+      fire(e.message || 'couldn’t try that again');
+    }
+    await loadMessages(threadId);
+    setSending(false);
+  };
   const decideLookup = async (m, decision) => {
     if (sending || threadId == null) return;
     setSending(true);
@@ -1374,6 +1392,7 @@ const ChatPageMain = ({ ai = true }) => {
             <ChatMessage key={m.id} m={m} threadId={threadId} onCopy={copyMessage} admin={admin}
                          onAnswer={i === messages.length - 1 && !sending ? (word) => send({ text: word }) : null}
                          onLookup={ai ? decideLookup : null} onHeadsUp={ai ? pickHeadsUp : null} busy={sending}
+                         onRetryHeld={ai && i === messages.length - 1 ? retryHeld : null}
                          stoppedJob={m.doc && m.doc.job && carryOnAt[m.doc.job.id] === m.id
                            ? stoppedJobs.find((j) => j.id === m.doc.job.id) : null}
                          onCarryOn={ai ? carryOn : null}

@@ -586,4 +586,24 @@ def with_request_hook(kwargs: dict[str, Any]) -> dict[str, Any]:
     request_hooks = [h for h in list(hooks.get("request") or []) if h is not async_request_hook]
     hooks["request"] = [async_request_hook, *request_hooks]
     kwargs["event_hooks"] = hooks
+    # The house's model server is reached directly, whatever proxy the
+    # environment names; a client's other requests are as they were.
+    mounts = _direct_to_the_model_server()
+    mounts.update(kwargs.get("mounts") or {})
+    if mounts:
+        kwargs["mounts"] = mounts
     return kwargs
+
+
+def _direct_to_the_model_server() -> dict[str, Any]:
+    """httpx ``mounts`` that keep a model server on this computer or a home
+    network off any proxy (None: the client's own transport)."""
+    from domovoi import model_place
+
+    out: dict[str, Any] = {}
+    for host, port in _ollama_endpoints():
+        if model_place.proxied(f"http://{host}:{port}"):
+            continue
+        for name in (_LOOPBACK_NAMES if _is_loopback(host) else {host}):
+            out[f"all://{'[' + name + ']' if ':' in name else name}:{port}"] = None
+    return out

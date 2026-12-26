@@ -516,6 +516,10 @@ What the answer can't reach, because it isn't the server:
   lyrics don't have. The
   photo library, home videos and scanned pages are only sent to a server on
   your home network.
+- **Proxies.** A model server on this computer or your home network is
+  reached directly, never through a proxy named in the environment; only one
+  out on the internet may use it (after an admin's agreement), and an
+  OpenAI-compatible server and voice's requests to Ollama never do.
 - **A language model outside the house.** Ollama counts as local, but an
   `OLLAMA_URL` that points at a machine on the internet, or an Ollama
   "cloud" model (a name ending in `-cloud`), would send questions there, so

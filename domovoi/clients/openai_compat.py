@@ -305,6 +305,12 @@ def _tool_calls(message: dict[str, Any], finish: Any) -> list[dict[str, Any]]:
     return out
 
 
+def model_place_redirect_line() -> str:
+    from domovoi import model_place
+
+    return model_place.REDIRECT_LINE
+
+
 async def _require_consent(endpoint: llm_endpoint.Endpoint, model: str) -> None:
     """Nothing to a model on the internet nobody agreed to: this server and
     this model."""
@@ -491,8 +497,7 @@ async def test_connection(endpoint: llm_endpoint.Endpoint) -> dict[str, Any]:
             message = ("There is no model list at that address. Check the address, and that the "
                        "server speaks the OpenAI API.")
         elif e.status is not None and 300 <= e.status < 400:
-            message = ("The server redirects to another address, which Domovoi doesn't follow. "
-                       "Enter the final address.")
+            message = model_place_redirect_line()
         elif e.status is not None:
             message = f"The server answered with an error (status {e.status})."
         else:
