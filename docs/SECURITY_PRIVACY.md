@@ -853,15 +853,19 @@ cookie for that name, and it can claim another house's id.
 opened on and asks again before every change (not a send from a page that is
 closing, nor what goes down a socket already open), when the last answer is
 older than about ten seconds, and after going offline, coming back into view,
-a failed request, or the state or co-editing socket closing. Any other id, or
-none, holds those sends, closes its sockets (plugins' too) and puts a card
+a failed request, or the state or co-editing socket closing. Once it has an
+id, any other id, or none (a 404, 405, 401 or 403 included), holds those
+sends, closes its sockets (plugins' too) and puts a card
 over the page; it never reloads itself into what answers. A 5xx or unreadable
-answer (a redirect or a sign-in page included) is "can't reach the house": no
+answer (a redirect, or a sign-in page served as an ordinary page) is "can't
+reach the house": no
 card, and the page's own requests send no token, claim key or change (cookies,
 the device key and admin session among them, still go with anything the
 browser loads). A tab playing music keeps asking while in the background.
 What this does **not** cover:
 
+* a tab whose first answer had no id (an older house, or a proxy that wants
+  its own sign-in): it has nothing to compare with;
 * **scripts loaded when first needed** (the editors, drawing, terminal,
   visualizer, plugin and game files): they come from whatever answers, and run in the page;
 

@@ -132,7 +132,10 @@ const House = (() => {
   const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
   const set = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
   const drop = (k) => { try { localStorage.removeItem(k); } catch { /* private window */ } };
-  const base = () => get('domovoi-server') || '';
+  // A page that asks keeps the server it loaded with: another tab picking a
+  // different one must not move this tab's question away from its sends.
+  const loadedServer = asks ? get('domovoi-server') || '' : null;
+  const base = () => (loadedServer !== null ? loadedServer : get('domovoi-server') || '');
   const suffixed = (name) => (base() ? `${name}@${base()}` : name);
 
   let phase = asks ? 'unasked' : 'older';   // 'unasked' | 'known' | 'older'
@@ -377,8 +380,16 @@ const House = (() => {
     if (text) node.textContent = text;
     return node;
   };
+  // The page's own keyboard shortcuts stay quiet under the card.
+  const keys = (e) => {
+    if (!card) return;
+    const onCard = card.contains && e.target && card.contains(e.target);
+    e.stopPropagation();
+    if (!onCard && e.key !== 'Tab') e.preventDefault();
+  };
   const hideCard = () => {
     if (!card) return;
+    window.removeEventListener('keydown', keys, true);
     stilled.forEach((n) => { n.inert = false; });
     stilled = [];
     card.remove();
@@ -397,6 +408,8 @@ const House = (() => {
     box.appendChild(el('p', 'margin:0 0 10px', 'Something else is answering at this address, so this '
       + 'page has stopped sending. If you changed Wi-Fi, it carries on by itself when you\u2019re back. '
       + 'What you typed is still on this page.'));
+    box.appendChild(el('p', 'margin:0 0 10px', 'If your house was just reinstalled, restored or put back '
+      + 'to an earlier version, this stays: open what\u2019s here.'));
     const row = el('div', 'display:flex;flex-wrap:wrap;gap:8px;margin-top:14px');
     const button = (label, onClick) => {
       const b = el('button', 'font:inherit;padding:8px 14px;border-radius:8px;cursor:pointer;'
@@ -427,6 +440,9 @@ const House = (() => {
     stilled = Array.from(document.body.children || []).filter((n) => !n.inert);
     stilled.forEach((n) => { n.inert = true; });
     document.body.appendChild(card);
+    window.addEventListener('keydown', keys, true);
+    // A full-screen video would cover the card.
+    try { if (document.fullscreenElement) document.exitFullscreen(); } catch { /* */ }
   };
 
   const tell = () => stateListeners.forEach((fn) => { try { fn(foreign); } catch { /* one listener */ } });
@@ -1167,7 +1183,12 @@ const Auth = (() => {
     notify();
   };
 
-  House.onSettle(() => { credentialVersion += 1; notify(); });
+  House.onSettle(() => {
+    credentialVersion += 1;
+    notify();
+    // A page drawn before the house answered never got its sign-in status.
+    if (!status) { try { Promise.resolve(Auth.refreshStatus()).catch(() => {}); } catch { /* */ } }
+  });
 
   return {
     get token() { return token; },

@@ -86,6 +86,7 @@ const load = async (storage, net, opts = {}) => {
   const calls = [];
   const sockets = [];
   const timers = [];
+  const beats = [];
   const listeners = {};
   const session = makeStorage();
   const state = { reloads: 0 };
@@ -158,13 +159,14 @@ const load = async (storage, net, opts = {}) => {
     location: { host: 'domovoi.local', hostname: 'domovoi.local', protocol: 'http:',
                 reload: () => { state.reloads += 1; } },
     addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
-    removeEventListener() {},
+    removeEventListener: (ev, fn) => { listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn); },
     DomovoiAsksHouse: !opts.noFlag,
   };
   if (opts.app) window.DomovoiSheetHost = {};
   const sandbox = {
     window, console, fetch, WebSocket, localStorage: storage, sessionStorage: session,
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    setInterval: (fn) => { beats.push(fn); return beats.length; }, clearInterval() {},
     clearTimeout() {}, URL, AbortController, navigator: { userAgent: 'harness' },
     document: {
       visibilityState: 'visible', body, createElement: node,
@@ -200,6 +202,15 @@ const load = async (storage, net, opts = {}) => {
       await settle();
     },
     later: async (ms) => { run('skew += ' + ms); },
+    async beat() { beats.forEach((fn) => fn()); await settle(); },
+    hidden(on) { sandbox.document.visibilityState = on ? 'hidden' : 'visible'; },
+    // A key pressed on the page: was it kept from the page's shortcuts?
+    key_(k) {
+      const e = { key: k, target: root, stopped: false, prevented: false,
+                  stopPropagation() { this.stopped = true; }, preventDefault() { this.prevented = true; } };
+      (listeners.keydown || []).forEach((fn) => fn(e));
+      return e.stopped && e.prevented;
+    },
     key: (name) => run('House').key(name),
     async post(path = '/api/x') {
       let out;
@@ -451,6 +462,38 @@ const scenarios = {
       html: await run({ answer: 'html' }),
     };
   },
+  // The beat: it asks in view, not out of view unless something plays; and
+  // offline or online events make the next read ask.
+  async beat_and_events() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    const asked = () => p.calls.filter((c) => c.url === '/api/house').length;
+    let n = asked();
+    await p.beat();
+    const inView = asked() - n;
+    p.hidden(true);
+    n = asked();
+    await p.beat();
+    const hidden = asked() - n;
+    p.run('House').keepAsking(() => true);
+    await p.beat();
+    const playing = asked() - n - hidden;
+    p.hidden(false);
+    await p.fire('offline');
+    n = asked();
+    await p.run('apiGet')('/api/y').catch(() => {});
+    const offline = asked() - n;
+    n = asked();
+    await p.fire('online');
+    const online = asked() - n;
+    net.house = 'B';
+    await p.beat();
+    const card = !!p.card();
+    const quiet = p.key_(' ');
+    net.house = 'A';
+    await p.beat();
+    return { inView, hidden, playing, offline, online, card, quiet, after: p.key_(' '), cleared: !p.card() };
+  },
   // A change is asked about even right after the last answer.
   async write_asks_first() {
     const net = { house: 'A' };
@@ -497,6 +540,7 @@ const scenarios = {
     net.house = 'B';
     const before = p.calls.length;
     await p.fire('doc:visibilitychange');
+    try { await p.run('apiGet')('/api/y'); } catch (e) { /* held */ }
     await p.post();
     return { later: p.calls.slice(before).map((c) => c.url), leaked: leaked(p, before), reloads: p.reloads(),
              card: !!p.card() };
@@ -543,7 +587,7 @@ const scenarios = {
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
-         "no_answer_at_pairing,fresh_id,answerers,write_asks_first,sockets_held,open_whats_here,cache_tag")
+         "no_answer_at_pairing,fresh_id,answerers,write_asks_first,sockets_held,beat_and_events,open_whats_here,cache_tag")
 
 
 def _run(tmp_path: Path, mode: str, names: str) -> dict:
@@ -657,6 +701,20 @@ def test_an_unreadable_answer_is_cant_reach_not_another_house(results, who: str)
     r = results["answerers"][who]
     assert r["read"] == r["posted"] == "unreachable"
     assert r["card"] is False and r["reloads"] == 0 and r["leaked"] == []
+
+
+def test_the_beat_and_the_events_ask_and_keys_stay_quiet(results) -> None:
+    r = results["beat_and_events"]
+    assert r["inView"] == 1 and r["hidden"] == 0 and r["playing"] == 1
+    assert r["offline"] >= 1 and r["online"] >= 1
+    assert r["card"] is True and r["quiet"] is True
+    assert r["cleared"] is True and r["after"] is False
+
+
+def test_a_paused_player_cannot_be_resumed_under_the_card() -> None:
+    src = (STATIC / "player.jsx").read_text(encoding="utf-8")
+    body = src[src.index("  function play() {"):src.index("  function pause() {")]
+    assert "House.foreign()) return;" in body
 
 
 def test_a_change_is_asked_about_first(results) -> None:

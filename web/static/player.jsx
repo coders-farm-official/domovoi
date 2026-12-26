@@ -2407,6 +2407,8 @@ const PlaybackProvider = ({ children }) => {
   }, [queue, loadAndPlay, target]);
 
   function play() {
+    // A headset or lock-screen key reaches this with the card up.
+    if (typeof House !== 'undefined' && House.foreign()) return;
     if (listenCtl.active()) return;
     if (target.kind === 'room') { roomDid('resume', target.roomId); return; }
     const el = activeEl();
