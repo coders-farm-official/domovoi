@@ -4460,6 +4460,7 @@ class StreamSession:
                     "pairing: validation error for room=%s: %s",
                     self._named(), type(e).__name__,
                 )
+                log.debug("pairing: the validation error: %s", shown(e, 300))
             # A key that couldn't be checked is never taken on trust: the
             # lenient fallback is for a device that brought none, or a
             # database that has no pairing table yet.

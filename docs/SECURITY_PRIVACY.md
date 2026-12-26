@@ -110,7 +110,8 @@ forwarding header. A proxy on that computer that adds nothing and passes on a
 loopback `Host` (a bare nginx `proxy_pass http://127.0.0.1:6370;` does, and so
 does any plain TCP forwarder: `netsh portproxy`, `socat`, `ssh -R`) is
 indistinguishable from the computer itself. Add the `X-Forwarded-For` line
-above to it.
+above to an HTTP proxy. A plain TCP forwarder can't add one, so don't put one in
+front of Domovoi.
 
 **What this does not cover.** The rule is for the dashboard (`6369`) and the
 core (`6370`). Other ports never reach it:
