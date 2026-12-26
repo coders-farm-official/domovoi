@@ -1194,3 +1194,109 @@ async def test_backing_off_an_ask_leaves_nothing_saved_as_upgrading(raises) -> N
     assert saved_after_back_off == ["waiting"]
     assert house.asked == ["kitchen"]
 
+
+
+# ─── clocks, old choices, a dropped choice and a late Stop ────────────────
+
+
+async def test_a_dropped_choice_leaves_a_run_that_is_going_alone() -> None:
+    house = _House("kitchen", "office")
+    m = house.manager()
+    real = house.upgrade
+    seen: list[tuple[str, bool]] = []
+
+    async def upgrade(sid, expect=None):
+        out = await real(sid, expect)
+        if sid == "kitchen":
+            await m.remember(True)
+            await m._drop_pending("house_update_failed")
+            seen.append((m._state["run"]["state"], "pending" in m._state))
+        return out
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert seen == [("running", False)]
+    assert run["state"] == "done" and house.asked == ["kitchen", "office"]
+
+
+@pytest.mark.parametrize("seconds", [ua.PENDING_MAX_SEC + 60, -3600])
+async def test_a_stale_choice_does_not_refuse_the_button(seconds) -> None:
+    house = _House("kitchen")
+    at = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+    house.stored = {"pending": {"target": TARGET, "at": at, "connected": []}}
+    m = house.manager()
+
+    async def still_needed(since):
+        return "wait"
+
+    m.host_half = still_needed
+    await m.start()
+    await _finish(m)
+    assert house.asked == ["kitchen"] and "pending" not in house.stored
+
+
+async def test_a_run_saved_in_the_clocks_future_is_not_resumed() -> None:
+    house = _House("kitchen", "office")
+    house.stored = _interrupted(NEW)
+    later = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    house.stored["run"]["started_at"] = house.stored["run"]["updated_at"] = later
+    m = house.manager()
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == [] and house.stored["run"]["stop_reason"] == "interrupted"
+
+
+async def test_stop_pressed_at_the_last_look_sends_nothing() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+
+    async def holdoff():
+        run = (m._state or {}).get("run") or {}
+        if any(i["state"] == ua.UPGRADING for i in run.get("items", [])):
+            run["stopping"] = True
+        return None
+
+    m.holdoff = holdoff
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == [] and run["stop_reason"] == "stopped_by_admin"
+
+
+def test_a_clock_stepped_back_does_not_leave_an_upgrade_running_for_ever() -> None:
+    table: dict = {}
+    su.start(table, "kitchen", expected_sha=NEW, from_sha=OLD, now=100_000.0, window=300.0)
+    assert su.running(table, "kitchen", 10_000.0) is not None
+    assert su.running(table, "kitchen", 10_299.0) is not None
+    assert su.running(table, "kitchen", 10_301.0) is None
+
+
+async def test_restart_is_refused_while_a_satellite_is_mid_upgrade(monkeypatch) -> None:
+    from domovoi import main
+    from domovoi.container_guard import freeze
+
+    async def thawed():
+        return False
+
+    calls: list[bool] = []
+
+    async def restart(*, restart_anyway: bool = False) -> dict:
+        calls.append(restart_anyway)
+        return {"ok": True}
+
+    house = _House("kitchen")
+    m = house.manager()
+    monkeypatch.setattr(freeze, "is_frozen", thawed)
+    monkeypatch.setattr(self_restart, "restart", restart)
+    monkeypatch.setattr(main, "_update_all", lambda: m)
+    m._state = _interrupted(NEW)
+    m._state["run"]["items"][0]["state"] = ua.UPGRADING
+    m._task = asyncio.get_running_loop().create_future()     # a run going
+    refused = await main.admin_version_restart()
+    assert refused["ok"] is False and "satellite" in refused["error"] and calls == []
+    m._task.set_result(None)
+    table: dict = {}
+    su.start(table, "kitchen", expected_sha=NEW, from_sha=OLD, now=_now(), window=60.0)
+    monkeypatch.setattr(main.app.state, "satellite_upgrades", table, raising=False)
+    assert (await main.admin_version_restart())["ok"] is False      # one room's own
+    table.clear()
+    assert (await main.admin_version_restart())["ok"] is True
