@@ -11,7 +11,7 @@ import com.domovoi.app.ui.screens.chat.awayListLine
  * 2. a message waiting for the house: restarting (the house said goodbye
  *    first) or waiting;
  * 3. connecting, unless the newest reply is already on screen;
- * 4. failed: can't reach, not answering, or still getting ready;
+ * 4. failed: can't reach, not answering, or not ready when last tried;
  * 5. connected, or nothing: no stage.
  */
 
@@ -46,7 +46,7 @@ private fun terminalView(line: String?): StageView? = when (line) {
 private fun failureView(line: String?): StageView? = when (line) {
     AwayText.UNREACHABLE -> StageView(Stage.CantReach)
     AwayText.NOT_ANSWERING -> StageView(Stage.NotAnswering)
-    AwayText.STARTING -> StageView(Stage.GettingReady, stalled = true)
+    AwayText.STARTING -> StageView(Stage.NotReady)
     else -> null
 }
 
@@ -95,3 +95,7 @@ class ReadyTracker(private val minWaitMs: Long = 3_000) {
         const val APPEAR_MS = 1_000L
     }
 }
+
+/** The outbox's count as the stage may say it: "your message is on this
+ *  phone" only while one hasn't been stored by the house ([unstored]). */
+fun awayWaitingCount(waiting: Int, unstored: Boolean): Int = if (unstored) waiting else 0

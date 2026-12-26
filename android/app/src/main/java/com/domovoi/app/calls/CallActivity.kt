@@ -218,7 +218,7 @@ private fun AwayStage(
     // The house listens again while this shows; a tap before it does says why.
     if (mayRetry) AwayCallWatch(calls)
     HouseStage(
-        view,
+        view.copy(noRetry = !mayRetry),
         StageSize.Full,
         actions = view.actions.filter { it != StageAction.TryAgain || mayRetry },
         muted = muted,

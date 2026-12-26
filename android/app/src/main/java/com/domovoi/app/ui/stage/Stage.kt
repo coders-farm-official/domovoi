@@ -57,6 +57,12 @@ enum class Stage(
         R.string.stage_getting_ready_head, R.string.stage_getting_ready_next, listOf(StageAction.WhySlow),
         R.string.stage_getting_ready_slow, 120 * SECOND,
     ),
+    /** The house said it was starting and that try has ended: nothing retries
+     *  by itself, so nothing moves and nothing asks anyone to wait. */
+    NotReady(
+        "not_ready", StageScene.Ended, StageBadge.Pause, StageTone.Wait, R.string.stage_badge_not_ready,
+        R.string.stage_not_ready_head, R.string.stage_not_ready_next, listOf(StageAction.TryNow, StageAction.WhySlow),
+    ),
     Ready(
         "ready", StageScene.Ready, StageBadge.Check, StageTone.Ok, R.string.stage_badge_connected,
         R.string.stage_ready_head, R.string.stage_ready_next,
@@ -144,34 +150,39 @@ enum class Stage(
 
 /** A state as shown: [name] fills the headline (a room's name), [text] is a
  *  sentence from the house or the app shown as the "what's next" line, and
- *  [lines] further fixed lines (in a call: muted, future-proof). [stalled]:
- *  the dial has ended and nothing retries by itself (getting ready after a
- *  failed try): "Try now" is offered and no slow line asks anyone to wait. */
+ *  [lines] further fixed lines (in a call: muted, future-proof). [retried]:
+ *  how many "Try now" taps have just failed here. [noRetry]: a failed call
+ *  with no "Try again" button, so the words don't offer one. */
 data class StageView(
     val stage: Stage,
     val name: String = "",
     val text: String? = null,
     val lines: List<Int> = emptyList(),
     val slow: Boolean = false,
-    val stalled: Boolean = false,
+    val retried: Int = 0,
+    val noRetry: Boolean = false,
 ) {
     /** The "what's next" string ids: the slow one in place of the first once it is time. */
     val nextIds: List<Int>
-        get() = when {
-            text != null -> emptyList()
-            lines.isNotEmpty() -> lines
-            slow && !stalled && stage.slow != 0 -> listOf(stage.slow)
-            stage.next != 0 -> listOf(stage.next)
-            else -> emptyList()
+        get() {
+            val first = when {
+                text != null -> emptyList()
+                lines.isNotEmpty() -> lines
+                noRetry && stage == Stage.NoPath -> listOf(R.string.stage_no_path_next_no_retry)
+                noRetry && stage == Stage.CallTimeout -> listOf(R.string.stage_call_timeout_next_no_retry)
+                slow && stage.slow != 0 -> listOf(stage.slow)
+                stage.next != 0 -> listOf(stage.next)
+                else -> emptyList()
+            }
+            return if (retried > 0) first + R.string.stage_try_failed else first
         }
 
     /** The buttons: a chat state that has turned slow also offers "Why is this slow?". */
     val actions: List<StageAction>
-        get() = when {
-            stalled -> listOf(StageAction.TryNow) + stage.actions
-            slow && !stage.call && stage.slow != 0 && StageAction.WhySlow !in stage.actions ->
-                stage.actions + StageAction.WhySlow
-            else -> stage.actions
+        get() = if (slow && !stage.call && stage.slow != 0 && StageAction.WhySlow !in stage.actions) {
+            stage.actions + StageAction.WhySlow
+        } else {
+            stage.actions
         }
 }
 

@@ -219,7 +219,7 @@ class AwayCallEngine(
                 if (badAnswer) {
                     finish(c, AwayCallText.COULDNT_CONNECT, tellHouse = true, result = AwayCallWire.failed(callId, "failed"))
                 } else {
-                    finish(c, AwayCallText.ended(end.reason ?: "ended"), tellHouse = false)
+                    finish(c, houseEnded(c, end.reason), tellHouse = false)
                 }
             // The house's own words, as written.
             is StreamEnd.Refused -> finish(c, end.line, tellHouse = true)
@@ -369,7 +369,7 @@ class AwayCallEngine(
                 c.open = true
                 c.waitLine = null
             }
-            is AwayCallEvent.Ended -> return finish(c, AwayCallText.ended(ev.reason), tellHouse = false)
+            is AwayCallEvent.Ended -> return finish(c, houseEnded(c, ev.reason), tellHouse = false)
             else -> return
         }
         _state.value = if (c.houseConnected) {
@@ -378,6 +378,15 @@ class AwayCallEngine(
             AwayCallState.Connecting(c.room, c.waitLine ?: AwayCallText.CONNECTING)
         }
     }
+
+    /** The line for the house ending [c]. With no reason given before the
+     *  room was in the call, it never connected: not "Call ended". */
+    private fun houseEnded(c: Call, reason: String?): String =
+        if ((reason == null || reason == "ended") && !(c.linkUp && c.open)) {
+            AwayCallText.COULDNT_CONNECT
+        } else {
+            AwayCallText.ended(reason ?: "ended")
+        }
 
     /** The person's Hang up. */
     fun hangUp() {

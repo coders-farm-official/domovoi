@@ -492,6 +492,13 @@ class AwayCallEngineTest {
         assertTrue(e.endedInCall)
     }
 
+    @Test fun anEndWithNoReasonBeforeTheRoomAnsweredDidNotGoThrough() {
+        val e = connectedCall()
+        house.event("""{"type":"ended","reason":"ended"}""")
+        eventually("ended") { e.state.value is AwayCallState.Ended }
+        assertEquals(AwayCallState.Ended("The call couldn't connect."), e.state.value)
+    }
+
     @Test fun anErrDetailIsShownAsWritten() {
         house.startReply = HouseReply.Err("room_offline", "The kitchen's speaker is unplugged.", null)
         val e = engine()

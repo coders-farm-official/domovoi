@@ -491,8 +491,9 @@ A phone that's away from home can call rooms and be rung by them too. The call
 screen says where the call stands (ringing, connecting, in a call, or why it
 didn't go through, with **Try again** or **Send a message** where they help),
 and by the **Call** button away from home a mark shows whether the house can be
-reached (**Home reachable**, **Can't reach** or **Checking**; a narrow screen
-shows only the mark). The
+reached (**Home reachable**, **Can't reach**, **Checking**, or **Not heard
+lately** when nothing has come from the house for a minute and a half; a
+narrow screen shows only the mark, and a tap on it says the words). The
 ringing goes over the house's private away link; the sound goes directly
 between the phone and the house, so it needs **fast transfer** on in
 [Settings → Household → Friend Houses](#settings/friend-houses), and works best when your router has UPnP on or a
@@ -1045,7 +1046,8 @@ see [Chat on the phone](#node:phone-chat).
   getting ready**, **Waiting for your house** (your message stays on the phone
   and is tried for 5 minutes), **Your house is restarting or shutting down**,
   **Can't reach your house** (with **Try now** and **What can I do?**), or
-  **Your house isn't answering**. "Connected to your house" shows once, after
+  **Your house isn't answering**. **Your house wasn't ready yet** means a try
+  has ended and nothing is retrying: tap **Try now**. "Connected to your house" shows once, after
   a wait. The iPhone app, and older Android apps, show a single line of text
   instead.
 - **App, from away: "Your house is getting ready"**: the house is starting

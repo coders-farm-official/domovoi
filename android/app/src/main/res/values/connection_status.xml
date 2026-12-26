@@ -21,6 +21,13 @@
     <string name="stage_getting_ready_head">Your house is getting ready</string>
     <string name="stage_getting_ready_next">It\'s opening its private door. Usually a minute or two.</string>
     <string name="stage_getting_ready_slow">This one is taking a while. It can be several minutes the first time. Keep this screen open.</string>
+    <string name="stage_badge_not_ready">Not ready</string>
+    <string name="stage_not_ready_head">Your house wasn\'t ready yet</string>
+    <string name="stage_not_ready_next">It was still starting when we last tried. Tap Try now.</string>
+    <string name="stage_try_failed">We tried again just now and still couldn\'t get through.</string>
+    <string name="stage_trying">Trying…</string>
+    <string name="stage_no_path_next_no_retry">Switch between Wi-Fi and mobile data, or send a message.</string>
+    <string name="stage_call_timeout_next_no_retry">You can send a message instead.</string>
     <string name="stage_ready_head">Connected to your house</string>
     <string name="stage_ready_next">Replies may take a little longer than on your Wi-Fi.</string>
     <string name="stage_waiting_head">Waiting for your house</string>
@@ -83,4 +90,5 @@
     <string name="stage_reach_home">Home reachable</string>
     <string name="stage_reach_cant">Can\'t reach</string>
     <string name="stage_reach_checking">Checking</string>
+    <string name="stage_reach_not_heard">Not heard lately</string>
 </resources>

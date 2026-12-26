@@ -32,6 +32,7 @@ class StageWordsTest {
             listOf(
                 listOf("connecting", "Connecting", "Connecting to your house", "You can start typing. Your message goes as soon as we're through.", "Still trying. Some networks take longer.", 20L),
                 listOf("getting_ready", "Setting up", "Your house is getting ready", "It's opening its private door. Usually a minute or two.", "This one is taking a while. It can be several minutes the first time. Keep this screen open.", 120L),
+                listOf("not_ready", "Not ready", "Your house wasn't ready yet", "It was still starting when we last tried. Tap Try now.", "", 0L),
                 listOf("ready", "Connected", "Connected to your house", "Replies may take a little longer than on your Wi-Fi.", "", 0L),
                 listOf("waiting", "Waiting", "Waiting for your house", "Your message is on this phone. We keep trying for 5 minutes.", "Still waiting. If your house just restarted, this can take a few minutes.", 90L),
                 listOf("restarting", "Restarting", "Your house is restarting or shutting down", "If it's restarting, it's usually back in a few minutes.", "Not back yet. If someone switched it off, it stays off until they turn it on.", 240L),
@@ -75,6 +76,11 @@ class StageWordsTest {
         assertEquals("Home reachable", words(R.string.stage_reach_home))
         assertEquals("Can't reach", words(R.string.stage_reach_cant))
         assertEquals("Checking", words(R.string.stage_reach_checking))
+        assertEquals("Not heard lately", words(R.string.stage_reach_not_heard))
+        assertEquals("Trying…", words(R.string.stage_trying))
+        assertEquals("We tried again just now and still couldn't get through.", words(R.string.stage_try_failed))
+        assertEquals("Switch between Wi-Fi and mobile data, or send a message.", words(R.string.stage_no_path_next_no_retry))
+        assertEquals("You can send a message instead.", words(R.string.stage_call_timeout_next_no_retry))
         assertEquals("You're muted.", words(R.string.stage_in_call_muted))
         assertEquals("Future-proof", words(R.string.stage_in_call_future_proof))
     }

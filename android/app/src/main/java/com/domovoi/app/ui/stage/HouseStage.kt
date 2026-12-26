@@ -102,6 +102,8 @@ internal fun HouseStage(
     enabled: (StageAction) -> Boolean = { true },
     muted: Boolean = false,
     speaker: Boolean = false,
+    /** "Try now" is running: the button says so. */
+    trying: Boolean = false,
     paper: Color = Domovoi.colors.canvas,
     /** The open sheet: held by a caller that draws the stage in more than one
      *  place, so the keyboard closing doesn't close it. */
@@ -131,7 +133,7 @@ internal fun HouseStage(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 actions.forEach { a ->
-                    StageButton(a, view.stage, muted, speaker, enabled(a)) { act(a) }
+                    StageButton(a, view.stage, muted, speaker, trying, enabled(a)) { act(a) }
                 }
             }
         }
@@ -207,19 +209,20 @@ private fun StageWords(
 ) {
     var spoken by remember { mutableStateOf("") }
     var live by remember { mutableStateOf(false) }
-    LaunchedEffect(spokenNow) {
+    LaunchedEffect(spokenNow, view.retried) {
         live = false
         delay(1_000)
         val fresh = announcements.shouldAnnounce("${view.stage.wire}|${view.slow}|$headline", System.currentTimeMillis())
         // The 30 s quiet is for chat's connecting and waiting; a call the
         // person placed again says how it went again.
-        live = fresh || view.stage.call
-        spoken = spokenNow
+        live = fresh || view.stage.call || view.retried > 0
+        spoken = spokenNow + "\u200B".repeat(view.retried % 2)
     }
     Column(
         Modifier.fillMaxWidth().clearAndSetSemantics {
-            // Until the state has lasted a second it reads as it stands.
-            contentDescription = spoken.ifEmpty { spokenNow }
+            // A first appearance reads its badge, then the whole line arrives
+            // as a change, which is what gets it spoken.
+            contentDescription = spoken.ifEmpty { badge }
             heading()
             if (live) liveRegion = LiveRegionMode.Polite
         },
@@ -256,6 +259,7 @@ private fun StageButton(
     stage: Stage,
     muted: Boolean,
     speaker: Boolean,
+    trying: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
@@ -263,7 +267,7 @@ private fun StageButton(
         when (action) {
             StageAction.WhySlow -> R.string.stage_why_slow
             StageAction.WhatCanIDo -> R.string.stage_what_can_i_do
-            StageAction.TryNow -> R.string.stage_try_now
+            StageAction.TryNow -> if (trying) R.string.stage_trying else R.string.stage_try_now
             StageAction.DontSend -> R.string.stage_dont_send
             StageAction.Ok -> R.string.stage_ok
             StageAction.Decline -> R.string.stage_decline
