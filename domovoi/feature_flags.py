@@ -51,6 +51,11 @@ _WEB = "web/backend/api/"
 _FH = "domovoi/friend_houses/"
 
 FLAGS: tuple[Flag, ...] = (
+    # ── Sign-in from outside the home ───────────────────────────────
+    Flag("outside_signin",
+         "A caller from outside the home network must be paired or signed in; "
+         "the refusal carries code outside_home.",
+         code=(("domovoi/outside_gate.py", 'CODE = "outside_home"'),)),
     # ── Photos and people ───────────────────────────────────────────
     Flag("face_thumbs", "The server's own picture of one face.",
          routes=("GET /api/faces/face/{face_id}/thumb",)),
@@ -121,6 +126,9 @@ FLAGS: tuple[Flag, ...] = (
                ("web/backend/schemas.py", "confirm_internet_model"),
                ("domovoi/main.py", "model_agreement_withdraw"), ("domovoi/main.py", "server_note"),
                ("domovoi/main.py", "model_agreement_give"))),
+    Flag("model_agreement_keys", "An agreement names the model and server its card showed.",
+         code=(("domovoi/main.py", "model_agreement_give_keys"),
+               (_WEB + "models.py", "model_agreement_keys"))),
     # ── Room socket (ready.features) ────────────────────────────────
     Flag("hang_up_while_opening",
          "A wake while a call is still opening is heard, and only \"hang up\" is acted on.",

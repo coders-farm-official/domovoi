@@ -166,8 +166,10 @@ async def _send_touch(model: str, keep_alive: Any, url: str) -> None:
     import httpx
 
     try:
-        from domovoi import model_place
+        from domovoi import ai_features, model_place
 
+        if ai_features.turned_off():  # switched off since the answer began
+            return
         async with httpx.AsyncClient(timeout=10.0, **model_place.route(url)) as c:
             await c.post(_touch_url(url), json={"model": model, "keep_alive": keep_alive})
     except Exception as e:  # noqa: BLE001 - the next call sets it anyway

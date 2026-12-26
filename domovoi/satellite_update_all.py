@@ -120,6 +120,9 @@ _HELD = {
 }
 
 
+_FINISH_FIRST = "finish updating the house first (restart it), then upgrade the satellites"
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -168,6 +171,20 @@ async def git_answers() -> bool:
     from domovoi import git_version
 
     return "unknown" not in (git_version.boot_sha(), await git_version.current_sha())
+
+
+async def house_changing() -> bool:
+    """Whether a restart or update is under way, or one is pulled and waiting
+    for its restart. A git that can't say is not "changing": a house without
+    git still upgrades a room."""
+    from domovoi import git_version, self_restart
+
+    mode = self_restart.restart_mode()
+    last = await asyncio.to_thread(git_version.read_last_update) if mode == "update" else None
+    if await asyncio.to_thread(self_restart.underway, last, mode):
+        return True
+    boot, checkout = git_version.boot_sha(), await git_version.current_sha()
+    return "unknown" not in (boot, checkout) and _clean(boot) != _clean(checkout)
 
 
 async def holdoff() -> str | None:
@@ -359,7 +376,9 @@ async def mid_upgrade_elsewhere() -> bool:
     except Exception as e:  # noqa: BLE001
         log.warning("update all: can't tell whether a satellite is being upgraded: %s", e)
         return False
-    return (run.get("state") == "running" and _fresh(run.get("updated_at"), MID_UPGRADE_MAX_SEC)
+    # A time ahead of the clock (it stepped back) still holds, up to a day.
+    return (run.get("state") == "running"
+            and -PENDING_MAX_SEC <= _age(run.get("updated_at")) <= MID_UPGRADE_MAX_SEC
             and any(i.get("state") == UPGRADING for i in run["items"]))
 
 
@@ -382,6 +401,7 @@ class UpdateAll:
         self.verdict = after_update_verdict
         self.git_answers = git_answers
         self.holdoff = holdoff
+        self.house_changing = house_changing
         self.host_half = host_half
         self.hiccup_sec = HICCUP_SEC
         self._host_waiting = False
@@ -432,13 +452,44 @@ class UpdateAll:
         satellite is mid-upgrade, and the run
         starts no other meanwhile."""
         run = (self._state or {}).get("run") or {}
-        if self._busy_running() and any(i.get("state") == UPGRADING for i in run.get("items", [])):
+        # One room's own Upgrade too, not only a run's.
+        table = getattr(self.app.state, "satellite_upgrades", None) or {}
+        if ((self._busy_running() and any(i.get("state") == UPGRADING for i in run.get("items", [])))
+                or any(satellite_upgrades.running(table, room, time.time()) for room in list(table))):
             raise Refused("a room satellite is being upgraded right now; try again in a few minutes")
         self._moving += 1
         try:
             yield
         finally:
             self._moving -= 1
+
+    async def single_refusal(self) -> str | None:
+        """Why one room's own Upgrade can't be sent now, else None: the
+        same holds and words as a run's."""
+        if self._moving:
+            return _HELD["moving"]
+        held = await self.holdoff()
+        if held:
+            return _HELD[held]
+        try:
+            pending = (await self._read()).get("pending")
+        except Exception as e:  # noqa: BLE001 — no choice can be read
+            log.warning("upgrade: couldn't read the waiting choice: %s", type(e).__name__)
+            pending = None
+        # The house first: its Windows or Mac part too, as for a run.
+        if (pending and _fresh(pending.get("at"), PENDING_MAX_SEC)
+                and await self.host_half(str(pending.get("at"))) is not None):
+            return _HELD["host_update"]
+        return _FINISH_FIRST if await self.house_changing() else None
+
+    def moving_now(self, since: float) -> bool:
+        """Without an await: the house's files are being changed, or a
+        restart was accepted after ``since`` (a ``time.monotonic`` taken
+        before :meth:`single_refusal`, which covers the earlier ones)."""
+        from domovoi import self_restart
+
+        asked = self_restart._REQUEST
+        return bool(self._moving) or (asked is not None and asked[0] >= since)
 
     # ── what needs doing ───────────────────────────────────────────────
 
@@ -602,7 +653,11 @@ class UpdateAll:
                 if state.get("pending") is not pending:
                     return          # withdrawn or replaced
                 if not _fresh(pending.get("at"), PENDING_MAX_SEC):
-                    await self._drop_pending("host_part_pending" if self._host_waiting else "expired")
+                    if _age(pending.get("at")) < 0:
+                        why = "clock_changed"
+                    else:
+                        why = "host_part_pending" if self._host_waiting else "expired"
+                    await self._drop_pending(why)
                     return
                 try:
                     verdict = await self.verdict(str(pending.get("target")))
@@ -736,7 +791,7 @@ class UpdateAll:
             if sha is None:
                 if not await self.git_answers():
                     raise Refused("couldn't check which version the house is running; try again in a minute")
-                raise Refused("finish updating the house first (restart it), then upgrade the satellites")
+                raise Refused(_FINISH_FIRST)
             run = await self._new_run(sha, "button")
             if run is None:
                 raise Refused("no connected satellite is behind the house")

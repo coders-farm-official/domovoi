@@ -76,7 +76,9 @@ async def core(house, monkeypatch):
     core_app.dependency_overrides[admin_auth.require_device_read] = lambda: None
     try:
         async with AsyncClient(transport=ASGITransport(app=core_app), base_url="http://test",
-                               headers={"X-Forwarded-Host": DIALED}) as c:
+                               # as the dashboard's hop sends it
+                               headers={"X-Forwarded-Host": DIALED,
+                                        "X-Forwarded-For": "192.168.1.30"}) as c:
             yield c
     finally:
         core_app.dependency_overrides.pop(admin_auth.require_device, None)

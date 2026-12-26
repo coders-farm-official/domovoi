@@ -25,7 +25,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from domovoi import admin_auth, chat_access, host_kind, house_id, server_identity, web_hop
+from domovoi import (
+    admin_auth, chat_access, host_kind, house_id, outside_gate, server_identity, web_hop,
+)
 from domovoi.build_info import build_info
 from domovoi.config import settings
 from domovoi.transport_guard import (
@@ -118,6 +120,7 @@ from web.backend.static_cache import (
     RevalidatingStaticFiles,
     current_bundle,
 )
+from web.backend import outside_policy
 from web.backend import plugin_host
 from web.backend import short_address
 from web.backend import realtime as realtime_mod
@@ -460,6 +463,22 @@ async def _validation_error_body(request: Request, exc: RequestValidationError) 
 # CORE-42. The very innermost: an admin write restarts the idle hour only
 # once the route answered 2xx, never on a refusal (422, 404, 409...).
 app.add_middleware(admin_auth.AdminActivityMiddleware)
+
+# A visitor from outside the home network is paired or signed in before they
+# get anything (domovoi/outside_gate.py). Inside the house-cookie and media-
+# cookie middlewares, so it reads this house's cookies and a paired browser's
+# media cookie is still renewed; outside every route, static mounts and
+# plugin routers included.
+app.add_middleware(
+    outside_gate.OutsideGate,
+    is_open=lambda scope: outside_policy.is_open(scope, _STATIC_DIR),
+    socket_token=lambda conn: (
+        admin_auth.device_token_from_request(conn)
+        or _offered_token_subprotocol(conn)[0]
+        or admin_auth.device_token_from_websocket(conn)
+    ),
+    origin_ok=lambda conn: collab_api.origin_ok(conn),
+)
 
 # R7F-WEB-1. The read-only media cookie the dashboard's <img>/<video>
 # requests carry instead of ?device_token=: set on the answer to a request

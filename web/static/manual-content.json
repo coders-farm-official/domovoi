@@ -904,7 +904,7 @@
     },
     {
      "type": "p",
-     "text": "**Your own model server.** Domovoi normally runs its models with Ollama. An admin can point it at another server instead, one that speaks the OpenAI API, under **Where the AI runs** on the same page: type its address (and key, if it has one), press **test connection**, pick the models and save. What you say and type then goes to that server; for a server on another computer or on the internet the page says so and asks before it saves (one on this computer asks nothing). A model that isn't Ollama on this computer can only start simple things (timers, reminders, lists, music and the like); say the usual phrases for everything else. Domovoi believes what a server says about where its models run: a gateway or relay at home that passes requests on to the internet counts as at home, photos included, even with your internet answer No. A name with a dot in it counts as the internet, even for a computer in your house, unless it ends in `.local`, `.lan` or the like."
+     "text": "**Your own model server.** Domovoi normally runs its models with Ollama. An admin can point it at another server instead, one that speaks the OpenAI API, under **Where the AI runs** on the same page: type its address (and key, if it has one), press **test connection**, pick the models and save. What you say and type then goes to that server; for a server on another computer or on the internet the page says so and asks before it saves (one on this computer asks nothing). A model that isn't Ollama on this computer can only start simple things (timers, reminders, lists, music and the like); say the usual phrases for everything else. Domovoi believes what a server says about where its models run: a gateway or relay at home that passes requests on to the internet counts as at home, photos included, even with your internet answer No. A name with a dot in it counts as the internet, even for a computer in your house, unless it ends in `.local`, `.lan` or the like. So does a name with accented or other non-English letters."
     },
     {
      "type": "p",
@@ -1895,6 +1895,10 @@
     {
      "type": "p",
      "text": "Wait for the greeting or chime after the wake word, then speak. Words said over the greeting aren't heard."
+    },
+    {
+     "type": "p",
+     "text": "So that one room doesn't set off another, Domovoi leaves a whole wake word out when it says a reminder, a calendar event, a saved note or an earlier answer aloud."
     },
     {
      "type": "label",
@@ -5185,7 +5189,7 @@
        "text": "A room can wake on up to five words: see [Wake word and greeting](node:wake-word)."
       },
       {
-       "text": "A Pi or spare computer acting up: the room's **Satellites** tab, the satellite, under **maintenance**, **Restart satellite**. Updating it: **Upgrade satellite**, in the same place, or **Upgrade all** on the room's **Satellites** tab for every satellite there that needs it. For every room at once: [Keeping it running](node:updates), **Upgrade all satellites**. Each is out for a minute or so, then comes back on the house's version; if the new software won't start, it goes back by itself."
+       "text": "A Pi or spare computer acting up: the room's **Satellites** tab, the satellite, under **maintenance**, **Restart satellite**. Updating it: **Upgrade satellite**, in the same place, or **Upgrade all** on the room's **Satellites** tab for every satellite there that needs it. For every room at once: [Keeping it running](node:updates), **Upgrade all satellites**. None of these works while Domovoi is being updated or restarted. Each is out for a minute or so, then comes back on the house's version; if the new software won't start, it goes back by itself."
       },
       {
        "text": "A room's satellite replaced with new hardware: **Reset pairing** (also under the satellite's **maintenance**), then approve the new device."
@@ -6007,6 +6011,10 @@
        "text": "**Admin**: whoever has the admin password. Changes settings, installs plugins, approves rooms, deletes files."
       }
      ]
+    },
+    {
+     "type": "p",
+     "text": "If you reach your house from outside through your own proxy or tunnel, there are no guests out there: a phone or browser has to be paired or signed in before Domovoi shows it anything."
     },
     {
      "type": "label",

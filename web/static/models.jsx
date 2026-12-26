@@ -625,6 +625,7 @@ const _modelsLanRegistryRef = (ref) => {
   if (!s.includes('/')) return false;
   let head = s.split('/')[0];
   if (!head || (!head.includes('.') && !head.includes(':') && head !== 'localhost')) return false;
+  if (/[^\x00-\x7f]/.test(head)) return false;
   if (head.startsWith('[')) head = head.slice(1, head.indexOf(']') > 0 ? head.indexOf(']') : undefined);
   else if ((head.match(/:/g) || []).length === 1) head = head.split(':')[0];
   if (head === 'localhost' || head === 'host.docker.internal') return true;
@@ -980,6 +981,9 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
       setKind(null); setUrl(null); setKey(''); setDropKey(false); setPicks({});
       fire(res.kind === 'openai' ? 'saved: Domovoi now uses that server' : 'saved: Domovoi uses Ollama');
       await onSaved();
+    } else {
+      fire('Not saved: the server or a model changed while you were answering. Press save again.',
+           { stay: true, key: 'model-server' });
     }
   });
 
@@ -1008,7 +1012,9 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
   const agreeModel = async (name, ask) => {
     if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, use it' })) return;
     try {
-      await apiPatch('/api/config/editable', { changes: { model_agreement_give: [name] } });
+      const res = await apiPatch('/api/config/editable', { changes: { model_agreement_give_keys: [ask.key] } });
+      const why = res && res.rejected && (res.rejected.model_agreement || res.rejected.__persist__);
+      if (why) fire(why, { stay: true, key: 'model-server' });
     } catch (e) {
       const msg = mutationErrorText(e, 'Saving your answer');
       if (msg) fire(msg, { stay: true, key: 'model-server' });
@@ -1377,7 +1383,8 @@ const ModelsPanel = () => {
             return { ...res, rejected: {}, declined: true };
           }
         }
-        res = await apiPost('/api/models/active', { ...body, confirm_internet_model: true });
+        res = await apiPost('/api/models/active', { ...body, confirm_internet_model: true,
+                                                    model_agreement_keys: res.confirm.map((w) => w.key) });
       }
       await refreshActive();
       return res;

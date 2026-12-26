@@ -1433,6 +1433,8 @@ const SAT_ALL_STOPPED = {
   house_changed: 'Stopped: the house started updating again, so the rest were left alone.',
   house_update_failed: 'The house update didn’t go through, so no satellite was upgraded.',
   expired: 'The house didn’t restart within a day, so the satellites weren’t upgraded.',
+  clock_changed: 'The computer’s clock changed, so the satellites weren’t upgraded. '
+    + 'Press Upgrade all satellites to upgrade them.',
   frozen: 'Stopped: updates are paused (Settings → Health).',
   stopped_after_failures: 'Stopped after two satellites failed, so the rest were left on their old software. '
     + 'Press Upgrade all satellites again: the ones that failed are tried last.',
@@ -2874,7 +2876,10 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
           if (!agreed) break;
         }
         if (agreed) {
-          res = await apiPatch('/api/config/editable', { changes: edits, confirm_internet_model: true });
+          res = await apiPatch('/api/config/editable', {
+            changes: { ...edits, model_agreement_keys: res.confirm.map((w) => w.key) },
+            confirm_internet_model: true,
+          });
         }
       }
       setResult(res);

@@ -275,7 +275,9 @@ def is_local_host(host: str) -> bool:
         h = h[1:-1]
     if h.endswith("."):
         h = h[:-1]
-    if not h:
+    # A resolver may read a look-alike (an ideographic or full-width dot, a
+    # full-width letter) as something else than what stands here.
+    if not h or not h.isascii():
         return False
     literal = net_safety.parse_ip_literal(h)
     if literal is not None:

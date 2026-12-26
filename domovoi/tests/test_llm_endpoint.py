@@ -538,12 +538,16 @@ async def test_words_leaving_the_computer_are_agreed_to_first(monkeypatch, env_f
     async with _http() as c:
         h = bearer(ADMIN)
         r = await c.post("/v1/admin/llm-endpoint", json=body, headers=h)
-        assert [w["code"] for w in r.json()["confirm"]] == ["leaves-house", "plain-http"]
-        r = await c.post("/v1/admin/llm-endpoint", json={**body, "confirm": ["leaves-house"]}, headers=h)
+        codes = [w["code"] for w in r.json()["confirm"]]
+        assert [code.split(":")[0] for code in codes] == ["leaves-house", "plain-http"]
+        r = await c.post("/v1/admin/llm-endpoint", json={**body, "confirm": codes[:1]}, headers=h)
         assert r.json()["saved"] is False and not env_file.exists()
-        r = await c.post("/v1/admin/llm-endpoint",
-                         json={**body, "confirm": ["leaves-house", "plain-http"]}, headers=h)
+        # A yes given for another model doesn't carry over.
+        r = await c.post("/v1/admin/llm-endpoint", json={**body, "model": "bigger", "confirm": codes}, headers=h)
+        assert r.json()["saved"] is False and not env_file.exists()
+        r = await c.post("/v1/admin/llm-endpoint", json={**body, "confirm": codes}, headers=h)
         assert r.json()["saved"] is True
+        assert model_place.agreed("big", "http://api.example.com")
         assert llm_endpoint.current().plain_http_ok == "http://api.example.com:80"
         with egress.override_policy("never"):
             r = await c.post("/v1/admin/llm-endpoint", json={"model": "other"}, headers=h)
@@ -606,3 +610,75 @@ async def test_the_models_page_with_another_server(fake, monkeypatch) -> None:
     # A phone switching a model changes this server's choice, not Ollama's.
     out = await models_api.set_active(models_api.SetActiveBody(role="qa", model="small"), None)
     assert sent == [("/v1/admin/llm-endpoint", {"model": "small"})] and out["rejected"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_yes_from_a_card_counts_only_for_what_the_card_showed(monkeypatch, env_file) -> None:
+    install_fake_db(monkeypatch, admin=True, sessions={ADMIN})
+
+    async def give(client, **changes):
+        r = await client.post("/v1/admin/config", json={"changes": changes}, headers=bearer(ADMIN))
+        assert r.status_code == 200, r.text
+        return r.json()["rejected"]
+
+    use("http://api.example.com")
+    async with _http() as c:
+        shown = (await c.get("/v1/admin/llm-endpoint", headers=bearer(ADMIN))).json()["internet_models"]
+        key = next(m["ask"]["key"] for m in shown if "ask" in m)
+        assert key == "big@http://api.example.com:80"
+        # A page from before sends names only.
+        r = await c.post("/v1/admin/config", json={"changes": {"model_agreement_give": ["big"]}},
+                         headers=bearer(ADMIN))
+        assert r.status_code == 409 and r.json()["detail"] == model_place.AGREEMENT_CHANGED_LINE
+        use("http://other.example.com")
+        assert "model_agreement" in await give(c, model_agreement_give_keys=[key])
+        assert model_place.agreement_rows() == []
+        use("http://api.example.com")
+        assert await give(c, model_agreement_give_keys=[key]) == {}
+    assert [row["key"] for row in model_place.agreement_rows()] == [key]
+
+
+@pytest.mark.asyncio
+async def test_a_settings_save_counts_a_yes_only_with_the_key_it_was_shown(monkeypatch, env_file) -> None:
+    install_fake_db(monkeypatch, admin=True, sessions={ADMIN})
+    monkeypatch.setattr("domovoi.reapply.run_for", lambda fields: [])
+    monkeypatch.setattr(settings, "ollama_model", settings.ollama_model)
+    cloud = "gpt-oss:120b-cloud"
+
+    async def save(client, keys=None, confirmed=True):
+        changes = {"ollama_model": cloud, **({} if keys is None else {"model_agreement_keys": keys})}
+        r = await client.post("/v1/admin/config", headers=bearer(ADMIN),
+                              json={"changes": changes, "confirm_internet_model": confirmed})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    async with _http() as c:
+        key = (await save(c, confirmed=False))["confirm"][0]["key"]
+        for keys in (None, [f"{cloud}@http://elsewhere:11434"]):
+            assert "ollama_model" in (await save(c, keys))["rejected"]
+        assert model_place.agreement_rows() == []
+        assert "ollama_model" in (await save(c, [key]))["applied"]
+    assert [row["key"] for row in model_place.agreement_rows()] == [key]
+
+
+@pytest.mark.asyncio
+async def test_the_web_model_switch_passes_the_shown_keys_on(monkeypatch) -> None:
+    from web.backend.api import models
+
+    sent: list[dict] = []
+
+    async def post_admin(path, body, **_):
+        sent.append(body)
+        return 200, {}
+
+    async def no_models():
+        return []
+
+    monkeypatch.setattr(models, "post_admin", post_admin)
+    monkeypatch.setattr(models, "auth_forward_headers", lambda request: {})
+    monkeypatch.setattr(models.ollama_client, "list_models", no_models)
+    monkeypatch.setattr(models, "bridge_response", lambda status, payload: payload)
+    body = models.SetActiveBody(role="qa", model="m", confirm_internet_model=True,
+                                model_agreement_keys=["m@http://x:11434"])
+    await models.set_active(body, None)
+    assert sent[0]["changes"] == {"ollama_model": "m", "model_agreement_keys": ["m@http://x:11434"]}

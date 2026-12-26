@@ -266,7 +266,7 @@ const House = (() => {
       // The house is there but can't say: decide another day.
       if (r.status >= 500 && r.status !== 503) return 'later';
       const text = await r.text().catch(() => '');
-      if ((r.status === 401 || r.status === 403) && /x-device-token/i.test(text)) return 'refused';
+      if ((r.status === 401 || r.status === 403) && /x-device-token|"outside_home"/i.test(text)) return 'refused';
     } catch { /* no answer */ }
     return 'none';
   };
@@ -653,6 +653,9 @@ const Auth = (() => {
   // back never shows the password or the error of the one before it.
   let modalSeq = 0;
   let pairModalOpen = false;
+  // The server said this browser is outside the home network and not yet
+  // signed in or paired: the pair prompt says so, and opens once by itself.
+  let outsideHome = false;
   // Why the login modal is up, when it is not the usual "an admin action
   // needs you": 'sign-out' (logout, below). The modal says so.
   let loginReason = null;
@@ -841,6 +844,9 @@ const Auth = (() => {
     if (status !== 401 && status !== 403) return false;
     try {
       const j = JSON.parse(String(text || ''));
+      // From outside the home the server answers a token it doesn't take
+      // with its sign-in-or-pair refusal instead (domovoi/outside_gate.py).
+      if (status === 401 && j.code === 'outside_home') return true;
       return typeof j.detail === 'string' && SERVER_DEVICE_REFUSALS.indexOf(j.detail) !== -1;
     } catch { return false; }
   };
@@ -1211,6 +1217,12 @@ const Auth = (() => {
     get modalSeq() { return modalSeq; },
     get loginReason() { return loginReason; },
     get pairModalOpen() { return pairModalOpen; },
+    get outsideHome() { return outsideHome; },
+    noteOutsideHome() {
+      if (outsideHome) return;
+      outsideHome = true;
+      this.requestPairing();
+    },
     get status() { return status; },
     get credentialVersion() { return credentialVersion; },
     // Why the last sign-out did not go through, or null (logout()).

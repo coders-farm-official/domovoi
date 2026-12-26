@@ -1,9 +1,16 @@
 """Which files may talk over the network at all (domovoi/model_place.py).
 
-A file that imports an HTTP or model library is listed here with why. A new
-one fails until someone says whether it can reach a model server, and if it
-can, how the consent gate holds it. This reads the source: a library loaded
-by name at run time, or a socket, is not seen.
+A file that imports an HTTP or model library, opens raw sockets or imports by
+a name worked out at run time is listed here. A new one fails until someone
+says whether it can reach a model server, and if it can, how the consent gate
+holds it.
+
+This is a guard rail, not a control. It reads the source, so it can't see:
+what a listed file does with its library beyond the sends counted below; a
+module named at run time (the files doing that are listed, not followed); a
+client handed around as an object or built through ``getattr``, ``exec`` or
+``eval``; a subprocess running a network tool; a library not named here; or
+what an add-on installed later does.
 """
 
 from __future__ import annotations
@@ -12,6 +19,8 @@ import ast
 import re
 from collections import Counter
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -135,17 +144,103 @@ def _sources() -> dict[str, str]:
     }
 
 
+def _is_library(name: str) -> bool:
+    return name == "urllib" or any(name == lib or name.startswith(lib + ".") for lib in LIBRARIES)
+
+
+def _by_name(node: ast.AST) -> list[ast.expr]:
+    """The module names given to ``import_module`` / ``__import__``."""
+    if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] in ("import_module", "__import__"):
+        return node.args[:1]
+    return []
+
+
 def _imports(source: str) -> bool:
     for node in ast.walk(ast.parse(source)):
+        if any(isinstance(a, ast.Constant) and _is_library(str(a.value)) for a in _by_name(node)):
+            return True
         if isinstance(node, ast.Import):
             names = [a.name for a in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+        elif isinstance(node, ast.ImportFrom):
+            # A library passed on by another module counts as the library.
+            # (``domovoi.clients.ollama`` is this house's own, gated, client.)
+            if node.module != "domovoi.clients" and any(
+                    a.name != "urllib" and _is_library(a.name) for a in node.names):
+                return True
+            if node.level:
+                continue
             names = [node.module or ""] + [f"{node.module}.{a.name}" for a in node.names]
         else:
             continue
-        if any(n == lib or n.startswith(lib + ".") for n in names for lib in LIBRARIES):
+        if any(_is_library(n) and not (n == "urllib" and isinstance(node, ast.ImportFrom)) for n in names):
             return True
     return False
+
+
+def _opens_sockets(source: str) -> bool:
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [a.name for a in node.names] + ([node.module or ""] if not node.level else [])
+        elif isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "open_connection":
+            return True
+        else:
+            names = [str(a.value) for a in _by_name(node) if isinstance(a, ast.Constant)]
+        if any(n.split(".")[0] in ("socket", "ssl") for n in names):
+            return True
+    return False
+
+
+#: Opens a socket or speaks TLS itself. None of these carries a model request.
+RAW_SOCKETS = {
+    "domovoi/away/loopback.py", "domovoi/calls_away.py", "domovoi/clients/mpd.py",
+    "domovoi/clients/mpd_protocol.py", "domovoi/connectivity.py", "domovoi/doc_sandbox/serve.py",
+    "domovoi/docker_names.py", "domovoi/friend_houses/loopback.py", "domovoi/help_desk/known.py",
+    "domovoi/lan_address.py", "domovoi/lan_name/service.py", "domovoi/model_place.py",
+    "domovoi/mpd_provisioner.py", "domovoi/net_safety.py", "domovoi/onlink.py",
+    "domovoi/printing/discovery.py",
+    "domovoi/printing/http11.py", "domovoi/printing/lan_target.py", "domovoi/printing/mdns.py",
+    "domovoi/sd_notify.py", "domovoi/server_identity.py", "domovoi/streaming.py",
+    "domovoi/usb_stick/stick/room/console.py", "web/backend/short_address.py",
+    "plugins/radio/domovoi_plugin_radio/clients/rtl_sdr.py",
+}
+#: Imports a module whose name is worked out at run time.
+IMPORTS_BY_NAME = {
+    "domovoi/doc_sandbox/serve.py", "domovoi/feature_flags.py", "domovoi/plugins_runtime/isolated_runner.py",
+    "domovoi/plugins_runtime/loader.py", "domovoi/sdk/__init__.py", "web/backend/plugin_host.py",
+}
+
+
+def _all_sources() -> dict[str, str]:
+    return {**_sources(), **{
+        path.relative_to(ROOT).as_posix(): path.read_text(encoding="utf-8")
+        for path in (ROOT / "plugins").rglob("*.py") if "tests" not in path.parts
+    }}
+
+
+def test_every_file_with_raw_sockets_or_run_time_imports_is_listed() -> None:
+    sources = _all_sources()
+    assert {n for n, s in sources.items() if _opens_sockets(s)} == RAW_SOCKETS
+    assert {n for n, s in sources.items() if any(
+        not isinstance(a, ast.Constant) for node in ast.walk(ast.parse(s)) for a in _by_name(node))
+    } == IMPORTS_BY_NAME
+
+
+@pytest.mark.parametrize("source", [
+    "import importlib\nimportlib.import_module('httpx')", "__import__('aiohttp')",
+    "from domovoi.somewhere import httpx", "from .shared import websockets",
+    "import urllib\n", "from urllib import request",
+])
+def test_the_guard_sees_the_roundabout_imports(source) -> None:
+    assert _imports(source)
+
+
+@pytest.mark.parametrize("source", [
+    "from urllib.parse import urlsplit", "from domovoi.clients import ollama", "from urllib import parse",
+])
+def test_the_guard_leaves_the_ordinary_ones(source) -> None:
+    assert not _imports(source)
 
 
 def _is_factory(name: str) -> bool:

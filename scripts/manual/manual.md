@@ -142,6 +142,7 @@ says about where its models run: a gateway or relay at home that passes
 requests on to the internet counts as at home, photos included, even with
 your internet answer No. A name with a dot in it counts as the internet, even
 for a computer in your house, unless it ends in `.local`, `.lan` or the like.
+So does a name with accented or other non-English letters.
 
 **A model on the internet waits for your yes.** Nothing is sent to it until
 an admin agrees, even one the house was using before an update. Until then
@@ -603,6 +604,10 @@ one thing to say for each; this page has them all.
 
 Wait for the greeting or chime after the wake word, then speak. Words said
 over the greeting aren't heard.
+
+So that one room doesn't set off another, Domovoi leaves a whole wake word
+out when it says a reminder, a calendar event, a saved note or an earlier
+answer aloud.
 
 **If something's wrong**
 
@@ -2401,7 +2406,7 @@ and why it last dropped off.
   **Upgrade satellite**, in the same place, or **Upgrade all** on the
   room's **Satellites** tab for every satellite there that needs it. For
   every room at once: [Keeping it running](#node:updates), **Upgrade all
-  satellites**. Each is out for a minute or so, then comes back on the
+  satellites**. None of these works while Domovoi is being updated or restarted. Each is out for a minute or so, then comes back on the
   house's version; if the new software won't start, it goes back by itself.
 - A room's satellite replaced with new hardware: **Reset pairing** (also
   under the satellite's **maintenance**), then approve the new device.
@@ -2830,6 +2835,10 @@ turning it off deletes every face.
   can do everything day to day.
 - **Admin**: whoever has the admin password. Changes settings, installs
   plugins, approves rooms, deletes files.
+
+If you reach your house from outside through your own proxy or tunnel, there
+are no guests out there: a phone or browser has to be paired or signed in
+before Domovoi shows it anything.
 
 **How to** *(admin)*
 
