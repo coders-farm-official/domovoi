@@ -18,6 +18,7 @@ import com.domovoi.app.ui.stage.StageAction
 import com.domovoi.app.ui.stage.StageSize
 import com.domovoi.app.ui.stage.chatStatus
 import com.domovoi.app.ui.stage.rememberChatStageView
+import com.domovoi.app.ui.stage.rememberStageSheet
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -197,7 +198,7 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
         val scope = rememberCoroutineScope()
         var trying by remember { mutableStateOf(false) }
         var dismissed by remember(stage?.stage) { mutableStateOf(false) }
-        val openSheet = remember { mutableStateOf<StageAction?>(null) }
+        val openSheet = rememberStageSheet(stage)
         // Not shown yet (a connect under a second old): nothing, rather than
         // "no chats yet" for a house still being reached.
         if (stage == null && status.view != null) listStage = { }

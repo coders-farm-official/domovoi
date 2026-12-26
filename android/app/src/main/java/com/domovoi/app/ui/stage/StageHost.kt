@@ -2,6 +2,7 @@ package com.domovoi.app.ui.stage
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,4 +54,14 @@ internal fun rememberChatStageView(status: ChatStatus, readyAt: Long?): StageVie
         ready && status.connected -> StageView(Stage.Ready)
         else -> null
     }
+}
+
+/** The open sheet of a stage drawn by this caller: closed once the state on
+ *  screen no longer offers it, so it can't come back on a later one. */
+@Composable
+internal fun rememberStageSheet(view: StageView?): MutableState<StageAction?> {
+    val open = remember { mutableStateOf<StageAction?>(null) }
+    val stale = open.value != null && (view == null || open.value !in view.actions)
+    LaunchedEffect(stale) { if (stale) open.value = null }
+    return open
 }

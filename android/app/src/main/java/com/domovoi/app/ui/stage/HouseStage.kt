@@ -153,8 +153,10 @@ internal fun HouseStage(
                 )
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                StageWords(view, badge, headline, lines, spokenNow, centred = false)
-                buttons()
+                // With the keyboard up there is room for the badge and headline
+                // only; a screen reader still hears the rest.
+                StageWords(view, badge, headline, if (keyboardUp) emptyList() else lines, spokenNow, centred = false)
+                if (!keyboardUp) buttons()
             }
         }
     } else {
