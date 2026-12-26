@@ -131,6 +131,10 @@ class AwayConnection private constructor(
      *  keeps it. Null for a connection made outside a session. */
     @Volatile var house: String? = null
 
+    /** Told of each frame received from the house, the PONG to a ping
+     *  included: proof it was there just now. Changes nothing here. */
+    @Volatile var onHeard: (() -> Unit)? = null
+
     private class Pending(
         val channel: Channel<HouseReply>,
         /** A `chat.lookup` (1.6.0): its RESP is always followed by the
@@ -200,6 +204,7 @@ class AwayConnection private constructor(
                 if (size == 0) return end(null)
                 val data = ByteArray(size).also { input.readFully(it) }
                 val msg = AwayWire.parseHouse(transport.decrypt(data), transport.hybrid) ?: return end(null)
+                runCatching { onHeard?.invoke() }
                 if (msg.kind == AwayWire.HOUSE_REKEY) {
                     transport.rekeyRecv() // the house's sending key changes now
                     continue

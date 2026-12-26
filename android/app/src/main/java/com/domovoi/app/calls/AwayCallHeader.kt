@@ -3,11 +3,10 @@ package com.domovoi.app.calls
 import android.Manifest
 import com.domovoi.app.ui.stage.cantCallView
 import com.domovoi.app.ui.stage.StatusChip
-import com.domovoi.app.ui.stage.StageTone
 import com.domovoi.app.ui.stage.StageSize
-import com.domovoi.app.ui.stage.StageBadge
 import com.domovoi.app.ui.stage.HouseStage
-import com.domovoi.app.R
+import com.domovoi.app.ui.stage.headerReach
+import com.domovoi.app.ui.stage.rememberProofFresh
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
@@ -21,6 +20,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -80,19 +81,11 @@ internal fun AwayCallWatch(calls: CallsController = LocalApp.current.calls) {
     }
 }
 
-/** The header's badge for what is known of the house: its shape, colour and
- *  words. Null: nothing is being looked for, so nothing is claimed. */
-internal fun reachBadge(reach: AwayReach): Triple<StageBadge, StageTone, Int>? = when (reach) {
-    AwayReach.Reachable -> Triple(StageBadge.Check, StageTone.Ok, R.string.stage_reach_home)
-    AwayReach.Unreachable -> Triple(StageBadge.Warn, StageTone.Bad, R.string.stage_reach_cant)
-    AwayReach.Checking -> Triple(StageBadge.Spin, StageTone.Wait, R.string.stage_reach_checking)
-    AwayReach.Unknown -> null
-}
-
 /**
  * The header's Call button, away from home: always there, with a badge
- * beside it (a shape, and words where there is room) for whether the house
- * can be reached. A tap picks a room, or says why it can't call.
+ * beside it (a shape, and words where there is room; a tap says them) for
+ * whether the house can be reached (ui/stage/HeaderReach.kt).
+ * A tap on Call picks a room, or says why it can't call.
  */
 @Composable
 internal fun AwayCallButton() {
@@ -117,12 +110,22 @@ internal fun AwayCallButton() {
     }
 
     val wordsFit = LocalConfiguration.current.screenWidthDp >= 420 && LocalDensity.current.fontScale <= 1.3f
-    reachBadge(house.reach)?.let { (badge, tone, words) ->
-        val said = stringResource(words)
-        StatusChip(
-            badge, tone, said.takeIf { wordsFit },
-            Modifier.clearAndSetSemantics { contentDescription = said },
-        )
+    val link by app.away.link.collectAsState()
+    val heard by app.away.heard.collectAsState()
+    val server by app.prefs.serverUrl.collectAsState()
+    val fresh = rememberProofFresh(heard?.takeIf { it.server == server }?.atMs)
+    headerReach(house.reach, link, fresh)?.let { shown ->
+        val said = stringResource(shown.words)
+        Box(
+            Modifier
+                .sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                .clickable(onClickLabel = "say what this means") { toast(said) }
+                .semantics { contentDescription = said },
+            contentAlignment = Alignment.Center,
+        ) {
+            // The description above says it once.
+            StatusChip(shown.badge, shown.tone, said.takeIf { wordsFit }, Modifier.clearAndSetSemantics {})
+        }
         Spacer(Modifier.width(6.dp))
     }
     Row(

@@ -14,6 +14,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** The last time [server]'s house was heard from (wall-clock ms). */
+data class HouseHeard(val server: String, val atMs: Long)
+
 /** Where the away link stands, for the chat's header and its one line. */
 sealed interface AwayLink {
     /** Nothing running. */
@@ -96,6 +99,26 @@ class AwaySession(
      *  down) and nothing has connected since. Only what to say: nothing here
      *  dials or waits differently. */
     val houseSaidGoodbye: StateFlow<Boolean> = _houseSaidGoodbye
+
+    private val _heard = MutableStateFlow<HouseHeard?>(null)
+
+    /** The newest proof a house was there: a handshake or any frame from it,
+     *  on any of this session's connections. Null after a failed try, a
+     *  closed connection or a stop. */
+    val heard: StateFlow<HouseHeard?> = _heard
+
+    /** At most one change a second (a streamed reply is many frames). */
+    private fun heardFrom(server: String) {
+        val now = clock()
+        val last = _heard.value
+        if (last == null || last.server != server || now - last.atMs !in 0 until 1_000) {
+            _heard.value = HouseHeard(server, now)
+        }
+    }
+
+    private fun lostProof() {
+        _heard.value = null
+    }
 
     private val lock = Mutex()
     @Volatile private var current: AwayConnection? = null
@@ -343,6 +366,7 @@ class AwaySession(
             current = null
         }
         _link.value = AwayLink.Idle
+        lostProof()
         _houseSaidGoodbye.value = false
         _hybrid.value = false
         _aiOff.value = false
@@ -388,6 +412,7 @@ class AwaySession(
         } catch (x: kotlinx.coroutines.CancellationException) {
             throw x
         } catch (x: Throwable) {
+            lostProof()
             throw AwayDropped(null)
         }
     }
@@ -543,6 +568,7 @@ class AwaySession(
     /** A failed try's line: never softer than the failure already shown
      *  ([awayKeepWorse]: turned off > not answering > can't reach). */
     private fun setFailed(line: String) {
+        lostProof()
         synchronized(this) { _link.value = awayKeepWorse(_link.value, AwayLink.Failed(line)) }
     }
 
@@ -568,6 +594,12 @@ class AwaySession(
         if (!held(server)) {
             runCatching { conn.close() }
             throw AwayDropped(null)
+        }
+        heardFrom(server)
+        conn.onHeard = { heardFrom(server) }
+        scope.launch {
+            conn.closed.first { it != null }
+            lostProof()
         }
         if (conn.hybrid && !isPinned) runCatching { onHybrid(server) }
         runCatching { onConnected(server, conn.hybrid) }

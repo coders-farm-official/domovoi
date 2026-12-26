@@ -31,7 +31,7 @@ class ChatStatusTest {
             stage(AwayLink.Connected) to null,
             stage(failed(AwayText.UNREACHABLE)) to Stage.CantReach,
             stage(failed(AwayText.NOT_ANSWERING)) to Stage.NotAnswering,
-            stage(failed(AwayText.STARTING)) to Stage.GettingReady,
+            stage(failed(AwayText.STARTING)) to Stage.NotReady,
             stage(failed(AwayText.AWAY_OFF)) to Stage.Off,
             stage(failed(AwayText.INTERNET_OFF)) to Stage.InternetOff,
             stage(failed(AwayText.NOT_SET_UP)) to Stage.SetupAgain,
@@ -42,7 +42,7 @@ class ChatStatusTest {
             stage(note = AwayText.MAY_NOT_BE_SET_UP) to Stage.SetupAgain,
             stage(note = AwayText.UNREACHABLE) to Stage.CantReach,
             stage(note = AwayText.NOT_ANSWERING) to Stage.NotAnswering,
-            stage(note = AwayText.STARTING) to Stage.GettingReady,
+            stage(note = AwayText.STARTING) to Stage.NotReady,
             stage(waiting = 1) to Stage.Waiting,
             stage(waiting = 2, goodbye = true) to Stage.Restarting,
             stage(failed(AwayText.UNREACHABLE), waiting = 1) to Stage.Waiting,
@@ -65,10 +65,18 @@ class ChatStatusTest {
         assertTrue(s.connected)
     }
 
-    @Test fun onlyAFailedGettingReadyIsStalled() {
-        assertTrue(stage(failed(AwayText.STARTING)).view!!.stalled)
-        assertTrue(stage(note = AwayText.STARTING).view!!.stalled)
-        assertFalse(stage(AwayLink.Connecting(starting = true)).view!!.stalled)
+    @Test fun aFailedTryLooksStillAndAsksNobodyToWait() {
+        val view = stage(failed(AwayText.STARTING)).view!!
+        assertEquals(StageBadge.Pause, view.stage.badge)
+        assertEquals(0L, StageMotion.periodMs(view.stage.scene))
+        assertEquals(0, view.stage.slow)
+        assertEquals(listOf(StageAction.TryNow, StageAction.WhySlow), view.actions)
+        assertEquals(Stage.GettingReady, stage(AwayLink.Connecting(starting = true)).view!!.stage)
+    }
+
+    @Test fun aMessageIsOnThisPhoneOnlyUntilTheHouseStoresIt() {
+        assertEquals(1, awayWaitingCount(1, unstored = true))
+        assertEquals(0, awayWaitingCount(1, unstored = false))
     }
 
     @Test fun theSoftNoteKeepsItsOwnSentence() {

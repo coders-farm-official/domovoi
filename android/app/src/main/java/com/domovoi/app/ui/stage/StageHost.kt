@@ -4,10 +4,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** True once [stage] has been on screen long enough for its slow line. */
 @Composable
@@ -65,3 +68,30 @@ internal fun rememberStageSheet(view: StageView?): MutableState<StageAction?> {
     LaunchedEffect(stale) { if (stale) open.value = null }
     return open
 }
+
+/** "Try now" on one state: [trying] while it runs, [failed] how often it has
+ *  just failed here, so that a repeat failure is seen and said. */
+internal class TryNow {
+    var trying by mutableStateOf(false)
+        private set
+    var failed by mutableIntStateOf(0)
+        private set
+
+    fun run(scope: CoroutineScope, check: suspend () -> Boolean, onOk: () -> Unit) {
+        if (trying) return
+        trying = true
+        scope.launch {
+            try {
+                if (check()) onOk() else failed++
+            } finally {
+                trying = false
+            }
+        }
+    }
+
+    /** [view] as it shows now: no "still couldn't" while a try is running. */
+    fun on(view: StageView): StageView = view.copy(retried = if (trying) 0 else failed)
+}
+
+@Composable
+internal fun rememberTryNow(stage: Stage?): TryNow = remember(stage) { TryNow() }

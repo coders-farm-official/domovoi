@@ -130,6 +130,22 @@ class AwaySessionTest {
         }
     }
 
+    @Test fun aFrameFromTheHouseIsProofAndAClosedLinkDropsIt() = runBlocking {
+        FakeHouse { c ->
+            c.next()
+            c.send(AwayWire.HOUSE_BYE, 0, """{"code":"shutting_down"}""")
+            Thread.sleep(300)
+        }.use { house ->
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, currentServer = { "http://house" })
+            assertEquals(null, s.heard.value)
+            s.acquire()
+            s.connection()
+            assertEquals("the handshake", "http://house", s.heard.value?.server)
+            s.client.send(1, "hi").toList()
+            kotlinx.coroutines.withTimeout(3_000) { while (s.heard.value != null) delay(20) }
+        }
+    }
+
     @Test fun aGoodbyeIsRememberedUntilTheSessionStops() = runBlocking {
         FakeHouse { c ->
             c.next()

@@ -150,10 +150,6 @@ object AwayText {
         else -> STARTING_ALMOST
     }
 
-    /** [line] with the countdown, when it is the "getting ready" line. */
-    fun withCountdown(line: String?, secondsLeft: Long?): String? =
-        if (line == STARTING) startingLine(secondsLeft) else line
-
     /** Whole seconds from [nowMs] until [readyAtMs] (rounded up, never below
      *  0), or null when the house didn't say. */
     fun secondsLeft(readyAtMs: Long?, nowMs: Long): Long? =

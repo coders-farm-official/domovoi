@@ -1,7 +1,9 @@
 package com.domovoi.app.ui.stage
 
+import com.domovoi.app.R
+import com.domovoi.app.away.AwayLink
+import com.domovoi.app.away.AwayText
 import com.domovoi.app.calls.AwayReach
-import com.domovoi.app.calls.reachBadge
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -30,10 +32,14 @@ class StageRulesTest {
         )
     }
 
-    @Test fun gettingReadyAfterAFailedTryOffersTryNowAndNoWait() {
-        val view = StageView(Stage.GettingReady, stalled = true, slow = true)
-        assertEquals(listOf(StageAction.TryNow, StageAction.WhySlow), view.actions)
-        assertEquals(StageView(Stage.GettingReady).nextIds, view.nextIds)
+    @Test fun aRepeatFailureIsShownAndNoButtonMeansNoOffer() {
+        assertEquals(
+            listOf(R.string.stage_cant_reach_next, R.string.stage_try_failed),
+            StageView(Stage.CantReach, retried = 1).nextIds,
+        )
+        assertEquals(listOf(R.string.stage_no_path_next_no_retry), StageView(Stage.NoPath, noRetry = true).nextIds)
+        assertEquals(listOf(R.string.stage_call_timeout_next_no_retry), StageView(Stage.CallTimeout, noRetry = true).nextIds)
+        assertEquals(listOf(R.string.stage_no_path_next), StageView(Stage.NoPath).nextIds)
     }
 
     /** The call screen's window provides no LocalApp: reading it there crashes. */
@@ -60,11 +66,26 @@ class StageRulesTest {
         assertEquals("Connected. In a call with Kitchen.", stageSpoken("Connected", "In a call with Kitchen", ""))
     }
 
-    @Test fun theHeaderNeverShowsReachableUnlessItIs() {
+    @Test fun proofAgesOutAndAFreshOneRestoresTheTick() {
+        fun shown(heardAt: Long?, now: Long) =
+            headerReach(AwayReach.Reachable, AwayLink.Connected, proofFresh(heardAt, now))
+        assertEquals(HeaderReach.Reachable, shown(1_000, 1_000))
+        assertEquals(HeaderReach.Reachable, shown(1_000, 1_000 + HOUSE_PROOF_MS - 1))
+        assertEquals(HeaderReach.NotHeard, shown(1_000, 1_000 + HOUSE_PROOF_MS))
+        assertEquals("a clock moved back proves nothing", HeaderReach.NotHeard, shown(1_000, 500))
+        assertEquals(HeaderReach.Reachable, shown(500_000, 500_001))
+        assertEquals(90_000L, HOUSE_PROOF_MS)
+    }
+
+    @Test fun aFailureShowsAtOnceAndNothingIsGreenWithoutProof() {
+        val failed = AwayLink.Failed(AwayText.UNREACHABLE)
+        assertEquals(HeaderReach.Unreachable, headerReach(AwayReach.Reachable, failed, fresh = false))
+        assertEquals(HeaderReach.Unreachable, headerReach(AwayReach.Unreachable, AwayLink.Idle, fresh = false))
+        assertEquals(HeaderReach.Checking, headerReach(AwayReach.Checking, AwayLink.Idle, fresh = false))
         AwayReach.entries.forEach { r ->
-            assertEquals(r == AwayReach.Reachable, reachBadge(r)?.second == StageTone.Ok)
+            assertFalse(headerReach(r, AwayLink.Connected, fresh = false)?.tone == StageTone.Ok)
         }
-        assertNull("nothing being looked for, nothing claimed", reachBadge(AwayReach.Unknown))
+        assertNull("nothing being looked for", headerReach(AwayReach.Unknown, AwayLink.Idle, fresh = false))
     }
 
     @Test fun theWalkingCatNeverReachesTheDoor() {
