@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
-from domovoi import chat_access
+from domovoi import chat_access, house_id
 from domovoi.chat_access import Action, Thread, Viewer
 from domovoi.db.session import engine, session_scope
 from domovoi.tests.auth_testkit import (
@@ -42,6 +42,7 @@ from domovoi.tests.auth_testkit import (
     db_device_token,
     web_client,
 )
+from domovoi.tests.chat_devices import key_cookie_names
 from domovoi.tests.conftest import requires_db
 
 MIGRATION = Path(__file__).resolve().parents[1] / "db" / "migrations" / "V086__private_chats.sql"
@@ -189,7 +190,7 @@ async def test_the_device_key_is_minted_once_and_only_its_hash_kept(caplog) -> N
         r = await c.post("/api/devices/register", json={"device_id": dev, "want_device_key": True})
         key = r.json()["device_key"]
         assert key and r.json()["device_key_ok"] is True
-        cookie = [h for h in r.headers.get_list("set-cookie") if h.startswith(chat_access.DEVICE_KEY_COOKIE + "=")]
+        cookie = [h for h in r.headers.get_list("set-cookie") if h.startswith(chat_access.DEVICE_KEY_COOKIE + "-")]
         assert len(cookie) == 1
         flags = cookie[0].lower()
         assert "httponly" in flags and "samesite=strict" in flags and "path=/" in flags
@@ -233,10 +234,10 @@ async def test_an_upgraded_app_gets_its_key_on_its_next_start_without_pairing_ag
             assert pending["device_key"] is None and pending["device_key_ok"] is None
             assert pending["device_key_pending"]["reason"] == "chats"
             assert pending["device_key_pending"]["via"] == ["admin"]
-            assert chat_access.DEVICE_KEY_COOKIE not in c.cookies
+            assert not key_cookie_names(c)
             old = (await c.post("/api/devices/register", json={"device_id": dev})).json()
             assert old["device_key"] is None and old["device_key_ok"] is None
-            assert chat_access.DEVICE_KEY_COOKIE not in c.cookies
+            assert not key_cookie_names(c)
             new = (await c.post("/api/devices/register", json={"device_id": dev, "want_device_key": True})).json()
             key = new["device_key"]
             assert key and new["device_key_ok"] is True
@@ -288,7 +289,7 @@ async def test_a_claimed_row_takes_its_first_key_only_with_its_claim_key() -> No
                 # but waiting for a yes, under the same id.
                 assert r["device_key"] is None and r["device_key_ok"] is None
                 assert r["device_key_pending"]["reason"] == "person"
-                assert chat_access.DEVICE_KEY_COOKIE not in c.cookies
+                assert not key_cookie_names(c)
             # Nothing was minted, and the claim is untouched.
             async with session_scope() as s:
                 row = (await s.execute(text("SELECT device_key_hash, owner_person_id, claim_key_hash FROM devices "
@@ -439,6 +440,7 @@ async def test_naming_the_owners_id_gets_nothing() -> None:
         try:
             spoof = {**_h(other), "X-Device-Id": a, "X-Domovoi-Device-Id": a}
             c.cookies.set("domovoi-device-id", a)
+            c.cookies.set(house_id.cookie_name("domovoi-device-id"), a)
             r = await c.get(f"/api/chat/threads/{tid}/messages", params={"device_id": a}, headers=spoof)
             assert r.status_code == 404
             r = await c.post(f"/api/chat/threads/{tid}/messages", json={"content": "hi", "device_id": a},

@@ -707,7 +707,7 @@ def _turn_clip(ctx: Context, *, expected: int | None, first: bool = False) -> li
     introduction's own clip (``first``) is always kept, as it always was;
     under music its speech just isn't counted."""
     raw = ctx.embedding_bytes
-    if raw is None or len(raw) != EMBEDDING_DIM * 4:
+    if raw is None or len(raw) != EMBEDDING_DIM * 4 or ctx.far_mic:
         return None
     secs = float(ctx.voice_speech_sec) if ctx.voice_speech_sec is not None else 0.0
     if first:
@@ -1272,6 +1272,9 @@ def _room_check_wanted(ctx: Context, response: Response, ident) -> tuple[int, fl
     what is known without the database; None otherwise."""
     room = ctx.room_id
     if not room or is_phone_room(room) or ctx.from_phone or phone_chat_mic(ctx):
+        return None
+    if ctx.far_mic:
+        # Another room's microphone: a yes would learn from this clip.
         return None
     if ctx.in_call or starts_live_audio(response):
         # A turn that opens a drop-in or an announcement (the question's
@@ -1910,6 +1913,14 @@ class VoiceProfileHandler(Handler):
                 ),
                 session_id=ctx.session_id,
                 matched_handler=self.name,
+            )
+
+        if ctx.far_mic:
+            # Heard on another room's microphone: no voice print from it.
+            return self._say(
+                f"Hi {name}, nice to meet you. I heard you on another room's "
+                "microphone, so I didn't save your voice. Say it again in this room.",
+                ctx,
             )
 
         embedding = np.frombuffer(ctx.embedding_bytes, dtype=np.float32)
@@ -4106,6 +4117,8 @@ class VoiceProfileHandler(Handler):
         return Response(
             text=(
                 "Got it — I won't save your voice or ask about it again."
+                + (" I heard you on another room's microphone, so say it again in "
+                   "this room to be sure." if ctx.far_mic else "")
             ),
             session_id=ctx.session_id,
             matched_handler=self.name,

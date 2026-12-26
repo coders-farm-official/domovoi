@@ -92,10 +92,19 @@ const dpAdoptUrlToken = (candidate) => {
   return stored ? null : tried;
 };
 
-let dpReady = null;
+// The house is asked first (House, auth.js), so the token and everything
+// read is this house's; a silent server doesn't hold the screen back long.
+const dpHouse = (typeof House !== 'undefined' && House.blocked())
+  ? Promise.race([House.ready(), new Promise((resolve) => setTimeout(resolve, 4000))])
+  : null;
+let dpReady = dpHouse;
 if (dpParams.has('device_token')) {
   const dpToken = (dpParams.get('device_token') || '').trim();
-  try { dpReady = dpAdoptUrlToken(dpToken); } catch {}
+  try {
+    dpReady = dpHouse
+      ? dpHouse.then(() => dpAdoptUrlToken(dpToken)).catch(() => {})
+      : dpAdoptUrlToken(dpToken);
+  } catch {}
   dpParams.delete('device_token');
   try {
     const rest = dpParams.toString();

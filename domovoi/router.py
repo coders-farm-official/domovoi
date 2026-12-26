@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import functools
 import logging
 import re
@@ -10,6 +12,9 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import model_place
+from domovoi import model_tools
+from domovoi.mic_words import mic_hint
 from domovoi import ai_features, asking, interim, loud_room, registered_values, typed_chat
 from domovoi.clients.mpd import MPDNotProvisioned
 from domovoi.clients.ollama import QAWithUncertainty, SearchSubject, get_ollama_client
@@ -89,12 +94,16 @@ _LLM_UNREACHABLE_TEXT = (
 _NO_ANSWER_TEXT = "Sorry, I don't have an answer for that."
 
 _ONLINE_CHECK_OFFER = "Should I check that online?"
+#: The same after a remote model's answer, when the room doesn't listen.
+_ONLINE_CHECK_OFFER_NO_MIC = "To have me check that online, wake me and say yes."
 
 #: Said when the turn itself raised: a handler's or a plugin's bug, a
 #: database that went away mid-turn (capability N5: a failure is said out
 #: loud, never silence and never a fake success). Short and honest: no
 #: handler or plugin name and no exception text, which go to the log.
 TURN_FAILED_TEXT = "Sorry, that didn't work."
+#: Said in place of a reply that couldn't be checked before being spoken.
+UNSAYABLE_TEXT = "Sorry, I can't say that one."
 
 # Said when a voice turn has waited interim.INTERIM_AFTER_SEC for a model's
 # answer: "getting ready" only when the model wasn't loaded (a load is ~54 s
@@ -846,6 +855,36 @@ async def _persist_turn(
         await music_listens.note_voice_start(ctx.room_id, ctx.person_id)
 
 
+#: Tool arguments a house later says aloud.
+_SPOKEN_LATER_ARGS = ("message", "label", "item")
+
+
+async def _without_wake_phrases(args: Any) -> Any:
+    if not isinstance(args, dict):
+        return args
+    named = [k for k in _SPOKEN_LATER_ARGS if isinstance(args.get(k), str) and args[k].strip()]
+    if not named:
+        return args
+    from domovoi.friend_houses import messages
+
+    try:
+        phrases = await messages.wake_phrases()
+        return {**args, **{k: messages.unheard(args[k], phrases) for k in named}}
+    except Exception as e:  # noqa: BLE001 — never kept unfiltered
+        log.warning("couldn't take wake phrases out of a call: %s", type(e).__name__)
+        return {**args, **{k: "" for k in named}}
+
+
+async def _reply_without_wake_phrases(text: str) -> str:
+    from domovoi.friend_houses import messages
+
+    try:
+        return messages.unheard(text, await messages.wake_phrases())
+    except Exception as e:  # noqa: BLE001 — never said unfiltered
+        log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
+        return UNSAYABLE_TEXT  # never unfiltered, and no claim about what happened
+
+
 def tool_action_offered(handler: Any, args: Any) -> bool:
     """Whether a tool call's ``action`` is one its schema lists (or one of
     the handler's ``tool_action_aliases``). A tool without an ``action``
@@ -1044,9 +1083,12 @@ def offered_tool_schemas(transcript: str) -> list[dict]:
     which doesn't reach the router either — and keep their band place
     (``_GATES_KEEP_BAND_PLACE``).
     """
-    offered = [h for h in HANDLERS if h.offers_tool(transcript)]
+    # And what a model may start at all (domovoi/model_tools.py).
+    remote = model_place.is_remote("tool")
+    offered = [h for h in HANDLERS
+               if model_tools.may_offer(h, remote_model=remote) and h.offers_tool(transcript)]
     offered.sort(key=_tool_order)  # stable: band order within each group
-    return [h.tool_schema for h in offered]
+    return [model_tools.schema_for(h, remote_model=remote) for h in offered]
 
 
 async def _ask_loud(
@@ -1783,6 +1825,30 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
         )
         return response
 
+    # Asked for a drop-in or chat mode in words no direct phrase takes: no
+    # model starts those, so say the words that do.
+    hint = mic_hint(transcript)
+    if hint is not None:
+        response = Response(
+            text=hint,
+            session_id=session_id,
+            matched_handler=None,
+            matched_path="qa",
+            online=ctx.online,
+            expect_followup=False,
+        )
+        await _persist_turn(
+            session=session,
+            session_id=session_id,
+            intent=intent,
+            ctx=ctx,
+            response=response,
+            matched_handler=None,
+            matched_path="qa",
+            latency_ms=_elapsed_ms(),
+        )
+        return response
+
     # AI features off (Settings → Chat & AI → Models, domovoi/ai_features.py): no
     # language model is asked anything — not the tool router, not the
     # volatile gate's subject extraction, not Q&A. Whatever no fast path
@@ -1825,19 +1891,42 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
         )
         return response
 
+    # Internet No and a model that isn't known to run at home: say why,
+    # rather than use it.
+    refused_model = await asyncio.to_thread(model_place.offline_refusal, "qa")
+    # A model nobody agreed to is waiting: say so. Fast paths ran above.
+    tool_waiting, qa_waiting = await asyncio.to_thread(
+        lambda: (model_place.waiting_line("tool"), model_place.waiting_line("qa")))
+    if refused_model is None and tool_waiting and (qa_waiting or not answers_without_tools(transcript)):
+        # A request the tool model would have taken is held, and said so
+        # rather than answered as if it had been done.
+        refused_model = tool_waiting
+    if refused_model is not None:
+        response = Response(
+            text=refused_model, session_id=session_id, matched_handler=None, matched_path="qa",
+            online=ctx.online, expect_followup=False,
+        )
+        await _persist_turn(
+            session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,
+            matched_handler=None, matched_path="qa", latency_ms=_elapsed_ms(),
+        )
+        return response
+
     # 2. LLM tool-call fallback (the stub client returns None) — except for
     # a plain question about the world or a request for a joke or a story,
     # which no tool is for: those go straight to the Q&A model below. The
     # tool model would only answer them itself (thrown away) or reach for
     # a bait tool, and asking it costs a router call either way.
     tool_call = None
+    tool_remote = False
     # A tool model that reached for a tool took the turn for a request, even
     # if the Q&A model ends up answering it: no memory offer on that answer.
     took_for_request = False
     # A capped capture (domovoi/overheard.py) never reaches the tool model:
     # an action must come from a fast path said at its start, not from
     # whatever the TV said after it. (A long one that ended on a pause does.)
-    if not answers_without_tools(transcript) and not ctx.capped_capture and not weather_plugin_failed:
+    if (not answers_without_tools(transcript) and not ctx.capped_capture and not weather_plugin_failed
+            and tool_waiting is None):
         tool_schemas = offered_tool_schemas(transcript)
         tool_client, warmth = await _ready_for(ollama_client, ctx, "tool")
         # None: the router model isn't installed — the Q&A model below
@@ -1849,7 +1938,24 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
             )
     if tool_call is not None:
         took_for_request = True
+        tool_remote = model_place.is_remote("tool")
         handler = HANDLER_BY_NAME.get(tool_call.get("handler", ""))
+        # Checked again here, whatever was offered: a remote model never
+        # starts what it may not, and the room is told, not left to a model
+        # that might say it was done.
+        if handler is not None and tool_remote and not model_tools.permitted(
+            handler, tool_call.get("args"), ctx.room_id, remote_model=True,
+        ):
+            log.info("remote model may not start %r for %r", handler.name, said(intent.transcript))
+            response = Response(
+                text=model_tools.REFUSED_LINE, session_id=session_id, matched_handler=None,
+                matched_path="qa", online=ctx.online, expect_followup=False,
+            )
+            await _persist_turn(
+                session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,
+                matched_handler=None, matched_path="qa", latency_ms=_elapsed_ms(),
+            )
+            return response
         if handler is not None and not any(
             s["name"] == handler.name for s in tool_schemas
         ):
@@ -1867,7 +1973,13 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 else "llm"
             )
             refusal = phone_refusal(handler, ctx) or call_refusal(handler, ctx)
-            if refusal is not None:
+            # No model opens a microphone, this computer's included.
+            if not model_tools.permitted(
+                handler, tool_call.get("args"), ctx.room_id, remote_model=tool_remote,
+            ):
+                log.info("tool model may not start %r for %r — ignoring", handler.name, said(intent.transcript))
+                response = None
+            elif refusal is not None:
                 response = refusal
             elif not tool_action_offered(handler, tool_call.get("args")):
                 # An action the tool doesn't have ("add" on the library,
@@ -1881,6 +1993,10 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
             elif path == "llm_offline":
                 response = await handler.fallback_offline(intent, ctx, session)
             else:
+                ctx.model_call_remote = tool_remote
+                # Words any model wrote that are spoken later (a reminder)
+                # carry no wake phrase: another room could act on it.
+                tool_call = {**tool_call, "args": await _without_wake_phrases(tool_call.get("args"))}
                 try:
                     response, weather_plugin_failed = await weather.plugin_attempt(
                         handler,
@@ -1889,6 +2005,26 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                     )
                 except MPDNotProvisioned:
                     response = _no_speakers_yet(session_id, ctx)
+                except (TypeError, ValueError, OverflowError, AttributeError) as e:
+                    # Arguments of the wrong kind ("ten" seconds): no call.
+                    log.warning("tool %s: unusable arguments (%s)", handler.name, type(e).__name__)
+                    response = None
+                finally:
+                    ctx.model_call_remote = False
+            if response is not None and response.text:
+                # A model's arguments are read back ("I didn't find …"):
+                # another room must not hear a wake phrase in them.
+                response.text = await _reply_without_wake_phrases(response.text)
+            if tool_remote and response is not None and session_id is not None:
+                # A remote model's call never leaves a question waiting, or
+                # the room listening.
+                await session_repo.set_context_key(session_id, PENDING_CONFIRMATION_KEY, None)
+                take_parked_choice(session_id)
+                if response.expect_followup or (response.data or {}).get("loud_confirm"):
+                    response.text = model_tools.without_question(handler.name, response.text)
+                    response.history_text = None
+                    response.expect_followup = False
+                    (response.data or {}).pop("loud_confirm", None)
             if response is not None:
                 response.matched_handler = handler.name
                 response.matched_path = path
@@ -1909,6 +2045,17 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
             # does after all): the Q&A model answers it below.
             log.info("tool %s declined %r; answering as Q&A", handler.name, said(intent.transcript))
 
+    if qa_waiting is not None:
+        response = Response(
+            text=qa_waiting, session_id=session_id, matched_handler=None, matched_path="qa",
+            online=ctx.online, expect_followup=False,
+        )
+        await _persist_turn(
+            session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,
+            matched_handler=None, matched_path="qa", latency_ms=_elapsed_ms(),
+        )
+        return response
+
     # 3. General Q&A (Ollama is local, so always available). Pass recent
     # turns from session context so multi-turn QA actually feels stateful —
     # without history Ollama re-interprets every transcript from scratch.
@@ -1920,7 +2067,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     # answer may be stale; we either auto-search (known speaker has
     # opted in) or speak-then-offer.
     category = categorize_question(transcript)
-    if category == CATEGORY_WEATHER and weather.plugin_handles_weather():
+    if category == CATEGORY_WEATHER and weather.plugin_handles_weather() and not model_place.is_remote("tool"):
         if not weather_plugin_failed:
             # A weather plugin is installed: core's weather path (the offer
             # and the lookup) steps aside and the plugin's handler answers.
@@ -2008,7 +2155,9 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     if category is not None and category in VOLATILE_CATEGORIES and not ctx.long_capture:
         if ctx.online:
             qa_client, warmth = await _ready_for(ollama_client, ctx, "qa")
-            if qa_client is None:
+            if qa_client is None or model_place.is_remote("qa"):
+                # A model on another server doesn't word the search: the
+                # person's own words are what "yes" sends out.
                 # No model to name the subject: the category's own phrase.
                 subj = SearchSubject(subject="", refined_query=intent.transcript)
             else:
@@ -2297,12 +2446,17 @@ async def _finish_qa(
         ctx.online and not ctx.long_capture and (category is not None or self_doubt)
         and (offers_itself or not _ends_with_question(answer))
     )
+    # A remote model's own words never reopen the mic: only the offer the
+    # person's question itself calls for is made.
+    qa_remote = model_place.is_remote("qa")
+    if qa_remote:
+        should_offer = should_offer and category is not None and not offers_itself
     expect_followup = False
     offer = ""
     memory_offer_made = False
     if should_offer:
         if not offers_itself:
-            offer = _ONLINE_CHECK_OFFER
+            offer = _ONLINE_CHECK_OFFER_NO_MIC if qa_remote else _ONLINE_CHECK_OFFER
         try:
             await request_confirmation(
                 session,
@@ -2318,7 +2472,9 @@ async def _finish_qa(
                     "category": category or "general_recent",
                 },
             )
-            expect_followup = True
+            # After a remote model's words the room doesn't listen: "yes"
+            # takes the wake word.
+            expect_followup = not qa_remote
         except Exception as e:
             log.warning("couldn't park self_doubt_offer pending_confirmation: %s", e)
             # If we couldn't park the confirmation, drop the offer text
@@ -2326,6 +2482,7 @@ async def _finish_qa(
             offer = ""
     elif (
         ctx.person_id is not None
+        and not qa_remote  # a remembered "fact" it wrote isn't asked about aloud
         and not ctx.long_capture
         and not took_for_request
         and _place_for_memory_offer(intent.transcript, answer)
@@ -2373,6 +2530,9 @@ async def _finish_qa(
         and not note
         and not ctx.long_capture
         and not asking.typed(ctx)
+        # A model on another server doesn't get to reopen the room's mic
+        # by ending its answer with a question (domovoi/model_place.py).
+        and not qa_remote
         and answer_asks_user(answer)
     ):
         expect_followup = True

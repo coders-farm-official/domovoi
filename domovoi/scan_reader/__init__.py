@@ -36,6 +36,7 @@ async def answer_for_voice(rel: str, context: dict | None = None, *, budget_sec:
     The person is waiting, so pages still unread are read now (OCR only;
     the background read asks the picture model for the rest later).
     It is the reader :func:`domovoi.printing.scans.register_reader` holds."""
+    from domovoi.clients.ollama import _sayable
     from domovoi.scan_reader import runner, says, store
 
     read = await store.current_or_none(await store.latest_for_path(rel))
@@ -57,7 +58,7 @@ async def answer_for_voice(rel: str, context: dict | None = None, *, budget_sec:
     if read["state"] != "done":
         # Some pages wait for the picture model: say what's read so far.
         out = await says.summary(dict(read, summary=None), refresh=True, keep=False)
-        return out["said"] + " Some of it was hard to read, and I'm still working on that part.", True
+        return await _sayable(out["said"]) + " Some of it was hard to read, and I'm still working on that part.", True
     out = await says.summary(read)
-    return out["said"], True
+    return await _sayable(out["said"]), True
 

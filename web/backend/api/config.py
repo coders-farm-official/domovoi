@@ -141,6 +141,8 @@ async def patch_editable_config(body: ConfigUpdateRequest, request: Request):
     :6370. ``follow_internet`` (Settings → Privacy → Internet's "follow the answer
     again") rides along only when it names something."""
     payload: dict = {"changes": body.changes}
+    if body.confirm_internet_model:
+        payload["confirm_internet_model"] = True
     if body.follow_internet:
         payload["follow_internet"] = body.follow_internet
     if body.plugin:

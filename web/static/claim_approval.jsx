@@ -156,12 +156,13 @@ const claimEndAdmin = async () => {
  * registration's answer (data.js). Device and household settings, the
  * unsent listens (already filed under the person who played them), the
  * offline audio and co-edited documents' offline copies stay. */
+const _claimHouseKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
 const claimClearPersonLocal = () => {
   try {
     const drop = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
-      if (k && (k === 'domovoi-listener-person' || k === 'domovoi-player-recent'
+      if (k && (k === _claimHouseKey('domovoi-listener-person') || k === _claimHouseKey('domovoi-player-recent')
                 || k.startsWith('domovoi.draftSeen.') || k.includes('domovoi-who-snooze'))) drop.push(k);
     }
     drop.forEach((k) => { try { localStorage.removeItem(k); } catch {} });

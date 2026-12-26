@@ -129,6 +129,30 @@ An NVIDIA graphics card makes them faster: Ollama uses it by itself, on
 Linux and on Windows. An admin can change models in [Settings → Chat & AI
 → Models](#settings/models). [More detail](docs/CPU_HOST.md)
 
+**Your own model server.** Domovoi normally runs its models with Ollama.
+An admin can point it at another server instead, one that speaks the
+OpenAI API, under **Where the AI runs** on the same page: type its
+address (and key, if it has one), press **test connection**, pick the
+models and save. What you say and type then goes to that server; for
+a server on another computer or on the internet the page says so and asks
+before it saves (one on this computer asks nothing). A model that isn't Ollama on this computer
+can only start simple things (timers, reminders, lists, music and the like);
+say the usual phrases for everything else. Domovoi believes what a server
+says about where its models run: a gateway or relay at home that passes
+requests on to the internet counts as at home, photos included, even with
+your internet answer No. A name with a dot in it counts as the internet, even
+for a computer in your house, unless it ends in `.local`, `.lan` or the like.
+
+**A model on the internet waits for your yes.** Nothing is sent to it until
+an admin agrees, even one the house was using before an update. Until then
+rooms and chat say an admin needs to agree on the dashboard; timers, music
+and other direct commands keep working. Agree on Home, Health or the Models
+page, or pick a model that runs at home. What you have agreed to is listed
+there, with **stop using this** to take it back. While the model that works
+out commands is waiting, say the usual phrases: a loosely worded request is
+answered with "an admin needs to agree". Chat voice mode never uses a model
+on the internet, and needs a local Ollama memory model (the default).
+
 **AI chat and questions are optional.** The installers ask whether to
 include them, and an admin can turn them off or on at any time under **AI
 chat and questions** in [Settings → Chat & AI → Models](#settings/models).
@@ -355,9 +379,14 @@ two-way call into a room.
 - "drop in on the kitchen"
 - "call Mom" (rings Mom's phones; the room says who answered)
 - "call the kitchen" (the same as a drop-in)
+- "listen in on the nursery"
+- "talk to the living room"
 - "hang up"
 - "any messages"
 - "read my messages"
+
+A drop-in opens a microphone, so it starts only from these words or a tap:
+the AI never starts one by itself.
 
 An announcement for a room that's on a call waits until the call is over. If
 it can't be said after all (the call ran past 30 minutes, too many were
@@ -2407,6 +2436,13 @@ and why it last dropped off.
 - One wake word is one turn: the first satellite to hear it answers, the
   others stay quiet, and Domovoi transcribes the microphone that heard you
   best.
+- Mute that satellite while you're still talking and another one that
+  heard you takes over. Mute is per device: the others keep listening.
+  Muting a moment after the wake word works; later on, only one spare is
+  kept, so muting that one too ends the turn with no answer.
+- Mute also ends a chat, a question waiting for your answer and a
+  wake-word recording; after unmuting, say the wake word. A satellite needs
+  **Upgrade satellite** for this.
 - Music, answers, timers, alarms and announcements play from every
   speaker in the room at the same moment. The speakers tune themselves
   with a short chirp when a satellite joins the room (never in quiet
@@ -2728,6 +2764,9 @@ are personal.
 - A room that nearly recognized you may ask once, after answering, "By
   the way, was that you, Sarah?". Say yes and that room learns your
   voice; say no and it won't ask again that day.
+- Domovoi doesn't learn a voice through another room's microphone (rooms
+  that hear each other). It still knows who's talking; to introduce
+  yourself or teach a room, speak near a satellite in that room.
 - [Settings → Household → People](#settings/people) shows everyone, when they were last heard, and their
   memories.
 - *(admin)* **rename**, **forget person**, or delete one wrong voice
@@ -2989,10 +3028,13 @@ back and healthy, each room's satellite is upgraded, one at a time, so the
 others keep listening. You can close the page. If the house update fails or
 rolls back, no satellite is touched. Any time a satellite is behind, this
 card also offers **Upgrade all satellites** (an admin) and then says how each
-room went. A room in a call or talking waits its turn and is tried once
+room went. **Stop** lets the satellite being upgraded finish and starts no
+more. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once
 more. One that is switched off is offered again when it's back. Music in a
 room stops while its satellite restarts, then starts again. Phones and
-tablets used as rooms update through their app.
+tablets used as rooms update through their app. On a Windows PC or Mac, the
+satellites wait until that part of the update is done too; if it doesn't
+finish, none is upgraded.
 
 **Not applied, and the files weren't installed?** An update can be refused
 (for example, a commit nobody signed). If the program files were changed
@@ -3233,6 +3275,19 @@ off](#node:ai-off).
 - **"I'm set up for home commands"**: AI chat and questions are off. See
   [When AI is off](#node:ai-off).
 - **The dashboard looks old after an update**: reload the page once.
+- **Two Domovois in one browser** (yours and a relative's, both often
+  `domovoi.local`): a paired browser's dashboard keeps each house's pairing,
+  name and private chats apart. Browsers that aren't paired, the server
+  switcher's saved list and Games don't yet. The first time you open the other
+  house it may say "This is a different Domovoi"; enter that house's
+  household token. A browser that got mixed up before the 1.6.2 update may
+  need pairing once more. If the household token was changed and the browser
+  lost its device key (cleared cookies, say), pair and then claim your person
+  again (which may need an approval), and listens not yet sent and a guest
+  Wi-Fi screen setting don't come back. A guest Wi-Fi screen set up through the
+  server switcher may need turning on again. If 1.6.1 is put back, pair again,
+  pick your name again and turn a guest Wi-Fi screen on again. This is a help
+  against mix-ups, not protection from a house you don't trust.
 - **A word is said wrong**: [Say it like](#node:voice).
 - **It hears a person's or room's name when nobody spoke**: the names and
   command words Domovoi gives speech recognition as a hint came back on
