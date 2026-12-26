@@ -241,4 +241,15 @@ class RingLineTest {
             other.onText("""{"type":"ring_cancel","call_id":"$callId","reason":"timeout"}"""),
         )
     }
+
+    @Test fun aCancelThatCameBeforeTheAdoptionIsRemembered() {
+        val m = listening()
+        assertEquals(
+            emptyList<LineEvent>(),
+            m.onText("""{"type":"ring_cancel","call_id":"$callId","reason":"answered_elsewhere"}"""),
+        )
+        assertEquals("answered_elsewhere", m.goneReason(callId))
+        assertFalse(m.adopt(Ring(callId, RingFrom("kitchen", "Kitchen"), null)))
+        assertNull(m.answer(callId))
+    }
 }
