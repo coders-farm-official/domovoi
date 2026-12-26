@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 import domovoi.router as router_mod
-from domovoi import egress, model_place
-from domovoi.clients import ollama
+from domovoi import ai_features, egress, model_place
+from domovoi.clients import ollama, openai_compat
 from domovoi.config import settings
 from domovoi.db.session import SessionLocal
 from domovoi.tests.conftest import requires_db
@@ -92,7 +92,7 @@ async def test_another_spelling_of_the_houses_cloud_model_gets_no_attachments(
     monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
     monkeypatch.setattr(settings, "ollama_model", CLOUD)
     assert await chat._picked_model_refusal(name) is None  # the house's own
-    assert await chat._held(name)
+    assert model_place.consent_refusal("qa", name) == model_place.WAITING_LINE
 
 
 @pytest.mark.asyncio
@@ -349,26 +349,123 @@ def test_the_history_rule_is_in_both_queries() -> None:
     assert "{_MODEL_CONTENT_SQL} AS content" not in inspect.getsource(chat)
 
 
-# ─── Attachments to a model chosen before it was asked about ──────────────
+# ─── Nothing reaches a model nobody agreed to ─────────────────────────────
+
+SECRET = "the gate code is 4821"
 
 
-def test_attachments_wait_for_the_agreement(monkeypatch, tmp_path) -> None:
-    from domovoi import config_env_writer
+@pytest.fixture
+def model_server(monkeypatch, tmp_path):
+    """A model server on this computer that records what it is sent, asked
+    for a cloud model nobody has agreed to."""
+    from domovoi import config_env_writer, llm_endpoint
 
+    got: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            got.append(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            if self.path.startswith("/v1/"):
+                body = b'{"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}'
+            else:
+                body = b'{"message": {"role": "assistant", "content": "ok"}, "done": true}\n'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
     monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    for key in llm_endpoint.FIELDS.values():
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(settings, "ollama_url", url)
     monkeypatch.setattr(settings, "ollama_model", CLOUD)
-    assert model_place.attachments_refusal("qa") == model_place.ATTACHMENTS_NOT_AGREED
-    assert model_place.attachments_refusal("qa", "qwen3:8b") is None
+    monkeypatch.setattr(settings, "ollama_tool_model", CLOUD)
+    monkeypatch.setenv("OLLAMA_URL", url)
+    yield url, got
+    ollama._unreachable_until.clear()
+    server.shutdown()
+    server.server_close()
+
+
+def _voice(url):
+    return ollama.RealOllamaClient(url=url, qa_model=CLOUD, tool_model=CLOUD)
+
+
+async def _drain(stream):
+    return [piece async for piece in stream]
+
+
+def _endpoint(url):
+    from domovoi import llm_endpoint
+
+    return llm_endpoint.Endpoint(kind=llm_endpoint.OPENAI, url=url, api_key="", plain_http_ok="", internet_ok="")
+
+
+MESSAGES = [{"role": "user", "content": SECRET}]
+
+
+async def _plugin(url):
+    import httpx
+
+    async with httpx.AsyncClient(event_hooks={"request": [ai_features.async_request_hook]}) as client:
+        await client.post(f"{url}/api/generate", json={"model": CLOUD, "prompt": SECRET})
+
+
+#: Every way the house's words reach a model. A new one belongs here.
+CALLERS = {
+    "chat stream": lambda url: _drain(ollama.chat_stream(MESSAGES, model=CLOUD)),
+    "tool routing": lambda url: _voice(url).route(SECRET, router_mod.offered_tool_schemas("")),
+    "answers": lambda url: _voice(url).qa(SECRET),
+    "answers with doubt": lambda url: _voice(url).qa_with_uncertainty(SECRET),
+    "streamed answers": lambda url: _drain(_voice(url).stream_qa(SECRET)),
+    "memory extraction": lambda url: _voice(url).extract_memories(SECRET),
+    "another server, whole": lambda url: openai_compat.complete(_endpoint(url), CLOUD, MESSAGES, read_timeout=5),
+    "another server, streamed": lambda url: _drain(
+        openai_compat.stream(_endpoint(url), CLOUD, MESSAGES, read_timeout=5)),
+    "a plugin": _plugin,
+}
+
+
+async def _call(name, url) -> None:
+    ollama._unreachable_until.clear()
+    try:
+        await CALLERS[name](url)
+    except Exception:  # noqa: BLE001 — what was sent is what is checked
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", list(CALLERS))
+async def test_nothing_reaches_a_model_before_an_admin_agrees(model_server, name) -> None:
+    url, got = model_server
+    await _call(name, url)
+    assert not any(SECRET in body for body in got), "sent without consent"
+    model_place.remember_agreed([CLOUD], url=url)
+    await _call(name, url)
+    assert any(SECRET in body for body in got), "the caller never sends: the check above proves nothing"
+
+
+def test_a_change_of_model_or_server_asks_again(model_server) -> None:
+    url, _ = model_server
+    assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
     entry = next(m for m in model_place.internet_models() if m["role"] == "questions")
-    assert "already goes to it" in entry["ask"]["text"]
-    model_place.remember_current()
-    assert model_place.attachments_refusal("qa") is None
+    assert "Nothing is sent to it until an admin agrees" in entry["ask"]["text"]
+    model_place.remember_current()  # kept in the settings file, so over a restart too
+    assert model_place.consent_refusal("qa") is None
     assert all("ask" not in m for m in model_place.internet_models())
-    # Another server, or another model, is asked about again.
-    monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:10")
-    assert model_place.attachments_refusal("qa") == model_place.ATTACHMENTS_NOT_AGREED
+    assert model_place.consent_refusal("qa", f"library/{CLOUD}") is None
+    assert model_place.consent_refusal("qa", "other:120b-cloud") == model_place.WAITING_LINE
+    assert model_place.refusal_for(CLOUD, "http://127.0.0.1:10") == model_place.WAITING_LINE
+    assert model_place.consent_refusal("qa", "qwen3:8b") is None  # a model at home
     with egress.override_policy("never"):
-        assert model_place.attachments_refusal("qa") == model_place.INTERNET_OFF_LINE
+        assert model_place.consent_refusal("qa") == model_place.INTERNET_OFF_LINE
 
 
 def test_saving_a_model_with_the_agreement_keeps_it(monkeypatch, tmp_path) -> None:
@@ -376,35 +473,41 @@ def test_saving_a_model_with_the_agreement_keeps_it(monkeypatch, tmp_path) -> No
 
     monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
     assert model_place.config_consent({"ollama_model": CLOUD}, True) == ({}, [])
-    assert model_place.agreed("qa", CLOUD)
+    assert model_place.agreed(CLOUD)
 
 
-@requires_db
 @pytest.mark.asyncio
-async def test_a_thread_with_attachments_keeps_them_from_a_model_not_agreed_to(monkeypatch, tmp_path) -> None:
-    from sqlalchemy import text
+async def test_a_room_says_why_and_commands_still_work(house, monkeypatch) -> None:
+    """The house as it wakes after the update: a cloud model, never agreed."""
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    monkeypatch.setattr(settings, "ollama_tool_model", CLOUD)
 
-    from domovoi import config_env_writer
-    from web.backend.api import chat
+    class _NoModel:
+        def __getattr__(self, name):
+            raise AssertionError("asked")
 
-    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
-    async with SessionLocal() as s:
-        thread = (await s.execute(text(
-            "INSERT INTO chat_threads (title) VALUES ('t') RETURNING id"))).scalar_one()
-        for role, content, images in (
-            ("user", "what is this", '[{"token": "x", "name": "p.jpg"}]'),
-            ("assistant", "A bank letter, account 4821.", None),
-        ):
-            await s.execute(text(
-                "INSERT INTO chat_messages (thread_id, role, content, images) "
-                "VALUES (:t, :r, :c, CAST(:i AS JSONB))"), {"t": thread, "r": role, "c": content, "i": images})
-        await s.commit()
-    assert await chat._thread_has_attachments(thread)
-    held = [m["content"] for m in await chat._history_for_model(thread, model=CLOUD)]
-    assert not any("4821" in m for m in held)
-    model_place.remember_agreed([CLOUD])
-    sent = [m["content"] for m in await chat._history_for_model(thread, model=CLOUD, with_images=False)]
-    assert any("4821" in m for m in sent)
+    monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _NoModel())
+    reply = await say("why is the sky blue")
+    assert reply.text == model_place.WAITING_LINE and reply.expect_followup is False
+    assert (await say("what time is it")).matched_handler is not None
+
+
+def test_only_the_gated_places_build_a_model_request() -> None:
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    builds = re.compile(r"""\}/api/(?:chat|generate|embed|embeddings)["']|["']/v1/(?:chat/completions|completions|embeddings)["']|from ollama import""")
+    allowed = {
+        "domovoi/clients/ollama.py", "domovoi/clients/openai_compat.py",
+        "domovoi/chat_video/runner.py",  # unloads a model: no words
+    }
+    found = {
+        path.relative_to(root).as_posix()
+        for base in ("domovoi", "web/backend") for path in (root / base).rglob("*.py")
+        if "tests" not in path.parts and builds.search(path.read_text(encoding="utf-8"))
+    }
+    assert found <= allowed, f"a new place sends to a model: gate it (model_place.require): {found - allowed}"
 
 
 # ─── Scans wait while the place is unknown ────────────────────────────────
@@ -591,7 +694,7 @@ async def test_the_other_attachment_routes_refuse_too(monkeypatch, tmp_path) -> 
         await chat_doc_jobs.start_private_job(file=None, question=""),
         await chat_letters.read_letter(None),
     ):
-        assert answer.status_code == 409 and b"attachments_held" in answer.body
+        assert answer.status_code == 409 and b"model_waiting" in answer.body
 
 
 def test_the_videos_text_is_behind_the_same_gate() -> None:
@@ -600,7 +703,7 @@ def test_the_videos_text_is_behind_the_same_gate() -> None:
     from web.backend.api import chat
 
     source = inspect.getsource(chat._answer)
-    assert source.index("attachments_refusal") < source.index("_videos.chat_rules")
+    assert source.index("consent_refusal") < source.index("_videos.chat_rules")
 
 
 # ─── A cloud name kept from an earlier setup ──────────────────────────────

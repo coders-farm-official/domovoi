@@ -1855,6 +1855,7 @@ const HomePage = ({ counts, badges }) => {
     <div className="page home">
       <HomeHeader name={name} nowMs={now} line={line} lineReady={HomeAnswered(sats)} live={live}
                   viewer={viewer} onPair={onPair}/>
+      <ModelWaitingCard admin={admin && !shared}/>
       {firstRun && HomeAnswered(manual) && <HomeFirstRun manual={manual.data} admin={admin && !shared}/>}
       {/* "Who's using this browser?" (claim_approval.jsx): a paired device
           that is nobody's, not a shared screen and not a guest. */}

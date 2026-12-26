@@ -497,6 +497,8 @@ async def chat_stream(
             yield delta
         return
 
+    # Nothing to a model on the internet nobody agreed to.
+    await model_place.require(model, _ollama_base(base_url))
     url = f"{_ollama_base(base_url)}/api/chat"
     body: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
     # The call's own context window (the chat's calls with pictures), else
@@ -1465,7 +1467,7 @@ class RealOllamaClient:
             # ...and each one first takes a slot in the core's queue, where
             # a voice turn goes first (domovoi/model_slots.py).
             transport=model_slots.SlotTransport(
-                llm_activity.TrackingTransport(_reach_gate(None))
+                llm_activity.TrackingTransport(model_place.consent_transport(_reach_gate(None), url))
             ),
         )
         self._url = url
@@ -2106,7 +2108,8 @@ class RealOllamaClient:
                     max(settings.ollama_timeout_sec, settings.ollama_load_timeout_sec),
                 ),
                 transport=model_slots.SlotTransport(
-                    llm_activity.TrackingTransport(_reach_gate(None))
+                    llm_activity.TrackingTransport(
+                        model_place.consent_transport(_reach_gate(None), self._url))
                 ),
             )
             twin._cold_twin = twin

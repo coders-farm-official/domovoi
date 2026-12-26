@@ -305,6 +305,16 @@ def _tool_calls(message: dict[str, Any], finish: Any) -> list[dict[str, Any]]:
     return out
 
 
+async def _require_consent(endpoint: llm_endpoint.Endpoint, model: str) -> None:
+    """Nothing to a model on the internet nobody agreed to: an address saved
+    with its internet agreement has one, anything else asks the gate."""
+    if endpoint.internet_ok == llm_endpoint.origin(endpoint.url):
+        return
+    from domovoi import model_place
+
+    await model_place.require(model, endpoint.url)
+
+
 async def complete(
     endpoint: llm_endpoint.Endpoint, model: str, messages: list[dict[str, Any]], *,
     read_timeout: float, tools: list[dict[str, Any]] | None = None,
@@ -312,6 +322,7 @@ async def complete(
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """One whole reply, as ``{"message": {"content", "tool_calls"}}``."""
+    await _require_consent(endpoint, model)
     body = _body(model, messages, stream=False, tools=tools, options=options, format=format)
     async with _Call(endpoint, read_timeout, transport) as call:
         for attempt in range(4):
@@ -342,6 +353,7 @@ async def stream(
     stats: dict[str, Any] | None = None, transport: httpx.AsyncBaseTransport | None = None,
 ) -> AsyncIterator[str]:
     """The reply's text as it is written (server-sent events)."""
+    await _require_consent(endpoint, model)
     body = _body(model, messages, stream=True, options=options, format=format)
     deadline = time.monotonic() + STREAM_TOTAL_SEC
     async with _Call(endpoint, read_timeout or STREAM_IDLE_SEC, transport) as call:

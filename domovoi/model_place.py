@@ -22,6 +22,7 @@ Ollama can't say, the model counts as remote.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import logging
@@ -30,6 +31,8 @@ import socket
 import threading
 import time
 from urllib.parse import urlsplit
+
+import httpx
 
 from domovoi import egress, llm_endpoint
 
@@ -111,7 +114,6 @@ MISSING = "missing"
 def ask_ollama(url: str, model: str) -> bool | str | None:
     """What the Ollama at ``url`` says ``model`` is: True for a cloud model,
     False for one on that computer, None when it can't say."""
-    import httpx
 
     base = url if "://" in url else "http://" + url
     deadline = time.monotonic() + _PROBE_TIMEOUT_SEC
@@ -338,7 +340,6 @@ async def chat_voice_refusal() -> str | None:
     """Why chat voice mode may not be used now, or None. Its model is set in
     the server's settings file only, so there is nowhere to agree to one on
     the internet: it isn't used."""
-    import asyncio
 
     from domovoi.clients.letta import get_letta_client
 
@@ -386,18 +387,60 @@ def consent(model: str) -> dict[str, str]:
     }
 
 
-# ─── Attachments to a model on the internet ──────────────────────────────
-# Agreed to once per model and server, and kept in the settings file (both
-# processes read it live). A model chosen before this was asked for has its
-# words going there already; its attachments wait until an admin agrees.
+# ─── Consent: nothing leaves the house without it ────────────────────────
+#
+# THE ONE GATE (owner, 2026-12-26). A model that runs on the internet is sent
+# nothing until an admin has agreed to that model on that server: no words,
+# memories, chat history, pictures or documents. That includes a model chosen
+# before Domovoi asked. Every request that carries a household's data passes
+# :func:`require` (the four places that build such a request call it; the
+# guard test lists them), so a new caller is covered by using them.
+# Agreements are kept in the settings file, which both processes read live.
 
 _AGREED = "llm_internet_agreed"
 
+WAITING_LINE = "An admin needs to agree on the dashboard before I can use the AI."
+UNSURE_WAITING_LINE = (
+    "I can't check just now where the AI runs, so I haven't sent it anything. Try again in a moment."
+)
+#: Requests that carry nothing about the household.
+_NO_DATA_PATHS = ("/api/tags", "/api/ps", "/api/version", "/api/show", "/api/pull", "/api/delete",
+                  "/v1/models")
 
-def _agreement(model: str) -> str:
+
+def model_name(model: object) -> str:
+    """A model's identity, however Ollama lets it be written ("x",
+    "x:latest", "library/x", "registry.ollama.ai/library/x")."""
+    short = str(model or "").strip().lower().removeprefix("registry.ollama.ai/").removeprefix("library/")
+    return short.removesuffix(":latest")
+
+
+def server_id(url: object) -> str:
+    """A model server's identity: scheme, host, port and any path before
+    the API's own."""
+    text = str(url or "").strip()
+    if "://" not in text:
+        text = "http://" + text
+    try:
+        parts = urlsplit(text)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return text
+    path = parts.path
+    for marker in ("/api/", "/v1/"):
+        path = path.split(marker, 1)[0]
+    return f"{parts.scheme.lower()}://{(parts.hostname or '').lower()}:{port}{path.rstrip('/')}"
+
+
+def server_url() -> str:
+    """The server answering now."""
     from domovoi.config import settings
 
-    return f"{model}@{str(settings.ollama_url or '').strip().rstrip('/')}"
+    return llm_endpoint.current().url if llm_endpoint.active() else str(settings.ollama_url or "")
+
+
+def _agreement(model: str, url: str) -> str:
+    return f"{model_name(model)}@{server_id(url)}"
 
 
 def _agreements() -> set[str]:
@@ -410,66 +453,130 @@ def _agreements() -> set[str]:
 
 
 def remember_agreed(models: list[str], *, url: str | None = None) -> None:
-    """Keep the agreement for ``models`` on the Ollama at ``url`` (default:
+    """Keep the agreement for ``models`` on the server at ``url`` (default:
     the one in use). Raises when the settings file can't be written."""
-    from domovoi.config import settings
     from domovoi.config_env_writer import write_env_values
 
-    server = str(url if url is not None else settings.ollama_url or "").strip().rstrip("/")
-    new = {f"{m}@{server}" for m in models if m} - _agreements()
+    server = url if url is not None else server_url()
+    new = {_agreement(m, server) for m in models if m} - _agreements()
     if new:
         write_env_values({_AGREED: " ".join(sorted(_agreements() | new))})
 
 
 def remember_current() -> None:
-    """The Models page's "send them there too": every model in use now."""
+    """The Models page's "yes": every model in use now."""
     remember_agreed([m["model"] for m in internet_models() if m["role"] != "chat voice mode"])
 
 
-def agreed(role: str, model: str | None = None) -> bool:
-    """Whether an admin agreed to send attachments to this internet model."""
-    name = model or llm_endpoint.model(role)
-    if llm_endpoint.active():
-        # Another kind of server is only ever saved through its own
-        # agreements, for the models saved with it.
-        return name in {llm_endpoint.model(r) for r in ("qa", "tool", "vision")}
-    return _agreement(name) in _agreements()
+def agreed(model: str, url: str | None = None) -> bool:
+    """Whether an admin agreed to send the house's data to ``model`` on the
+    server at ``url`` (default: the one in use)."""
+    server = url if url is not None else server_url()
+    if _agreement(model, server) in _agreements():
+        return True
+    # Another kind of server saved over the internet went through its own
+    # agreement, for the models saved with it.
+    if not llm_endpoint.active():
+        return False
+    saved = llm_endpoint.current()
+    return (server_id(saved.url) == server_id(server) and saved.internet_ok == llm_endpoint.origin(saved.url)
+            and model_name(model) in {model_name(llm_endpoint.model(r)) for r in ("qa", "tool", "vision")})
 
 
-ATTACHMENTS_NOT_AGREED = (
-    "I haven't sent that: the AI model runs on the internet, and nobody has agreed to send it attached "
-    "pictures, documents or videos yet. An admin can agree in Settings → Chat & AI → Models, or pick a "
-    "model that runs at home."
-)
-ATTACHMENTS_UNSURE = (
-    "I haven't sent that: Domovoi can't check just now where the AI model runs. Try again in a moment."
-)
-
-
-def attachments_refusal(role: str, model: str | None = None) -> str | None:
-    """Why attached pictures, documents and videos may not go to ``role``'s
-    model now, or None when they may. Blocks."""
-    where = placement(role, model)
-    if where in (COMPUTER, HOME) or (where is not None and agreed(role, model)):
+def refusal_for(model: str, url: str | None = None) -> str | None:
+    """Why nothing about the household may go to ``model`` on the server at
+    ``url`` now, or None when it may. Unknown counts as not. Blocks."""
+    name = str(model or "").strip()
+    where = None
+    if name:
+        other = url is not None and server_id(url) != server_id(server_url())
+        where = placement("qa", name, url=url if (other or not llm_endpoint.active()) else None)
+    if where in (COMPUTER, HOME):
         return None
     if egress.internet_turned_off():
         return UNSURE_LINE if where is None else INTERNET_OFF_LINE
-    return ATTACHMENTS_UNSURE if where is None else ATTACHMENTS_NOT_AGREED
+    if name and agreed(name, url):
+        return None
+    return UNSURE_WAITING_LINE if where is None else WAITING_LINE
 
 
-def attachments_consent(model: str) -> dict[str, str]:
-    """What is asked about a model whose words already go to it."""
+def consent_refusal(role: str, model: str | None = None) -> str | None:
+    """:func:`refusal_for` for the model doing ``role``. Blocks."""
+    return refusal_for(model or llm_endpoint.model(role))
+
+
+def waiting_line(role: str) -> str | None:
+    """:data:`WAITING_LINE` when ``role``'s model is known to be on the
+    internet and nobody has agreed to it, else None. For saying so before
+    anything is tried (an unreachable server is its own message). Blocks."""
+    name = llm_endpoint.model(role)
+    if not name or placement(role) != INTERNET or egress.internet_turned_off():
+        return None
+    return None if agreed(name) else WAITING_LINE
+
+
+class ModelWaiting(httpx.ConnectError):
+    """A request :func:`require` stopped before it left: callers that only
+    handle transport errors treat the model as not reachable."""
+
+
+async def require(model: str, url: str | None = None) -> None:
+    """Raise :class:`ModelWaiting` unless the household's data may go to
+    ``model`` on the server at ``url`` now."""
+    why = await asyncio.to_thread(refusal_for, model, url)
+    if why is not None:
+        raise ModelWaiting(why)
+
+
+def carries_data(path: str) -> bool:
+    while "//" in path:
+        path = path.replace("//", "/")
+    path = path.rstrip("/")
+    return bool(path) and not path.endswith(_NO_DATA_PATHS)
+
+
+async def require_request(request: httpx.Request, url: str | None = None) -> None:
+    """:func:`require` for an httpx request to a model server: every one but
+    the listings and model downloads."""
+    if not carries_data(request.url.path):
+        return
+    try:
+        model = str(json.loads(await request.aread()).get("model") or "")
+    except (ValueError, AttributeError, UnicodeDecodeError):
+        model = ""
+    await require(model, url if url is not None else str(request.url))
+
+
+def consent_transport(inner: httpx.AsyncBaseTransport, url: str) -> httpx.AsyncBaseTransport:
+    """``inner`` behind the gate, for a client of the server at ``url``."""
+
+    class _ConsentTransport(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self._inner = inner
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            await require_request(request, url)
+            return await self._inner.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            await self._inner.aclose()
+
+    return _ConsentTransport()
+
+
+def earlier_consent(model: str) -> dict[str, str]:
+    """What an admin is asked about a model chosen before Domovoi asked."""
     return {
-        "code": "model-internet-attachments",
-        "title": "Send attachments there too?",
+        "code": "model-internet-earlier",
+        "title": "Let Domovoi use this model?",
         "text": "\n\n".join([
             f"The model {model} runs on the internet, not in your home (or Domovoi can't tell that it doesn't). "
-            "What you say and type already goes to it, with what Domovoi remembers about whoever is asking "
-            "and earlier messages in a chat.",
-            "\u2022 Agree to also send it the pictures, documents and videos attached in chat. Until then "
-            "they aren't sent, and a chat that has one waits; other chats work as before.",
-            "\u2022 Who gets them: the company that runs that model. They can read and keep them, and "
-            "Domovoi can't take them back.",
+            "Nothing is sent to it until an admin agrees.",
+            "\u2022 If you agree: what people say and type, what Domovoi remembers about them, earlier "
+            "messages in a chat, and the pictures, documents and videos they attach go to the company that "
+            "runs it. They can read and keep them, and Domovoi can't take them back.",
+            "\u2022 Until then the AI waits. Timers, music and other direct commands work as before.",
+            "\u2022 Or pick a model that runs at home instead.",
         ]),
     }
 
@@ -489,8 +596,8 @@ def internet_models() -> list[dict[str, str]]:
             name = llm_endpoint.model(role)
         if name and placement(role) == INTERNET:
             entry = {"role": label, "model": name}
-            if role != "chat_voice" and not egress.internet_turned_off() and not agreed(role):
-                entry["ask"] = attachments_consent(name)
+            if role != "chat_voice" and not egress.internet_turned_off() and not agreed(name):
+                entry["ask"] = earlier_consent(name)
             out.append(entry)
     return out
 

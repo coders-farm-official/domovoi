@@ -518,8 +518,9 @@ What the answer can't reach, because it isn't the server:
   your home network.
 - **A language model outside the house.** Ollama counts as local, but an
   `OLLAMA_URL` that points at a machine on the internet, or an Ollama
-  "cloud" model (a name ending in `-cloud`), sends every question there.
-  Settings → Privacy → Internet warns about both under **No**.
+  "cloud" model (a name ending in `-cloud`), would send questions there, so
+  nothing is sent until an admin agrees on the Models page. Settings →
+  Privacy → Internet warns about both under **No**, when neither is used.
 
 If nothing in the house should reach out at all, block the server, and the
 satellites once they are set up, at your router as well.

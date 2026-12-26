@@ -570,6 +570,12 @@ async def async_request_hook(request: Any) -> None:
     url = str(request.url)
     if turned_off() and is_model_request(url):
         raise _connect_error_class()("a request to the language model", request=request)
+    if is_model_request(url):
+        # A plugin's request to the house's model server: the same consent
+        # as the house's own.
+        from domovoi import model_place
+
+        await model_place.require_request(request)
 
 
 def with_request_hook(kwargs: dict[str, Any]) -> dict[str, Any]:

@@ -397,9 +397,9 @@ async def read_letter(request: Request) -> Any:
     is kept: the photo is never written, and nothing about it is logged
     beyond its timing. The explanation is written on the phone."""
     for role in ("vision", "qa"):
-        why = await asyncio.to_thread(model_place.attachments_refusal, role)
+        why = await asyncio.to_thread(model_place.consent_refusal, role)
         if why is not None:
-            return _refused(409, "attachments_held", why)
+            return _refused(409, "model_waiting", why)
     global _reading
     who = _caller(request)
     if _reading_by.get(who):

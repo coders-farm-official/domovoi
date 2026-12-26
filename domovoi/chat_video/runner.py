@@ -420,7 +420,7 @@ class Runner(VoiceFirst):
                 raise JobFailed(limits.CODE_INTERRUPTED)
             self._check_ai()
             for role in ("vision", "qa"):
-                why = await asyncio.to_thread(model_place.attachments_refusal, role)
+                why = await asyncio.to_thread(model_place.consent_refusal, role)
                 if why is not None:
                     raise JobFailed("model-not-agreed", why)
             await self._watch(job)

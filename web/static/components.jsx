@@ -4336,6 +4336,41 @@ const INTERNET_FIRST_RUN_CHOICES = [
   { value: 'never', label: 'No, keep everything in the house', summary: "There's no internet here, or I don't want Domovoi to use it." },
 ];
 
+/* The AI model is on the internet and nobody has agreed to it, so nothing is
+ * sent to it (domovoi/model_place.py). Said to an admin on Home and Health
+ * until it is answered: agree, or pick a model in the house. */
+const ModelWaitingCard = ({ admin }) => {
+  const { data, refresh } = useApiObject(admin ? '/api/models/endpoint' : null,
+                                         { quiet: true, refetchOnAuth: true });
+  const [err, setErr] = React.useState(null);
+  const waiting = ((data && data.internet_models) || []).filter((m) => m.ask);
+  if (!admin || !waiting.length) return null;
+  const names = [...new Set(waiting.map((m) => m.model))].join(', ');
+  const agree = async () => {
+    for (const ask of new Map(waiting.map((m) => [m.model, m.ask])).values()) {
+      if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, use it' })) return;
+    }
+    setErr(null);
+    try {
+      await apiPatch('/api/config/editable', { changes: {}, confirm_internet_model: true });
+    } catch (e) {
+      setErr(mutationErrorText(e, 'Saving your answer'));
+    }
+    await refresh();
+  };
+  return (
+    <div role="alert" className="model-waiting" style={{ padding: 12, border: '1px solid var(--warn)', borderRadius: 8, marginBottom: 12 }}>
+      <strong>The AI is waiting for you.</strong>
+      <div style={{ margin: '4px 0 8px' }}>
+        {`${names} runs on the internet, so Domovoi sends it nothing until you agree. Timers, music and other direct commands still work.`}
+      </div>
+      <Button variant="primary" onClick={agree}>agree and use it</Button>{' '}
+      <Button onClick={() => { window.location.hash = '#settings/models'; }}>pick a model in the house</Button>
+      {err && <div className="err">{err}</div>}
+    </div>
+  );
+};
+
 const InternetAsk = (() => {
   let open = false;
   const subs = new Set();

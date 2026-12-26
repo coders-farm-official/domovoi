@@ -11553,6 +11553,14 @@ async def set_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail=str(e))
         if needed:
             return {**llm_endpoint.view(), "saved": False, "confirm": needed}
+        # A cloud model named for a server at home was just agreed to.
+        cloud = [str(v) for k, v in changes.items()
+                 if k.startswith("llm_openai_") and k.endswith("model") and model_place.cloud_name(v)]
+        if cloud:
+            try:
+                await asyncio.to_thread(model_place.remember_agreed, cloud, url=changes["llm_openai_url"])
+            except (OSError, ValueError) as e:
+                log.warning("model server save: agreement not kept: %s", type(e).__name__)
         try:
             write_env_values(changes)
         except Exception as e:  # noqa: BLE001

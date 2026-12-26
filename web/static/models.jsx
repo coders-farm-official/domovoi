@@ -980,8 +980,8 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
       </select>
     </label>
   );
-  const agreeAttachments = async (ask) => {
-    if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, send them there' })) return;
+  const agreeModel = async (ask) => {
+    if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, use it' })) return;
     try {
       await apiPatch('/api/config/editable', { changes: {}, confirm_internet_model: true });
     } catch (e) {
@@ -1002,8 +1002,8 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
               + 'What you say and type for those jobs leaves your house.'}
             {[...new Map(online.filter((m) => m.ask).map((m) => [m.model, m.ask])).entries()].map(([name, ask]) => (
               <div key={name} style={{ marginTop: 6 }}>
-                {`Attachments aren’t sent to ${name} until you agree. `}
-                <Button onClick={() => agreeAttachments(ask)}>send attachments there too</Button>
+                {`Nothing is sent to ${name} until you agree. `}
+                <Button onClick={() => agreeModel(ask)}>agree and use it</Button>
               </div>
             ))}
           </div>
