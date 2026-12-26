@@ -42,7 +42,8 @@ internal fun listIsStale(before: MediaRead, now: MediaRead): Boolean =
 /**
  * [MediaPermission] for [permission] (null: nothing needed), re-read on each
  * return to the screen, so an answer given on another screen or in Android's
- * settings counts.
+ * settings counts. An ask Android may have answered by itself shows the way
+ * to the settings (PermissionOff.kt).
  */
 @Composable
 internal fun rememberMediaPermission(permission: String?): MediaPermission {
@@ -54,15 +55,21 @@ internal fun rememberMediaPermission(permission: String?): MediaPermission {
     var state by remember(permission) { mutableStateOf(read()) }
     var asked by remember { mutableIntStateOf(0) }
     var stale by remember { mutableIntStateOf(0) }
+    var off by remember(permission) { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         state = read()
         asked++
+        if (permission != null && !state.readable) off = pointToSettings(context, listOf(permission))
     }
     LifecycleResumeEffect(permission) {
         val now = read()
         if (listIsStale(state, now)) stale++
         state = now
+        if (now.readable) off = false
         onPauseOrDispose {}
+    }
+    if (off && permission != null) {
+        PermissionOffDialog(permissionOffBody(Build.VERSION.SDK_INT, listOf(permission))) { off = false }
     }
     return MediaPermission(state.readable, state.onlySelected, asked, stale) {
         if (permission != null) launcher.launch(LocalMedia.permissionsToAsk(Build.VERSION.SDK_INT, permission))
