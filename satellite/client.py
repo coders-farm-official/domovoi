@@ -9258,10 +9258,13 @@ class Satellite(pc_engine.SpareDeviceEngine):
             self._wake_rec_params["clip_seconds"],
         )
         # Stop music / any acknowledgement so the clips capture clean speech, then arm.
+        mutes = getattr(self, "_mute_count", 0)
         self._stop_music()
         self._stop_ack()
         if not self._arm_unless_muted(
-            self.wake_recording, lambda: bool(getattr(self, "_muted", False)),
+            # Also a mute already undone since this was asked for.
+            self.wake_recording, lambda: bool(getattr(self, "_muted", False))
+            or getattr(self, "_mute_count", 0) != mutes,
         ):
             self._say_recording_refused()
 

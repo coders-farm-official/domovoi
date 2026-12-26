@@ -897,3 +897,17 @@ def test_a_mute_while_a_mode_is_being_set_up_leaves_it_off(monkeypatch, mode):
     else:
         sat._enter_wake_recording({"slug": "hey_house"})
         assert not sat.wake_recording.is_set() and said == [CANCEL]
+
+
+def test_a_mute_undone_while_a_recording_is_set_up_still_leaves_it_off():
+    sat, said = _mutable_pc()
+
+    def mute_and_unmute() -> None:
+        sat._set_muted(True)
+        sat._input_stream = Stream()
+        sat._set_muted(False)
+
+    sat._stop_music = mute_and_unmute
+    sat._stop_ack = lambda: None
+    sat._enter_wake_recording({"slug": "hey_house"})
+    assert not sat.wake_recording.is_set() and said == [CANCEL]
