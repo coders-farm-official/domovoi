@@ -3851,7 +3851,8 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   the Models page and can take it back there; both are logged. Model requests
   follow no redirects. A server that may be an Ollama and can't say where a
   model runs counts as not agreed and gets the same question (one that is
-  positively not an Ollama is judged by its address: the design limit below). The check sits where the
+  positively not an Ollama is judged by its address with the other-server
+  setting: the design limit below). The check sits where the
   request is made (`model_place.require`). A plugin that uses its own HTTP
   client, or talks to a model service of its own, is outside it.
 * **The gate judges exactly the (server, model) the client then asks.** An

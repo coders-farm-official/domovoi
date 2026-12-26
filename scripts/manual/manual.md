@@ -133,12 +133,15 @@ Linux and on Windows. An admin can change models in [Settings → Chat & AI
 An admin can point it at another server instead, one that speaks the
 OpenAI API, under **Where the AI runs** on the same page: type its
 address (and key, if it has one), press **test connection**, pick the
-models and save. What you say and type then goes to that server; the
-page says so before it saves. A model that isn't Ollama on this computer
+models and save. What you say and type then goes to that server; for
+a server on another computer or on the internet the page says so and asks
+before it saves (one on this computer asks nothing). A model that isn't Ollama on this computer
 can only start simple things (timers, reminders, lists, music and the like);
 say the usual phrases for everything else. Domovoi believes what a server
 says about where its models run: a gateway or relay at home that passes
-requests on to the internet counts as at home, photos included.
+requests on to the internet counts as at home, photos included, even with
+your internet answer No. A name with a dot in it counts as the internet, even
+for a computer in your house, unless it ends in `.local`, `.lan` or the like.
 
 **A model on the internet waits for your yes.** Nothing is sent to it until
 an admin agrees, even one the house was using before an update. Until then

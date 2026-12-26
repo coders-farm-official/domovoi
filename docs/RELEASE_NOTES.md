@@ -57,8 +57,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   you do this.
 * **A model on the internet now waits for an admin's yes.** This includes one <!-- manual: thinks -->
   you were already using, such as an Ollama cloud model: after updating, the
-  AI says an admin needs to agree. Agree on **Home**, **Health** or the
-  Models page, or pick a model that runs at home. Until then nothing is sent
+  AI says an admin needs to agree (with your internet answer No, it says to
+  pick a model at home). Agree on **Home**, **Health** or the Models page, or
+  pick a model that runs at home. Until then nothing is sent
   to it, add-ons' requests to the house's model server included; timers, music
   and other direct commands keep working. A held chat reply has **try again**.
   Only an admin can agree. **stop using this** on the Models page takes it
@@ -66,26 +67,32 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **What counts as "on the internet".** A cloud model, or a server whose <!-- manual: thinks -->
   address is out on the internet. A server counts as at home when its address
   does (a private IP address, a one-word name, or a name ending in `.local` or
-  `.lan`, for example) and it doesn't say the model runs elsewhere. With your
+  `.lan`, for example) and it doesn't say the model runs elsewhere. Any other name
+  with a dot in it counts as the internet, even if it is a computer in your
+  house (`box.home`, `gpu.fritz.box` or a Tailscale name, say): after
+  updating, the AI waits until an admin agrees. With your
   internet answer **No**, a model on the internet isn't used at all. Domovoi
   believes what the server says, so know the limit: a gateway or relay at home
   that passes requests on to the internet counts as at home, photos included,
   even under **No**. If you run one, don't point Domovoi at it unless you
   accept that.
 * **When Domovoi can't tell, the AI waits and says so.** If the server isn't <!-- manual: thinks, troubleshooting -->
-  answering, the dashboard shows a card with **try again**. If it refuses the
-  key, the card says to check the key. If it answers but won't say where the
-  model runs, an admin is asked to agree, as for a model on the internet.
+  answering, the dashboard shows a card with **try again**. When Domovoi can tell that
+  it refuses the key, the card says to check the key. If it might be an Ollama
+  but won't say where the model runs, an admin is asked to agree, as for a
+  model on the internet.
 * **A model that isn't Ollama on this computer can do less.** That means an <!-- manual: thinks, talk -->
   OpenAI-type server, Ollama on another computer, or a cloud model. It can
   start only simple things: setting and checking timers and reminders (not
   cancelling them), adding to and reading lists, the time, sums, the calendar,
-  headlines, music in the room you're in and searching your library. Add-ons'
+  headlines, music in the room you're in, searching your library, repeating
+  what it just said and taking "never mind". Add-ons'
   voice commands through the AI don't run (their usual phrases still work),
   and a weather add-on is passed over for Domovoi's own weather on loosely
-  worded questions. Say the usual phrases for anything else. Your library's
-  photos and videos, and your scans, are never sent to a model outside your
-  home. If you already use Ollama on a second computer, or a cloud model,
+  worded questions. Chat voice mode is limited the same way. Say the usual
+  phrases for anything else. Domovoi never sends your library's photos and
+  videos or your scans to a model on the internet on its own; what you attach
+  or ask about in a chat does go to the model you agreed to. If you already use Ollama on a second computer, or a cloud model,
   this applies to you.
 * **If your setup is unusual.** A model server's redirect is no longer <!-- manual: thinks, troubleshooting -->
   followed: enter its final address. A model server at home is reached
