@@ -10,9 +10,10 @@ home are passed straight through, untouched.
 **Who is outside** (:func:`is_outside`). The connection's address (after
 uvicorn has taken a trusted loopback proxy's ``X-Forwarded-For``) must be a
 home address, and so must every address the request names in a forwarding
-header. A header can only make a caller outside, never home, so a forged one
-harms its sender alone. A request that says it was relayed and names nobody,
-or an address that can't be read, is outside.
+header. A header never turns a public connection address into a home one. A
+request that says it was relayed and names nobody, or an address that can't
+be read, is outside. What a household's proxy says is only as good as the
+proxy: it has to set or append ``X-Forwarded-For`` itself (limit below).
 
 **Home** is :func:`domovoi.net_safety.is_home_peer`, plus a global IPv6
 address on the server's own link (:mod:`domovoi.onlink`).
@@ -22,8 +23,9 @@ session; on reads also the dashboard cookie, the media cookie and
 ``?device_token=``. Never the pre-setup grace, never a cookie for a write.
 Each route's own check still runs afterwards.
 
-Limit, stated in docs/SECURITY_PRIVACY.md: a forwarder that passes on no
-address and no forwarding header at all looks like home.
+Limits, stated in docs/SECURITY_PRIVACY.md: a forwarder that passes on no
+address and no forwarding header at all looks like home, and so does one that
+passes a visitor's own ``X-Forwarded-For`` through without adding theirs.
 
 Importable by both processes (stdlib, starlette and :mod:`domovoi.admin_auth`).
 """

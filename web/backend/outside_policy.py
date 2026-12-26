@@ -25,6 +25,7 @@ OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/auth/phone-grant/revoke"),
 })
 
+_MAX_STATIC_PATH = 512
 _PLUGIN_STATIC = re.compile(r"/plugins/[A-Za-z0-9_-]+/static/[^\\]+\Z")
 
 
@@ -34,7 +35,12 @@ def _static_file(path: str, static_dir: Path) -> bool:
     that isn't an API"."""
     if path == "/":
         path = "/index.html"
-    if "\\" in path or "\x00" in path:
+    # The router matches the path as written while the file system would fold
+    # "..": a path with dot segments names no file here. Nor is a long one
+    # worth resolving.
+    if "\\" in path or "\x00" in path or len(path) > _MAX_STATIC_PATH:
+        return False
+    if any(part in (".", "..") for part in path.split("/")) or path.startswith("/api/"):
         return False
     try:
         root = static_dir.resolve()
@@ -54,6 +60,6 @@ def is_open(scope: dict[str, Any], static_dir: Path) -> bool:
         return True
     if method != "GET":
         return False
-    if _PLUGIN_STATIC.match(path):
+    if len(path) <= _MAX_STATIC_PATH and _PLUGIN_STATIC.match(path):
         return ".." not in path.split("/")
     return _static_file(path, static_dir)
