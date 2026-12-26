@@ -452,6 +452,25 @@ async def test_nothing_reaches_a_model_before_an_admin_agrees(model_server, name
     assert any(SECRET in body for body in got), "the caller never sends: the check above proves nothing"
 
 
+@pytest.mark.asyncio
+async def test_only_a_request_with_words_or_pictures_is_held(model_server) -> None:
+    import httpx
+
+    url, _ = model_server
+    post = f"{url}/api/generate"
+    await model_place.require_request(httpx.Request("POST", post, json={"model": CLOUD, "keep_alive": 0}))
+    for body in ({"model": CLOUD, "prompt": SECRET}, {"prompt": SECRET}, {"model": CLOUD, "images": ["x"]}):
+        with pytest.raises(model_place.ModelWaiting):
+            await model_place.require_request(httpx.Request("POST", post, json=body))
+    with pytest.raises(model_place.ModelWaiting):
+        await model_place.require_request(httpx.Request("POST", post, content=b"not json " + SECRET.encode()))
+
+
+def test_a_job_with_no_model_is_not_waiting(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "ollama_vision_model", "")
+    assert model_place.consent_refusal("vision") is None
+
+
 def test_a_change_of_model_or_server_asks_again(model_server) -> None:
     url, _ = model_server
     assert model_place.consent_refusal("qa") == model_place.WAITING_LINE

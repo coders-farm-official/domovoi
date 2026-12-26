@@ -406,6 +406,8 @@ UNSURE_WAITING_LINE = (
 #: Requests that carry nothing about the household.
 _NO_DATA_PATHS = ("/api/tags", "/api/ps", "/api/version", "/api/show", "/api/pull", "/api/delete",
                   "/v1/models")
+#: The fields of a generating request that hold words or pictures.
+_CONTENT_KEYS = ("prompt", "messages", "input", "system", "images", "suffix", "template", "context", "tools")
 
 
 def model_name(model: object) -> str:
@@ -501,8 +503,10 @@ def refusal_for(model: str, url: str | None = None) -> str | None:
 
 
 def consent_refusal(role: str, model: str | None = None) -> str | None:
-    """:func:`refusal_for` for the model doing ``role``. Blocks."""
-    return refusal_for(model or llm_endpoint.model(role))
+    """:func:`refusal_for` for the model doing ``role``; None when no model
+    does it (there is nowhere to send, and that is its own message). Blocks."""
+    name = model or llm_endpoint.model(role)
+    return refusal_for(name) if name else None
 
 
 def waiting_line(role: str) -> str | None:
@@ -537,13 +541,17 @@ def carries_data(path: str) -> bool:
 
 async def require_request(request: httpx.Request, url: str | None = None) -> None:
     """:func:`require` for an httpx request to a model server: every one but
-    the listings and model downloads."""
+    the listings and model downloads, and one that holds no words or
+    pictures (loading or unloading a model)."""
     if not carries_data(request.url.path):
         return
     try:
-        model = str(json.loads(await request.aread()).get("model") or "")
-    except (ValueError, AttributeError, UnicodeDecodeError):
-        model = ""
+        body = json.loads(await request.aread())
+    except (ValueError, UnicodeDecodeError):
+        body = None
+    if isinstance(body, dict) and not any(body.get(key) for key in _CONTENT_KEYS):
+        return
+    model = str(body.get("model") or "") if isinstance(body, dict) else ""
     await require(model, url if url is not None else str(request.url))
 
 
