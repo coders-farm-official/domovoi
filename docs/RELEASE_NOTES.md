@@ -9,6 +9,18 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: away chat and calls now say clearly where the connection stands** <!-- manual: chat, talk -->
+  (next iPhone app release). Instead of one small grey line there is a moving
+  picture of the cat, a badge, a headline and what happens next: connecting,
+  the house getting ready, waiting, restarting, can't reach (with **Try now**
+  and **What can I do?**), turned off, and for calls: ringing, connecting, in a
+  call, and why a call didn't go through (with **Try again** and **Send a
+  message** where they help). The header's mark beside **Call** has its own
+  shape and words, and shows **Home reachable** only while the house has been
+  heard from in the last two minutes. **Call** is always there when
+  calls are on at your house, and a tap says why it can't call. The picture
+  holds still when the phone is set to reduce motion.
+
 * **iPhone: see the lyrics while listening along** (next iPhone app <!-- manual: phone-music -->
   release). The "Listening along with…" bar has a **Lyrics** button that shows
   the words of the room's song, moving line by line with what your phone is
