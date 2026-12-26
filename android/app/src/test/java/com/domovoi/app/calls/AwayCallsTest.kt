@@ -413,6 +413,25 @@ class AwayCallsTest {
         assertTrue(link.closed)
     }
 
+    @Test fun aLinkClosedTwiceGivesItsHoldBackOnce() = runBlocking {
+        var released = 0
+        val inner = FakeLink { emptyList() }
+        lateinit var rl: AwayRingLink
+        val held = OnceCloseLink(inner) { released++ }
+        rl = AwayRingLink(
+            // run() closes it when the listen ends; asked again below.
+            open = { held }, keep = { true }, onEvent = {}, inCall = { false },
+            sleep = { rl.stop() },
+        )
+        assertNull(rl.lastLink)
+        withTimeout(5_000) { rl.run() }
+        held.close()
+        assertEquals(1, released)
+        assertTrue(inner.closed)
+        assertNull("not listening now", rl.link)
+        assertEquals("but its ring is still its own", held, rl.lastLink)
+    }
+
     @Test fun aStopDuringACallWaitsForTheCallToEnd() = runBlocking {
         var inCall = true
         val link = FakeLink { emptyList() }

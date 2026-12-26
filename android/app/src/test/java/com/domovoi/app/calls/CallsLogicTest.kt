@@ -142,8 +142,8 @@ class CallsLogicTest {
     @Test fun onlyTheLiveLinkOfTheCurrentHouseRingsOrCleansUp() {
         val source = listOf("src/main/java", "app/src/main/java")
             .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
-        assertTrue("onEvent = { ev -> if (live()) onAwayEvent(ev, link.link, server) }" in source)
-        assertTrue("keep = { live() && keepListen(server, it) }" in source)
+        assertTrue("onEvent = { ev -> synchronized(ringLock) { if (live()) onAwayEvent(ev, link.link, server) } }" in source)
+        assertTrue("keep = { synchronized(ringLock) { live() && keepListen(server, it)" in source)
         assertTrue("onEvent = { onAwayEvent(it, mine, server) }" in source)
         assertTrue("if (!forHouse.write(norm(server)) { heardFromHouse(ev, link) }" in source)
         val tail = source.substringAfter("val line = link.run()").substringBefore("CallRingService.stop(context)")
@@ -153,5 +153,56 @@ class CallsLogicTest {
         val writes = listen.lines().filter { "_awayHouse.value = " in it || "_awayCallsReady.value = " in it }
         assertTrue(writes.size >= 5)
         writes.forEach { assertTrue(it, "forHouse.write(house)" in it || "reach == AwayReach.Unknown" in it) }
+    }
+
+    /** Both lines on: the home line keeps retrying while a room rings from away. */
+    @Test fun theHomeLinesRetriesLeaveARingFromAway() {
+        assertFalse("a ring from away", homeLineClears("away-1", raisedAtHome = null, fromAway = "away-1"))
+        assertFalse("an older home ring doesn't make it the line's", homeLineClears("away-1", "home-0", "away-1"))
+        assertFalse("rung on both: away can still answer", homeLineClears("c", raisedAtHome = "c", fromAway = "c"))
+        assertTrue("the line's own ring", homeLineClears("home-1", raisedAtHome = "home-1", fromAway = null))
+        assertTrue(homeLineClears("home-1", "home-1", "away-9"))
+        assertFalse(homeLineClears(null, "home-1", null))
+    }
+
+    @Test fun theHomeLineNeverClearsARingDirectly() {
+        val source = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
+        val stop = source.substringAfter("fun stopLine() {").substringBefore("private suspend fun lineLoop()")
+        assertTrue("dropHomeRing()" in stop)
+        val loop = source.substringAfter("private suspend fun lineLoop()").substringBefore("@Volatile private var wasListening")
+        assertTrue("dropHomeRing()" in loop)
+        assertFalse("_incoming.value = null" in loop)
+        // Room mode, a forgotten house and an unpair still take an away ring.
+        assertEquals(5, source.split("silenceAwayRing()\n").size - 1)
+    }
+
+    /** Properties are made in source order, and the first init's
+     *  refreshSetting() reaches stopAwayLink(): what that locks on must
+     *  already be there, or the app dies as it starts. */
+    @Test fun whatTheFirstInitTouchesIsDeclaredAboveIt() {
+        val source = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
+        val init = source.indexOf("    init {")
+        listOf("private val ringLock", "private var readyFrom", "private val forHouse", "private val _ringWhenAway").forEach {
+            val at = source.indexOf(it)
+            assertTrue(it, at in 0 until init)
+        }
+    }
+
+    /** A switch is seen by two collectors. Only the one that starts the new
+     *  house's listen may reset what is known of the house, and before it
+     *  starts it: the other could land after the listen has spoken. */
+    @Test fun onlyTheWatchLoopResetsWhatIsKnownAndBeforeItListens() {
+        val source = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
+        val switch = source.substringAfter("prefs.serverUrl.collect { now ->").substringBefore("ensureRunning()")
+        assertTrue("stopAwayLink()" in switch)
+        assertFalse("_awayHouse.value" in switch)
+        assertFalse("_awayCallsReady.value" in switch)
+        val watch = source.substringAfter("private suspend fun watchLoop()").substringBefore("private suspend fun listenInApp(")
+        val reset = watch.indexOf("awayHouseFor(seenServer, house, _awayHouse.value)")
+        assertTrue(reset >= 0)
+        assertTrue(reset < watch.indexOf("job = scope.launch { listenInApp("))
     }
 }
