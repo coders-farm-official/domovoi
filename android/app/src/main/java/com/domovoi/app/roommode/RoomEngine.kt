@@ -1095,10 +1095,12 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                     when {
                         inCall -> {
                             val heard = callFrame(frame, n, e, mutes)
-                            if (heard != null && e != null) callCommand(mic, frame, e, heard)
+                            // Muted while it was being scored: not acted on.
+                            if (heard != null && e != null && gate.mutes == mutes) callCommand(mic, frame, e, heard, mutes)
                         }
                         e == null -> idleFrame()
-                        else -> if (listenFrame(frame, n, e)) turn(mic, frame, e, "wake_word")
+                        // A wake scored across a Mute (undone or not) is none.
+                        else -> if (listenFrame(frame, n, e) && gate.mutes == mutes) turn(mic, frame, e, "wake_word", mutes)
                     }
                 } catch (ie: InterruptedException) {
                     throw ie
@@ -1176,9 +1178,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     }
 
     /** A whole turn from the wake: acknowledge, capture, reply, follow-ups. */
-    private fun turn(mic: RoomMic, frame: ShortArray, e: Ears, firstTrigger: String) {
+    private fun turn(mic: RoomMic, frame: ShortArray, e: Ears, firstTrigger: String, mutesAtWake: Int) {
         val wokeAt = SystemClock.elapsedRealtime()
-        val mutesAtWake = gate.mutes
         // Taken once: a wake's score is about the capture right after it.
         val wakeScore = wakePeak
         val woken = wakeFired
@@ -1578,8 +1579,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
 
     /** A command in the middle of a call: framed as a turn, so the core
      *  transcribes it instead of relaying it; the call goes on after. */
-    private fun callCommand(mic: RoomMic, frame: ShortArray, e: Ears, heard: Heard) {
-        val outcome = capture(mic, frame, e, "wake_word", CaptureMachine.ackFields(null, false), 0, null, heard.score, heard.slug, calledInCall = true)
+    private fun callCommand(mic: RoomMic, frame: ShortArray, e: Ears, heard: Heard, mutes: Int) {
+        val outcome = capture(mic, frame, e, "wake_word", CaptureMachine.ackFields(null, false), 0, null, heard.score, heard.slug, calledInCall = true, since = mutes)
         if (outcome == CaptureOutcome.SENT) awaitReply(mic, frame)
         e.wake.reset()
         if (inCall) setPhase(Phase.CALL) else setPhase(Phase.LISTENING)
