@@ -245,6 +245,10 @@ struct AwayChatView: View {
         }
     }
 
+    private func renoteReach() {
+        awayCalls?.noteReach(awayCalls?.awayReach(controller.phase) ?? .unknown)
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -277,8 +281,12 @@ struct AwayChatView: View {
         .padding(.vertical, 6)
         // Said again whenever either input moves: the link's phase, or the
         // house's answer to the calls listen.
-        .onChange(of: controller.phase, initial: true) { _, phase in awayCalls?.noteReach(awayCalls?.awayReach(phase) ?? .unknown) }
-        .onChange(of: awayCalls?.listenAudio) { _, _ in awayCalls?.noteReach(awayCalls?.awayReach(controller.phase) ?? .unknown) }
+        .onChange(of: controller.phase, initial: true) { _, _ in renoteReach() }
+        .onChange(of: awayCalls?.listenAudio) { _, _ in renoteReach() }
+        // The calls model threw its noted reach away (a house switch, a new
+        // link): the live phase is said again, in whatever order those came.
+        .onChange(of: awayCalls?.reachResets) { _, _ in renoteReach() }
+        .onChange(of: controller.linkEpoch) { _, _ in renoteReach() }
     }
 
     private func note(_ line: String) -> some View {

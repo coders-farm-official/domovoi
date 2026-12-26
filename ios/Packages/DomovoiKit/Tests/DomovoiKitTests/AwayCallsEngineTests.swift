@@ -427,6 +427,7 @@ final class AwayCallsModelTests: XCTestCase {
     private var ringer = RecordingAwayRinger()
     private var speaker: [Bool] = []
     private var elsewhere = false
+    private var serverNow = "http://192.168.1.20:6369"
     /// Every model a test made, stopped at the end so no wait is left sleeping.
     private var made: [AwayCallsModel] = []
     private let roomModeFlag = RoomModeFlag()
@@ -461,6 +462,7 @@ final class AwayCallsModelTests: XCTestCase {
         speaker = []
         elsewhere = false
         roomModeOn = false
+        serverNow = server
         memory.setCalls(1, for: server)
         link.replies = [
             "call.listen": .open(["calls": 1, "audio": true, "ring_timeout_sec": 30]),
@@ -483,13 +485,12 @@ final class AwayCallsModelTests: XCTestCase {
                        track: Bool = true,
                        sleep: @escaping @Sendable (Int64) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }) -> AwayCallsModel {
         let media = self.media, ticker = self.ticker
-        let server = self.server
         let m = AwayCallsModel(deps: AwayCallsDeps(
             carriesAudio: carriesAudio,
             makeMedia: { media },
             makeTicker: { ticker },
             memory: other ?? memory,
-            server: { server },
+            server: { [weak self] in self?.serverNow ?? "" },
             roomMode: { [roomModeFlag] in roomModeFlag.on },
             audio: audio,
             session: session,
@@ -1187,6 +1188,89 @@ final class AwayCallsModelTests: XCTestCase {
         let waiting = model()
         waiting.update(away: true, active: true)
         XCTAssertEqual(waiting.whyNotCall, CallWhy.linkOff)
+    }
+
+    func testSwitchingHousesForgetsWhatAwayChatSaidAboutTheOldOne() async {
+        for noted in [AwayReach.unreachable, .checking] {
+            setUpFresh()
+            memory.setRooms([kitchen], for: server)
+            let m = model()
+            await listening(m)
+            m.noteReach(noted)
+            XCTAssertNotNil(m.whyNotCall, "\(noted)")
+            m.serverChanged()
+            XCTAssertEqual(m.reach, .unknown)
+            XCTAssertNotEqual(m.effectiveReach, .unreachable)
+            XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
+            // The new house's own listen is asked for; once it answers, the
+            // old verdict leaves nothing behind.
+            await waitFor("the new house's listen answered") { m.listenAudio != nil }
+            XCTAssertNil(m.whyNotCall, "\(noted): the old verdict is gone")
+        }
+    }
+
+    func testTheLivePhaseIsSaidAgainAfterAResetWhicheverCameFirst() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        let before = m.reachResets
+        // The phase was noted, then the model's reset came.
+        m.noteReach(.unreachable)
+        m.serverChanged()
+        XCTAssertEqual(m.reach, .unknown)
+        XCTAssertEqual(m.reachResets, before + 1, "away chat watches this and says the phase again")
+        m.noteReach(.unreachable)    // what away chat then does
+        XCTAssertEqual(m.effectiveReach, .unreachable)
+        XCTAssertEqual(m.whyNotCall, CallWhy.unreachable)
+    }
+
+    func testLinkChangedGuards() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        m.noteReach(.unreachable)
+        m.linkChanged(link)      // the same link object: nothing changed
+        XCTAssertEqual(m.reach, .unreachable)
+        m.linkChanged(nil)
+        XCTAssertEqual(m.reach, .unknown, "no link, no verdict")
+    }
+
+    func testASwitchToAnotherHouseShowsItsFactsAndNoneOfTheOldOnes() async {
+        let houseB = "http://192.168.1.21:6369"
+        memory.setRooms([kitchen], for: server)
+        link.replies["call.listen"] = .open(["calls": 1, "audio": true, "ring_timeout_sec": 45])
+        let m = model()
+        await listening(m)
+        XCTAssertEqual(m.ringTimeoutSec, 45)
+        m.noteReach(.unreachable)
+        XCTAssertEqual(m.rooms, [kitchen])
+        // House B: its own rooms, ring flag and calls; house A's refusal and
+        // listen answer must be gone, and nothing is asked until it answers.
+        let attic = AwayCallRoom(roomID: "attic", label: "Attic")
+        memory.setRooms([attic], for: houseB)
+        memory.setCalls(1, for: houseB)
+        memory.setRingWhenAway(true, for: houseB)
+        link.replies["call.listen"] = .err("rate", "")
+        serverNow = houseB
+        m.serverChanged()
+        XCTAssertEqual(m.rooms, [attic])
+        XCTAssertTrue(m.ringWhenAway)
+        XCTAssertEqual(m.statusCalls, 1)
+        XCTAssertEqual(m.reach, .unknown)
+        XCTAssertEqual(m.ringTimeoutSec, 30, "house A's ring time is gone")
+        await waitFor("house B's own answer") { m.listenAudio == false }
+        XCTAssertEqual(m.whyNotCall, "That's a lot of calls. Try again in a few minutes.", "B's word, not A's")
+        XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
+    }
+
+    func testANewLinkForgetsTheOldPhasesVerdict() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        m.noteReach(.unreachable)
+        m.linkChanged(ScriptedCallSignalling())
+        XCTAssertEqual(m.reach, .unknown)
+        XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
     }
 
     func testADroppedListenSaysCantReachBeforeAnyDial() async {
