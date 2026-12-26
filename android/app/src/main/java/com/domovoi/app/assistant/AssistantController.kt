@@ -3825,6 +3825,8 @@ class AssistantController(
     fun carryOnJob() {
         if (_state.value.conversation.job == null || _state.value.replying || voice?.active == true) return
         beforeJobClaim()
+        // Before the claim: Chat leaving from here on still pauses the job.
+        jobPause = false
         // Claimed in one step: the screen showing and the start-up read can
         // both get here, on two threads, and the job runs once.
         var claimed: StoredConversation? = null
@@ -3839,7 +3841,6 @@ class AssistantController(
             if (c == null) ui else ui.copy(conversation = c, replying = true, thinking = false)
         }
         val c = claimed ?: return
-        jobPause = false
         replyJob = scope.launch { runDocJob(c) {} }
     }
 
