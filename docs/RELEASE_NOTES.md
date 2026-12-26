@@ -124,6 +124,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Answers are checked so they don't say the wake word aloud.** A wake word <!-- manual: talk -->
   in something a model wrote is left out. This helps against slips; it is not
   a guarantee.
+* **Reminders and calendar titles don't say the wake word either.** A whole <!-- manual: talk, updates -->
+  wake word is left out when Domovoi says a reminder, a calendar event, a
+  saved note or an earlier answer; names that only sound close, such as
+  "Alex", are kept. **Upgrade satellite** for one room now waits, like
+  **Upgrade all satellites**, while Domovoi is being updated or restarted.
 * **Upgrading all satellites has a Stop button, and copes with trouble better.** <!-- manual: updates -->
   **Stop** lets the satellite being upgraded finish and starts no more. A
   satellite that failed last time is tried last, so it can't hold up the

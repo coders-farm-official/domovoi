@@ -504,7 +504,7 @@ class MemoryHandler(Handler):
         body = _recased(m.group("body"), getattr(ctx, "said", None)).strip().rstrip(".,!?").strip()
         response = await self._add_memory(body, ctx, session)
         if isinstance(response.data, dict) and response.data.get("memory_id") is not None:
-            response.text = REMEMBER_TO_REPLY.format(body=body)
+            response.text = await say_saved(REMEMBER_TO_REPLY.format(body=body)) or _SAVED_REPLY
             from domovoi.handlers.reminder import offer_remind_at
 
             offer = await offer_remind_at(ctx, session, body)
@@ -592,7 +592,7 @@ class MemoryHandler(Handler):
         memory_id, body = matches[0]
         await repo.delete(memory_id, ctx.person_id)  # type: ignore[arg-type]
         return Response(
-            text=await say_saved(forgotten_text(body)),
+            text=await say_saved(forgotten_text(body)) or "OK, forgotten.",
             session_id=ctx.session_id,
             matched_handler=self.name,
             data={"deleted_memory_id": memory_id, "body": body},
@@ -677,7 +677,7 @@ class MemoryHandler(Handler):
                 await memories.delete(memory_id, owner)
                 await repo.set_context_key(ctx.session_id, LAST_SAVED_KEY, None)  # type: ignore[arg-type]
                 return Response(
-                    text=await say_saved(forgotten_text(body)),
+                    text=await say_saved(forgotten_text(body)) or "OK, forgotten.",
                     session_id=ctx.session_id,
                     matched_handler=self.name,
                     data={"deleted_memory_id": memory_id, "body": body},
@@ -793,7 +793,7 @@ class MemoryHandler(Handler):
         return Response(
             text=await say_saved(
                 "Here's what I remember: " + ". ".join(spoken) + "." + suffix + " " + FORGET_HINT
-            ),
+            ) or "I couldn't read that out just now.",
             session_id=ctx.session_id,
             matched_handler=self.name,
             data={"memories": [{"id": i, "body": b} for i, b, _t, _s in rows]},
@@ -899,7 +899,7 @@ class MemoryHandler(Handler):
             )
         body = _format_favorites(rows)
         return Response(
-            text=await say_saved(f"Your favorites — {body}."),
+            text=await say_saved(f"Your favorites — {body}.") or "I couldn't read that out just now.",
             session_id=ctx.session_id,
             matched_handler=self.name,
             data={

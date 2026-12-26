@@ -264,3 +264,83 @@ async def test_a_chat_turn_after_a_mute_does_not_bring_chat_mode_back() -> None:
     )
 
     assert sess.conversational_mode is False
+
+
+@pytest.mark.asyncio
+async def test_a_mute_marks_a_stored_chat_as_over() -> None:
+    """A talked-over "let's chat" leaves the stored flag with the mirror off."""
+    sess = StreamSession(_FakeWS(), "kitchen")  # type: ignore[arg-type]
+    sess.session_id = None
+    assert sess._chat_muted_out is False
+    await sess._on_device_muted()
+    assert sess._chat_muted_out is True
+
+
+class _Heard:
+    async def transcribe(self, pcm_bytes: bytes) -> str:
+        return "what time is it"
+
+
+def _turn_session(monkeypatch) -> tuple[_FakeWS, StreamSession]:
+    from domovoi import streaming
+
+    async def _route(intent, ctx, session):
+        raise RuntimeError("stop here: only the chat check is being looked at")
+
+    monkeypatch.setattr(streaming, "route", _route)
+    monkeypatch.setattr(streaming, "get_whisper_client", _Heard)
+    ws = _FakeWS()
+    ws.app.state.probe = types.SimpleNamespace(online=True)
+    ws.app.state.greeting_phrases = []
+    ws.app.state.wifi_status = {}
+    ws.app.state.satellite_volume = {}
+    return ws, StreamSession(ws, "kitchen")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_mute_before_the_first_turn_is_not_kept_for_later(monkeypatch) -> None:
+    """A new connection has no session yet: its mark must not end a chat
+    opened afterwards."""
+    _, sess = _turn_session(monkeypatch)
+    assert sess.session_id is None
+    await sess._on_device_muted()
+    await sess._process_utterance(b"\x00" * 3_200, trigger="wake_word")
+    assert sess._chat_muted_out is False
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_stored_chat_from_before_a_mute_is_ended_on_the_device_too(monkeypatch) -> None:
+    ws, sess = _turn_session(monkeypatch)
+    async with session_scope() as s:
+        repo = SessionRepository(s)
+        sid = await repo.get_or_create(None, "kitchen")
+        await repo.set_context_key(sid, "conversational_mode", True)
+    sess.session_id = sid
+    await sess._on_device_muted()
+    await sess._process_utterance(b"\x00" * 3_200, trigger="wake_word")
+
+    assert any(f.get("type") == "chat_end" and f.get("reason") == "muted" for f in ws.sent_text)
+    async with session_scope() as s:
+        assert not (await SessionRepository(s).get_context(sid)).get("conversational_mode")
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_chat_that_cannot_be_cleared_stays_marked_over(monkeypatch) -> None:
+    ws, sess = _turn_session(monkeypatch)
+    async with session_scope() as s:
+        repo = SessionRepository(s)
+        sid = await repo.get_or_create(None, "kitchen")
+        await repo.set_context_key(sid, "conversational_mode", True)
+    sess.session_id = sid
+
+    async def failing() -> bool:
+        return False
+
+    monkeypatch.setattr(sess, "_clear_chat_mode", failing)
+    await sess._on_device_muted()
+    await sess._process_utterance(b"\x00" * 3_200, trigger="wake_word")
+
+    assert sess._chat_muted_out is True and sess.conversational_mode is False
+    assert any(f.get("type") == "chat_end" for f in ws.sent_text)
