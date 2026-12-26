@@ -224,6 +224,15 @@ def test_live_audio_sockets_still_refuse_in_their_own_words(monkeypatch, path) -
     assert codes and codes[0] in ("unauthorized", "not_home_network"), codes
 
 
+@pytest.mark.parametrize("header", ["Via", "X-Forwarded-Proto", "CF-Connecting-IP",
+                                    "True-Client-IP"])
+def test_a_this_pc_route_behind_a_proxy_it_cannot_see_is_the_gates(header) -> None:
+    scope = {"type": "http", "method": "POST", "path": "/v1/host/media-changed",
+             "headers": [(header.lower().encode(), b"x")]}
+    assert core_outside_policy.is_open(scope) is False
+    assert core_outside_policy.is_open({**scope, "headers": []}) is True
+
+
 # ─── room devices ─────────────────────────────────────────────────────────
 
 

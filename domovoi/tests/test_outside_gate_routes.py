@@ -228,6 +228,10 @@ def test_every_socket_refuses_an_outside_caller_with_nothing(monkeypatch, path) 
     ("GET", "/../backend/main.py", False),
     ("GET", "/api/health/recent-problems", False),
     ("GET", "/api/auth/status/", False),
+    ("GET", "/api/documents/text/../../../data.js", False),
+    ("GET", "/x/../data.js", False),
+    ("GET", "/./data.js", False),
+    ("GET", "/" + "a" * 600, False),
 ])
 def test_what_is_open(method, path, open_) -> None:
     scope = {"type": "http", "method": method, "path": path}

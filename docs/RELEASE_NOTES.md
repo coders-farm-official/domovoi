@@ -17,6 +17,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   this browser to continue." Phones and browsers that are already paired or
   signed in work as before. For anything else (a wall display behind your
   proxy, say), pair it once with the household token, or sign in as admin.
+  Your proxy must pass on the visitor's address (`X-Forwarded-For`).
   First-run setup can't be done from outside. A satellite that connects from
   outside your home keeps working if it is already paired; a new one has to
   be paired at home. If your proxy takes IPv6, your

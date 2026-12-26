@@ -2156,8 +2156,10 @@ async def health(
                 "otherwise something between a satellite and this server may "
                 "be relaying its questions, and it must not be listed.", addr,
             )
-            # And where an admin looks: Settings → Rooms says it too.
-            join_problems.addr_refused(addr)
+            # And where an admin looks: Settings → Rooms says it too. Not for
+            # a caller from outside: they would choose what it says.
+            if request is None or not outside_gate.is_outside(request):
+                join_problems.addr_refused(addr)
             block: dict[str, Any] = identity.public_document()
             block["challenge"] = challenge
             block["addr_refused"] = addr

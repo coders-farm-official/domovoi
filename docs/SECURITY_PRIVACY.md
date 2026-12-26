@@ -47,8 +47,9 @@ until they are paired or signed in (`domovoi/outside_gate.py`).
 
 **Who counts as outside.** The connection's address, and every address a
 forwarding header names (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`,
-`CF-Connecting-IP`, `True-Client-IP`), must all be home addresses. A header
-can only make a visitor outside, never home. A request that says it was
+`CF-Connecting-IP`, `True-Client-IP`), must all be home addresses. **Your
+proxy must set or append `X-Forwarded-For` with the visitor's address**: what
+it says is all Domovoi has to go on. A request that says it was
 forwarded but names nobody, or an address that can't be read, is outside.
 Home means loopback, private IPv4, link-local and unique-local IPv6, the
 `100.64.0.0/10` range and a Tailscale tailnet, and a global IPv6 address on
@@ -85,7 +86,16 @@ any global IPv6 address as outside.
 **Limits.** A forwarder that passes on no address and no forwarding header at
 all (a plain TCP tunnel, a router that rewrites the source address) looks
 like home; a public name in `Host` alone isn't taken as evidence, because a
-household may use its own domain at home. Don't publish Domovoi through one.
+household may use its own domain at home. The same goes for a proxy that adds
+no address of its own but passes on whatever `X-Forwarded-For` the visitor
+sent: a visitor can then claim a home address. In nginx that line is
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Don't publish
+Domovoi through a forwarder that can't do that. Calls and kids' room listening
+keep their own, narrower "at home" check, which behind a proxy on another
+machine sees the proxy: there the household token is what protects them. From
+outside, a paired or signed-in browser's media cookie counts on any read, not
+only for pictures and sound.
+
 None of this adds encryption: use HTTPS in your proxy.
 
 ## The tiers

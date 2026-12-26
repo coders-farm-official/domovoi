@@ -37,8 +37,10 @@ OWN_CHECK_ROUTES: frozenset[tuple[str, str]] = frozenset({
 _RELAY = re.compile(r"/v1/player-relay/[^/]+\Z")
 
 #: The live-audio sockets: each asks for a household token or admin Bearer
-#: itself, with no pre-setup grace, and tells the app why in its own words
-#: (calls and kids' listening also refuse any caller from the internet).
+#: itself, with no pre-setup grace, and tells the app why in its own words.
+#: Calls and kids' listening also have their own home-network check
+#: (web_hop.home_caller), which is narrower than this gate's: behind a proxy
+#: elsewhere on the LAN it judges the proxy's address.
 _OWN_CHECK_SOCKETS = re.compile(
     r"/v1/(dropin/[^/]+|kids-listen/[^/]+|calls/listen|calls/[^/]+/audio)\Z")
 
@@ -67,9 +69,11 @@ def is_open(scope: dict[str, Any]) -> bool:
     method = scope.get("method", "")
     if method == "HEAD":
         method = "GET"
-    if method == "GET" and _RELAY.match(path):
+    if (method, path) in OPEN_ROUTES:
         return True
-    return (method, path) in OPEN_ROUTES or (method, path) in OWN_CHECK_ROUTES
+    if (method, path) in OWN_CHECK_ROUTES or (method == "GET" and _RELAY.match(path)):
+        return outside_gate.this_pc_rule_can_judge(scope)
+    return False
 
 
 def room_socket(scope: dict[str, Any]) -> bool:
