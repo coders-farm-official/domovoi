@@ -145,7 +145,7 @@ class CallsLogicTest {
         assertTrue("onEvent = { ev -> synchronized(ringLock) { if (live()) onAwayEvent(ev, link.link, server) } }" in source)
         assertTrue("keep = { synchronized(ringLock) { live() && keepListen(server, it)" in source)
         assertTrue("onEvent = { onAwayEvent(it, mine, server) }" in source)
-        assertTrue("if (!forHouse.write(norm(server)) { heardFromHouse(ev, link) }" in source)
+        assertTrue("if (!forHouse.write(norm(server)) { heardFromHouse(ev, link, norm(server)) }" in source)
         val tail = source.substringAfter("val line = link.run()").substringBefore("CallRingService.stop(context)")
         assertTrue("if (live()) {" in tail)
         // No listen writes what is known of a house past the guard.
