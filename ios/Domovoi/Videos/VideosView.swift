@@ -127,6 +127,13 @@ struct VideosView: View {
             }
         }
         .task(id: model.watchedDeviceID) {
+            // A house switch made while this screen was covered never reached
+            // the visible-only watcher below: the models are told now.
+            if DeviceIDWatch.houseMoved(builtAt: serverBuiltFor, now: model.inputs.serverURL) {
+                videos?.serverChanged()
+                posters?.serverChanged()
+                serverBuiltFor = model.inputs.serverURL
+            }
             if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
                 keptSaves = videos?.saves
                 if serverBuiltFor != model.inputs.serverURL { keptSaves?.serverChanged() }
@@ -135,6 +142,7 @@ struct VideosView: View {
                 devicesBuiltFor = model.deviceID
                 serverBuiltFor = model.inputs.serverURL
             }
+            if serverBuiltFor == nil { serverBuiltFor = model.inputs.serverURL }
             // Built here and not in `init`, for ``HomeView``'s reason: the
             // model needs the container and a `@State` initialiser runs
             // before the view has one.

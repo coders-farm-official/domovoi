@@ -53,6 +53,16 @@ struct PhotosView: View {
             if let photos { content(photos) } else { ProgressView() }
         }
         .task(id: model.watchedDeviceID) {
+            // A house switch made while this screen was covered never reached
+            // the visible-only watcher below: the models are told now.
+            if DeviceIDWatch.houseMoved(builtAt: serverBuiltFor, now: model.inputs.serverURL) {
+                photos?.serverChanged()
+                feedVideos?.serverChanged()
+                feedVideos?.saves.serverChanged()
+                posters?.serverChanged()
+                serverBuiltFor = model.inputs.serverURL
+            }
+
             if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
                 keptSaves = feedVideos?.saves
                 if serverBuiltFor != model.inputs.serverURL { keptSaves?.serverChanged() }
@@ -61,6 +71,7 @@ struct PhotosView: View {
                 devicesBuiltFor = model.deviceID
                 serverBuiltFor = model.inputs.serverURL
             }
+            if serverBuiltFor == nil { serverBuiltFor = model.inputs.serverURL }
             if photos == nil { photos = PhotosModel(container: model.container) }
             if feedVideos == nil { feedVideos = VideosModel(in: model.container, deviceID: model.deviceID, saves: keptSaves) }
             if posters == nil { posters = VideoPosterStore(in: model.container) }
@@ -91,7 +102,9 @@ struct PhotosView: View {
         .onChange(of: shared) { _, now in photos?.setSharedScreen(now) }
         .onChange(of: model.inputs.serverURL) { _, _ in
             guard visible else { return }
+            serverBuiltFor = model.inputs.serverURL
             photos?.serverChanged()
+            feedVideos?.serverChanged()
             posters?.serverChanged()
         }
         .sheet(item: Binding(

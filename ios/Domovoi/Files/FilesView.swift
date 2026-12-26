@@ -163,6 +163,12 @@ struct FilesView: View {
             Text(verbatim: AdminDeleteWords.filesBody(folders: entry.isDir ? 1 : 0, paths: [entry.rel]))
         }
         .task(id: model.watchedDeviceID) {
+            // A house switch made while this screen was covered never reached
+            // the visible-only watcher below: the models are told now.
+            if DeviceIDWatch.houseMoved(builtAt: serverBuiltFor, now: model.inputs.serverURL) {
+                files?.serverChanged()
+                serverBuiltFor = model.inputs.serverURL
+            }
             if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
                 // Another id (a fresh start, or another house's): the old
                 // model stops, so nothing of it is still asking.
@@ -174,6 +180,7 @@ struct FilesView: View {
                 devicesBuiltFor = model.deviceID
                 serverBuiltFor = model.inputs.serverURL
             }
+            if serverBuiltFor == nil { serverBuiltFor = model.inputs.serverURL }
             if deletes == nil { deletes = AdminDeletesModel(admin: model.container.admin) }
             // Built here and not in `init`, for ``HomeView``'s reason: the
             // model needs the container and a `@State` initialiser runs

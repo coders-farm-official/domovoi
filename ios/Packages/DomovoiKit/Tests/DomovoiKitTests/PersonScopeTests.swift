@@ -599,6 +599,13 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertEqual(seen, shell.ownerRevision)
     }
 
+    func testAHouseSwitchUnderACoveredScreenIsSeenWhenItReappears() {
+        XCTAssertFalse(DeviceIDWatch.houseMoved(builtAt: nil, now: server), "nothing built yet")
+        XCTAssertFalse(DeviceIDWatch.houseMoved(builtAt: server, now: server))
+        XCTAssertFalse(DeviceIDWatch.houseMoved(builtAt: server, now: server + "/"), "the same address, written another way")
+        XCTAssertTrue(DeviceIDWatch.houseMoved(builtAt: server, now: otherServer))
+    }
+
     func testTheScreensRebuildDecisionNilNilNilIDIDIDAndIDOther() {
         XCTAssertFalse(DeviceIDWatch.moved(builtFor: nil, to: nil))
         XCTAssertTrue(DeviceIDWatch.moved(builtFor: nil, to: "a"))
