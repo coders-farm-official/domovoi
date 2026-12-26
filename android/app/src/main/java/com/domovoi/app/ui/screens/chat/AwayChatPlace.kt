@@ -21,7 +21,6 @@ import com.domovoi.app.ui.stage.StageAction
 import com.domovoi.app.ui.stage.StageSize
 import com.domovoi.app.ui.stage.StageView
 import com.domovoi.app.ui.stage.awayWaitingCount
-import com.domovoi.app.ui.stage.rememberTryNow
 import com.domovoi.app.ui.stage.chatStatus
 import com.domovoi.app.ui.stage.rememberChatStageView
 import com.domovoi.app.ui.stage.rememberStageSheet
@@ -987,7 +986,12 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 failedUnderMessage = failedLast,
             ),
         )
-        val stage = rememberChatStageView(status, readyAt)
+        val stageState = app.awayStage
+        DisposableEffect(stageState) {
+            stageState.conversations++
+            onDispose { stageState.conversations-- }
+        }
+        val stage = rememberChatStageView(stageState, status, "${session.activeHouse()}#${session.runs}", readyAt)
         val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         // Nothing said yet and room to show it: the whole stage; else a strip.
         val fullStage = entries.isEmpty() && !keyboardUp
@@ -1005,14 +1009,13 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         }
         // "Don't send" on the stage only when there is one waiting message to mean.
         val onlyWaiting = entries.singleOrNull { it.sending }
-        val tryNow = rememberTryNow(stage?.stage)
         var dismissed by remember(stage?.stage) { mutableStateOf(false) }
         val openSheet = rememberStageSheet(stage)
         @Composable
         fun stagePanel(view: StageView, size: StageSize) {
             val shownSize = if (dismissed) StageSize.Strip else size
             HouseStage(
-                tryNow.on(view),
+                view,
                 shownSize,
                 actions = view.actions.filter { a ->
                     when (a) {
@@ -1022,13 +1025,13 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                         else -> true
                     }
                 },
-                enabled = { it != StageAction.TryNow || !tryNow.trying },
-                trying = tryNow.trying,
+                enabled = { it != StageAction.TryNow || !stageState.trying },
+                trying = stageState.trying,
                 openSheet = openSheet,
             ) { a ->
                 when (a) {
                     // A read only: never sends anything by itself.
-                    StageAction.TryNow -> tryNow.run(scope, { session.lightCheck() }) {
+                    StageAction.TryNow -> stageState.tryNow(scope, { session.lightCheck() }) {
                         line = null
                         hooks.askReply()
                     }

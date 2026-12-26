@@ -115,6 +115,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   later. On a Windows or Mac computer, the satellites wait for that part of
   the update too, and a run waits while a channel switch or an offline kit is
   going on.
+* **Android: "allow access" no longer does nothing once Android stops asking** <!-- manual: none (the button now says where to allow it) -->
+  (next Android app release). After permission to see photos, videos or music was
+  refused for good, the app now offers to open its page in the phone's settings. The phone backup screen
+  also no longer says only selected items are backed up when you have allowed
+  all videos, or all photos.
+
 * **Android: photos and videos no longer look empty after "allow all"** <!-- manual: none (nothing new to do; the question now appears where it should) -->
   (next Android app release). On Android 14, allowing all videos could leave
   your photos showing "empty folder", or the other way round, with no way to
