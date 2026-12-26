@@ -329,15 +329,23 @@ async def test_a_playing_room_is_never_cut_off_for_the_new_port(
     assert docker.verbs() == ["stop", "rm", "run"]
 
 
-@pytest.mark.parametrize(("base", "said"), [
-    ("auto", False), ("", False), ("http://192.168.1.20", False), ("http://domovoi.local", False),
-    ("http://[fd00::10]", True), ("http://[2001:db8::1]", True),
-])
-def test_an_ipv6_stream_base_is_said(monkeypatch, caplog, base, said) -> None:
-    monkeypatch.setattr(mpd_provisioner.settings, "mpd_http_base", base)
-    with caplog.at_level(logging.WARNING, logger="domovoi.mpd_provisioner"):
-        mpd_provisioner.note_ipv6_stream_base()
-    assert any("IPv4 only" in r.getMessage() for r in caplog.records) is said
+async def test_a_player_that_cannot_be_asked_is_not_waited_for_for_ever(
+        monkeypatch, tmp_path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label=_before_this_change(), playing=None)
+    await ensure(tmp_path)
+    assert docker.verbs() == []
+    mpd_provisioner._conf_pending_since["office"] -= mpd_provisioner.CONF_DEADLINE_SEC + 1
+    assert await mpd_provisioner.retry_conf_pending() == "office"
+    assert docker.verbs() == ["stop", "rm", "run"]
+
+
+@pytest.mark.parametrize(("label", "queued"), [("old", True), (None, False)])
+async def test_a_player_the_warm_missed_is_queued(monkeypatch, tmp_path, label, queued) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path,
+                        label=label or mpd_provisioner.conf_fingerprint())
+    await mpd_provisioner._queue_if_older("office", 6650, 8050, NAME)
+    assert ("office" in mpd_provisioner.conf_pending()) is queued
+    assert docker.verbs() == []
 
 
 async def test_the_deadline_never_overrides_a_freeze(monkeypatch, tmp_path) -> None:

@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import ipaddress
 import json
 import logging
 import os
@@ -56,7 +55,6 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from sqlalchemy import text
 
@@ -1154,7 +1152,7 @@ async def _conf_verdict(room_id: str, name: str, state: str, control_port: int, 
         _warn_hourly(f"conf:{room_id}", "container %s for room=%s keeps its older mpd.conf: %s",
                      name, room_id, problem)
         return "refused", had
-    if overdue and _may_interrupt(had):
+    if overdue and (_may_interrupt(had) or await _room_playing(control_port) is None):
         return "recreate", had        # past CONF_DEADLINE_SEC: made again while it plays
     if state == "running" and await _room_playing(control_port) is not False:
         return "defer: it stops playing", had
@@ -1198,7 +1196,9 @@ async def retry_conf_pending() -> str | None:
                 _conf_pending.pop(room_id, None)
                 continue              # made again by someone else meanwhile
             waited = time.monotonic() - _conf_pending_since.setdefault(room_id, time.monotonic())
-            overdue = waited >= CONF_DEADLINE_SEC and _may_interrupt(had)
+            # A player that can't be asked isn't playing to anyone.
+            overdue = waited >= CONF_DEADLINE_SEC and (
+                _may_interrupt(had) or await _room_playing(ctrl) is None)
             if not overdue:
                 if await _room_playing(ctrl) is not False:
                     _conf_quiet_since.pop(room_id, None)
@@ -1558,22 +1558,6 @@ async def rebuild_image() -> dict:
     return {"image_id": image_id, "baseline": baseline, "rooms": rooms}
 
 
-def note_ipv6_stream_base() -> None:
-    """A hand-set ``MPD_HTTP_BASE`` naming an IPv6 address: nothing answers
-    there now, so say it rather than leave a silent room."""
-    base = (settings.mpd_http_base or "").strip()
-    try:
-        host = urlsplit(base).hostname or ""
-        version = ipaddress.ip_address(host.split("%", 1)[0]).version
-    except ValueError:
-        return
-    if version == 6:
-        log.warning(
-            "MPD_HTTP_BASE is an IPv6 address, but the rooms' music players answer on IPv4 "
-            "only: music will not play from that address. Set MPD_HTTP_BASE=auto (or to the "
-            "server's IPv4 address) and restart Domovoi.")
-
-
 async def warm_known_rooms() -> int:
     """Restart every previously-provisioned MPD container at startup.
 
@@ -1590,7 +1574,6 @@ async def warm_known_rooms() -> int:
     from domovoi.db.session import session_scope
 
     rooms_warmed = 0
-    note_ipv6_stream_base()
     await _load_room_volumes()
     async with session_scope() as session:
         result = await session.execute(
@@ -1931,12 +1914,24 @@ async def _reconcile_room(room_id: str, ctrl: int, http: int, container: str) ->
         await _after_start(room_id, ctrl)
         return "created"
     if obs.running:
+        await _queue_if_older(room_id, ctrl, http, container)
         return "running"
     outcome = await start_stopped_room(
         room_id, container, why="it hadn't started with the core", container_id=obs.id)
     if outcome == "started":
         await _after_start(room_id, ctrl)
+        await _queue_if_older(room_id, ctrl, http, container)
     return outcome
+
+
+async def _queue_if_older(room_id: str, ctrl: int, http: int, container: str) -> None:
+    """A player the start's warm never looked at, made with older settings:
+    left for the sweeper, which makes it again once its room is quiet."""
+    had = await _conf_label(container)
+    if had is None or had == conf_fingerprint():
+        return
+    _conf_pending_since.setdefault(room_id, time.monotonic())
+    _conf_pending[room_id] = (int(ctrl), int(http), container)
 
 
 # room_id -> its lock: held by whatever MAKES the room's player (from the

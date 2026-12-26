@@ -116,7 +116,8 @@ core (`6370`). Other ports never reach it:
   A Linux install adds no firewall of its own, so your router is what keeps
   them in: an ordinary firewall on the server (`ufw`, for one)
   doesn't stop ports Docker publishes. They used to listen on IPv6 too; a room that is playing during the update keeps its old port setting
-  until it next stops (its music is never cut for this).
+  until it next stops (its music is never cut for this). Listening along
+  needs the server's IPv4 address.
 * **A plugin that runs its own server** (Jellyfin, RomM, Kiwix) publishes that
   server's port. Whatever sign-in that server has is all there is.
 
