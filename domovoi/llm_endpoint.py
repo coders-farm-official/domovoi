@@ -454,8 +454,12 @@ def view() -> dict[str, Any]:
 
 
 def _restricted() -> bool:
-    from domovoi import model_place
+    from domovoi import ai_features, model_place
 
+    # With AI off Ollama isn't asked where its models run, so it says nothing
+    # about limits rather than showing another server's.
+    if ai_features.turned_off() and current().kind == OLLAMA:
+        return False
     return model_place.is_remote("tool") or model_place.is_remote("qa")
 
 

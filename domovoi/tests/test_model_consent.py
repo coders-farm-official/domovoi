@@ -2616,3 +2616,14 @@ async def test_the_video_jobs_unload_is_not_sent_with_ai_off(monkeypatch, on) ->
     with ai_features.override(on):
         await runner.RealBrains().release_vision()
     assert bool(sent) is on
+
+
+def test_with_ai_off_an_ollama_house_is_shown_no_other_server_limits(monkeypatch, tmp_path) -> None:
+    from domovoi import config_env_writer, llm_endpoint
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    for key in llm_endpoint.FIELDS.values():
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(settings, "use_stubs", False)
+    with ai_features.override(False):
+        assert llm_endpoint._restricted() is False
