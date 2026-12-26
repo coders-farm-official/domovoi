@@ -7,7 +7,7 @@ import com.domovoi.app.R
  * The "house stage": what away chat and calls say about the connection, as
  * one picture, a badge (shape and word), a headline, one "what's next" line
  * and at most a few buttons. Pure (the words are string resource ids), so the
- * mapping from the app's real states is unit-tested (ui/stage/*Test.kt).
+ * mapping from the app's real states is unit-tested (the unit tests beside it in ui/stage).
  *
  * Rules the mapping keeps: nothing says "connected" unless the house answered;
  * no bar, percentage or countdown; "restarting" only after the house said

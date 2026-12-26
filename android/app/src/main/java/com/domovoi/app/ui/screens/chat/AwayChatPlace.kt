@@ -1107,11 +1107,12 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             }
             if (stage != null && fullStage) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val small = maxHeight < 380.dp
                     Column(
                         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        stagePanel(stage, if (maxHeight < 380.dp) StageSize.Strip else StageSize.Full)
+                        stagePanel(stage, if (small) StageSize.Strip else StageSize.Full)
                     }
                 }
             }
