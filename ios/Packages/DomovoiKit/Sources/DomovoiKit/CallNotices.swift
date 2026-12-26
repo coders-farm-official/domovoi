@@ -41,11 +41,16 @@ public struct CallNotice: Equatable, Sendable {
     /// What to try, or nil where nothing helps (a hang-up).
     public let tryLine: String?
     public let action: CallNoticeAction?
+    /// The failure's reason code (`timeout`, `udp_blocked`, `no_direct_path`,
+    /// `ended` for a real hang-up, …), which the house stage maps by. Nil for
+    /// a sentence of the house's or the app's own.
+    public let reason: String?
 
-    public init(words: String, tryLine: String? = nil, action: CallNoticeAction? = nil) {
+    public init(words: String, tryLine: String? = nil, action: CallNoticeAction? = nil, reason: String? = nil) {
         self.words = words
         self.tryLine = tryLine
         self.action = action
+        self.reason = reason
     }
 
     /// The words and the try line as one string, for a screen reader.
@@ -86,6 +91,12 @@ public enum CallNotices {
     /// up): the action is offered only then, and only where it helps, which
     /// is wherever the room could not be talked to.
     public static func forReason(_ reason: String, messagePath: Bool) -> CallNotice {
+        var n = notice(reason, messagePath: messagePath)
+        n = CallNotice(words: n.words, tryLine: n.tryLine, action: n.action, reason: reason)
+        return n
+    }
+
+    private static func notice(_ reason: String, messagePath: Bool) -> CallNotice {
         let message: CallNoticeAction? = messagePath ? .sendMessage : nil
         switch reason {
         case "ended":
@@ -122,6 +133,12 @@ public enum CallNotices {
     }
 
     /// An `AwayClosed` link: the house can't be reached over the away link.
+    /// The room's end with no reason before it was in the call: it never
+    /// connected, so not "Call ended." (#334).
+    public static func houseEndedBeforeLive() -> CallNotice {
+        CallNotice(words: couldntConnect, reason: "couldnt_connect")
+    }
+
     public static func linkClosed(messagePath: Bool) -> CallNotice {
         forReason("link_lost", messagePath: messagePath)
     }

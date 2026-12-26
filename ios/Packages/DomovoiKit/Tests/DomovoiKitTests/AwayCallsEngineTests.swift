@@ -890,6 +890,17 @@ final class AwayCallsModelTests: XCTestCase {
         m.dismiss()
         await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
         await waitFor { self.audio.open }
+        // Ended with no reason before the room was in the call: it never
+        // connected (1.6.2, Android #334).
+        link.event("call.media", ["type": "ended", "reason": "ended"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended(CallNotices.houseEndedBeforeLive().words))
+
+        m.dismiss()
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { self.audio.open }
+        link.event("call.media", ["type": "open", "label": "Kitchen"])
+        await waitFor { if case .live = m.call?.phase { return true } else { return false } }
         link.event("call.media", ["type": "ended", "reason": "ended"])
         await waitFor { m.call?.isOver == true }
         XCTAssertEqual(m.call?.phase, .ended("Call ended."))

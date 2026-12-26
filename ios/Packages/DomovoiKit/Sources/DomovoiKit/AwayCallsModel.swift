@@ -292,6 +292,9 @@ public struct AwayCall: Equatable, Sendable {
     public internal(set) var linkPQ = false
     /// The system call screen didn't take the ring: the app's own rings.
     public internal(set) var ringsInApp = false
+    /// The room was in the call at some point (``AwayCall/Phase/live``), so an
+    /// end is "Call ended", not "didn't go through".
+    public internal(set) var wasLive = false
     /// Once the call is over: what happened, what to try, and the action
     /// offered (``CallNotices``). Nil while it runs.
     public internal(set) var endNotice: CallNotice?
@@ -458,6 +461,26 @@ public final class AwayCallsModel {
         AwayCallUnavailable.evaluate(
             carriesAudio: deps.carriesAudio, roomMode: deps.roomMode(), away: away, active: active,
             statusCalls: statusCalls, ringWhenAway: ringWhenAway, hasLink: link != nil, listenAudio: listenAudio)
+    }
+
+    /// What this phone knows about reaching the house, said by the app from
+    /// away chat's link (``AwayReach/init(_:listenAnswered:)``).
+    public private(set) var reach: AwayReach = .unknown
+
+    public func noteReach(_ reach: AwayReach) {
+        if self.reach != reach { self.reach = reach }
+    }
+
+    /// Whether to show the Call button: calls are on at the house, as this
+    /// phone last heard (the signed status's `"calls"`), in a build that
+    /// carries them. It is then always there; a tap says why it can't call.
+    public var showsCallButton: Bool { deps.carriesAudio && statusCalls == 1 }
+
+    /// Why the Call button can't call right now, or nil when a room can be
+    /// picked (``callBlocker(unavailable:reach:busy:roomsKnown:)``).
+    public var whyNotCall: String? {
+        callBlocker(unavailable: unavailable, reach: reach, busy: call.map { !$0.isOver } ?? false,
+                    roomsKnown: !rooms.isEmpty)
     }
 
     /// "Send a message" on a failed call: the call screen goes and the shell
@@ -851,12 +874,18 @@ public final class AwayCallsModel {
         case .open:
             guard c.phase != .live else { return }
             c.phase = .live
+            c.wasLive = true
             call = c
             deadline?.cancel()
             startClock()
             ringer?.callConnected(id: c.id)
         case .ended(let reason):
-            endCall(c, notice: CallNotices.forReason(reason, messagePath: true), stop: .callerEnded)
+            // With no reason before the room was in the call it never
+            // connected: "The call didn't go through" (#334).
+            let notice = reason == "ended" && !c.wasLive
+                ? CallNotices.houseEndedBeforeLive()
+                : CallNotices.forReason(reason, messagePath: true)
+            endCall(c, notice: notice, stop: .callerEnded)
         }
     }
 
@@ -1009,6 +1038,8 @@ public final class AwayCallsModel {
             let words = AwayCallStrings.line(err)
             switch err.code {
             case "room_offline": return CallNotice(words: words, action: .sendMessage)
+            // The house's own refusal, in its words: still "no way home".
+            case "no_direct_path": return CallNotice(words: words, reason: "no_direct_path")
             default: return CallNotice(words: words)
             }
         case is AwayClosed: return CallNotices.linkClosed(messagePath: true)

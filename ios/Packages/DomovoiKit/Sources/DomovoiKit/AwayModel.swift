@@ -15,6 +15,23 @@ public func awayIsAway(_ screen: ShellScreen) -> Bool {
     screen == .localMedia(.outOfReach)
 }
 
+/// The newest proof the house was there: the handshake or any frame read
+/// from it, on any of a session's connections (the clock's seconds). Recorded
+/// only; nothing is sent for it. Dropped by a failed try, a closed connection
+/// or a stop (1.6.2, the header's "Home reachable").
+public final class AwayHeard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var at: Double?
+    private let clock: AwayClock
+
+    public init(clock: AwayClock) { self.clock = clock }
+
+    func record() { let now = clock.now(); lock.withLock { at = now } }
+    func clear() { lock.withLock { at = nil } }
+    /// The clock's seconds, or nil.
+    public var heardAt: Double? { lock.withLock { at } }
+}
+
 /// When the Tor engine runs, and the chat screen's away link while it does.
 ///
 /// **The rule (core-0070):** the engine runs only while the chat screen is
@@ -88,6 +105,15 @@ public final class AwayChatController {
     /// it came. Nil: it didn't say (ready, or an older house). In memory
     /// only; the "getting ready" lines count down to it.
     public private(set) var readyBy: Double?
+    /// The house said `shutting_down` and nothing has connected since: a
+    /// waiting message is "restarting", not just "waiting" (1.6.2).
+    public private(set) var goodbye = false
+    /// What the house last said that keeps chat from working (turned off, or
+    /// this phone not set up there any more), kept after the link ends so the
+    /// conversation still says it. Cleared by a connection that worked.
+    public private(set) var houseNote: String?
+    /// The current session's proof the house was there (``AwayHeard``).
+    public private(set) var heard: AwayHeard?
 
     private let keys: AwayKeyStore
     private let transport: any AwayTransport
@@ -130,6 +156,14 @@ public final class AwayChatController {
 
     /// The enrolment for the active server, if any.
     public var enrolment: AwayEnrolment? { keys.enrolment(for: server()) }
+
+    /// The house was heard from lately enough for the header's "Home
+    /// reachable" (``houseProofMs``). Time-based: a view asks again as it
+    /// watches the clock (every 5 s while on screen).
+    public var proofFresh: Bool {
+        guard let at = heard?.heardAt else { return false }
+        return DomovoiKit.proofFresh(heardAt: Int64(at * 1000), now: Int64(clock.now() * 1000))
+    }
 
     /// The chat on screen goes the away path: the phone is away and has the
     /// keys for this house. At home, chat is today's path, whatever is kept.
@@ -230,6 +264,8 @@ public final class AwayChatController {
     public func keysChanged() {
         pqTick += 1
         keysEpoch += 1
+        houseNote = nil
+        goodbye = false
         // Keys turned off, wiped or set up again: the at-home screen is over.
         if unsentAtHome { chatOpen = false; unsentAtHome = false; unsentHouse = nil }
         if session != nil {
@@ -289,6 +325,8 @@ public final class AwayChatController {
         let token = sessionToken
         let server = enrolment.server
         let keys = keys
+        let heard = AwayHeard(clock: clock)
+        self.heard = heard
         let session = AwaySession(
             enrolment: enrolment, transport: transport, version: version, clock: clock, after: lastStop,
             closed: { [weak self] why in
@@ -310,7 +348,8 @@ public final class AwayChatController {
                     guard let self, self.sessionToken == token else { return }
                     self.hybridLink = hybrid
                 }
-            }
+            },
+            heard: { heard.record() }
         )
         self.session = session
         let client = AwayChatClient(session: session)
@@ -350,8 +389,10 @@ public final class AwayChatController {
                 guard let self, self.sessionToken == token else { return }
                 keys.connected(server)
                 self.readyBy = nil
+                self.cameUp()
                 self.phase = .ready
             } catch {
+                if self?.sessionToken == token { self?.heard?.clear() }
                 guard let self, self.sessionToken == token else { return }
                 // Stopped as asked (DTOR_ERR_STOPPED, or our own stop): quiet.
                 if error as? AwayTransportError == .stopped || error as? AwayClosed == .closedHere {
@@ -374,6 +415,12 @@ public final class AwayChatController {
                 self.phase = .failed(awayFailureLine(error))
             }
         }
+    }
+
+    /// A connection worked: no goodbye or note from before is true any more.
+    private func cameUp() {
+        goodbye = false
+        houseNote = nil
     }
 
     /// The house said "not ready" within ``readyWindow`` seconds of now
@@ -415,6 +462,13 @@ public final class AwayChatController {
         // session since stopped or overtaken by a newer dial never does.
         guard sessionToken == token, session != nil else { return }
         hybridLink = false
+        heard?.clear()
+        switch why {
+        case .bye("shutting_down"): goodbye = true
+        case .bye("away_off"): houseNote = AwayStrings.awayOff
+        case .bye("revoked"): houseNote = AwayStrings.notSetUpAnyMore
+        default: break
+        }
         switch why {
         case .bye("revoked"), .bye("away_off"), .bye("shutting_down"), .silent, .dac2Unanswered:
             phase = .failed(AwayStrings.line(for: why))
@@ -460,6 +514,7 @@ public final class AwayChatController {
         if session != nil, transport.available {
             keys.connected(server())
             readyBy = nil
+            cameUp()
             phase = .ready
         }
     }
@@ -473,6 +528,7 @@ public final class AwayChatController {
         client = nil
         link = nil
         hybridLink = false
+        heard?.clear()
         phase = .off
         let directories = directories
         let keys = keys
@@ -604,6 +660,26 @@ public final class AwayModel {
     }
 
     private var atHome: Bool { controller.atHome }
+
+    /// The saved note the chat says while the link is down (1.6.2): the
+    /// house's last word that chat is turned off or doesn't allow this (read
+    /// at home, or heard as its goodbye), or that this phone isn't set up
+    /// there any more. Without it a conversation opened with nothing running
+    /// said nothing about why. A connection that worked clears the goodbye's;
+    /// the house's word from home isn't used while the link is up.
+    public var savedNote: String? {
+        if controller.phase != .ready, let s = status {
+            switch s.house {
+            case "away_off": return AwayStrings.awayOff
+            case "internet_off": return AwayStrings.internetOff
+            default: break
+            }
+        }
+        if let note = controller.houseNote { return note }
+        if lapsed { return AwayStrings.notSetUpAnyMore }
+        if maybeLapsed { return AwayStrings.mayNotBeSetUp }
+        return nil
+    }
 
     private func keysMoved() {
         keysTick += 1

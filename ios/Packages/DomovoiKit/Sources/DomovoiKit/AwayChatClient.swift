@@ -136,6 +136,8 @@ public actor AwaySession {
     private let hybridCompleted: @Sendable () -> Bool
     /// A connection is open; `true` when it is a DAC2 one.
     private let opened: @Sendable (Bool) -> Void
+    /// A frame came from the house on one of this session's connections.
+    private let heard: @Sendable () -> Void
     /// The previous session's stop (B3): nothing opens before it finished,
     /// so the old session's stop can't reach the engine after this one's
     /// start and kill the new Tor.
@@ -157,8 +159,10 @@ public actor AwaySession {
         closed: @Sendable @escaping (AwayClosed) -> Void = { _ in },
         pin: @Sendable @escaping () throws -> AwayPqPin? = { nil },
         hybridCompleted: @Sendable @escaping () -> Bool = { true },
-        opened: @Sendable @escaping (Bool) -> Void = { _ in }
+        opened: @Sendable @escaping (Bool) -> Void = { _ in },
+        heard: @Sendable @escaping () -> Void = {}
     ) {
+        self.heard = heard
         self.pin = pin
         self.hybridCompleted = hybridCompleted
         self.opened = opened
@@ -205,7 +209,7 @@ public actor AwaySession {
             if stopped { throw AwayClosed.closedHere }
             return connection
         }
-        let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after, pin, hybridCompleted, opened, ownClose] () throws -> AwayConnection in
+        let task = Task { [enrolment, transport, version, clock, handshakeTimeout, closedSink, after, pin, hybridCompleted, opened, ownClose, heard] () throws -> AwayConnection in
             await after?.value
             try Task.checkCancellation()
             // The pin is read BEFORE anything is dialled, and a read that
@@ -224,7 +228,7 @@ public actor AwaySession {
             if AwayPrefaceTestPolicy.classicOnly {
                 let connection = try await Self.attempt(.classic, enrolment: enrolment, transport: transport,
                                                         version: version, clock: clock, timeout: handshakeTimeout,
-                                                        closedSink: closedSink, silentIs: nil, ownClose: ownClose)
+                                                        closedSink: closedSink, silentIs: nil, ownClose: ownClose, heard: heard)
                 opened(false)
                 return connection
             }
@@ -234,7 +238,7 @@ public actor AwaySession {
                 let connection = try await Self.attempt(.hybrid, enrolment: enrolment, transport: transport, version: version,
                                                         clock: clock, timeout: handshakeTimeout,
                                                         closedSink: closedSink, silentIs: pinned ? .dac2Unanswered : nil,
-                                                        ownClose: ownClose)
+                                                        ownClose: ownClose, heard: heard)
                 // R8M-PHONES-6: a new DAC2 session whose pin isn't stored is
                 // not used: it is closed and the connect fails as "can't
                 // reach the house" (the next try handshakes and pins again).
@@ -255,7 +259,7 @@ public actor AwaySession {
             try Task.checkCancellation()
             let connection = try await Self.attempt(.classic, enrolment: enrolment, transport: transport, version: version,
                                                     clock: clock, timeout: handshakeTimeout,
-                                                    closedSink: closedSink, silentIs: nil, ownClose: ownClose)
+                                                    closedSink: closedSink, silentIs: nil, ownClose: ownClose, heard: heard)
             opened(false)
             return connection
         }
@@ -279,13 +283,14 @@ public actor AwaySession {
     private static func attempt(
         _ preface: AwayPreface, enrolment: AwayEnrolment, transport: any AwayTransport, version: String,
         clock: AwayClock, timeout: Double, closedSink: @Sendable @escaping (AwayClosed) -> Void,
-        silentIs: AwayClosed?, ownClose: AwayOwnClose
+        silentIs: AwayClosed?, ownClose: AwayOwnClose, heard: @Sendable @escaping () -> Void
     ) async throws -> AwayConnection {
         let stream = try await transport.open(enrolment.endpoint, clientAuth: enrolment.clientAuth)
         let connection = AwayConnection(stream: stream, phoneKey: try enrolment.noiseKey(),
                                         housePublicKey: enrolment.houseNoisePublic, version: version, clock: clock,
                                         preface: preface)
         let mayFallBack = preface == .hybrid && silentIs == nil
+        await connection.setOnHeard(heard)
         await connection.onClose { why in
             // Our own stop or a cancelled dial is never the house hanging
             // up: not silence, not an unanswered DAC2.

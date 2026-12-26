@@ -1671,6 +1671,24 @@ extension ChatModel {
         }
     }
 
+    /// The stage's "Try now" (1.6.2): one read-only request over the away link
+    /// (the chat list). It never sends a message and never retries one. When it
+    /// worked the header follows it (``awayAnswered``), the list is read again,
+    /// and a reply that was cut off is asked for. True when the house answered.
+    public func awayTryNow() async -> Bool {
+        guard let link = awayBox.link else { return false }
+        do {
+            _ = try await link.threads(archived: false)
+        } catch {
+            awayAnswered?(error)
+            return false
+        }
+        awayAnswered?(nil)
+        threads.refresh()
+        if awayReplyDropped, !sending, let openThread { loadMessages(openThread, resume: true) }
+        return true
+    }
+
     /// Stop this phone's reply in the open chat (`chat.cancel`). The stream
     /// ends with the house's `cancelled` error and the partial reply is kept,
     /// as at home.
