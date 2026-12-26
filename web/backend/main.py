@@ -880,7 +880,10 @@ async def which_house(request: Request, response: Response) -> dict[str, Any]:
             if not known:
                 known = await _knows_browser_id(s, request)
     except Exception:  # noqa: BLE001 — the dashboard asks again
-        house, known = house_id.last_known(), False
+        # The id alone, to a caller that showed nothing: "not known" for one
+        # that did would be taken as this house's answer about it.
+        showed = request.cookies or request.headers.get(admin_auth.DEVICE_TOKEN_HEADER)
+        house, known = (None if showed else house_id.last_known()), False
         if house is None:
             raise HTTPException(status_code=503, detail="the database did not answer") from None
     return {"house_id": house, "known_browser": known}

@@ -83,8 +83,9 @@
  * again whether it knows this browser (rescue). The claim key, resume key
  * and guest screen key never go out under their bare names before a house
  * has shown it is theirs. Until the first answer nothing credentialed is sent; the tab asks
- * again before a socket reconnect and after offline/visibility changes, and
- * reloads if a different house answers.
+ * again before the state and co-editing sockets reconnect (not the Games
+ * plugin's own socket) and after offline/visibility changes, and reloads if
+ * a different house answers.
  *
  * This stops mix-ups between honest houses. It is no defence against a
  * hostile house served at the same address: its own page script reads all of
@@ -162,9 +163,9 @@ const House = (() => {
   };
 
   // ── Moving the old values to a house that has shown it is theirs ────
-  const transfer = (from, to, remove) => {
+  const transfer = (from, to, remove, overwrite) => {
     const v = get(from);
-    if (v === null || get(to) !== null) return true;
+    if (v === null || (!overwrite && get(to) !== null)) return true;
     if (!set(to, v)) {
       if (!remove) return false;
       drop(from);
@@ -183,7 +184,8 @@ const House = (() => {
     } catch { /* no listing: nothing to keep a copy for */ }
     return false;
   };
-  const move = (h) => {
+  // `overwrite`: the old values replace what was made at this house meanwhile.
+  const move = (h, overwrite) => {
     // Through the server switcher, the once-per-browser values are the
     // page's own house's too: copied, not taken. And before the page's own
     // house takes them, a copy is kept for a switcher server not asked yet.
@@ -192,10 +194,10 @@ const House = (() => {
       GLOBAL.forEach((n) => transfer(n, `${n}#legacy`, false));
     }
     const token = suffixed(TOKEN);
-    if (!transfer(token, `${token}#${h}`, true)) return;   // no room: stay as before
-    PER_SERVER.forEach((n) => { const k = suffixed(n); transfer(k, `${k}#${h}`, true); });
+    if (!transfer(token, `${token}#${h}`, true, overwrite)) return;   // no room: stay as before
+    PER_SERVER.forEach((n) => { const k = suffixed(n); transfer(k, `${k}#${h}`, true, overwrite); });
     GLOBAL.forEach((n) => {
-      transfer(n, `${n}#${h}`, !viaSwitcher);
+      transfer(n, `${n}#${h}`, !viaSwitcher, overwrite);
       if (viaSwitcher) transfer(`${n}#legacy`, `${n}#${h}`, false);
     });
     set(markerKey(h), 'adopted');
@@ -275,23 +277,31 @@ const House = (() => {
     return true;                                   // 'later': decided another day
   };
   // This house accepted `token` (a pairing, a sign-in) and the old values
-  // were not moved to it. If it knows this browser they are its own after
-  // all: they replace what was made meanwhile.
+  // were not moved to it. Only proof that this house itself issued moves
+  // them: the old token, or the device key cookie. The browser id proves
+  // much less (before 1.6.2 every house at an address saw the same one), so
+  // it only brings back the id and the name: no key of any kind, and the
+  // old set stays where it is.
   const rescue = async (h, token) => {
     const mark = get(markerKey(h));
     if (mark === 'adopted' || mark === 'own' || !hasOld()) return;
-    const known = await knowsMe(token);
-    if (known === null) return;
-    if (!known) { set(markerKey(h), 'own'); return; }
-    PER_SERVER.concat(GLOBAL).forEach((n) => {
-      if (n === TOKEN || n === REFUSED || n === 'domovoi-device-token-wait') return;
-      const k = PER_SERVER.includes(n) ? suffixed(n) : n;
-      const v = get(k);
-      if (v === null) return;
-      if (set(`${k}#${h}`, v) && !(base() && GLOBAL.includes(n))) drop(k);
-    });
-    [TOKEN, REFUSED, 'domovoi-device-token-wait'].forEach((n) => drop(suffixed(n)));
-    set(markerKey(h), 'adopted');
+    if (token === get(suffixed(TOKEN))) { move(h, true); return; }
+    const byKey = await knowsMe(null);
+    if (byKey === null) return;
+    if (byKey) {
+      [TOKEN, REFUSED, 'domovoi-device-token-wait'].forEach((n) => drop(suffixed(n)));
+      move(h, true);
+      return;
+    }
+    const byId = await knowsMe(token);
+    if (byId === null) return;
+    if (byId) {
+      ['domovoi-client-id', 'domovoi-device-name'].forEach((n) => {
+        const v = get(n);
+        if (v !== null) set(`${n}#${h}`, v);
+      });
+    }
+    set(markerKey(h), 'own');
   };
 
   // ── Asking ──────────────────────────────────────────────────────────

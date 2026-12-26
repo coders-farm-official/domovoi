@@ -844,7 +844,8 @@ does not check which server answers, unlike the apps. Since 1.6.2 it does
 keep what it stores apart per house (a random id from `GET /api/house`, and
 device cookies named after it), so two houses it visits at one address
 (`domovoi.local` on two networks) no longer mix each other up. That stops
-accidents between honest houses only. It is **no defence** against a
+accidents between honest houses only (the
+Games plugin's own socket does not ask again before it reconnects). It is **no defence** against a
 hostile server answering at the same address: a page it serves reads all of
 the browser's storage for that address, and the browser sends it every
 cookie for that name, and it can claim another house's id.

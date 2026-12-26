@@ -247,6 +247,22 @@ const scenarios = {
     };
     return { known: await run(['browser-a']), unknown: await run([]) };
   },
+  // Paired at A, B saw the same browser id before 1.6.2: pairing at B moves
+  // no key of A's, and A still finds everything.
+  async shared_id() {
+    const storage = makeStorage(OLD);
+    const net = { house: 'B', rows: ['browser-a'] };
+    const b = await load(storage, net);
+    await b.post();
+    await b.Auth.checkAndPair('token-B');
+    const paired = b.calls.length;
+    await b.post();
+    const toB = sent(b, paired);
+    net.house = 'A';
+    const a = await load(storage, net);
+    await a.post();
+    return { claimToB: sent(b).includes('claim-A'), idAtB: toB.includes('browser-a'), aSent: sent(a) };
+  },
   // A claim key never goes out under its old name before a house is shown.
   async unpaired_elsewhere() {
     const p = await load(makeStorage({ 'domovoi-client-id': 'browser-a', 'domovoi-claim-key': 'claim-A' }),
@@ -337,7 +353,7 @@ const scenarios = {
 })();
 """
 
-NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,unpaired_elsewhere,adoption,older,"
+NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app")
 
 
@@ -386,10 +402,16 @@ def test_a_changed_token_at_the_same_house_keeps_who_this_browser_is(results) ->
     assert "claim-A" in sent and "browser-a" in sent and "token-A" in sent
 
 
-def test_a_house_set_aside_gets_its_browser_back_when_it_shows_it_knows_it(results) -> None:
+def test_a_house_set_aside_gets_only_the_browser_id_back(results) -> None:
     r = results["rescued_at_pairing"]
-    assert r["known"] == {"early": False, "claim": True, "id": True}
+    assert r["known"] == {"early": False, "claim": False, "id": True}
     assert r["unknown"] == {"early": False, "claim": False, "id": False}
+
+
+def test_a_shared_browser_id_moves_no_key_to_another_house(results) -> None:
+    r = results["shared_id"]
+    assert r["claimToB"] is False and r["idAtB"] is True
+    assert "token-A" in r["aSent"] and "claim-A" in r["aSent"] and "browser-a" in r["aSent"]
 
 
 def test_an_unpaired_browser_never_hands_over_the_claim_key(results) -> None:

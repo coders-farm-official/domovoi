@@ -330,18 +330,28 @@
     });
     // The provider reconnects by itself: ask which house this is first
     // (auth.js House), so another one at this address gets no token.
-    provider.on('connection-close', function () {
+    var tries = 0;
+    provider.on('status', function (e) { if (e && e.status === 'connected') tries = 0; });
+    provider.on('connection-close', function (event) {
       var H = g('House');
       if (!H || !provider.shouldConnect) return;   // closed on purpose
+      // Refused for good (the provider's own 4400s): leave it closed. The
+      // provider says "close" before it decides that.
+      if (event && provider.shouldReconnect && !provider.shouldReconnect(event, provider)) return;
       H.markStale();
       if (!H.blocked()) return;
-      provider.disconnect();
+      // Holds the provider's own timer; disconnect() would re-enter it here.
+      provider.shouldConnect = false;
       var again = function () {
         if (ydoc.isDestroyed) return;
-        H.ensure().then(function (ok) {
+        tries += 1;
+        setTimeout(function () {
           if (ydoc.isDestroyed) return;
-          if (ok) provider.connect(); else setTimeout(again, 5000);
-        });
+          H.ensure().then(function (ok) {
+            if (ydoc.isDestroyed) return;
+            if (ok) provider.connect(); else again();
+          });
+        }, Math.min(250 * Math.pow(2, tries - 1), 10000));
       };
       again();
     });
