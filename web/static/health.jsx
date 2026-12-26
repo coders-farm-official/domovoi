@@ -1126,6 +1126,12 @@ const HealthRecentProblems = () => {
             )}
             {copied && <span className="health-mem-facts" role="status">{copied}</span>}
           </div>
+          {r.data && r.data.outside_refused_at && (
+            <div className="health-mem-facts" data-problems-outside="1">
+              Someone reached your house from outside your home network and was asked to sign in
+              {' · last '}{relTime(r.data.outside_refused_at)}
+            </div>
+          )}
           {coreMissing && (
             <div className="health-mem-missing" data-problems-core={r.data.core}>
               {r.data.core === 'unreachable'

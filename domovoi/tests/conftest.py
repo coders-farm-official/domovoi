@@ -413,6 +413,24 @@ _FH_BASELINE: list = []
 
 
 @pytest.fixture(autouse=True)
+def _test_client_is_at_home(monkeypatch):
+    """Starlette's TestClient gives its peer as a word, not an address, which
+    the outside gate rightly treats as outside (domovoi/outside_gate.py).
+    Tests stand at home unless they give an address of their own. Only here:
+    the server has no such exception."""
+    from domovoi import outside_gate
+
+    real = outside_gate.peer_address
+
+    def peer_address(conn):
+        host = real(conn)
+        return "127.0.0.1" if host == "testclient" else host
+
+    monkeypatch.setattr(outside_gate, "peer_address", peer_address)
+    outside_gate.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_friend_houses_state():
     """Every module-level container, lock and stateful object of
     domovoi.friend_houses goes back to how it stood at import after each

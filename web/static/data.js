@@ -254,8 +254,16 @@ const _authHeaders = () => {
 // A refusal on the DEVICE tier: the server's detail names the header it
 // wanted ("X-Device-Token or admin session required", or the cookie-only
 // 403). Anything else that is 401/403 is the admin tier's business.
+// A caller from outside the home network with no credential (or a household
+// token the server didn't take) is answered 401 with this code
+// (domovoi/outside_gate.py). Pairing or signing in is the answer.
+const _isOutsideRefusal = (status, text) => (
+  status === 401 && /"code"\s*:\s*"outside_home"/.test(String(text || ''))
+);
+
 const _isDeviceTokenRefusal = (status, text) => (
-  (status === 401 || status === 403) && /x-device-token|device token/i.test(String(text || ''))
+  ((status === 401 || status === 403) && /x-device-token|device token/i.test(String(text || '')))
+  || _isOutsideRefusal(status, text)
 );
 
 /* ── A device an admin BLOCKED, told apart from a missing credential ──
@@ -665,6 +673,10 @@ const _pairAgain = async (refusedDeviceToken) => {
   } catch { return false; }
 };
 
+const _noteOutsideHome = () => {
+  try { if (typeof Auth !== 'undefined' && Auth.noteOutsideHome) Auth.noteOutsideHome(); } catch {}
+};
+
 const _maybeRequestPairing = () => {
   try { if (typeof Auth !== 'undefined' && Auth.requestPairing) Auth.requestPairing(); } catch {}
 };
@@ -798,6 +810,9 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
     // to wait: it stops going out at once (auth.js), before anything below
     // prompts or replays.
     _noteDeviceAnswer(r.status, text, r, refusedDeviceToken);
+    // Said once a page, on a read nobody pressed too: otherwise a visitor
+    // from outside gets empty panels and no reason.
+    if (_isOutsideRefusal(r.status, text)) _noteOutsideHome();
     // Only a mutation can be the block — reads are never blocked — and
     // probing on every refused GET would cost a request per empty panel.
     if (!deviceRefusal && _isMutation(method) && !noPrompt && _isAuthStatus(r.status)) {

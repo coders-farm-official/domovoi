@@ -2134,6 +2134,12 @@ async def bulk_import(...): ...
 | `@device_endpoint` | the household `X-Device-Token` (every paired browser, phone and satellite sends it) or an admin Bearer | daily household actions — playing, favoriting, saving and editing the household's own lists, making the server fetch a URL the caller chose (the outbound-URL check still applies) | playback and the room queue, podcast subscribe / unsubscribe / poll, news feeds, playlists, saving a document |
 | `@open_endpoint` | anyone who can reach the port | only what must work with no credential at all | the kiosk transport row |
 
+A caller from outside the home network (a household's own proxy or tunnel)
+needs the household token or an admin session before any route, an
+`@open_endpoint` one included: a webhook that arrives from the internet with
+neither is refused `401` with `code: "outside_home"`
+([SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#reaching-your-house-from-outside)).
+
 `@device_endpoint` answers exactly like the core's device-tier routes: `401`
 with nothing, `403` on the dashboard cookie alone (rendering a page is not
 acting), `429` with `Retry-After` once a source keeps presenting wrong
