@@ -13,6 +13,13 @@ import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.domovoi.app.R
 
+/** What the controller says to the person about a ring. */
+interface RingNotices {
+    fun ring(ring: Ring, forMs: Long)
+    fun cancelRing(callId: String)
+    fun missed(callId: String, label: String? = null)
+}
+
 /**
  * Calls' notifications (1.6.0). Four channels:
  *
@@ -26,13 +33,6 @@ import com.domovoi.app.R
  *   screen, and Answer is always a person's press.
  * - "Missed calls": a ring nobody answered.
  */
-/** What the controller says to the person about a ring. */
-interface RingNotices {
-    fun ring(ring: Ring)
-    fun cancelRing(callId: String)
-    fun missed(callId: String, label: String? = null)
-}
-
 class CallNotifier(private val context: Context) : RingNotices {
     private val nm = context.getSystemService(NotificationManager::class.java)
 
@@ -40,7 +40,7 @@ class CallNotifier(private val context: Context) : RingNotices {
         createChannels(context)
     }
 
-    override fun ring(ring: Ring) {
+    override fun ring(ring: Ring, forMs: Long) {
         val n = NotificationCompat.Builder(context, CHANNEL_INCOMING)
             .setSmallIcon(R.drawable.ic_stat_domovoi)
             .setContentTitle(ring.title)
@@ -49,7 +49,7 @@ class CallNotifier(private val context: Context) : RingNotices {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOngoing(true)
             .setAutoCancel(false)
-            .setTimeoutAfter(RING_TIMEOUT_MS)
+            .setTimeoutAfter(forMs)
             .setContentIntent(activity(ring.callId, CallActivity.ACTION_SHOW, 10))
             .addAction(0, "Decline", decline(ring.callId))
             .addAction(0, "Answer", activity(ring.callId, CallActivity.ACTION_ANSWER, 11))

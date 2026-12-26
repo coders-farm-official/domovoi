@@ -92,7 +92,7 @@ class CallsControllerLaunchTest {
         val rung = mutableListOf<String>()
         val cancelled = mutableListOf<String>()
         val missed = mutableListOf<String>()
-        override fun ring(ring: Ring) { rung += ring.callId }
+        override fun ring(ring: Ring, forMs: Long) { rung += ring.callId }
         override fun cancelRing(callId: String) { cancelled += callId }
         override fun missed(callId: String, label: String?) { missed += "$callId $label" }
     }
@@ -140,9 +140,40 @@ class CallsControllerLaunchTest {
     @Test fun aHomeRingWithNoWordOfItsEndIsSaidAsMissedAfterItsTime() {
         val seen = Recorded()
         val calls = rungAtHome(seen)
-        calls.call("endUnheard", ring)
+        calls.call("endUnheard", ring, false)
         assertEquals(null, calls.incoming.value)
         assertEquals(listOf("$id Kitchen"), seen.missed)
+    }
+
+    /** The person pressed Answer and the house hasn't replied yet. */
+    private fun CallsController.pressed() {
+        val answering = CallsController::class.java.declaredClasses.first { it.simpleName == "Answering" }
+            .declaredConstructors.first { it.parameterCount == 4 }.apply { isAccessible = true }
+            .newInstance(ring, server, ByteArray(32), "SHA256:x")
+        setField(this, "answering", answering)
+    }
+
+    @Test fun aCallBeingAnsweredIsNotTornDownAtItsTimeNorSaidAsMissed() {
+        val seen = Recorded()
+        val calls = rungAtHome(seen)
+        calls.pressed()
+        calls.call("endUnheard", ring, false)
+        assertEquals("still up for the house's reply", ring, calls.incoming.value)
+        calls.serviceDestroyed()
+        assertEquals(null, calls.incoming.value)
+        assertEquals(CallsText.AUDIO_FAILED, calls.notice.value)
+        assertEquals(emptyList<String>(), seen.missed)
+    }
+
+    @Test fun aRingIsHeldAsLongAsItsHouseRings() {
+        assertEquals(45_000L, ringWaitMs(0, 45_000))
+        assertEquals(45_000L, ringWaitMs(30, 45_000))
+        assertEquals(125_000L, ringWaitMs(120, 45_000))
+        assertEquals(305_000L, ringWaitMs(9_999, 45_000))
+        val machine = RingLineMachine("phone", "SHA256:x", ByteArray(32))
+        machine.onText("""{"type":"challenge","challenge":"ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1-f4CBgoM"}""")
+        machine.onText("""{"type":"listening","calls":1,"ring_timeout_sec":120}""")
+        assertEquals(120, machine.ringTimeoutSec)
     }
 
     @Test fun aCallAnsweredElsewhereBeforeTheHandoverIsSaidSo() {
