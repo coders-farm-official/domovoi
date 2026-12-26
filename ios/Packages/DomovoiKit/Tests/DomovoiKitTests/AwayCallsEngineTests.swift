@@ -1189,6 +1189,24 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertNil(m.call, "the card doesn't dial into a dead link")
     }
 
+    /// An ERR is the house ANSWERING (Android's StreamEnd.Refused): it is
+    /// reachable, and the button gives the house's own no-audio words.
+    func testAnErrorAnswerToTheListenIsTheHouseAnsweringNotUnreachable() async {
+        for code in ["unavailable", "rate"] {
+            setUpFresh()
+            link.replies["call.listen"] = .err(code, "")
+            memory.setRooms([kitchen], for: server)
+            let m = model()
+            m.update(away: true, active: true)
+            m.linkChanged(link)
+            await waitFor("answered with \(code)") { m.listenAudio == false }
+            XCTAssertEqual(m.whyNotCall, CallWhy.noAudio, code)
+            XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable, code)
+            await m.dial(kitchen)
+            XCTAssertNil(m.call, "\(code): no dial")
+        }
+    }
+
     func testAListenAnsweredAgainIsReachableAgain() async {
         memory.setRooms([kitchen], for: server)
         let m = modelWithoutGrace()   // the tried-again wait is over at once

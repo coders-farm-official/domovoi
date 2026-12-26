@@ -609,6 +609,10 @@ public final class AwayCallsModel {
         let mine = listenToken
         listenTask = Task { @MainActor [weak self] in
             var retry = true
+            // The stream ended or failed in transit with NO answer from the
+            // house (Android's `StreamEnd.Dropped`). An ERR is the house
+            // answering, never this.
+            var dropped = false
             do {
                 let answers = try await link.callRequest(.callListen)
                 for try await answer in answers {
@@ -631,6 +635,7 @@ public final class AwayCallsModel {
                         self.listenSaid(event)
                     }
                 }
+                dropped = true
             } catch let err as AwayErr {
                 // An older house (`bad_request`), or calls switched off: no
                 // away calling until something changes.
@@ -639,13 +644,14 @@ public final class AwayCallsModel {
                 if err.code != "unavailable" && err.code != "rate" { retry = false }
             } catch {
                 guard self != nil else { return }
+                dropped = true
             }
             guard let self, mine == self.listenToken else { return }
             self.listenTask = nil
             // The stream ended or failed with no answer from the house about
             // calls and not because a newer listen replaced it: it dropped.
             // What it said before is no longer true.
-            if retry {
+            if retry && dropped {
                 self.listenDropped = true
                 self.listenAudio = nil
             }
