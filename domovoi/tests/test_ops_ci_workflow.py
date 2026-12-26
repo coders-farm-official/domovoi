@@ -13,9 +13,11 @@ Pure file checks: no network, never skips.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -431,20 +433,36 @@ def _write(repo: Path, rel: str, text: str) -> None:
     (repo / rel).write_bytes(text.encode("utf-8"))
 
 
-def _outputs(tmp_path: Path, change, event: str = "pull_request") -> dict[str, str]:
-    """The ``changes`` job's outputs for one commit on top of a repository
-    holding this ci.yml."""
+def _commit(repo: Path, change, message: str) -> str:
+    change(repo)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _new_repo(tmp_path: Path) -> tuple[Path, str]:
+    """A repository holding this ci.yml, and its first commit."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q", ".")
-    _write(repo, ".github/workflows/ci.yml", CI_YML.read_text(encoding="utf-8"))
-    _write(repo, "mac/a.txt", "a\n")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "base")
-    before = _git(repo, "rev-parse", "HEAD")
-    change(repo)
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-qm", "change")
+
+    def first(r: Path) -> None:
+        _write(r, ".github/workflows/ci.yml", CI_YML.read_text(encoding="utf-8"))
+        _write(r, "mac/a.txt", "a\n")
+
+    return repo, _commit(repo, first, "base")
+
+
+def _outputs(tmp_path: Path, change, event: str = "pull_request") -> dict[str, str]:
+    """The ``changes`` job's outputs for one commit on top of that
+    repository."""
+    repo, before = _new_repo(tmp_path)
+    _commit(repo, change, "change")
+    return _run_filter(tmp_path, repo, before, event)
+
+
+def _run_filter(tmp_path: Path, repo: Path, before: str, event: str) -> dict[str, str]:
+    """The filter step run at ``repo``'s HEAD, the event naming ``before``."""
     # The script fetches the base from origin; here the repository is its own.
     _git(repo, "remote", "add", "origin", repo.as_posix())
     _git(repo, "config", "uploadpack.allowAnySHA1InWant", "true")
@@ -490,3 +508,75 @@ def test_the_filter_step_starts_the_apple_jobs_a_change_reaches(tmp_path, change
 def test_a_run_started_by_hand_runs_the_apple_jobs(tmp_path) -> None:
     out = _outputs(tmp_path, lambda r: _write(r, "README.md", "x\n"), event="workflow_dispatch")
     assert (out["ios"], out["mac"]) == ("true", "true")
+
+
+def _stale_base(tmp_path: Path, change, base_change) -> tuple[Path, str]:
+    """A pull request's merge commit (HEAD) whose base moved on after the
+    event was made: the repository, and the old base the event still names."""
+    repo, stale = _new_repo(tmp_path)
+    base = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "pr")
+    _commit(repo, change, "the pull request")
+    _git(repo, "checkout", "-q", base)
+    _commit(repo, base_change, "folded into the base since")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "the merge GitHub tests", "pr")
+    return repo, stale
+
+
+def _base_moves(repo: Path) -> None:
+    _write(repo, "mac/from-the-base.txt", "b\n")
+    _write(repo, "web/static/settings.jsx", "b\n")
+
+
+@requires_bash
+@pytest.mark.parametrize("change, ios, mac", [
+    pytest.param(lambda r: _write(r, "README.md", "x\n"), "false", "false", id="docs-only"),
+    pytest.param(lambda r: _write(r, "ios/x.swift", "x\n"), "true", "false", id="its-own-ios-file"),
+    pytest.param(lambda r: _write(r, "mac/b.txt", "b\n"), "false", "true", id="its-own-mac-file"),
+])
+def test_a_stale_base_does_not_add_the_bases_own_changes(tmp_path, change, ios, mac) -> None:
+    repo, stale = _stale_base(tmp_path, change, _base_moves)
+    out = _run_filter(tmp_path, repo, stale, "pull_request")
+    assert (out["ios"], out["mac"]) == (ios, mac)
+
+
+@requires_bash
+def test_a_push_of_a_merge_still_compares_with_what_was_there_before(tmp_path) -> None:
+    repo, before = _stale_base(tmp_path, lambda r: _write(r, "README.md", "x\n"), _base_moves)
+    out = _run_filter(tmp_path, repo, before, "push")
+    assert (out["ios"], out["mac"]) == ("true", "true")
+
+
+@requires_bash
+def test_a_pull_request_run_on_a_commit_that_is_no_merge_keeps_the_events_base(tmp_path) -> None:
+    repo, before = _new_repo(tmp_path)
+    _commit(repo, _base_moves, "first")
+    _commit(repo, lambda r: _write(r, "README.md", "x\n"), "second")
+    out = _run_filter(tmp_path, repo, before, "pull_request")
+    assert (out["ios"], out["mac"]) == ("true", "true")
+
+
+@requires_bash
+@pytest.mark.parametrize("event", ["pull_request", "push"])
+def test_a_previous_commit_that_cannot_be_fetched_runs_everything(tmp_path, event) -> None:
+    repo, _ = _new_repo(tmp_path)
+    _commit(repo, lambda r: _write(r, "README.md", "x\n"), "change")
+    out = _run_filter(tmp_path, repo, "1" * 40, event)
+    assert set(out.values()) == {"true"}
+
+
+@pytest.mark.parametrize("result, hint", [("cancelled", True), ("failure", False)])
+def test_ci_passed_fails_and_says_what_to_do_about_a_cancelled_job(result, hint) -> None:
+    (step,) = _ci()["jobs"]["ci-ok"]["steps"]
+    code = step["run"].split("python3 -c '", 1)[1].rsplit("'", 1)[0]
+    needs = json.dumps({"docs": {"result": "success"}, "ios": {"result": result}})
+    p = subprocess.run([sys.executable, "-c", code], input=needs, capture_output=True, text=True,
+                       timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert p.returncode == 1, p.stdout + p.stderr
+    assert f"ios={result}" in p.stdout
+    assert ("Re-run failed jobs" in p.stdout) is hint
+
+
+def test_the_filter_job_checks_out_the_merge_commits_parents() -> None:
+    (checkout,) = [s for s in _ci()["jobs"]["changes"]["steps"] if "checkout" in s.get("uses", "")]
+    assert checkout["with"]["fetch-depth"] == 2
