@@ -9,6 +9,11 @@ import XCTest
 @MainActor
 final class ServerPickerModelTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     private let server = "http://10.0.0.42:6369"
     private let other = "http://10.0.0.7:6369"
 

@@ -11,6 +11,11 @@ import XCTest
 @MainActor
 final class PairingFieldModelTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     private let server = "http://10.0.0.42:6369"
     private let token = "household-abcdef"
 

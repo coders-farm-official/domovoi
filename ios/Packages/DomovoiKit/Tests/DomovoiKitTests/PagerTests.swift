@@ -16,6 +16,11 @@ import XCTest
 @MainActor
 final class PagerTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     // MARK: - the rig
 
     /// A row with a key. `name` is optional so that a server which stops
@@ -447,7 +452,7 @@ final class PagerTests: XCTestCase {
         feed.park.set(true)
         list.reset()
         // The park is reached on the main actor; let it get there.
-        while feed.count == 0 { await Task.yield() }
+        await settleOnWall({ feed.count > 0 }, "the parked first page")
 
         // The term changes while page one is in flight. A new pager is what
         // Music actually builds for a new query; a reset is the narrower case
@@ -470,7 +475,7 @@ final class PagerTests: XCTestCase {
 
         // Now the old term's page comes back, into a list that has moved on.
         feed.release.open()
-        for _ in 0..<settleYieldLimit where feed.answered.current < 2 { await Task.yield() }
+        await settleOnWall({ feed.answered.current >= 2 }, "the late page answering")
         for _ in 0..<64 { await Task.yield() }
 
         XCTAssertEqual(2, feed.answered.current, "the late page really did come back")
@@ -737,7 +742,7 @@ final class PagerTests: XCTestCase {
         store.trustServer("http://10.0.0.77:6369")
         XCTAssertTrue(store.setServerURL("http://10.0.0.77:6369"))
         container.serverAddressChanged()
-        for _ in 0..<settleYieldLimit where feed.count < 2 { await Task.yield() }
+        await settleOnWall({ feed.count >= 2 }, "the second read")
         await list.idle()
 
         XCTAssertEqual(2, feed.count, "the list re-read because it was told the house moved")
@@ -809,7 +814,7 @@ final class PagerTests: XCTestCase {
 
         feed.park.set(true)
         list.reset()
-        while feed.count == 0 { await Task.yield() }
+        await settleOnWall({ feed.count > 0 }, "the parked first page")
         list.stop()
         feed.release.open()
         await list.idle()

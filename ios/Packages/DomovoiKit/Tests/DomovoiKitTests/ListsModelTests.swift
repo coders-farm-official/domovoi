@@ -22,6 +22,7 @@ final class ListsModelTests: XCTestCase {
     }
 
     override func tearDown() {
+        HeldGate.openEverything()
         StubURLProtocol.reset()
         super.tearDown()
     }

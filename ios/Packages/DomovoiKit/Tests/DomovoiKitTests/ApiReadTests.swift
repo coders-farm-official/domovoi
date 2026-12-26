@@ -9,6 +9,11 @@ import XCTest
 @MainActor
 final class ApiReadTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     private let server = "http://10.0.0.42:6369"
 
     /// A read over a fetch the test drives: it answers whatever `answer`

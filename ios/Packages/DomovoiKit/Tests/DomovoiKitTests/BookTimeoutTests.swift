@@ -85,4 +85,37 @@ final class BookTimeoutTests: XCTestCase {
             "the sleep gave up after a count of yields and the bound fired over work still in flight"
         )
     }
+
+    /// The bound still fires: when the injected sleep is let go while the
+    /// work hangs, `bounded` answers nil and ends the work. This is the case
+    /// the old yield ceiling used to stand in for, with the ordering forced
+    /// (the sleep ends only when the test opens its gate, after both children
+    /// are parked) and a wall budget on the wait, so a broken `bounded`
+    /// fails the case instead of hanging the suite.
+    @MainActor
+    func testTheBoundFiresWhenTheSleepIsReleasedWhileTheWorkHangs() async {
+        let sleepGate = HeldGate()
+        let workParked = Shared<Bool>(false)
+        let workGate = HeldGate()
+        let result = Shared<Int??>(nil)
+        let task = Task {
+            let answer: Int? = await BookTimeout.bounded(
+                ms: 1,
+                sleep: { _ in try await sleepGate.wait() }
+            ) {
+                workParked.set(true)
+                try await workGate.wait()  // hangs until cancelled
+                return 7
+            }
+            result.set(.some(answer))
+        }
+        await settleOnWall({ workParked.current }, "the work parking")
+        for _ in 0..<500 { await Task.yield() }
+        XCTAssertNil(result.current, "nothing has fired while the sleep is held")
+
+        sleepGate.open()
+        await settleOnWall({ result.current != nil }, "the bound firing")
+        XCTAssertEqual(Optional<Int?>.some(nil), result.current, "the timeout won and the hung work was cancelled")
+        await task.value
+    }
 }

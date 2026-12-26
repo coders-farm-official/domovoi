@@ -76,4 +76,21 @@ final class HeldGateTests: XCTestCase {
         await held.value
         XCTAssertTrue(done.current)
     }
+
+    /// A cancelled waiter does not spend a permit meant for its successor:
+    /// the permit is still there for the next wait.
+    func testACancelledWaiterDoesNotTakeAPermit() async throws {
+        let gate = HeldGate()
+        gate.permit()
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await gate.wait()
+        }
+        do {
+            try await cancelled.value
+            XCTFail("a cancelled wait must throw, not take the permit")
+        } catch is CancellationError {}
+
+        try await gate.wait()  // the permit is still there
+    }
 }

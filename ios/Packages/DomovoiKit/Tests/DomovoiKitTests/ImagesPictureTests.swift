@@ -19,6 +19,11 @@ import XCTest
 @MainActor
 final class ImagesPictureTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     private func settleUntil(
         _ done: @MainActor () -> Bool,
         _ what: String = "the viewer",
@@ -92,11 +97,13 @@ final class ImagesPictureTests: XCTestCase {
     func testASlowFirstFetchCannotOverwriteARetrysAnswer() async {
         let release = HeldGate()
         let calls = Shared<Int>(0)
+        let answeredLate = Shared<Int>(0)
         let model = ImagesPictureModel(name: "robot-01.png") { _ in
             let mine = calls.mutate { (count: inout Int) -> Int in count += 1; return count }
             if mine == 1 {
                 try? await release.wait(cancellable: false)
                 // The old answer, and the one that must land nowhere.
+                answeredLate.mutate { $0 += 1 }
                 throw DomovoiError.unreachable("house A dropped the connection")
             }
             return imagesBigEnough()
@@ -111,7 +118,9 @@ final class ImagesPictureTests: XCTestCase {
         XCTAssertEqual(.bytes(imagesBigEnough()), model.load, "the retry's answer is the one on screen")
 
         release.open()
-        // Give the first continuation every chance to do the wrong thing.
+        // The late answer has been given (a count, not a guess), then its
+        // continuation gets every chance to do the wrong thing.
+        await settleUntil { answeredLate.current == 1 }
         for _ in 0..<2000 { await Task.yield() }
         XCTAssertEqual(
             .bytes(imagesBigEnough()),

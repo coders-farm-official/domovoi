@@ -15,6 +15,7 @@ final class PhotosParityTests: XCTestCase {
     }
 
     override func tearDown() {
+        HeldGate.openEverything()
         StubURLProtocol.reset()
         super.tearDown()
     }
@@ -116,8 +117,21 @@ final class PhotosParityTests: XCTestCase {
                 .compactMap { $0.httpBody.flatMap { String(data: $0, encoding: .utf8) } }
         }
 
+        /// This house's mark, sent by its own container's session. The stub's
+        /// dispatcher is global, so a model from an earlier house in the same
+        /// case (still running until its `defer`) reaches whichever house was
+        /// installed last: its requests landed in the new house's `asked`,
+        /// and a newest-first line from the first model failed an assertion
+        /// about the second. A request without this house's mark is answered
+        /// and not recorded.
+        let tag = UUID().uuidString
+        static let tagHeader = "X-Test-House"
+
         func install() {
             StubURLProtocol.dispatch { [self] request in
+                guard request.value(forHTTPHeaderField: Self.tagHeader) == tag else {
+                    return .json("{}", status: 404)
+                }
                 guard let url = request.url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
                 else { return .json("{}", status: 404) }
                 if parts.path == "/api/health" {
@@ -147,7 +161,11 @@ final class PhotosParityTests: XCTestCase {
             vault: TokenVault(items: InMemoryKeychain()),
             lock: HouseholdLock(),
             clock: { 0 },
-            configuration: StubURLProtocol.session(timeout: 2)
+            configuration: StubURLProtocol.session(timeout: 2) { configuration in
+                var headers = configuration.httpAdditionalHeaders ?? [:]
+                headers[House.tagHeader] = house.tag
+                configuration.httpAdditionalHeaders = headers
+            }
         )
         lastContainer = made
         return made
@@ -568,9 +586,11 @@ final class PhotosParityTests: XCTestCase {
         let path = PhotosRules.faceThumbPath(42)
         let release = HeldGate()
         let started = Shared<Int>(0)
+        let finished = Shared<Int>(0)
         let store = PhotoThumbStore(fetch: { _ in
             started.mutate { $0 += 1 }
             try? await release.wait(cancellable: false)
+            finished.mutate { $0 += 1 }
             return Data(repeating: 9, count: 200)
         })
         let dropped = Shared<Int>(0)
@@ -580,6 +600,7 @@ final class PhotosParityTests: XCTestCase {
         store.dropFaces()
         XCTAssertEqual(1, dropped.current, "the screen's decoded copies are told")
         release.open()
+        await settle("the late crop answered") { finished.current == 1 }
         for _ in 0..<500 { await Task.yield() }
         XCTAssertNil(store.thumb(path), "a crop that was on its way when the drop came does not land")
         XCTAssertEqual(0, store.count)

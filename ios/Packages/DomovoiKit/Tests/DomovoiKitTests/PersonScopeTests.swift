@@ -24,6 +24,7 @@ final class PersonScopeTests: XCTestCase {
     }
 
     override func tearDown() {
+        HeldGate.openEverything()
         StubURLProtocol.reset()
         super.tearDown()
     }
@@ -466,6 +467,7 @@ final class PersonScopeTests: XCTestCase {
         let container = bareContainer()
         let first = HeldGate()
         let calls = Shared<Int>(0)
+        let lateAnswered = Shared<Int>(0)
         let read = ApiRead<String>(in: container, identity: .person) {
             let call = calls.mutate { n -> Int in n += 1; return n }
             if call == 1 {
@@ -473,6 +475,7 @@ final class PersonScopeTests: XCTestCase {
                 // until the test lets it, not for a budget of turns that
                 // could run out before the identity has changed.
                 try? await first.wait(cancellable: false)
+                lateAnswered.mutate { $0 += 1 }
                 return "alex's"
             }
             return "nobody's"
@@ -485,6 +488,8 @@ final class PersonScopeTests: XCTestCase {
         let reread = await awayEventually { read.data == "nobody's" }
         XCTAssertTrue(reread, "a read in use did not ask again under the new identity")
         first.open()
+        _ = await awayEventually(30) { lateAnswered.current == 1 }
+        XCTAssertEqual(1, lateAnswered.current, "the late answer was given before asserting it landed nowhere")
         for _ in 0..<2000 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual("nobody's", read.data, "the old identity's late answer was drawn")

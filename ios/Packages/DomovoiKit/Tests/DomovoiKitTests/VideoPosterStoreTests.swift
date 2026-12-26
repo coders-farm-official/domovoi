@@ -38,6 +38,7 @@ final class VideoPosterStoreTests: XCTestCase {
         /// Hold the answers for `paths` (a fresh gate each time) until
         /// ``release()``.
         func hold(_ paths: Set<String>) {
+            gate.current.open()  // nobody is left stranded on the old gate
             gate.set(HeldGate())
             held.set(paths)
         }

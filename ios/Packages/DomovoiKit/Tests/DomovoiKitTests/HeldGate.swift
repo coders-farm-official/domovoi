@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// A gate a test holds a task at until the test lets it through.
 ///
@@ -23,6 +24,27 @@ final class HeldGate: @unchecked Sendable {
     private var next = 0
     private var order: [Int] = []
     private var held: [Int: CheckedContinuation<Void, Error>] = [:]
+
+    private static let live = Mutex<[Weak]>([])
+    private final class Weak: @unchecked Sendable {
+        weak var gate: HeldGate?
+        init(_ gate: HeldGate) { self.gate = gate }
+    }
+
+    init() {
+        Self.live.withLock { list in
+            list.removeAll { $0.gate == nil }
+            list.append(Weak(self))
+        }
+    }
+
+    /// Open every gate still alive, for a test's `tearDown`: a wait that
+    /// ignores cancellation (a stub standing in for a fetch that does) would
+    /// otherwise stay parked past its test if the test left before opening.
+    static func openEverything() {
+        let gates = live.withLock { list in list.compactMap(\.gate) }
+        for gate in gates { gate.open() }
+    }
 
     /// Let every waiter, now and later, through.
     func open() {
@@ -62,9 +84,14 @@ final class HeldGate: @unchecked Sendable {
                 // Decided under the lock, so a release or a cancel that lands
                 // before the continuation is stored is seen here, not lost.
                 let verdict = lock.withLock { () -> Result<Void, Error>? in
+                    // Cancellation first, above `opened` and the permits: a
+                    // cancelled waiter must not spend a permit meant for its
+                    // successor (a `stop()` then `start()` while the old poll
+                    // still calls the sleeper; RoomsModelTests' poll flake,
+                    // 2026-11-17).
+                    if cancellable && Task.isCancelled { return .failure(CancellationError()) }
                     if opened { return .success(()) }
                     if permits > 0 { permits -= 1; return .success(()) }
-                    if cancellable && Task.isCancelled { return .failure(CancellationError()) }
                     held[id] = c
                     order.append(id)
                     return nil
