@@ -36,6 +36,7 @@ from domovoi.db.repositories import (
     WebSearchPrefsRepository,
 )
 from domovoi.dropin_common import END_STOP, END_WEAK, end_call_kind, room_in_call
+from domovoi.friend_houses.messages import say_saved
 from domovoi.handlers import HANDLER_BY_NAME, HANDLERS
 from domovoi.handlers.base import FastPath, Handler, as_fast_path, satellite_setting_refusal
 from domovoi.handlers.music_misheard import misheard_play_rest
@@ -863,12 +864,7 @@ _SPOKEN_LATER_ARGS = ("message", "label", "item")
 async def _without_wake_phrases(args: Any) -> Any:
     if not isinstance(args, dict):
         return args
-    keys = _SPOKEN_LATER_ARGS
-    if str(args.get("action") or "").strip().lower().startswith("add"):
-        # A note or a memory being saved. Not when forgetting one: that
-        # body is only what is looked for.
-        keys = (*keys, "body")
-    named = [k for k in keys if isinstance(args.get(k), str) and args[k].strip()]
+    named = [k for k in _SPOKEN_LATER_ARGS if isinstance(args.get(k), str) and args[k].strip()]
     if not named:
         return args
     from domovoi.friend_houses import messages
@@ -952,7 +948,7 @@ async def _food_safety_note(
     mine = [b for pid, b in rows if pid == ctx.person_id]
     others = [b for pid, b in rows if pid != ctx.person_id]
     # Remembered facts are said aloud: never with a wake phrase.
-    return await _sayable(food_safety.household_note(ctx.person_id is not None, mine, others))
+    return await say_saved(food_safety.household_note(ctx.person_id is not None, mine, others))
 
 
 async def _maybe_offer_pending_memory(
@@ -993,7 +989,7 @@ async def _maybe_offer_pending_memory(
             # become "your" (domovoi/memory_wording.py). Word for word, a
             # fact like "Biscuit and Pepper are their pets" sounded like
             # Domovoi talking about someone else.
-            offer_text = await _sayable(_word_offer(body) or "")
+            offer_text = await say_saved(_word_offer(body) or "")
             if not offer_text:
                 continue
             await repo.mark_offered(memory_id)

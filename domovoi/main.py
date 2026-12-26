@@ -4713,12 +4713,21 @@ async def admin_version_restart(body: _RestartBody | None = None) -> dict[str, A
     away it would roll itself back."""
     if await container_freeze.is_frozen() and await _restart_would_apply():
         await container_freeze.require_unfrozen("update_apply")
+    import time
+
+    def refused(why: str) -> dict[str, Any]:
+        return {"ok": False, "mode": self_restart.restart_mode(), "units": [], "delay_sec": None,
+                "error": why, "in_progress": False}
+
     try:
         async with _update_all().house_moving():
+            # One room's own Upgrade button too, not only a run.
+            table = getattr(app.state, "satellite_upgrades", None) or {}
+            if any(satellite_upgrades.running(table, room, time.time()) for room in list(table)):
+                return refused("a room satellite is being upgraded right now; try again in a few minutes")
             return await self_restart.restart(restart_anyway=bool(body and body.restart_anyway))
     except satellite_update_all.Refused as e:
-        return {"ok": False, "mode": self_restart.restart_mode(), "units": [], "delay_sec": None,
-                "error": str(e), "in_progress": False}
+        return refused(str(e))
 
 
 async def _restart_would_apply() -> bool:

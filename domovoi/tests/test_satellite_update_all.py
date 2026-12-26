@@ -1203,19 +1203,20 @@ async def test_a_dropped_choice_leaves_a_run_that_is_going_alone() -> None:
     house = _House("kitchen", "office")
     m = house.manager()
     real = house.upgrade
+    seen: list[tuple[str, bool]] = []
 
     async def upgrade(sid, expect=None):
         out = await real(sid, expect)
         if sid == "kitchen":
             await m.remember(True)
             await m._drop_pending("house_update_failed")
-            assert m._state["run"]["state"] == "running"
-            assert "pending" not in m._state
+            seen.append((m._state["run"]["state"], "pending" in m._state))
         return out
 
     m._upgrade = upgrade
     await m.start()
     run = await _finish(m)
+    assert seen == [("running", False)]
     assert run["state"] == "done" and house.asked == ["kitchen", "office"]
 
 
@@ -1293,4 +1294,9 @@ async def test_restart_is_refused_while_a_satellite_is_mid_upgrade(monkeypatch) 
     refused = await main.admin_version_restart()
     assert refused["ok"] is False and "satellite" in refused["error"] and calls == []
     m._task.set_result(None)
+    table: dict = {}
+    su.start(table, "kitchen", expected_sha=NEW, from_sha=OLD, now=_now(), window=60.0)
+    monkeypatch.setattr(main.app.state, "satellite_upgrades", table, raising=False)
+    assert (await main.admin_version_restart())["ok"] is False      # one room's own
+    table.clear()
     assert (await main.admin_version_restart())["ok"] is True

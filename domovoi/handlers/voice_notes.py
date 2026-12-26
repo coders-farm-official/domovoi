@@ -23,7 +23,7 @@ from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domovoi.clients.ollama import _sayable
+from domovoi.friend_houses.messages import say_saved
 from domovoi.db.repositories import VoiceNotesRepository, utcnow
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.handlers.shared import ask_detail, dictation
@@ -277,12 +277,12 @@ class VoiceNotesHandler(Handler):
         bodies = [r[2] for r in rows]
         if len(bodies) == 1:
             return Response(
-                text=await _sayable(f"One note: {bodies[0]}."),
+                text=await say_saved(f"One note: {bodies[0]}."),
                 session_id=ctx.session_id,
                 matched_handler=self.name,
             )
         return Response(
-            text=await _sayable(
+            text=await say_saved(
                 f"{len(bodies)} notes. The most recent: {bodies[0]}. "
                 f"Before that: {bodies[1]}."
             ),
@@ -302,7 +302,7 @@ class VoiceNotesHandler(Handler):
             )
         _id, _room, body, _at = latest
         return Response(
-            text=await _sayable(f"Your last note: {body}."),
+            text=await say_saved(f"Your last note: {body}."),
             session_id=ctx.session_id,
             matched_handler=self.name,
         )

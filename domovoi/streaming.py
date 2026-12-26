@@ -8774,7 +8774,7 @@ class StreamSession:
             await self._safe_send_text({
                 "type": "response_end",
                 "interrupted": interrupted,
-                "expect_followup": not interrupted,
+                "expect_followup": not interrupted and not self._mute_heard,
             })
         return "".join(full_parts).strip()
 
@@ -10972,8 +10972,10 @@ class StreamSession:
                 await self.stop_wake_recording()
             except Exception as e:  # noqa: BLE001 — the socket may be gone
                 log.warning("wake recording: stopping at a mute failed: %s", e)
-        if self.conversational_mode:
-            await self._clear_chat_mode()
+        chatting = self.conversational_mode
+        # The stored flag too: it may say chat when this session's doesn't.
+        await self._clear_chat_mode()
+        if chatting:
             await self.send_chat_end(reason="muted")
 
     async def _on_capture_cancel(self, ctrl: dict[str, Any]) -> None:

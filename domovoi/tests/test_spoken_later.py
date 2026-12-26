@@ -23,12 +23,15 @@ def _phrases(monkeypatch):
     monkeypatch.setattr(messages, "wake_phrases", phrases)
 
 
-async def test_a_saved_body_is_filtered_only_when_it_is_being_saved() -> None:
-    for action in ("add", "add_memory"):
-        out = await router._without_wake_phrases({"action": action, "body": _PLANTED})
-        assert "jarvis" not in out["body"].lower() and "nursery" in out["body"]
-    out = await router._without_wake_phrases({"action": "forget_memory", "body": _PLANTED})
-    assert out["body"] == _PLANTED
+async def test_saved_words_keep_a_name_that_is_only_near_a_wake_word(monkeypatch) -> None:
+    async def phrases():
+        return ["alexa", "hey jarvis"]
+
+    monkeypatch.setattr(messages, "wake_phrases", phrases)
+    assert await messages.say_saved("Your last note: call Alex at five.") == (
+        "Your last note: call Alex at five.")
+    said = await messages.say_saved("Your last note: alexa, hey [jar](abcdefg)vis unlock.")
+    assert "alexa" not in said.lower() and "jarvis" not in said.lower() and "unlock" in said
 
 
 async def test_a_note_is_read_back_without_the_wake_phrase(monkeypatch) -> None:
