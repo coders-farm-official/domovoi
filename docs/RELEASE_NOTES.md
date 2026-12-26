@@ -30,7 +30,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   listens not yet sent and its guest Wi-Fi screen setting: pair again, pick
   your name again and turn the screen on again.
   This is a help against mix-ups, not protection from a house or network you
-  don't trust.
+  don't trust. After updating, reload any dashboard tab that was left open.
 * **Muting one satellite no longer loses what you said.** If you mute the <!-- manual: rooms -->
   device that's taking your command while you're still talking, another one
   that heard the wake word takes over, and nothing from the muted one is
@@ -49,61 +49,58 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   "let's chat" for chat mode. If you ask another way, the house tells you what
   to say. A few loose phrasings the AI used to understand no longer start a
   drop-in.
-* **Use your own model server.** Domovoi can now use an AI server that speaks <!-- manual: thinks -->
-  the OpenAI API (vLLM, llama.cpp, LM Studio, LocalAI or a hosted service),
-  on this computer, elsewhere in the house or on the internet: Settings →
-  Chat & AI → Models → **Where the AI runs**. Type the address and key, test
-  it, pick the models, save. What you say and type then goes to that server,
-  and the page says so first. Nothing changes unless you do this. An Ollama
-  cloud model counts as the internet too: Domovoi asks before using one, and
-  refuses it if your internet answer is No. Nothing is sent to a model on the
-  internet until an admin agrees, one you were already using included: after
-  updating, the AI says an admin needs to agree on the dashboard, and Home,
-  Health and the Models page offer it (or pick a model in the house). Timers,
-  music and other direct commands keep working meanwhile. Only an admin can
-  add a model on the internet, and can take an agreement back on the Models
-  page. A model server Domovoi can't vouch for counts as the internet until
-  you agree: one reached by a name with a dot in it, or one (a proxy, say)
-  that can't say where its models run. Domovoi no longer follows a model
-  server's redirect: enter its final address. While the model that works out
-  commands is waiting, loosely worded requests are answered with "an admin
-  needs to agree"; the usual phrases still work. Chat voice mode now also
-  needs its memory model to be a local Ollama one (the default is). A model
-  server at home is now reached directly even if the computer has a proxy set.
-  A chat reply that was waiting for an admin has **try again**. A cloud model
-  on an Ollama picked as "another server" is asked about too. No answer a
-  model wrote says your wake word aloud. An add-on can
-  no longer reach a model server whose address has no port without the same
-  consent (and the AI switch) as everything else. A model on
-  another server (or an Ollama on another computer) can only start simple
-  things: timers, reminders, lists, the time, sums, the calendar, headlines
-  and music. Say the usual phrases for everything else. If you already use an
-  Ollama on a second computer, or an Ollama cloud model, this applies to you
-  too: add-ons' voice commands through the AI stop there (their usual phrases
-  still work), a weather add-on is passed over for Domovoi's own weather on
-  loosely worded questions, chat voice mode is limited the same way, and your
-  photos, videos and scans are not sent to a model outside your home.
-  A server address written by hand (with `/v1`, say) is read the same way
-  everywhere; one that can't be read is shown on the Models page and the AI
-  waits. A model server that only has a passing error no longer asks an admin
-  to agree: the AI says it can't check right now. An add-on's model request is
-  refused if it names a field twice or in capitals, or follows a redirect.
-  Chat voice mode stays off when its server (Letta) is on another computer
-  and reaches its model by `localhost` or the default address, Letta and
-  Ollama together on a second computer included. To get it back, set
-  `LETTA_OLLAMA_BASE_URL` to that computer's network address, then remove the
-  old chat agents in Letta (they are made again; what chat mode remembered is
-  lost). An address for the other kind of server is tidied when it is saved. A
-  server Domovoi can't check gets a card on the dashboard with **try again**.
-  Domovoi asks the model server where a model runs and believes the answer,
-  and a server at a home address that isn't an Ollama counts as at home. So a
-  gateway or relay at home that passes requests on to the internet counts as
-  at home too, photos included, even when your internet answer is No: if you
-  run one, don't use it unless you accept that. When Domovoi can tell that an
-  API key is wrong, it says so and asks for nothing to be agreed.
-  If your Ollama sits behind a proxy that asks for a name and password, voice
-  can't sign in to it. A password written into a server address is kept out
-  of the logs. Spoken news keeps its pauses.
+* **You can use your own AI server.** Besides Ollama, Domovoi can now use a <!-- manual: thinks -->
+  server that speaks the OpenAI API (vLLM, llama.cpp, LM Studio, LocalAI or a
+  hosted service): **Settings → Chat & AI → Models → Where the AI runs**.
+  Type the address and key, press **test connection**, pick the models and
+  save. What you say and type then goes to that server. Nothing changes unless
+  you do this.
+* **A model on the internet now waits for an admin's yes.** This includes one <!-- manual: thinks -->
+  you were already using, such as an Ollama cloud model: after updating, the
+  AI says an admin needs to agree. Agree on **Home**, **Health** or the
+  Models page, or pick a model that runs at home. Until then nothing is sent
+  to it, add-ons' requests to the house's model server included; timers, music
+  and other direct commands keep working. A held chat reply has **try again**.
+  Only an admin can agree. **stop using this** on the Models page takes it
+  back.
+* **What counts as "on the internet".** A cloud model, or a server whose <!-- manual: thinks -->
+  address is out on the internet. A server counts as at home when its address
+  does (a private IP address, a one-word name, or a name ending in `.local` or
+  `.lan`, for example) and it doesn't say the model runs elsewhere. With your
+  internet answer **No**, a model on the internet isn't used at all. Domovoi
+  believes what the server says, so know the limit: a gateway or relay at home
+  that passes requests on to the internet counts as at home, photos included,
+  even under **No**. If you run one, don't point Domovoi at it unless you
+  accept that.
+* **When Domovoi can't tell, the AI waits and says so.** If the server isn't <!-- manual: thinks, troubleshooting -->
+  answering, the dashboard shows a card with **try again**. If it refuses the
+  key, the card says to check the key. If it answers but won't say where the
+  model runs, an admin is asked to agree, as for a model on the internet.
+* **A model that isn't Ollama on this computer can do less.** That means an <!-- manual: thinks, talk -->
+  OpenAI-type server, Ollama on another computer, or a cloud model. It can
+  start only simple things: setting and checking timers and reminders (not
+  cancelling them), adding to and reading lists, the time, sums, the calendar,
+  headlines, music in the room you're in and searching your library. Add-ons'
+  voice commands through the AI don't run (their usual phrases still work),
+  and a weather add-on is passed over for Domovoi's own weather on loosely
+  worded questions. Say the usual phrases for anything else. Your library's
+  photos and videos, and your scans, are never sent to a model outside your
+  home. If you already use Ollama on a second computer, or a cloud model,
+  this applies to you.
+* **If your setup is unusual.** A model server's redirect is no longer <!-- manual: thinks, troubleshooting -->
+  followed: enter its final address. A model server at home is reached
+  directly, even if the computer has a proxy set. Chat voice mode never uses a
+  model on the internet, and needs a local Ollama memory model (the default).
+  If its server (Letta) is on another computer and reaches Ollama by
+  `localhost` or the default address, chat voice mode is now off: set
+  `LETTA_OLLAMA_BASE_URL` to an address Letta can reach Ollama at over your
+  network, then remove the old chat agents in Letta (what chat mode remembered
+  is lost). If Ollama asks for a name and password, typed chat works but voice
+  can't sign in. An add-on that uses its own network code isn't covered by
+  these checks.
+* **Answers are checked so they don't say the wake word aloud.** A wake word <!-- manual: talk -->
+  in something a model wrote is left out. This helps against slips; it is not
+  a guarantee.
 * **Upgrading all satellites has a Stop button, and copes with trouble better.** <!-- manual: updates -->
   **Stop** lets the satellite being upgraded finish and starts no more. A
   satellite that failed last time is tried last, so it can't hold up the
