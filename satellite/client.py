@@ -9222,6 +9222,13 @@ class Satellite(pc_engine.SpareDeviceEngine):
         if not slug:
             log.warning("start_wake_recording: no slug in payload; ignoring")
             return
+        if getattr(self, "_muted", False):
+            # Never armed: the clips would start by themselves at the unmute.
+            # The server is told, so it doesn't show a recording going on.
+            log.info("start_wake_recording refused: the microphone is muted")
+            if "capture_cancel" in getattr(self, "_core_features", frozenset()):
+                self._emit_text({"type": "capture_cancel", "reason": "muted"})
+            return
         self._wake_rec_params = {
             "slug": str(slug),
             "clip_seconds": float(payload.get("clip_seconds") or 2.0),

@@ -872,3 +872,12 @@ def test_a_chat_asked_for_before_a_mute_never_opens(monkeypatch, unmute):
     sat._enter_chat({"type": "chat_start"})
     assert not sat.chat_active.is_set()
     assert said == [{"type": "chat_end", "reason": "muted"}]
+
+
+def test_a_wake_recording_asked_for_while_muted_never_starts():
+    sat, said = _mutable_pc()
+    sat._set_muted(True)
+    sat._enter_wake_recording({"slug": "hey_house"})
+    sat._input_stream = Stream()
+    sat._set_muted(False)
+    assert not sat.wake_recording.is_set() and said == [CANCEL]
