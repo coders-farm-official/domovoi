@@ -195,7 +195,11 @@ const House = (() => {
     }
     const token = suffixed(TOKEN);
     if (!transfer(token, `${token}#${h}`, true, overwrite)) return;   // no room: stay as before
-    PER_SERVER.forEach((n) => { const k = suffixed(n); transfer(k, `${k}#${h}`, true, overwrite); });
+    // (A resume key already there is the sign-in just made: it stays.)
+    PER_SERVER.forEach((n) => {
+      const k = suffixed(n);
+      transfer(k, `${k}#${h}`, true, overwrite && n !== 'domovoi-resume-key');
+    });
     GLOBAL.forEach((n) => {
       transfer(n, `${n}#${h}`, !viaSwitcher, overwrite);
       if (viaSwitcher) transfer(`${n}#legacy`, `${n}#${h}`, false);
@@ -277,8 +281,9 @@ const House = (() => {
     return true;                                   // 'later': decided another day
   };
   // This house accepted `token` (a pairing, a sign-in) and the old values
-  // were not moved to it. Only proof that this house itself issued moves
-  // them: the old token, or the device key cookie. The browser id proves
+  // were not moved to it. Only the old token itself moves them now. The
+  // device key cookie was asked about at the refusal (adopt); by now this
+  // house may have made the key it would be shown. The browser id proves
   // much less (before 1.6.2 every house at an address saw the same one), so
   // it only brings back the id and the name: no key of any kind, and the
   // old set stays where it is.
@@ -286,13 +291,6 @@ const House = (() => {
     const mark = get(markerKey(h));
     if (mark === 'adopted' || mark === 'own' || !hasOld()) return;
     if (token === get(suffixed(TOKEN))) { move(h, true); return; }
-    const byKey = await knowsMe(null);
-    if (byKey === null) return;
-    if (byKey) {
-      [TOKEN, REFUSED, 'domovoi-device-token-wait'].forEach((n) => drop(suffixed(n)));
-      move(h, true);
-      return;
-    }
     const byId = await knowsMe(token);
     if (byId === null) return;
     if (byId) {

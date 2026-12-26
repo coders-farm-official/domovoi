@@ -233,19 +233,21 @@ const scenarios = {
   // The token changed and the device cookie is gone: set aside, then the
   // new token shows it is the house with this browser's row.
   async rescued_at_pairing() {
-    const run = async (rows) => {
+    const run = async (rows, keyedSince) => {
       const storage = makeStorage({ ...OLD, 'domovoi-device-token': 'token-old' });
       const net = { house: 'A', rows };
       const p = await load(storage, net);
       await p.post();
       const early = sent(p).includes('claim-A');
+      // A device key this house made after refusing the old token proves nothing.
+      if (keyedSince) net.knows = 'A';
       await p.Auth.checkAndPair('token-A');
       const paired = p.calls.length;      // (asking about the id is not using it)
       await p.post();
       const after = sent(p, paired);
       return { early, claim: after.includes('claim-A'), id: after.includes('browser-a') };
     };
-    return { known: await run(['browser-a']), unknown: await run([]) };
+    return { known: await run(['browser-a']), unknown: await run([]), keyed: await run([], true) };
   },
   // Paired at A, B saw the same browser id before 1.6.2: pairing at B moves
   // no key of A's, and A still finds everything.
@@ -406,6 +408,7 @@ def test_a_house_set_aside_gets_only_the_browser_id_back(results) -> None:
     r = results["rescued_at_pairing"]
     assert r["known"] == {"early": False, "claim": False, "id": True}
     assert r["unknown"] == {"early": False, "claim": False, "id": False}
+    assert r["keyed"]["claim"] is False
 
 
 def test_a_shared_browser_id_moves_no_key_to_another_house(results) -> None:
