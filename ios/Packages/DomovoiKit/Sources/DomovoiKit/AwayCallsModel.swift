@@ -487,10 +487,18 @@ public final class AwayCallsModel {
     /// else the model knows itself: the house answered the calls listen on a
     /// link that is up, so it is reachable whatever screen is showing.
     var effectiveReach: AwayReach {
-        if reach == .unreachable { return .unreachable }
+        // A listen that dropped (Android's `StreamEnd.Dropped`) or away chat
+        // saying so: can't reach, said before any dial.
+        if reach == .unreachable || listenDropped { return .unreachable }
+        // Away chat is connecting right now (only while its screen is up).
+        if reach == .checking { return .checking }
         if link != nil, listenAudio != nil { return .reachable }
         return reach
     }
+
+    /// The listen's connection ended or failed and no answer has come since
+    /// (it is tried again): the house can't be reached until one does.
+    private var listenDropped = false
 
     /// Whether to show the Call button: calls are on at the house, as this
     /// phone last heard (the signed status's `"calls"`), in a build that
@@ -609,6 +617,7 @@ public final class AwayCallsModel {
                     case .resp(let body):
                         let parsed = AwayCallListenAnswer.parse(body)
                         self.listenAudio = parsed?.audio ?? false
+                        self.listenDropped = false
                         if let t = parsed?.ringTimeoutSec, (5...120).contains(t) { self.ringTimeoutSec = t }
                         // The house's STUN list, before any call: the next
                         // call's candidates carry the phone's own internet
@@ -633,6 +642,13 @@ public final class AwayCallsModel {
             }
             guard let self, mine == self.listenToken else { return }
             self.listenTask = nil
+            // The stream ended or failed with no answer from the house about
+            // calls and not because a newer listen replaced it: it dropped.
+            // What it said before is no longer true.
+            if retry {
+                self.listenDropped = true
+                self.listenAudio = nil
+            }
             if let c = self.call, c.phase == .ringing { self.endCall(c, CallsStrings.connectionLost, stop: .failed) }
             guard retry else { return }
             let sleep = self.deps.sleep
@@ -647,6 +663,7 @@ public final class AwayCallsModel {
         listenTask?.cancel()
         listenTask = nil
         listenAudio = nil
+        listenDropped = false
     }
 
     private func listenSaid(_ event: AwayCallListenEvent) {

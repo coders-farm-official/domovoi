@@ -140,6 +140,13 @@ final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
         return stream
     }
 
+    /// The house's end of an open stream goes away (a dropped connection).
+    func drop(_ op: String) {
+        let c = lock.withLock { open[op] }
+        lock.withLock { open[op] = nil }
+        c?.finish(throwing: AwayClosed.lost)
+    }
+
     func event(_ op: String, _ body: [String: Any]) {
         let c = lock.withLock { open[op] }
         c?.yield(.event(try! JSONSerialization.data(withJSONObject: body)))
@@ -1168,6 +1175,40 @@ final class AwayCallsModelTests: XCTestCase {
         let waiting = model()
         waiting.update(away: true, active: true)
         XCTAssertEqual(waiting.whyNotCall, CallWhy.linkOff)
+    }
+
+    func testADroppedListenSaysCantReachBeforeAnyDial() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        XCTAssertNil(m.whyNotCall)
+        link.drop("call.listen")
+        await waitFor("listen dropped") { m.listenAudio == nil }
+        XCTAssertEqual(m.whyNotCall, CallWhy.unreachable)
+        await m.dial(kitchen)
+        XCTAssertNil(m.call, "the card doesn't dial into a dead link")
+    }
+
+    func testAListenAnsweredAgainIsReachableAgain() async {
+        memory.setRooms([kitchen], for: server)
+        let m = modelWithoutGrace()   // the tried-again wait is over at once
+        await listening(m)
+        link.drop("call.listen")
+        await waitFor("asked again") { self.link.ops().filter { $0 == "call.listen" }.count == 2 }
+        await waitFor("answered again") { m.listenAudio == true }
+        XCTAssertNil(m.whyNotCall)
+        await m.dial(kitchen)
+        XCTAssertNotNil(m.call)
+    }
+
+    func testAwayChatSayingItIsConnectingWinsWhileItsScreenIsUp() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        m.noteReach(.checking)
+        XCTAssertEqual(m.whyNotCall, CallWhy.checking, "an old listen answer doesn't skip the wait")
+        m.noteReach(.unknown)         // that screen went away
+        XCTAssertNil(m.whyNotCall, "and the card still dials without it")
     }
 
     func testBusyAndRoomModeAreSaidAndNeverDial() async {
