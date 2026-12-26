@@ -96,6 +96,12 @@ struct ListenAlongBar: View {
     let shell: ShellModel
 
     @State private var queueOpen = false
+    @State private var lyricsOpen = false
+    /// Whether the house gives this phone lyrics for the room's song
+    /// (``ListenLyricsOffer``): asked again on every now-playing read until
+    /// the house has given a definite answer for the song.
+    @State private var offer = ListenLyricsOffer()
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     static let identifier = "listenAlong.bar"
 
@@ -119,6 +125,12 @@ struct ListenAlongBar: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier(Self.identifier)
+                // Icon and word at ordinary sizes, the icon alone (labelled)
+                // when type is large; at accessibility sizes it moves to a
+                // line of its own below. Leave stays on this line always.
+                if showsLyrics, !typeSize.isAccessibilitySize {
+                    lyricsButton(word: typeSize <= .xxLarge)
+                }
                 Button {
                     listen.leave()
                 } label: {
@@ -131,6 +143,9 @@ struct ListenAlongBar: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(Color.errInk)
                 .accessibilityIdentifier("listenAlong.leave")
+            }
+            if showsLyrics, typeSize.isAccessibilitySize {
+                HStack { lyricsButton(word: true); Spacer(minLength: 0) }
             }
             if listen.phase == .listening {
                 HStack(spacing: 4) {
@@ -161,12 +176,53 @@ struct ListenAlongBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.bar)
+        // Whether the room's song has words to show: asked per song, and
+        // again on each now-playing read (the heartbeat's too) while the
+        // answer was only a failed read.
+        .task(id: AskKey(track: listen.heard?.trackID, reads: listen.reads)) {
+            await offer.refresh(trackID: listen.heard?.trackID, store: shell.lyricsStore)
+        }
+        .sheet(isPresented: $lyricsOpen) {
+            ListenLyricsSheet(listen: listen, shell: shell)
+        }
         .sheet(isPresented: $queueOpen) {
             if let host = listen.hostRoom, let tools = shell.queueTools() {
                 RoomQueueSheet(room: host, tools: tools)
             }
         }
     }
+
+    private struct AskKey: Hashable {
+        let track: Int64?
+        let reads: Int
+    }
+
+    private var showsLyrics: Bool { offer.shows(trackID: listen.heard?.trackID) }
+
+    /// The Lyrics button: on the top line with its word, or the icon alone
+    /// (labelled "Lyrics") when type is large, or on its own line.
+    private func lyricsButton(word: Bool) -> some View {
+        Button {
+            lyricsOpen = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "quote.bubble").accessibilityHidden(true)
+                if word {
+                    Text(ListenAlongStrings.lyrics)
+                        .font(.subheadline.weight(.semibold))
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(minWidth: word ? nil : 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.brandInk)
+        .accessibilityLabel(ListenAlongStrings.lyrics)
+        .accessibilityIdentifier(Self.lyricsIdentifier)
+    }
+
+    static let lyricsIdentifier = "listenAlong.lyrics"
 
     private var headline: String {
         let room = listen.shownRoom ?? ""
@@ -188,5 +244,64 @@ struct ListenAlongBar: View {
         .buttonStyle(.plain)
         .foregroundStyle(Color.primary)
         .accessibilityLabel(label)
+    }
+}
+
+/// The room's lyrics, timed to what this phone hears (Android's
+/// `ListenLyricsSheet`): the app's usual lyrics view
+/// (``MusicLyricsPanelView``) over ``MusicRoomLyricsModel``'s listening-along
+/// mode, which follows the song and the phone's own delay. It goes with the
+/// bar when listening along ends.
+struct ListenLyricsSheet: View {
+
+    let listen: ListenAlongModel
+    let shell: ShellModel
+
+    @State private var lyrics: MusicRoomLyricsModel?
+    @Environment(\.dismiss) private var dismiss
+
+    static let identifier = "listenAlong.lyrics.sheet"
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 8) {
+                if let title = listen.song?.title, !title.isEmpty {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                }
+                if listen.heard?.trackID == nil || lyrics?.result == .hidden {
+                    // The room went on to something outside the library.
+                    Text(MusicMoreStrings.noLyricsForThisSong)
+                        .font(.footnote)
+                        .foregroundStyle(Color.fgMuted)
+                } else if let lyrics {
+                    MusicLyricsPanelView(lyrics: lyrics, open: true, titled: false, listHeight: 420)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .navigationTitle(
+                listen.shownRoom.flatMap { $0.isEmpty ? nil : $0 }.map { MusicMoreStrings.lyrics + " · " + $0 } ?? MusicMoreStrings.lyrics
+            )
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(MusicStrings.close) { dismiss() }
+                }
+            }
+        }
+        .accessibilityIdentifier(Self.identifier)
+        .task {
+            if lyrics == nil {
+                lyrics = MusicRoomLyricsModel(
+                    listeningTo: listen, store: shell.lyricsStore, nudges: shell.lyricsNudges
+                )
+            }
+        }
+        .onChange(of: listen.isActive) { _, active in
+            if !active { dismiss() }
+        }
     }
 }

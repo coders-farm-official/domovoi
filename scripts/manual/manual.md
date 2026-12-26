@@ -2091,6 +2091,10 @@ the 32-bit app from the same page. [More detail](docs/ANDROID_COMPATIBILITY.md)
   Books stay inside the app, play with their chapters with no server, and
   keep one place in step with the server. A save that stops when you leave
   home finishes by itself when the server is in reach again.
+- To hear a room on your phone, press **Listen along** on its card while it
+  plays. The bar's **Lyrics** button shows the words of the room's song,
+  timed to what your phone is playing; its **timing** buttons nudge them if
+  they run early or late.
 - Music, Videos, Audiobooks and Files switch between the server and **your
   device**. From your device you can upload to the server. In Files,
   **add folder** shows a folder of the phone's own.

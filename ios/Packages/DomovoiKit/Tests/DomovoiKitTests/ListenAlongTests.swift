@@ -27,6 +27,15 @@ final class ListenAlongTests: XCTestCase {
     /// A house: answers per path, and what was posted.
     final class House: @unchecked Sendable {
         let answers = Mutex<[String: [StubURLProtocol.Answer]]>([:])
+        /// Called (on the stub's thread, after the answer is chosen and before
+        /// it is returned) for every request that isn't the health check. A
+        /// test blocks one here to hold a read in flight.
+        private let hookLock = NSLock()
+        private var hookBody: (@Sendable (String) -> Void)?
+        var hook: (@Sendable (String) -> Void)? {
+            get { hookLock.lock(); defer { hookLock.unlock() }; return hookBody }
+            set { hookLock.lock(); defer { hookLock.unlock() }; hookBody = newValue }
+        }
 
         func on(_ path: String, _ answer: StubURLProtocol.Answer...) {
             answers.withLock { $0[path, default: []].append(contentsOf: answer) }
@@ -40,7 +49,7 @@ final class ListenAlongTests: XCTestCase {
                     let challenge = (parts.queryItems ?? []).first { $0.name == "challenge" }?.value
                     return .json((try? TestIdentity.real.healthBody(challenge: challenge)) ?? "{}")
                 }
-                return answers.withLock { all -> StubURLProtocol.Answer in
+                let chosen = answers.withLock { all -> StubURLProtocol.Answer in
                     guard var list = all[path], !list.isEmpty else {
                         return path == "/api/music/now-playing" ? .json("[]") : .json("{}")
                     }
@@ -49,6 +58,8 @@ final class ListenAlongTests: XCTestCase {
                     all[path] = list
                     return first
                 }
+                hook?(path)
+                return chosen
             }
         }
     }
@@ -93,8 +104,14 @@ final class ListenAlongTests: XCTestCase {
             wait: { sec in
                 waits.add(sec)
                 if sec >= 5 { try await Task.sleep(for: .seconds(3600)) }
-            }
+            },
+            // The now-playing poll runs on a REAL wait (a short one, so real
+            // sleeps fire and are cancelled mid-sleep by hand-offs and by the
+            // teardown), as in the app.
+            pollWait: { _ in try await Task.sleep(for: .milliseconds(50)) }
         )
+        // No heartbeat, reconnect or poll task outlives its test.
+        addTeardownBlock { @MainActor in model.abandon() }
         return Rig(model: model, audio: audio, session: session, lock: lock, waits: waits)
     }
 

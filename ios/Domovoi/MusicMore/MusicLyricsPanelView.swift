@@ -72,6 +72,10 @@ struct MusicLyricsPanelView: View {
     /// know whether this song has words before anyone looks.
     var shown = true
 
+    /// The most a timed or plain list may take. Half a sheet is little for
+    /// the lyrics of listening along, which is all there is in its sheet.
+    var listHeight: CGFloat = MusicLyricsPanelView.minHeight * 2
+
     /// Half the container at most, and never under the floor
     /// (`LyricsPanel.kt:134`'s `capLyricsHeight`). The reason survives the
     /// port: a phone on its side with a panel filling it has no scrollable
@@ -156,7 +160,7 @@ struct MusicLyricsPanelView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: Self.minHeight * 2)
+            .frame(maxHeight: listHeight)
         case .some(.instrumental):
             note(MusicMoreStrings.instrumental)
         case .some(.looking):
@@ -207,7 +211,7 @@ struct MusicLyricsPanelView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: Self.minHeight * 2)
+            .frame(maxHeight: listHeight)
             // A drag turns following off; it comes back four seconds after
             // the drag ends, or at once from the chip (answer 35).
             //
