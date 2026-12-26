@@ -46,6 +46,12 @@ class ForHouse(private val current: () -> String) {
     fun reset(block: () -> Unit) = block()
 }
 
+/** Whether the home line, ending or retrying, takes down the ring [shown]:
+ *  only one it raised itself ([raisedAtHome]), and never one that also came
+ *  from away ([fromAway]), which can still be answered there. */
+fun homeLineClears(shown: String?, raisedAtHome: String?, fromAway: String?): Boolean =
+    shown != null && shown == raisedAtHome && shown != fromAway
+
 /** The away link's last word: [audio] is `call.listen`'s (null: not heard),
  *  [refused] the house's own sentence for refusing the listen. */
 data class AwayHouse(

@@ -103,6 +103,21 @@ class AwayCallClient(private val link: suspend () -> CallLink) {
     }
 }
 
+/** [link] closed once, however many ask: [onClose] gives back a hold, which
+ *  given back twice would take another's with it. */
+class OnceCloseLink(private val link: CallLink, private val onClose: () -> Unit) : CallLink by link {
+    private val closed = java.util.concurrent.atomic.AtomicBoolean()
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        try {
+            link.close()
+        } finally {
+            onClose()
+        }
+    }
+}
+
 /**
  * Android's "Ring this phone when I'm away" (1.6.0 C2b, opt-in): a link of
  * its own whose FIRST request is `{"op": "call.listen", "ring_only": true}`.
@@ -133,6 +148,11 @@ class AwayRingLink(
 
     /** The link listening now (a ring on it is answered on it), or null. */
     val link: CallLink? get() = current
+
+    /** The newest link it listened on, ended or not: a ring that came on it
+     *  is this one's to take down when it is stopped. */
+    @Volatile var lastLink: CallLink? = null
+        private set
 
     /** What to do after a ring-only listen ended. */
     sealed interface Next {
@@ -189,6 +209,7 @@ class AwayRingLink(
                     break
                 }
                 current = link
+                lastLink = link
                 var refusedByPhone = false
                 val end = AwayCallClient { link }.listen(ringOnly = true, onAnswer = { answer ->
                     keep(answer).also { if (!it) refusedByPhone = true }
