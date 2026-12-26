@@ -334,6 +334,26 @@ SCENARIOS = {
         "await tick(15); clear(); await tick(70);"
         "return { on: !!L(), joins: posts().filter((l) => l.includes('/listen/join')).length };",
     ),
+    "hidden_waiting_for_a_tap": _scenario(
+        "await start(); la().pause(); la().fire('pause'); await step(); W().__doc.hidden = true;"
+        "h.api['POST /api/music/listen/heartbeat'] = { listening: false, reason: 'not_listening' };"
+        "clear(); await tick(70);"
+        "return { bar: L(), joins: posts().filter((l) => l.includes('/listen/join')).length };",
+        setup="window.__doc = document;",
+    ),
+    "in_front_waiting_for_a_tap": _scenario(
+        "await start(); la().pause(); la().fire('pause'); await step();"
+        "h.api['POST /api/music/listen/heartbeat'] = { listening: false, reason: 'not_listening' };"
+        "clear(); await tick(15);"
+        "return { on: !!L(), joins: posts().filter((l) => l.includes('/listen/join')).length };",
+    ),
+    "woken_by_the_sound": _scenario(
+        # The sound runs before any tick does.
+        "await start(); W().__holdPost = '/api/music/listen/heartbeat'; W().__now += 90000;"
+        "la().fire('timeupdate'); await step(); const waiting = la().muted;"
+        "W().__releasePost(); await step(); await step();"
+        "return { waiting, after: la().muted };",
+    ),
     "the_tab_closes": _scenario(
         "await start(); clear(); W().__on['window.pagehide']({ persisted: true }); await step();"
         "const kept = !!L(); W().__on['window.pagehide']({ persisted: false }); await step();"
@@ -523,6 +543,15 @@ def test_a_muted_browser_stays_muted_through_a_refused_move(results):
 
 def test_a_later_gap_joins_again(results):
     assert results["a_later_gap_joins_again"] == {"on": True, "joins": 1}
+
+
+def test_a_hidden_tab_waiting_for_a_tap_does_not_join_again(results):
+    assert results["hidden_waiting_for_a_tap"] == {"bar": None, "joins": 0}
+    assert results["in_front_waiting_for_a_tap"] == {"on": True, "joins": 1}
+
+
+def test_sound_after_a_sleep_is_silent_until_the_house_answers(results):
+    assert results["woken_by_the_sound"] == {"waiting": True, "after": False}
 
 
 def test_closing_the_tab_leaves(results):
