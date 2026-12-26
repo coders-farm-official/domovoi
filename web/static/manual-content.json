@@ -6823,6 +6823,9 @@
        "text": "**Two Domovois in one browser** (yours and a relative's, both often `domovoi.local`): a paired browser's dashboard keeps each house's pairing, name and private chats apart. Browsers that aren't paired, the server switcher's saved list and Games don't yet. The first time you open the other house it may say \"This is a different Domovoi\"; enter that house's household token. A browser that got mixed up before the 1.6.2 update may need pairing once more. If the household token was changed and the browser lost its device key (cleared cookies, say), pair and then claim your person again (which may need an approval), and listens not yet sent and a guest Wi-Fi screen setting don't come back. A guest Wi-Fi screen set up through the server switcher may need turning on again. If 1.6.1 is put back, pair again, pick your name again and turn a guest Wi-Fi screen on again. This is a help against mix-ups, not protection from a house you don't trust."
       },
       {
+       "text": "**\"This isn't the house this page was opened on\"**: something else is answering at the address, usually because the computer changed Wi-Fi. The page has stopped sending and keeps what you typed; it carries on by itself when your house answers again. If you meant to use the other house, press **Open what's here**, then **Yes, open it**, and only on a Wi-Fi you trust. It is not protection against someone who has been on your home network, or against a plugin you installed, and it does not cover a page you reload."
+      },
+      {
        "text": "**A word is said wrong**: [Say it like](node:voice)."
       },
       {

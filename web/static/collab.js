@@ -347,7 +347,7 @@
         tries += 1;
         setTimeout(function () {
           if (ydoc.isDestroyed) return;
-          H.ensure().then(function (ok) {
+          H.check(false).then(function (ok) {
             if (ydoc.isDestroyed) return;
             if (ok) provider.connect(); else again();
           });

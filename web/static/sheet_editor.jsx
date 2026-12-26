@@ -729,6 +729,7 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
         // A busy answer is tried again a few times before it is shown.
         const open = async () => {
           for (let tries = 0; ; tries += 1) {
+            if (typeof _houseNeeds === 'function' && _houseNeeds(false)) await houseReady(false);
             const res = await fetch(`${API_BASE}/api/documents/workbook/${enc}`,
               { cache: 'no-store', credentials: 'include', headers: apiHeaders() });
             if (res.status !== 429 || tries >= SHEET_OPEN_TRIES || cancelled) return res;
@@ -885,8 +886,9 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
   // write this copy over theirs.
   const reloadTheirs = async () => {
     // This copy goes only once theirs can be opened: it may be the only one.
-    const there = await fetch(`${API_BASE}/api/documents/workbook/${enc}`,
-      { cache: 'no-store', credentials: 'include', headers: apiHeaders() })
+    const there = await (typeof _houseNeeds === 'function' && _houseNeeds(false) ? houseReady(false) : Promise.resolve())
+      .then(() => fetch(`${API_BASE}/api/documents/workbook/${enc}`,
+        { cache: 'no-store', credentials: 'include', headers: apiHeaders() }))
       .then((r) => r.ok, () => false);
     if (!there) {
       if (fire) fire('Their version can’t be opened right now. Your copy is still here.');

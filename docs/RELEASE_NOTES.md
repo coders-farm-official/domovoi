@@ -15,6 +15,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   Satellites get this with **Upgrade satellite**. The server now also ends it
   for a satellite not yet upgraded when that one was muted while listening,
   but it can't tell if it was muted while a reply was still playing.
+* **A dashboard you leave open pauses if something else answers.** <!-- manual: troubleshooting -->
+  It now says "This isn't the house this page was opened on", stops sending,
+  and keeps what you typed, instead of reloading into whatever is there. It
+  carries on by itself when your house answers again. This mainly helps when a
+  laptop or tablet moves to another network. It is not protection against
+  someone who has been on your home network: they can listen in, pass your
+  messages through, or copy what identifies your house. It does not protect a
+  page you reload or open fresh, cannot stop your browser sending cookies and
+  some picture or audio requests to whatever answers, can miss a change for a
+  few seconds, and does not protect against a plugin you installed.
 * **Two Domovois in one browser no longer mix each other up.** If you open <!-- manual: troubleshooting -->
   your own house and a relative's in the same browser (both often answer as
   `domovoi.local`), a paired browser's dashboard now keeps each house's

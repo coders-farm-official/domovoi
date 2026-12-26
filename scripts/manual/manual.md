@@ -3268,6 +3268,13 @@ off](#node:ai-off).
   server switcher may need turning on again. If 1.6.1 is put back, pair again,
   pick your name again and turn a guest Wi-Fi screen on again. This is a help
   against mix-ups, not protection from a house you don't trust.
+- **"This isn't the house this page was opened on"**: something else is
+  answering at the address, usually because the computer changed Wi-Fi. The
+  page has stopped sending and keeps what you typed; it carries on by itself
+  when your house answers again. If you meant to use the other house, press
+  **Open what's here**, then **Yes, open it**, and only on a Wi-Fi you trust.
+  It is not protection against someone who has been on your home network, or
+  against a plugin you installed, and it does not cover a page you reload.
 - **A word is said wrong**: [Say it like](#node:voice).
 - **It hears a person's or room's name when nobody spoke**: the names and
   command words Domovoi gives speech recognition as a hint came back on
