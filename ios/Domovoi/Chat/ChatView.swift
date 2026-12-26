@@ -151,12 +151,13 @@ struct ChatView: View {
             }
         }
         .task(id: model.watchedDeviceID) {
-            if devicesBuiltFor != model.deviceID {
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
                 // Another asker at the house: the identity change has already
                 // cleared the conversation, drafts and search
-                // (``PersonScope``); this stops what it had running and builds
-                // the model again under the new id.
-                chat?.serverChanged()
+                // (``PersonScope``); `stop()` ends what it had running and
+                // leaves its reads, and the model is built again under the
+                // new id.
+                chat?.stop()
                 chat = nil
                 devicesBuiltFor = model.deviceID
             }

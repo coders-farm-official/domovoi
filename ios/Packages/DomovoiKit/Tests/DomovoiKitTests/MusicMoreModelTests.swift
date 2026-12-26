@@ -1206,8 +1206,6 @@ final class MusicMoreModelTests: XCTestCase {
         XCTAssertFalse(model.tapped(0))
     }
 
-    /// The body a cast would send, stated here because the engine itself is a
-    /// Simulator-only thing whose own tests cannot run on `swift test`.
     /// The id is per house and a fresh start changes it: a model the screen
     /// keeps is given the new one, and the next cast is made as it.
     func testACastIsMadeAsTheIdTheScreenGaveLast() throws {
@@ -1224,6 +1222,8 @@ final class MusicMoreModelTests: XCTestCase {
         XCTAssertEqual("phone-fresh", fields["device_id"] as? String)
     }
 
+    /// The body a cast would send, stated here because the engine itself is a
+    /// Simulator-only thing whose own tests cannot run on `swift test`.
     func testTheCastBodyACastWouldSend() throws {
         let model = MusicLocalQueueModel(deviceID: phone)
         let plan = MusicCastPlan(

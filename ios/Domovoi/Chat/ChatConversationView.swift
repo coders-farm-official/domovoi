@@ -181,7 +181,7 @@ struct ChatConversationView: View {
     private func watchers(_ content: some View) -> some View {
         content
             .task(id: model.watchedDeviceID) {
-                if devicesBuiltFor != model.deviceID {
+                if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
                     // The draft is the conversation's and an identity change
                     // closes it already (``PersonScope``); the models stop and
                     // are built again under the new id.
@@ -189,6 +189,8 @@ struct ChatConversationView: View {
                     draft?.close()
                     more = nil
                     draft = nil
+                    // A sheet over the old draft or model is for them.
+                    sheet = nil
                     devicesBuiltFor = model.deviceID
                 }
                 prepareModels()

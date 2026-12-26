@@ -89,6 +89,8 @@ struct VideosView: View {
     let model: ShellModel
 
     @State private var videos: VideosModel?
+    /// The old model's save, handed to the next (a fresh start must not lose one in flight).
+    @State private var keptSaves: SaveToDeviceModel?
     /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
     /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
     @State private var devicesBuiltFor: String?
@@ -123,7 +125,8 @@ struct VideosView: View {
             }
         }
         .task(id: model.watchedDeviceID) {
-            if devicesBuiltFor != model.deviceID {
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
+                keptSaves = videos?.saves
                 videos?.stop()
                 videos = nil
                 devicesBuiltFor = model.deviceID
@@ -132,7 +135,7 @@ struct VideosView: View {
             // model needs the container and a `@State` initialiser runs
             // before the view has one.
             if videos == nil {
-                videos = VideosModel(in: model.container, deviceID: model.deviceID)
+                videos = VideosModel(in: model.container, deviceID: model.deviceID, saves: keptSaves)
             }
             if posters == nil {
                 posters = VideoPosterStore(in: model.container)

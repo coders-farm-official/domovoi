@@ -287,7 +287,7 @@ struct MusicView: View {
     private var withLifecycle: some View {
         scrolled
         .task(id: model.watchedDeviceID) {
-            if devicesBuiltFor != model.deviceID {
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
                 // Another id (a fresh start, or another house's): the queue
                 // and playlists were built with the old one, so they stop and
                 // are built again for the tab that is open. The phone's own
@@ -296,6 +296,8 @@ struct MusicView: View {
                 playlists?.stop()
                 queue = nil
                 playlists = nil
+                // A genre, playlist or add-to sheet was built with the old id.
+                sheet = nil
                 devicesBuiltFor = model.deviceID
                 if let id = model.deviceID { player?.use(deviceID: id) }
             }

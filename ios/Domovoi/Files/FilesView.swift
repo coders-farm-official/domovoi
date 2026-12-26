@@ -160,7 +160,7 @@ struct FilesView: View {
             Text(verbatim: AdminDeleteWords.filesBody(folders: entry.isDir ? 1 : 0, paths: [entry.rel]))
         }
         .task(id: model.watchedDeviceID) {
-            if devicesBuiltFor != model.deviceID {
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
                 // Another id (a fresh start, or another house's): the old
                 // model stops, so nothing of it is still asking.
                 files?.stop()

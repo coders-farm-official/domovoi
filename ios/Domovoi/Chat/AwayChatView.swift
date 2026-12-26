@@ -82,8 +82,8 @@ struct AwayChatView: View {
         }
         .background(Color(uiColor: .systemBackground))
         .task(id: model.watchedDeviceID) {
-            if devicesBuiltFor != model.deviceID {
-                chat?.serverChanged()
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
+                chat?.stop()
                 chat = nil
                 devicesBuiltFor = model.deviceID
             }
@@ -94,6 +94,9 @@ struct AwayChatView: View {
                     if error == nil { controller?.linkAnswered() }
                 }
                 chat = made
+                // `chat = nil` then `chat = made` is one step, so the
+                // `chat == nil` watcher below never sees it: follow now.
+                followLink()
             }
         }
         .onAppear {

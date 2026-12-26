@@ -577,6 +577,36 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertNil(chat.threads.data)
     }
 
+    func testTheWatchedDeviceIDFollowsASwitchToAHouseWithAnotherID() async {
+        let (shell, _, store, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let there = shell.container.deviceKeys.startOver(at: otherServer)
+        XCTAssertEqual(deviceID, shell.watchedDeviceID)
+        let before = shell.ownerRevision
+        XCTAssertTrue(store.setServerURL(otherServer))
+        shell.refresh()
+        XCTAssertEqual(there, shell.watchedDeviceID, "the id of the house it was at")
+        XCTAssertGreaterThan(shell.ownerRevision, before, "a screen watching the id was not told")
+    }
+
+    func testTheSameIDAgainDoesNotMoveTheRevision() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        shell.ownersChanged()
+        let seen = shell.ownerRevision
+        shell.ownersChanged()
+        shell.ownersChanged()
+        XCTAssertEqual(seen, shell.ownerRevision)
+    }
+
+    func testTheScreensRebuildDecisionNilNilNilIDIDIDAndIDOther() {
+        XCTAssertFalse(DeviceIDWatch.moved(builtFor: nil, to: nil))
+        XCTAssertTrue(DeviceIDWatch.moved(builtFor: nil, to: "a"))
+        XCTAssertFalse(DeviceIDWatch.moved(builtFor: "a", to: "a"))
+        XCTAssertTrue(DeviceIDWatch.moved(builtFor: "a", to: "b"))
+        XCTAssertTrue(DeviceIDWatch.moved(builtFor: "a", to: nil))
+    }
+
     func testForgettingTheActiveServerEmptiesTheChatListAtOnce() async {
         let (shell, chat, _, house) = await claimedChat()
         defer { shell.stop(); house.release(16) }

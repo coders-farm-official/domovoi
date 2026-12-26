@@ -156,7 +156,7 @@ struct AudiobooksView: View {
             }
         }
         .task(id: model.watchedDeviceID) {
-            if devicesBuiltFor != model.deviceID {
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
                 // Another id: the old model's places and remotes were made
                 // with the old one. Its open page goes with it, as for a
                 // change of house.
