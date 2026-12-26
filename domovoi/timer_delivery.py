@@ -1833,7 +1833,8 @@ class TimerDelivery:
 
     async def _read_wake_phrases(self) -> None:
         try:
-            self._wake_phrases = await wake_words.wake_phrases()
+            # Bounded: a read that hangs must not stop every later one.
+            self._wake_phrases = await asyncio.wait_for(wake_words.wake_phrases(), 30.0)
         except Exception as e:  # noqa: BLE001 — the last read stays
             log.warning("timer fires: couldn't read the wake words: %s", type(e).__name__)
 
@@ -1866,6 +1867,8 @@ class TimerDelivery:
         unwind (a ledger write in flight); one that takes longer is left
         behind rather than waited on."""
         self._closed = True
+        if self._wake_read is not None:
+            self._wake_read.cancel()
         tasks = [*self._tasks.values(), *self._aux]
         if tasks:
             _done, late = await asyncio.wait(tasks, timeout=grace_sec)
