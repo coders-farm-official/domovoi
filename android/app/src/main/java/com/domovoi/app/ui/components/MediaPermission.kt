@@ -69,7 +69,7 @@ internal fun rememberMediaPermission(permission: String?): MediaPermission {
         onPauseOrDispose {}
     }
     if (off && permission != null) {
-        PermissionOffDialog(permissionOffBody(Build.VERSION.SDK_INT, permission)) { off = false }
+        PermissionOffDialog(permissionOffBody(Build.VERSION.SDK_INT, listOf(permission))) { off = false }
     }
     return MediaPermission(state.readable, state.onlySelected, asked, stale) {
         if (permission != null) launcher.launch(LocalMedia.permissionsToAsk(Build.VERSION.SDK_INT, permission))

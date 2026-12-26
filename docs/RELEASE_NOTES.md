@@ -10,8 +10,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 ## Unreleased
 
 * **Android: "allow access" no longer does nothing once Android stops asking** <!-- manual: none (the button now says where to allow it) -->
-  (next Android app release). After a permission was refused for good, the app
-  now offers to open its page in the phone's settings. The phone backup screen
+  (next Android app release). After permission to see photos, videos or music was
+  refused for good, the app now offers to open its page in the phone's settings. The phone backup screen
   also no longer says only selected items are backed up when you have allowed
   all videos, or all photos.
 

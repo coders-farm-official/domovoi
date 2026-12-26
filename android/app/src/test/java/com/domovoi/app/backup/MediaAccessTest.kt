@@ -117,11 +117,16 @@ class MediaAccessTest {
         assertFalse("nothing missing", pointToSettings(emptyList()) { false })
     }
 
-    @Test fun theWayToTheSettingsNamesTheRightPage() {
-        assertTrue(permissionOffBody(34, images).contains("then Photos and videos,"))
-        assertTrue(permissionOffBody(34, audio).contains("then Music and audio,"))
-        assertTrue(permissionOffBody(34, audio).contains("your music"))
-        assertTrue(permissionOffBody(30, legacy).contains("Storage"))
+    @Test fun theWayToTheSettingsNamesOnlyWhatIsOffAndTheRightPage() {
+        fun body(sdk: Int, vararg missing: String) = permissionOffBody(sdk, missing.toList())
+        assertTrue(body(34, images, videos).contains("your photos and videos."))
+        assertTrue(body(34, images).contains("your photos."))
+        assertTrue(body(34, videos).contains("your videos."))
+        assertTrue(body(34, images).contains("then Photos and videos,"))
+        assertTrue(body(34, audio).contains("your music."))
+        assertTrue(body(34, audio).contains("then Music and audio,"))
+        assertTrue(body(30, legacy).contains("your photos, videos and music."))
+        assertTrue(body(30, legacy).contains("Storage"))
     }
 
     @Test fun aListIsReadAgainOnReturnWhenAccessChangedOrIsASelection() {

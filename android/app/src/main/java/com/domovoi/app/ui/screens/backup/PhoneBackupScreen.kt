@@ -285,7 +285,10 @@ internal fun FoldersCard(
     val ctx = LocalContext.current
     val toast = LocalToast.current
     var pendingPreset by remember { mutableStateOf<BackupFolder?>(null) }
-    var permissionOff by remember { mutableStateOf(false) }
+    /** What is still off after an ask Android may have answered by itself. */
+    var permissionOff by remember { mutableStateOf<List<String>>(emptyList()) }
+    // Allowed since (in Android's settings): nothing left to say.
+    LaunchedEffect(access) { if (access == MediaAccess.ALL) permissionOff = emptyList() }
     val askMedia = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
         onAccessAsked()
         val preset = pendingPreset
@@ -295,9 +298,10 @@ internal fun FoldersCard(
         val now = mediaAccess(ctx)
         // A selection is the person's own answer; anything less than that or
         // everything may be Android refusing without asking.
-        permissionOff = now != MediaAccess.SELECTED && pointToSettings(ctx, mediaStillOff(ctx))
+        val off = mediaStillOff(ctx)
+        permissionOff = if (now != MediaAccess.SELECTED && pointToSettings(ctx, off)) off else emptyList()
         if (preset != null && now != MediaAccess.NONE) onChange(folders + preset)
-        else if (preset != null && !permissionOff) toast("allow photos and videos to back up ${preset.label}")
+        else if (preset != null && permissionOff.isEmpty()) toast("allow photos and videos to back up ${preset.label}")
     }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree == null) return@rememberLauncherForActivityResult
@@ -354,11 +358,8 @@ internal fun FoldersCard(
             }
         }
         Spacer(Modifier.height(6.dp))
-        if (permissionOff) {
-            // Android's page for the app names photos and videos as one.
-            PermissionOffDialog(permissionOffBody(Build.VERSION.SDK_INT, Manifest.permission.READ_MEDIA_IMAGES)) {
-                permissionOff = false
-            }
+        if (permissionOff.isNotEmpty()) {
+            PermissionOffDialog(permissionOffBody(Build.VERSION.SDK_INT, permissionOff)) { permissionOff = emptyList() }
         }
         OutlinedButton(onClick = { pickFolder.launch(null) }) { Text("add a folder") }
         Spacer(Modifier.height(6.dp))

@@ -31,10 +31,20 @@ internal fun pointToSettings(context: Context, missing: List<String>): Boolean {
     return pointToSettings(missing) { ActivityCompat.shouldShowRequestPermissionRationale(activity, it) }
 }
 
-/** Why, and where in the app's settings, for the media [permission]. */
-internal fun permissionOffBody(sdk: Int, permission: String): String {
-    val audio = permission == Manifest.permission.READ_MEDIA_AUDIO
-    val what = if (audio) "music" else "photos and videos"
+/** Why, and where in the app's settings, for the media permissions still
+ *  [missing]: only what is off is named. */
+internal fun permissionOffBody(sdk: Int, missing: List<String>): String {
+    // Before Android 13 one permission covers all three.
+    val audio = Manifest.permission.READ_MEDIA_AUDIO in missing
+    val images = Manifest.permission.READ_MEDIA_IMAGES in missing
+    val videos = Manifest.permission.READ_MEDIA_VIDEO in missing
+    val what = when {
+        sdk < 33 -> "photos, videos and music"
+        audio -> "music"
+        images && videos -> "photos and videos"
+        videos -> "videos"
+        else -> "photos"
+    }
     val where = when {
         sdk < 33 -> "Storage (or Files and media)"
         audio -> "Music and audio"
