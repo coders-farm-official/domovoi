@@ -7901,6 +7901,13 @@ is honored — a warning is logged, an
 is closed. **No audio is ever relayed to it and it can never join a drop-in**,
 so it cannot listen in or speak into the room.
 
+**A database outage suspends the key check when pairing is lenient.** While
+the database can't answer, a satellite that isn't connected (off, restarting,
+just after a core restart) can be stood in for by any LAN device, with any key
+or none, until the real one reconnects after the database is back. It never
+replaces a connected one. With strict pairing (the default) the check fails
+closed.
+
 **What lenient leaves open, said plainly.** With strict pairing off, a room
 name nobody has paired still accepts a connection with no token at all, so
 satellites from before pairing keep working — and so does **any LAN device

@@ -4312,7 +4312,12 @@ class StreamSession:
         raw = ctrl.get("pairing_token")
         presented = raw.strip() if isinstance(raw, str) and raw.strip() else None
 
+        refused: list[bool] = []
+
         async def _reject(reason_log: str) -> bool:
+            # Remembered: a refusal made inside the database session stands
+            # even if closing that session then fails.
+            refused.append(True)
             await self._read_names()
             log.warning("pairing: REFUSED room=%s — %s", self._named(), reason_log)
             await self._safe_send_text(
@@ -4461,6 +4466,8 @@ class StreamSession:
                     self._named(), type(e).__name__,
                 )
                 log.debug("pairing: the validation error: %s", shown(e, 300))
+            if refused:
+                return False
             # A check that couldn't run never puts a newcomer in a connected
             # satellite's place.
             state = getattr(getattr(self.ws, "app", None), "state", None)
