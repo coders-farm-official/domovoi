@@ -383,6 +383,9 @@ public final class AwayCallsModel {
 
     // The listen.
     @ObservationIgnored private var listenTask: Task<Void, Never>?
+    /// The wait before listening again: a task of its own, so a stop or a
+    /// newer listen cancels it, and it holds the model only weakly.
+    @ObservationIgnored private var relistenTask: Task<Void, Never>?
     @ObservationIgnored private var listenToken = 0
     @ObservationIgnored private var listenReplaced = false
     @ObservationIgnored private var ringTimeoutSec = 30
@@ -612,6 +615,8 @@ public final class AwayCallsModel {
     private func relisten() {
         guard listens, listenTask == nil, !listenReplaced, let link else { return }
         listenToken += 1
+        relistenTask?.cancel()
+        relistenTask = nil
         let mine = listenToken
         listenTask = Task { @MainActor [weak self] in
             var retry = true
@@ -673,10 +678,16 @@ public final class AwayCallsModel {
             }
             if let c = self.call, c.phase == .ringing { self.endCall(c, CallsStrings.connectionLost, stop: .failed) }
             guard retry else { return }
+            // Wait in a task of its own that holds the model weakly: this
+            // one ends now (a stop can cancel the wait, and a discarded model
+            // isn't kept alive by it).
             let sleep = self.deps.sleep
-            do { try await sleep(wait) } catch { return }
-            guard mine == self.listenToken else { return }
-            self.relisten()
+            self.relistenTask = Task { @MainActor [weak self] in
+                do { try await sleep(wait) } catch { return }
+                guard let self, mine == self.listenToken else { return }
+                self.relistenTask = nil
+                self.relisten()
+            }
         }
     }
 
@@ -684,6 +695,8 @@ public final class AwayCallsModel {
         listenToken += 1
         listenTask?.cancel()
         listenTask = nil
+        relistenTask?.cancel()
+        relistenTask = nil
         listenAudio = nil
         listenDropped = false
         listenRefusal = nil

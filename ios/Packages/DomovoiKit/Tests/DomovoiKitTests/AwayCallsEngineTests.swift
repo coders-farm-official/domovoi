@@ -427,6 +427,8 @@ final class AwayCallsModelTests: XCTestCase {
     private var ringer = RecordingAwayRinger()
     private var speaker: [Bool] = []
     private var elsewhere = false
+    /// Every model a test made, stopped at the end so no wait is left sleeping.
+    private var made: [AwayCallsModel] = []
     private let roomModeFlag = RoomModeFlag()
     private var roomModeOn: Bool { get { roomModeFlag.on } set { roomModeFlag.on = newValue } }
     private let housePQ = Data(repeating: 4, count: 32)
@@ -441,6 +443,11 @@ final class AwayCallsModelTests: XCTestCase {
             "stun": [["host": "stun.example.org", "port": 3478]],
             "outside_lookups": true, "go_delay_ms": 250, "step": "punch",
         ]
+    }
+
+    override func tearDown() async throws {
+        for m in made { m.linkChanged(nil) }   // stops its listen and any wait
+        made = []
     }
 
     override func setUp() async throws {
@@ -473,6 +480,7 @@ final class AwayCallsModelTests: XCTestCase {
 
     private func model(carriesAudio: Bool = true, permission: Bool = true,
                        using other: (any AwayCallMemory)? = nil,
+                       track: Bool = true,
                        sleep: @escaping @Sendable (Int64) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }) -> AwayCallsModel {
         let media = self.media, ticker = self.ticker
         let server = self.server
@@ -494,6 +502,7 @@ final class AwayCallsModelTests: XCTestCase {
             random: { [phonePQ] n in phonePQ.prefix(n) },
             clientID: { "00000000-0000-4000-8000-000000000000" }
         ), ringer: ringer)
+        if track { made.append(m) }
         return m
     }
 
@@ -1234,6 +1243,8 @@ final class AwayCallsModelTests: XCTestCase {
         private let lock = NSLock()
         private var list: [Int64] = []
         private var gated = false
+        private var wasCancelled = false
+        var cancelled: Bool { get { lock.withLock { wasCancelled } } set { lock.withLock { wasCancelled = newValue } } }
         var asked: [Int64] { lock.withLock { list } }
         func note(_ ms: Int64) { lock.withLock { list.append(ms) } }
         var open: Bool { get { lock.withLock { gated } } set { lock.withLock { gated = newValue } } }
@@ -1257,6 +1268,44 @@ final class AwayCallsModelTests: XCTestCase {
             await waitFor("slept \(expect)") { slept.asked.contains(expect) }
             XCTAssertEqual(slept.asked.first, expect, "\(reply): never the flat 5 s")
         }
+    }
+
+    func testAStopDuringTheWaitCancelsItAndNoListenFollows() async {
+        link.replies["call.listen"] = .err("rate", "")
+        let slept = Slept()
+        let m = model(sleep: { ms in
+            slept.note(ms)
+            do { try await Task.sleep(for: .seconds(3600)) } catch { slept.cancelled = true; throw error }
+        })
+        m.update(away: true, active: true)
+        m.linkChanged(link)
+        await waitFor("waiting to listen again") { slept.asked.contains(30_000) }
+        XCTAssertFalse(slept.cancelled)
+        m.linkChanged(nil)
+        await waitFor("the wait was cancelled") { slept.cancelled }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(link.ops().filter { $0 == "call.listen" }.count, 1, "no listen followed")
+    }
+
+    func testADiscardedModelIsFreedWhileItWaitsToListenAgain() async {
+        link.replies["call.listen"] = .err("not_allowed", "No.")   // waits 10 minutes
+        let slept = Slept()
+        weak var weakModel: AwayCallsModel?
+        do {
+            let m = model(track: false, sleep: { ms in
+                slept.note(ms)
+                try await Task.sleep(for: .seconds(3600))
+            })
+            weakModel = m
+            m.update(away: true, active: true)
+            m.linkChanged(link)
+            await waitFor("waiting ten minutes") { slept.asked.contains(600_000) }
+        }
+        for _ in 0..<200 where weakModel != nil {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNil(weakModel, "the wait doesn't keep the model alive")
     }
 
     func testARefusalDoesntSurviveALaterDrop() async {
