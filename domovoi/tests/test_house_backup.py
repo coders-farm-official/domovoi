@@ -120,6 +120,7 @@ def house(tmp_path, monkeypatch):
         return dict(matched)
 
     monkeypatch.setattr(jobs, "MATCH_PATHS", fake_match)
+    monkeypatch.setattr(jobs, "CARRY_HOUSE_ID", lambda pg, db: None)
     secret_box.seal("guest password", "guest_wifi.password")  # makes secret-box.key
     return {"home": home, "music": music, "podcasts": podcasts, "dest": dest, "pg": fake,
             "rows": rows, "applied": applied, "tmp": tmp_path, "matched": matched, "match_calls": match_calls}

@@ -740,7 +740,37 @@ def match_paths(pg: pgmod.Pg, db: str, header: dict, rels: dict[str, set[str]]) 
     return pgmod._run_async(go())
 
 
+def carry_house_id(pg: pgmod.Pg, db: str) -> None:
+    """A backup from before 1.6.2 holds no house id (domovoi/house_id.py).
+    Give restored database ``db`` this house's, so browsers that paired
+    with it keep what they hold. A backup that has one keeps its own: it
+    is that house. Never fails a restore."""
+    async def go() -> None:
+        import asyncpg
+
+        live = await asyncpg.connect(pg.t.dsn(), timeout=10)
+        try:
+            value = await live.fetchval("SELECT value::text FROM household_settings WHERE key = 'house_id'")
+        finally:
+            await live.close()
+        if not value:
+            return
+        conn = await asyncpg.connect(pg.t.dsn(db), timeout=10)
+        try:
+            await conn.execute(
+                "INSERT INTO household_settings (key, value) VALUES ('house_id', $1::jsonb) "
+                "ON CONFLICT (key) DO NOTHING", value)
+        finally:
+            await conn.close()
+
+    try:
+        pgmod._run_async(go())
+    except Exception as e:  # noqa: BLE001 - browsers pair again, nothing more
+        log.warning("house restore: the house id was not carried over (%s)", type(e).__name__)
+
+
 #: Injectable for tests.
+CARRY_HOUSE_ID: Callable[[pgmod.Pg, str], None] = carry_house_id
 MATCH_PATHS: Callable[[pgmod.Pg, str, dict, dict[str, set[str]]], dict[str, Any]] = match_paths
 MIGRATE: Callable[[], None] = run_migrations
 RESTART: Callable[[], bool] | None = None
@@ -815,6 +845,7 @@ def _do_restore(job: Job, f: Path, password: str | None, loop) -> None:
         job.result["paths_note"] = notes[0] if notes else None
         if job.cancel_requested:
             raise archive.Cancelled()
+        CARRY_HOUSE_ID(pg, restored_db)
         # Point of no return.
         job.cancellable = False
         job.stage = "switch"

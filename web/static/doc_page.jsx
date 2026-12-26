@@ -23,7 +23,12 @@
 (() => {
   const params = new URLSearchParams(window.location.search);
   const path = (params.get('path') || '').trim();
-  let ready = Promise.resolve();
+  // A browser asks which house it is talking to first (House, auth.js); the
+  // app's page doesn't ask.
+  const house = (typeof House !== 'undefined' && House.blocked())
+    ? Promise.race([House.ready(), new Promise((resolve) => setTimeout(resolve, 4000))])
+    : null;
+  let ready = house || Promise.resolve();
   // The app's bridge (WebEditorHost.kt). DomovoiApp is its first name, kept
   // for builds that still use it.
   const app = window.DomovoiAppBridge || window.DomovoiApp || null;
@@ -46,21 +51,24 @@
     // A link with a token in it: used for this page only, and only when
     // this browser holds none of its own. It never replaces a stored token.
     const t = (params.get('device_token') || '').trim();
-    let stored = null;
-    try { stored = Auth.storedDeviceToken ? Auth.storedDeviceToken() : null; } catch (e) { stored = null; }
-    if (t && !stored && typeof Auth !== 'undefined' && Auth.holdDeviceTokenInMemory) {
+    const useLinkToken = () => {
+      let stored = null;
+      try { stored = Auth.storedDeviceToken ? Auth.storedDeviceToken() : null; } catch (e) { stored = null; }
+      if (!t || stored || typeof Auth === 'undefined' || !Auth.holdDeviceTokenInMemory) return undefined;
       // Held only if the server accepts it, or can't answer just now (the
       // token is in this page's memory only, never stored).
       const stop = new AbortController();
       const timer = setTimeout(() => stop.abort(), 8000);
-      ready = fetch(`${API_BASE}/api/satellites?device_token=${encodeURIComponent(t)}`,
+      return fetch(`${API_BASE}/api/satellites?device_token=${encodeURIComponent(t)}`,
         { credentials: 'omit', cache: 'no-store', signal: stop.signal })
         .then((r) => r.status, () => 0)
         .then((status) => {
           clearTimeout(timer);
           if ((status >= 200 && status < 300) || status === 0 || status >= 500) Auth.holdDeviceTokenInMemory(t);
         });
-    }
+    };
+    if (house) ready = house.then(useLinkToken);
+    else ready = Promise.resolve(useLinkToken());
     params.delete('device_token');
     try {
       const rest = params.toString();

@@ -63,7 +63,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import chat_access
+from domovoi import chat_access, house_id
 from domovoi.admin_auth import (
     SlidingWindowLimiter,
     bearer_token,
@@ -980,6 +980,8 @@ async def ask(device_id: str, body: ClaimAsk, request: Request, response: Respon
         await _expire_now(request)
         async with session_scope() as s:
             await _require_tables(s)
+            # The key cookie this may set is named for this house.
+            await house_id.get_or_create(s)
             try:
                 linked = await _admin_link(s, ident, body, request) if admin else None
                 if linked is not None:

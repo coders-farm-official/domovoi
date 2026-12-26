@@ -25,7 +25,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from domovoi import admin_auth, host_kind, server_identity, web_hop
+from domovoi import admin_auth, host_kind, house_id, server_identity, web_hop
 from domovoi.build_info import build_info
 from domovoi.config import settings
 from domovoi.transport_guard import (
@@ -44,6 +44,7 @@ from web.backend.api import capabilities as capabilities_api
 from web.backend.api import chat as chat_api
 from web.backend.api import collab as collab_api
 from web.backend.api import help as help_api
+from web.backend.api import house as house_api
 from web.backend.api import house_copy as house_copy_api
 from web.backend.api import freezes as freezes_api
 from web.backend.api import recent_problems as recent_problems_api
@@ -466,6 +467,10 @@ app.add_middleware(admin_auth.AdminActivityMiddleware)
 # whose X-Device-Token just validated (domovoi/admin_auth.py).
 app.add_middleware(MediaCookieMiddleware)
 
+# Two houses, one browser: the device cookies are named per house, so this
+# learns this house's id before a route reads them (domovoi/house_id.py).
+app.add_middleware(house_id.HouseCookieMiddleware)
+
 # WEB-6. A write under /api/ without X-Requested-With is refused in front
 # of the router, so no endpoint runs and nothing reads the body.
 # Registered FIRST and therefore INNERMOST, so CORS still answers its own
@@ -529,6 +534,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 # ─── API routes ───────────────────────────────────────────────────────────
 
 app.include_router(auth_api.router)
+app.include_router(house_api.router)
 # plugin_host.router first: its literal /api/plugins/manifest (open) and
 # /plugins/<slug>/static/* asset routes must win before the /{slug}
 # matchers in plugins_api.

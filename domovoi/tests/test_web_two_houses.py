@@ -1,0 +1,437 @@
+"""Two houses, one browser (the dashboard half).
+
+Two houses can be one origin to a browser (``domovoi.local`` on two
+networks). ``auth.js`` (House) asks the open ``GET /api/house`` before it
+sends anything that names the person, and keeps what it stores per house
+under that house's id.
+
+The real ``auth.js`` + ``data.js`` run in a Node ``vm`` against two scripted
+houses at one origin. Each "page load" is a fresh sandbox over the same
+storage. Needs ``node`` and fails, not skips, without it. No DB.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+STATIC = REPO_ROOT / "web" / "static"
+
+HOUSE_A = "a" * 32
+HOUSE_B = "b" * 32
+
+HARNESS_JS = r"""
+const fs = require('fs');
+const vm = require('vm');
+const staticDir = process.argv[2];
+const mutate = process.argv[3] === 'mutant';
+let authSrc = fs.readFileSync(staticDir + '/auth.js', 'utf8');
+const dataSrc = fs.readFileSync(staticDir + '/data.js', 'utf8');
+if (mutate) {
+  // The keying removed: the accessor returns the bare name and nothing moves.
+  const cut = (from, to) => {
+    if (!authSrc.includes(from)) throw new Error('nothing to remove: ' + from);
+    authSrc = authSrc.replace(from, to);
+  };
+  cut('const key = (name) => {', 'const key = (name) => name;\n  const unusedKey = (name) => {');
+  cut('const move = (h) => {', 'const move = (h) => {\n    if (h) return;');
+}
+
+const A = 'a'.repeat(32), B = 'b'.repeat(32);
+const HOUSES = {
+  A: { id: A, token: 'token-A' },
+  B: { id: B, token: 'token-B' },
+};
+const OLD = {
+  'domovoi-device-token': 'token-A',
+  'domovoi-claim-key': 'claim-A',
+  'domovoi-client-id': 'browser-a',
+  'domovoi-guest-wifi-screen': 'screen-A',
+  'domovoi-listen-outbox': '[{"track_id":1}]',
+  'domovoi-device-owner': '{"id":3,"name":"Alex"}',
+};
+const SECRETS_OF_A = ['token-A', 'claim-A', 'browser-a', 'screen-A', Buffer.from('token-A').toString('base64url')];
+
+const makeStorage = (seed) => {
+  const m = new Map(Object.entries(seed || {}));
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+    key: (i) => [...m.keys()][i] ?? null,
+    get length() { return m.size; },
+    dump: () => Object.fromEntries(m),
+  };
+};
+
+const settle = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r)); };
+
+// One page load. `net.house` can change under the open tab; 'down' answers nothing.
+const load = async (storage, net, opts = {}) => {
+  const calls = [];
+  const sockets = [];
+  const timers = [];
+  const listeners = {};
+  const session = makeStorage();
+  const state = { reloads: 0 };
+  const fetch = async (url, o = {}) => {
+    const h = o.headers || {};
+    calls.push({ url, house: net.house, credentials: o.credentials || 'same-origin', headers: h });
+    if (net.house === 'down') throw new TypeError('Failed to fetch');
+    const house = HOUSES[net.house];
+    const path = url.split('?')[0];
+    const reply = (status, body) => ({
+      ok: status >= 200 && status < 300, status, statusText: String(status),
+      headers: { get: () => null },
+      text: async () => JSON.stringify(body), json: async () => body,
+    });
+    if (path === '/api/house') {
+      if (net.older) return reply(404, { detail: 'Not Found' });
+      return reply(200, {
+        house_id: house.id,
+        known_browser: o.credentials === 'include' && net.knows === net.house,
+      });
+    }
+    if (path === '/api/auth/status') return reply(200, { setup_complete: true, authenticated: false });
+    const tok = h['X-Device-Token'];
+    if (tok !== house.token) return reply(401, { detail: 'X-Device-Token or admin session required' });
+    return reply(200, {});
+  };
+  class WebSocket {
+    constructor(url, protocols) {
+      this.url = url; this.protocols = protocols || []; this.sent = []; this.handlers = {};
+      sockets.push(this);
+    }
+    addEventListener(ev, fn) { this.handlers[ev] = fn; }
+    send(frame) { this.sent.push(frame); }
+  }
+  const window = {
+    location: { host: 'domovoi.local', hostname: 'domovoi.local', protocol: 'http:',
+                reload: () => { state.reloads += 1; } },
+    addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+    removeEventListener() {},
+    DomovoiAsksHouse: !opts.noFlag,
+  };
+  if (opts.app) window.DomovoiSheetHost = {};
+  const sandbox = {
+    window, console, fetch, WebSocket, localStorage: storage, sessionStorage: session,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout() {}, URL, AbortController, navigator: { userAgent: 'harness' },
+    document: {
+      visibilityState: 'visible',
+      addEventListener: (ev, fn) => { (listeners['doc:' + ev] = listeners['doc:' + ev] || []).push(fn); },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(authSrc, sandbox, { filename: 'auth.js' });
+  vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
+  const run = (code) => vm.runInContext(code, sandbox);
+  const Auth = run('Auth');
+  Auth.ready();
+  await settle();
+  const page = {
+    w: window, Auth, calls, sockets, run, storage,
+    reloads: () => state.reloads,
+    key: (name) => run('House').key(name),
+    async post(path = '/api/x') {
+      let out;
+      const pending = run('apiPost')(path, {}).then(() => { out = 'ok'; },
+        (e) => { out = e.status || 'unreachable'; });
+      await settle();
+      // A refused write waits on the pair prompt: dismiss it.
+      if (out === undefined) { Auth.closePairModal(); Auth.closeModal(); }
+      await pending;
+      await settle();
+      return out;
+    },
+    socket() { run('stateBus').subscribe(() => {}); return settle(); },
+    async runTimers() {
+      timers.splice(0).filter((t) => t.ms <= 20000).forEach((t) => t.fn());
+      await settle();
+    },
+    fire: async (ev) => { (listeners[ev] || []).forEach((fn) => fn()); await settle(); },
+  };
+  return page;
+};
+
+// Every value that went out from a load, as one string.
+const sent = (page, from = 0) => JSON.stringify([
+  page.calls.slice(from).map((c) => [c.url, c.headers]),
+  page.sockets.map((s) => [s.url, s.protocols, s.sent]),
+]);
+const leaked = (page, from = 0) => SECRETS_OF_A.filter((s) => sent(page, from).includes(s));
+
+// The acceptance walk: A, then B at the same address, then A again.
+const walk = async () => {
+  const problems = [];
+  const storage = makeStorage(OLD);
+  const net = { house: 'A' };
+  const a1 = await load(storage, net);
+  await a1.post();
+  if (!sent(a1).includes('token-A') || !sent(a1).includes('claim-A')) problems.push('A lost on the first load');
+
+  net.house = 'B';
+  const b = await load(storage, net);
+  await b.post();
+  await b.socket();
+  b.run('DeviceIdentity').id();
+  await b.post();
+  const out = leaked(b);
+  if (out.length) problems.push('B was sent ' + out.join(', '));
+  if (b.key('domovoi-listen-outbox') in storage.dump()) problems.push("B sees A's unsent listens");
+  if (storage.getItem(b.key('domovoi-device-owner'))) problems.push("B sees A's person");
+  if (storage.getItem(b.key('domovoi-guest-wifi-screen'))) problems.push("B sees A's screen key");
+  const offered = b.Auth.otherHouseRemembered();
+  b.Auth.pair('token-B');
+  await b.post();
+  if (!sent(b).includes('token-B')) problems.push('B pairing did not stick');
+
+  net.house = 'A';
+  const a2 = await load(storage, net);
+  await a2.post();
+  const got = sent(a2);
+  for (const s of ['token-A', 'claim-A', 'browser-a']) if (!got.includes(s)) problems.push('A lost ' + s);
+  if (got.includes('token-B')) problems.push("A was sent B's token");
+  if (storage.getItem(a2.key('domovoi-guest-wifi-screen')) !== 'screen-A') problems.push('A lost its screen key');
+  return { problems, offered };
+};
+
+const scenarios = {
+  walk,
+  // A browser that met B first: the old pairing is left for A, which adopts it.
+  async refused_first() {
+    const storage = makeStorage(OLD);
+    const net = { house: 'B' };
+    const b = await load(storage, net);
+    await b.post();
+    const bare = storage.getItem('domovoi-device-token');
+    b.Auth.pair('token-B');
+    const after = storage.getItem('domovoi-device-token');
+    net.house = 'A';
+    const a = await load(storage, net);
+    await a.post();
+    return { bare, after, toB: leaked(b).filter((s) => s !== 'token-A' && !s.startsWith('dG9rZW4')),
+             aSent: sent(a), dump: storage.dump() };
+  },
+  // The house's own token changed: it knows the browser, so nothing is lost.
+  async token_changed_same_house() {
+    const storage = makeStorage({ ...OLD, 'domovoi-device-token': 'token-old' });
+    const net = { house: 'A', knows: 'A' };
+    const a = await load(storage, net);
+    a.Auth.pair('token-A');
+    await a.post();
+    return { sent: sent(a), trouble: null };
+  },
+  // Accepted: the bare names move; unpaired: nothing does.
+  async adoption() {
+    const moved = makeStorage(OLD);
+    await load(moved, { house: 'A' });
+    const unpaired = { 'domovoi-client-id': 'browser-a', 'domovoi-claim-key': 'claim-A' };
+    const kept = makeStorage(unpaired);
+    await load(kept, { house: 'A' });
+    const d = kept.dump();
+    delete d['domovoi-house-last'];
+    return { moved: moved.dump(), unpaired: d };
+  },
+  // An older house (no route): requests are what they were.
+  async older() {
+    const run = async (noFlag, older) => {
+      const net = { house: 'A', older };
+      const p = await load(makeStorage(OLD), net, { noFlag });
+      await p.post();
+      await p.socket();
+      return { calls: p.calls.filter((c) => c.url !== '/api/house'),
+               sockets: p.sockets.map((s) => [s.url, s.protocols]) };
+    };
+    return { today: await run(true, true), older: await run(false, true) };
+  },
+  // An open tab whose network moved: the reconnect carries nothing.
+  async open_tab() {
+    const storage = makeStorage(OLD);
+    const net = { house: 'A' };
+    const p = await load(storage, net);
+    await p.socket();
+    const first = p.sockets.length;
+    net.house = 'B';
+    const before = p.calls.length;
+    p.sockets[0].handlers.close();
+    await p.runTimers();
+    const posted = await p.post();
+    const later = p.calls.slice(before);
+    return { first, sockets: p.sockets.length, posted, reloads: p.reloads(),
+             later: later.map((c) => [c.url, c.credentials, Object.keys(c.headers)]) };
+  },
+  // Back from another tab or a sleep: asked again before anything goes.
+  async visibility() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    net.house = 'B';
+    const before = p.calls.length;
+    await p.fire('doc:visibilitychange');
+    await p.post();
+    return { later: p.calls.slice(before).map((c) => c.url), leaked: leaked(p, before), reloads: p.reloads() };
+  },
+  // No answer: nothing credentialed until there is one.
+  async no_answer() {
+    const storage = makeStorage(OLD);
+    const net = { house: 'down' };
+    const p = await load(storage, net);
+    const posted = await p.post();
+    await p.socket();
+    const quiet = p.calls.map((c) => [c.url, c.credentials, Object.keys(c.headers).length]);
+    const sockets = p.sockets.length;
+    net.house = 'A';
+    await p.runTimers();
+    await p.runTimers();
+    return { posted, quiet, sockets, reloads: p.reloads() };
+  },
+  // Inside the phone apps: bare names, no question.
+  async in_app() {
+    const storage = makeStorage(OLD);
+    const p = await load(storage, { house: 'A' }, { app: true });
+    await p.post();
+    return { urls: p.calls.map((c) => c.url), sent: sent(p), token: storage.getItem('domovoi-device-token') };
+  },
+};
+
+(async () => {
+  const want = process.argv[4];
+  const out = {};
+  for (const name of want.split(',')) {
+    try { out[name] = await scenarios[name](); }
+    catch (e) { out[name] = { __harness_error: String((e && e.stack) || e) }; }
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+NAMES = "walk,refused_first,token_changed_same_house,adoption,older,open_tab,visibility,no_answer,in_app"
+
+
+def _run(tmp_path: Path, mode: str, names: str) -> dict:
+    node = shutil.which("node")
+    assert node, "node is needed for the two-house tests"
+    harness = tmp_path / "harness.js"
+    harness.write_text(HARNESS_JS, encoding="utf-8")
+    r = subprocess.run([node, str(harness), str(STATIC), mode, names],
+                       capture_output=True, text=True, encoding="utf-8", timeout=120)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    errors = {k: v["__harness_error"] for k, v in out.items() if isinstance(v, dict) and "__harness_error" in v}
+    assert not errors, errors
+    return out
+
+
+@pytest.fixture(scope="module")
+def results(tmp_path_factory):
+    return _run(tmp_path_factory.mktemp("two_houses"), "real", NAMES)
+
+
+def test_a_then_b_then_a_mixes_nothing_up(results) -> None:
+    walk = results["walk"]
+    assert walk["problems"] == []
+    assert walk["offered"] is True, "B's pair prompt says this is a different Domovoi"
+
+
+def test_the_walk_fails_without_the_keying(tmp_path) -> None:
+    # The same walk with the accessor returning the bare name: if this ever
+    # passes, the walk above proves nothing.
+    assert _run(tmp_path, "mutant", "walk")["walk"]["problems"]
+
+
+def test_a_refused_house_leaves_the_old_pairing_for_its_owner(results) -> None:
+    r = results["refused_first"]
+    assert r["bare"] == "token-A" and r["after"] == "token-A"
+    # B saw the old token once (nothing else of A's).
+    assert r["toB"] == []
+    assert "token-A" in r["aSent"] and "claim-A" in r["aSent"] and "browser-a" in r["aSent"]
+    assert "domovoi-device-token" not in r["dump"]
+
+
+def test_a_changed_token_at_the_same_house_keeps_who_this_browser_is(results) -> None:
+    sent = results["token_changed_same_house"]["sent"]
+    assert "claim-A" in sent and "browser-a" in sent and "token-A" in sent
+
+
+def test_old_values_move_only_once_the_house_takes_the_token(results) -> None:
+    moved = results["adoption"]["moved"]
+    assert moved[f"domovoi-device-token#{HOUSE_A}"] == "token-A"
+    assert moved[f"domovoi-client-id#{HOUSE_A}"] == "browser-a"
+    assert "domovoi-device-token" not in moved and "domovoi-claim-key" not in moved
+    assert results["adoption"]["unpaired"] == {"domovoi-client-id": "browser-a", "domovoi-claim-key": "claim-A"}
+
+
+def test_an_older_house_is_spoken_to_as_before(results) -> None:
+    r = results["older"]
+    assert r["older"] == r["today"]
+
+
+def test_an_open_tab_sends_nothing_to_another_house(results) -> None:
+    r = results["open_tab"]
+    assert r["sockets"] == r["first"], "no reconnect to the other house"
+    assert r["posted"] == "unreachable"
+    assert r["reloads"] >= 1
+    assert {(u, c) for u, c, _ in r["later"]} == {("/api/house", "omit")}
+    assert all(not headers for _, _, headers in r["later"])
+
+
+def test_coming_back_asks_first(results) -> None:
+    r = results["visibility"]
+    assert set(r["later"]) == {"/api/house"}
+    assert r["leaked"] == [] and r["reloads"] >= 1
+
+
+def test_nothing_credentialed_before_an_answer(results) -> None:
+    r = results["no_answer"]
+    assert r["posted"] == "unreachable" and r["sockets"] == 0
+    assert r["quiet"] and all(u == "/api/house" and c == "omit" and n == 0 for u, c, n in r["quiet"])
+    assert r["reloads"] >= 1, "a page rendered without an answer starts again with one"
+
+
+def test_the_phone_apps_keep_the_bare_names(results) -> None:
+    r = results["in_app"]
+    assert "/api/house" not in r["urls"]
+    assert "token-A" in r["sent"] and r["token"] == "token-A"
+
+
+# ── Static guards ───────────────────────────────────────────────────────
+
+# file -> the constants naming a per-house value, whose every storage access
+# must go through that file's accessor.
+PER_HOUSE = {
+    "player.jsx": ("PERSON_KEY", "OUTBOX_KEY", "RECENT_KEY", "META_KEY"),
+    "components.jsx": ("HELD_ANNOUNCE_KEY", "TIMER_FIRE_SEEN_KEY", "TIMER_FIRE_DISMISSED_KEY"),
+    "data.js": ("ID_KEY", "NAME_KEY", "SHARED_KEY", "OWNER_KEY"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(PER_HOUSE))
+def test_every_per_house_access_goes_through_the_accessor(name: str) -> None:
+    src = (STATIC / name).read_text(encoding="utf-8")
+    bad = [
+        m.group(0) for c in PER_HOUSE[name]
+        for m in re.finditer(rf"localStorage\.(?:getItem|setItem|removeItem)\(\s*{c}\b", src)
+    ]
+    assert bad == []
+
+
+def test_the_guest_screen_keys_go_through_the_accessor() -> None:
+    src = (STATIC / "guest_wifi.jsx").read_text(encoding="utf-8")
+    assert len(re.findall(r"window\.localStorage\.\w+Item\(_gwifiKey\(k\)", src)) == 3
+    assert not re.search(r"localStorage\.\w+Item\(k\b", src)
+
+
+def test_every_page_that_is_the_dashboard_asks_which_house() -> None:
+    pages = [p for p in STATIC.glob("*.html") if 'src="auth.js"' in p.read_text(encoding="utf-8")]
+    assert pages
+    for page in pages:
+        text = page.read_text(encoding="utf-8")
+        flag = text.find("window.DomovoiAsksHouse = true")
+        assert 0 <= flag < text.find('src="auth.js"'), page.name

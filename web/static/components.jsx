@@ -359,16 +359,18 @@ const PluginAiOffNotice = () => {
  * said: the call ran too long.") until dismissed. A closed tab hears it
  * the next time the dashboard opens (within a day). */
 const HELD_ANNOUNCE_KEY = 'domovoi-held-announcements';
+// What is kept per house (House, auth.js).
+const _shellKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
 const HELD_ANNOUNCE_EVENT = 'domovoi:held-announcements';
 const HELD_ANNOUNCE_POLL_MS = 15 * 1000;
 const readHeldAnnouncements = () => {
   try {
-    const v = JSON.parse(localStorage.getItem(HELD_ANNOUNCE_KEY) || '[]');
+    const v = JSON.parse(localStorage.getItem(_shellKey(HELD_ANNOUNCE_KEY)) || '[]');
     return Array.isArray(v) ? v.filter((r) => typeof r === 'string') : [];
   } catch { return []; }
 };
 const writeHeldAnnouncements = (refs) => {
-  try { localStorage.setItem(HELD_ANNOUNCE_KEY, JSON.stringify(refs.slice(-20))); } catch { /* private window */ }
+  try { localStorage.setItem(_shellKey(HELD_ANNOUNCE_KEY), JSON.stringify(refs.slice(-20))); } catch { /* private window */ }
 };
 const watchHeldAnnouncements = (held) => {
   const refs = Object.values(held || {}).filter((r) => typeof r === 'string');
@@ -4257,6 +4259,13 @@ const PairModal = ({ onClose }) => {
           <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
         </div>
         <div className="cal-modal-body">
+          {Auth.otherHouseRemembered && Auth.otherHouseRemembered() && (
+            <div className="hint">
+              <strong>This is a different Domovoi.</strong> This browser was set up
+              for another one at this address. It is still remembered. Enter this
+              house's household token to use it here.
+            </div>
+          )}
           <div className="hint">
             This Domovoi asks devices to prove they belong to the household
             before they can change things. It normally wants the household
@@ -5154,7 +5163,7 @@ const TimerFireStore = {
   // plain id stored before that was kept), or null: never, on this origin.
   seen() {
     try {
-      const raw = localStorage.getItem(TIMER_FIRE_SEEN_KEY);
+      const raw = localStorage.getItem(_shellKey(TIMER_FIRE_SEEN_KEY));
       if (raw == null) return null;
       let v = null;
       try { v = JSON.parse(raw); } catch { v = null; }
@@ -5166,15 +5175,15 @@ const TimerFireStore = {
     } catch { return null; }
   },
   setSeen(v) {
-    try { localStorage.setItem(TIMER_FIRE_SEEN_KEY, JSON.stringify(v)); } catch { /* not kept */ }
+    try { localStorage.setItem(_shellKey(TIMER_FIRE_SEEN_KEY), JSON.stringify(v)); } catch { /* not kept */ }
   },
   forgetDismissed() {
-    try { localStorage.removeItem(TIMER_FIRE_DISMISSED_KEY); } catch { /* not kept */ }
+    try { localStorage.removeItem(_shellKey(TIMER_FIRE_DISMISSED_KEY)); } catch { /* not kept */ }
     return [];
   },
   dismissed() {
     try {
-      const list = JSON.parse(localStorage.getItem(TIMER_FIRE_DISMISSED_KEY) || '[]');
+      const list = JSON.parse(localStorage.getItem(_shellKey(TIMER_FIRE_DISMISSED_KEY)) || '[]');
       return Array.isArray(list) ? list.filter((x) => Number.isFinite(x)) : [];
     } catch { return []; }
   },
@@ -5187,7 +5196,7 @@ const TimerFireStore = {
     const stored = TimerFireStore.dismissed();
     const base = stored.length ? stored : (fallback || []);
     const next = base.filter((x) => !ids.includes(x)).concat(ids).slice(-TIMER_FIRE_DISMISSED_KEEP);
-    try { localStorage.setItem(TIMER_FIRE_DISMISSED_KEY, JSON.stringify(next)); } catch { /* not kept */ }
+    try { localStorage.setItem(_shellKey(TIMER_FIRE_DISMISSED_KEY), JSON.stringify(next)); } catch { /* not kept */ }
     return next;
   },
 };

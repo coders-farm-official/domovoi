@@ -19,6 +19,13 @@
  *     details for debugging.
  */
 
+// What this browser keeps per house is named for the house that answers
+// (House, auth.js); without auth.js (a test harness) the bare name.
+const _houseKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
+const _houseHeld = () => typeof House !== 'undefined' && House.hold();
+const _houseBlocked = () => typeof House !== 'undefined' && House.blocked();
+const _houseStale = () => { if (typeof House !== 'undefined') House.markStale(); };
+
 // ─── Server selection ───────────────────────────────────────────────
 // Multi-domovoi homes: the dashboard can point at a different
 // backend than the one that served it. '' = same-origin (default).
@@ -344,6 +351,7 @@ const REQUESTED_WITH = { 'X-Requested-With': 'XMLHttpRequest' };
 // declared further down this script.
 const GUEST_DEVICE_HEADER = 'X-Domovoi-Device-Id';
 const _deviceIdHeader = () => {
+  if (_houseHeld()) return {};
   try {
     const id = DeviceIdentity.id();
     return id ? { [GUEST_DEVICE_HEADER]: id } : {};
@@ -357,7 +365,7 @@ const _deviceIdHeader = () => {
 // server, never anywhere else. Only its hash is on the server.
 const CLAIM_KEY_HEADER = 'X-Domovoi-Claim-Key';
 const _claimKeyName = () => {
-  try { return (typeof Auth !== 'undefined' && Auth.perServerKey) ? Auth.perServerKey('domovoi-claim-key') : 'domovoi-claim-key'; }
+  try { return (typeof Auth !== 'undefined' && Auth.perServerKey) ? Auth.perServerKey('domovoi-claim-key') : _houseKey('domovoi-claim-key'); }
   catch { return 'domovoi-claim-key'; }
 };
 const ClaimKey = {
@@ -370,7 +378,7 @@ const ClaimKey = {
   },
 };
 const _claimKeyHeader = () => {
-  const k = ClaimKey.get();
+  const k = _houseHeld() ? null : ClaimKey.get();
   return k ? { [CLAIM_KEY_HEADER]: k } : {};
 };
 
@@ -403,7 +411,7 @@ const deviceToken = () => {
   try {
     if (typeof Auth !== 'undefined' && Auth.deviceToken) return Auth.deviceToken() || null;
   } catch { /* Auth not loaded yet - fall through */ }
-  try { return localStorage.getItem(DEVICE_TOKEN_KEY) || null; } catch { return null; }
+  try { return localStorage.getItem(_houseKey(DEVICE_TOKEN_KEY)) || null; } catch { return null; }
 };
 // True only when `url` provably points at another origin than this page.
 // Anything unparseable, or no window to compare with, counts as same-origin:
@@ -479,6 +487,7 @@ const MediaCookie = (() => {
   };
   const touch = () => {
     if (API_BASE && _isCrossOriginUrl(API_BASE)) return Promise.resolve(false);
+    if (_houseBlocked()) return House.ensure().then((ok) => (ok ? touch() : false));
     const token = deviceToken();
     if (!token || token === refusedToken) return Promise.resolve(false);
     if (pending) return pending;
@@ -743,10 +752,19 @@ const _noteDeviceAnswer = (status, text, r, sentDevice) => {
 //     (ServerRestart, above).
 const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } = {}) => {
   const quietRead = (!!quiet && !_isMutation(method)) || !!noPrompt;
+  // Which house is this? Asked (again) before anything goes out; no answer
+  // fails like an unreachable server.
+  if (_houseBlocked() && !(await House.ensure())) throw new TypeError('Failed to fetch');
   const refusedToken = _authToken();
   const refusedDeviceToken = _deviceToken();
   const sentUnder = _credentialVersion();
-  let r = await send();
+  let r;
+  try { r = await send(); }
+  catch (e) {
+    // Unreachable may mean the network moved: ask which house it is again.
+    if (!e || e.name !== 'AbortError') _houseStale();
+    throw e;
+  }
   let promptedHere = false;
   let signInDismissed = false;
   let text = null;
@@ -756,6 +774,12 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } =
   if (_isAuthStatus(r.status) || r.status === 429) {
     text = await r.text().catch(() => '');
     deviceRefusal = _isDeviceTokenRefusal(r.status, text);
+    // A refused token can mean the network moved under this tab: ask which
+    // house this is before the refusal is recorded against this one.
+    if (deviceRefusal && typeof House !== 'undefined') {
+      House.markStale();
+      if (House.blocked() && !(await House.ensure())) throw new TypeError('Failed to fetch');
+    }
     // The token this request carried was refused, or the address was told
     // to wait: it stops going out at once (auth.js), before anything below
     // prompts or replays.
@@ -1143,6 +1167,11 @@ class StateBus {
 
   _connect() {
     if (!this.shouldRun) return;
+    // Which house? Asked again before a reconnect: another one gets no token.
+    if (_houseBlocked()) {
+      House.ensure().then((ok) => (ok ? this._connect() : this._scheduleReconnect()));
+      return;
+    }
     const httpBase = API_BASE
       || `${window.location.protocol}//${window.location.host}`;
     const url = httpBase.replace(/^http/, 'ws') + WS_PATH;
@@ -1196,6 +1225,7 @@ class StateBus {
 
     ws.addEventListener('close', () => {
       this.connected = false;
+      _houseStale();
       this._notifyAll({ type: '_status', connected: false });
       this._scheduleReconnect();
     });
@@ -1875,12 +1905,15 @@ const DeviceIdentity = (() => {
   const ID_KEY = 'domovoi-client-id';
   const NAME_KEY = 'domovoi-device-name';   // local echo, for instant render
 
+  const unsaved = {};   // an id made before the house answered, per name
   const id = () => {
     let v = null;
-    try { v = localStorage.getItem(ID_KEY); } catch {}
+    const k = _houseKey(ID_KEY);
+    try { v = localStorage.getItem(k); } catch {}
     if (!v) {
-      v = 'browser-' + Math.random().toString(36).slice(2, 12);
-      try { localStorage.setItem(ID_KEY, v); } catch {}
+      v = unsaved[k] || 'browser-' + Math.random().toString(36).slice(2, 12);
+      unsaved[k] = v;
+      if (!_houseHeld()) { try { localStorage.setItem(k, v); } catch {} }
     }
     return v;
   };
@@ -1907,12 +1940,12 @@ const DeviceIdentity = (() => {
   };
 
   const cachedName = () => {
-    try { return localStorage.getItem(NAME_KEY) || null; } catch { return null; }
+    try { return localStorage.getItem(_houseKey(NAME_KEY)) || null; } catch { return null; }
   };
   const cacheName = (name) => {
     try {
-      if (name) localStorage.setItem(NAME_KEY, name);
-      else localStorage.removeItem(NAME_KEY);
+      if (name) localStorage.setItem(_houseKey(NAME_KEY), name);
+      else localStorage.removeItem(_houseKey(NAME_KEY));
     } catch {}
   };
 
@@ -1927,7 +1960,7 @@ const DeviceIdentity = (() => {
   const sharedListeners = new Set();
   const cachedShared = () => {
     try {
-      const v = localStorage.getItem(SHARED_KEY);
+      const v = localStorage.getItem(_houseKey(SHARED_KEY));
       return v === '1' ? true : v === '0' ? false : null;
     } catch { return null; }
   };
@@ -1943,7 +1976,7 @@ const DeviceIdentity = (() => {
   const ownerListeners = new Set();
   const cachedOwner = () => {
     try {
-      const v = JSON.parse(localStorage.getItem(OWNER_KEY) || 'null');
+      const v = JSON.parse(localStorage.getItem(_houseKey(OWNER_KEY)) || 'null');
       return v && typeof v.id === 'number' ? v : null;
     } catch { return null; }
   };
@@ -1960,7 +1993,7 @@ const DeviceIdentity = (() => {
     if (row.claim_key) ClaimKey.set(row.claim_key);
     else if (!next || (before && before.id !== next.id)) ClaimKey.set(null);
     lastOwner = next;
-    try { localStorage.setItem(OWNER_KEY, JSON.stringify(next)); } catch {}
+    try { localStorage.setItem(_houseKey(OWNER_KEY), JSON.stringify(next)); } catch {}
     if ((before && before.id) !== (next && next.id) || (before && before.name) !== (next && next.name)) {
       ownerListeners.forEach((fn) => { try { fn(next); } catch {} });
     }
@@ -1973,7 +2006,7 @@ const DeviceIdentity = (() => {
     if (!row || typeof row.shared_screen !== 'boolean') return row;
     const changed = row.shared_screen !== sharedScreen();
     lastShared = row.shared_screen;
-    try { localStorage.setItem(SHARED_KEY, lastShared ? '1' : '0'); } catch {}
+    try { localStorage.setItem(_houseKey(SHARED_KEY), lastShared ? '1' : '0'); } catch {}
     if (changed) sharedListeners.forEach((fn) => { try { fn(lastShared); } catch {} });
     return row;
   };
@@ -2034,7 +2067,7 @@ const DeviceIdentity = (() => {
       // behind.
       if (row && row.device_key_ok === false && !row.device_key && !row.device_key_pending && !keyRetried) {
         keyRetried = true;
-        try { localStorage.removeItem(ID_KEY); } catch {}
+        try { localStorage.removeItem(_houseKey(ID_KEY)); delete unsaved[_houseKey(ID_KEY)]; } catch {}
         registered = null;
         return register();
       }
