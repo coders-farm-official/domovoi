@@ -222,9 +222,9 @@ self.addEventListener('fetch', (event) => {
 
   // Audio: cache-first from the shared audio cache; else network.
   if (isAudio(url)) {
-    // `?h=<house>`: a house new to this browser has its own audio cache.
-    const house = url.searchParams.get('h') || '';
-    const audioCache = /^[0-9a-f]{32}$/.test(house) ? `${AUDIO_CACHE}-${house}` : AUDIO_CACHE;
+    // `?h=<tag>`: a house new to this browser has its own audio cache.
+    const tag = url.searchParams.get('h') || '';
+    const audioCache = /^[0-9a-f]{16}$/.test(tag) ? `${AUDIO_CACHE}-${tag}` : AUDIO_CACHE;
     event.respondWith(
       caches.open(audioCache).then((cache) =>
         cache.match(req, { ignoreVary: true, ignoreSearch: true }).then((hit) => hit || fetch(req))

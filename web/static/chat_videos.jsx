@@ -76,7 +76,9 @@ const ChatVideos = (() => {
    * reports upload progress. Same headers apiFetch sends. */
   const upload = (file, onProgress) => {
     const xhr = new XMLHttpRequest();
-    const promise = new Promise((resolve, reject) => {
+    let stopped = false;   // cancelled while the house was being asked
+    const send = () => new Promise((resolve, reject) => {
+      if (stopped) { reject(Object.assign(new Error('cancelled'), { aborted: true })); return; }
       const q = new URLSearchParams({ name: file.name || 'video.mp4' });
       xhr.open('POST', `${API_BASE}/api/chat/videos?${q.toString()}`);
       xhr.withCredentials = true;
@@ -97,7 +99,9 @@ const ChatVideos = (() => {
       xhr.onabort = () => reject(Object.assign(new Error('cancelled'), { aborted: true }));
       xhr.send(file);
     });
-    return { promise, abort: () => { try { xhr.abort(); } catch { /* done already */ } } };
+    const promise = typeof _houseNeeds === 'function' && _houseNeeds(true)
+      ? houseReady(true).then(send) : send();
+    return { promise, abort: () => { stopped = true; try { xhr.abort(); } catch { /* done already */ } } };
   };
 
   const getJob = (id) => apiGet(`/api/chat/video-jobs/${id}`);
