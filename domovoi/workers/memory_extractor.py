@@ -30,9 +30,12 @@ the same speaker via ``MemoryHandler.handle_confirmation`` — see
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from datetime import datetime, timedelta, timezone
 
+from domovoi import model_place
 from domovoi import ai_features, voice_first
 from domovoi.clients.ollama import get_ollama_client
 from domovoi.config import settings
@@ -118,6 +121,10 @@ class MemoryExtractor(Worker):
                 await PeopleRepository(session).touch_last_extracted(person_id)
             return True
 
+        # A model waiting for an admin's agreement is sent nothing: the turns
+        # are kept for when it may be.
+        if await asyncio.to_thread(model_place.consent_refusal, "qa") is not None:
+            return False
         client = get_ollama_client()
         try:
             # Voice goes first (domovoi/voice_first.py): the pass waits out

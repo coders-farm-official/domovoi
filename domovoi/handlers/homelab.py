@@ -31,6 +31,7 @@ from dataclasses import dataclass
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import llm_endpoint
 from domovoi.config import settings
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.models import Context, Intent, Response
@@ -211,6 +212,8 @@ def _format_gpu_summary(gpus: list[_GpuSnapshot]) -> str:
 
 
 def _format_models_summary(model_names: list[str]) -> str:
+    if llm_endpoint.active():
+        return "the AI runs on another model server"
     if not model_names:
         return "no models loaded"
     if len(model_names) == 1:

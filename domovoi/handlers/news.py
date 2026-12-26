@@ -55,6 +55,8 @@ streaming-layer concern (see INTEGRATION_news.md), not a handler regex.
 
 from __future__ import annotations
 
+import asyncio
+
 import hashlib
 import html
 import logging
@@ -64,6 +66,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi import model_place
 from domovoi import ai_features, asking, egress, news_service
 from domovoi.config import settings
 from domovoi.db.repositories import SessionRepository
@@ -1054,6 +1057,9 @@ class NewsHandler(Handler):
         passages = lookup_answer.rank_passages(title or _ARTICLE_QUESTION, outcome.results)
         if not passages:
             return None, "The article page didn't have anything more to read."
+        waiting = await asyncio.to_thread(model_place.waiting_line, "qa")
+        if waiting is not None:
+            return None, waiting
         try:
             reply = await get_ollama_client().qa(
                 _ARTICLE_QUESTION,

@@ -102,4 +102,12 @@ updates:
       day: monday
     allow:
       - dependency-name: "native/domovoi-calls/third_party/*"
+    ignore:
+      # The bot follows libudx's default branch, which is 143 commits BEHIND
+      # the line we pin (PR #155 proposed a 2023 commit; closed 2026-12-25).
+      - dependency-name: "native/domovoi-calls/third_party/libudx"
+      # We pin libsodium on upstream's `stable` branch; the bot proposes
+      # `master`, a branch change and not an update (PR #154, closed
+      # 2026-12-26). Bumps along `stable` are done by hand.
+      - dependency-name: "native/domovoi-calls/third_party/libsodium"
     open-pull-requests-limit: 4

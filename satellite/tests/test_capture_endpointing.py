@@ -879,7 +879,7 @@ def test_a_training_clip_cut_by_mute_is_not_sent() -> None:
     assert kinds.count("bytes") == 10
 
 
-def test_barge_in_carries_no_frame_from_before_a_mute() -> None:
+def test_after_a_mute_talk_alone_no_longer_interrupts_the_reply() -> None:
     loop = asyncio.new_event_loop()
     try:
         sat = make_sat(loop)
@@ -903,10 +903,35 @@ def test_barge_in_carries_no_frame_from_before_a_mute() -> None:
         for f in [before] * 3 + [after] * 10:
             hooked.put(f)
         sat.raw_q = hooked
-        assert sat._await_response_with_vad_barge(None) == "barge"
+
+        def reply_ends_when_all_is_heard() -> bool:
+            if hooked.empty():
+                sat.response_done.set()
+            return False
+
+        sat._reply_backstop_due = reply_ends_when_all_is_heard
+        assert sat._await_response_with_vad_barge(None) == "done"
     finally:
         loop.close()
-    assert sat._barge_prefix and before not in sat._barge_prefix
+    assert not getattr(sat, "_barge_prefix", [])
+
+
+@pytest.mark.parametrize("muted", [False, True])
+def test_a_question_is_answered_without_a_wake_word_only_if_never_muted(muted) -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        sat = make_sat(loop)
+        _ready_for_begin(sat)
+        sat.expect_followup = threading.Event()
+        sat._begin_utterance("wake_word")
+        if muted:  # muted and unmuted again while the question played
+            _mute(sat)
+            sat._muted = False
+        sat.expect_followup.set()
+        assert sat._followup_wanted() is not muted
+        assert sat.expect_followup.is_set() is not muted
+    finally:
+        loop.close()
 
 
 def test_a_mute_while_the_watcher_is_scoring_wakes_nothing(monkeypatch) -> None:

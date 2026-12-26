@@ -25,6 +25,23 @@ from domovoi import chat_access
 RW = {"X-Requested-With": "domovoi-tests"}
 
 
+def key_cookie_names(client: Any) -> list[str]:
+    """The device-key cookies ``client`` holds: named per house
+    (``domovoi-device-key-<house>``, domovoi/house_id.py), or the bare name."""
+    base = chat_access.DEVICE_KEY_COOKIE
+    return [n for n in client.cookies.keys() if n == base or n.startswith(base + "-")]
+
+
+def key_cookie(client: Any) -> str | None:
+    names = key_cookie_names(client)
+    return client.cookies.get(names[0]) if names else None
+
+
+def drop_key_cookie(client: Any) -> None:
+    for name in key_cookie_names(client):
+        client.cookies.delete(name)
+
+
 def new_device_id(prefix: str = "test") -> str:
     return f"{prefix}-{uuid.uuid4().hex[:12]}"
 

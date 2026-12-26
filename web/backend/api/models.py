@@ -59,11 +59,12 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import admin_auth, ai_features, ai_memory, egress, net_safety, off_switches, whisper_cache
+from domovoi import admin_auth, ai_features, ai_memory, egress, llm_endpoint, net_safety, off_switches, whisper_cache
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
     require_admin_security,
+    require_admin_security_read,
     require_device_read,
 )
 from domovoi.clients import ollama as ollama_client
@@ -113,6 +114,59 @@ _cancelled: set[int] = set()
 PULL_CANCELLED_INTERNET_OFF = "cancelled: internet access was turned off"
 
 
+# The roles another model server (domovoi/llm_endpoint.py) takes over, and
+# the settings and request keys that hold its names.
+_REMOTE_ROLES = {
+    "qa": ("llm_openai_model", "model"),
+    "tool": ("llm_openai_tool_model", "tool_model"),
+    "vision": ("llm_openai_vision_model", "vision_model"),
+}
+#: What installing or removing a model says when another server answers.
+MODELS_ARE_ELSEWHERE = (
+    "Domovoi is using another model server. Add and remove models on that server."
+)
+
+
+# ─── Which server answers ───────────────────────────────────────────────────
+#
+# The core owns it (/v1/admin/llm-endpoint): admin reads, security-tier
+# writes, on the caller's own credentials. The API key passes through on the
+# way in and never comes back.
+
+
+class EndpointBody(BaseModel):
+    kind: str | None = Field(default=None, max_length=20)
+    url: str | None = Field(default=None, max_length=1000)
+    api_key: str | None = Field(default=None, max_length=1000)
+    model: str | None = Field(default=None, max_length=200)
+    tool_model: str | None = Field(default=None, max_length=200)
+    vision_model: str | None = Field(default=None, max_length=200)
+    confirm: list[str] = Field(default_factory=list, max_length=8)
+
+
+@router.get("/endpoint", dependencies=[Depends(require_admin_security_read)])
+async def get_endpoint(request: Request):
+    return bridge_response(
+        *await get_admin("/v1/admin/llm-endpoint", headers=auth_forward_headers(request))
+    )
+
+
+@router.post("/endpoint/test", dependencies=[Depends(require_admin_security)])
+async def test_endpoint(body: EndpointBody, request: Request):
+    return bridge_response(
+        *await post_admin("/v1/admin/llm-endpoint/test", body.model_dump(exclude_none=True),
+                          headers=auth_forward_headers(request))
+    )
+
+
+@router.post("/endpoint", dependencies=[Depends(require_admin_security)])
+async def set_endpoint(body: EndpointBody, request: Request):
+    return bridge_response(
+        *await post_admin("/v1/admin/llm-endpoint", body.model_dump(exclude_none=True),
+                          headers=auth_forward_headers(request))
+    )
+
+
 # ─── Catalog ────────────────────────────────────────────────────────────────
 
 
@@ -159,7 +213,19 @@ async def get_installed() -> dict[str, Any]:
     ``ollama_version``: the configured Ollama's version against the oldest
     Domovoi runs on (``ollama_client.server_version``): ``{version, ok, min}``,
     ``ok`` False when it is older, None when it can't be told. The page says
-    so in words, for an Ollama the household brings itself."""
+    so in words, for an Ollama the household brings itself.
+
+    With another model server (``kind: "openai"``) the list is that
+    server's: names only, nothing loaded, no version."""
+    if llm_endpoint.active():
+        rows = await ollama_client.tags_or_none()
+        return {
+            "kind": llm_endpoint.OPENAI,
+            "ollama_reachable": rows is not None,
+            "installed": [{"name": m["name"], "size_bytes": None, "modified_at": None, "quant": None,
+                           "family": None, "param_size": None, "loaded": False} for m in rows or []],
+            "ollama_version": {"version": None, "ok": None, "min": None},
+        }
     tags, loaded, version = await asyncio.gather(
         ollama_client.list_models(), ollama_client.ps(), ollama_client.server_version()
     )
@@ -229,10 +295,16 @@ async def get_active(request: Request) -> Any:
     # table (design §7.3). Without this the hop is anonymous and the core
     # answers 401 no matter how many times the user logs in.
     headers = auth_forward_headers(request)
-    (status, payload), tags = await asyncio.gather(
-        get_admin("/v1/admin/config", headers=headers),
-        ollama_client.tags_or_none(),
-    )
+    if llm_endpoint.active():
+        # Another server is asked (with its key) only for a caller the core
+        # let through.
+        status, payload = await get_admin("/v1/admin/config", headers=headers)
+        tags = await ollama_client.tags_or_none() if status == 200 else None
+    else:
+        (status, payload), tags = await asyncio.gather(
+            get_admin("/v1/admin/config", headers=headers),
+            ollama_client.tags_or_none(),
+        )
     if status != 200 or not isinstance(payload, dict):
         return bridge_response(status, payload)
     by_name = {f["name"]: f for f in payload.get("fields", [])}
@@ -261,6 +333,13 @@ async def get_active(request: Request) -> Any:
                         model_source="startup",
                     )
             row["installed"] = _whisper_on_disk(row["model"])
+        elif llm_endpoint.active():
+            model = llm_endpoint.model(role)
+            row.update(
+                field=_REMOTE_ROLES[role][0], model=model, tier="reapply", model_source="config",
+                installed=(ollama_client.model_installed(model, tags)
+                           if tags is not None and model else None),
+            )
         else:
             model = row["model"]
             row["installed"] = (
@@ -306,6 +385,8 @@ def _same_ollama_model(a: str | None, b: str | None) -> bool:
 
 
 class SetActiveBody(BaseModel):
+    # Agreed that the model runs on the internet.
+    confirm_internet_model: bool = False
     role: str
     model: str = Field(..., min_length=1, max_length=200)
     # STT only: the Whisper compute type the chosen catalog row runs at
@@ -342,6 +423,19 @@ async def set_active(body: SetActiveBody, request: Request):
             status_code=400, detail="compute_type only applies to the stt role"
         )
 
+    if body.role in _REMOTE_ROLES and llm_endpoint.active():
+        remote_field, key = _REMOTE_ROLES[body.role]
+        status, payload = await post_admin(
+            "/v1/admin/llm-endpoint", {key: body.model}, headers=auth_forward_headers(request),
+        )
+        if status != 200:
+            return bridge_response(status, payload)
+        if isinstance(payload, dict) and payload.get("saved") is False:
+            return {"applied": [], "restart_required": [], "rejected": {
+                remote_field: "Save the model server again on the dashboard's Models page first."}}
+        # The answer a config write gives, which is what the apps read.
+        return {"applied": [remote_field], "restart_required": [], "rejected": {}}
+
     if field in ("ollama_model", "ollama_tool_model", "ollama_vision_model"):
         tags = await ollama_client.list_models()
         installed_names = {m.get("name") or m.get("model") for m in tags}
@@ -356,9 +450,12 @@ async def set_active(body: SetActiveBody, request: Request):
     changes: dict[str, str] = {field: body.model}
     if body.compute_type is not None:
         changes["whisper_compute_type"] = body.compute_type
+    sent: dict[str, Any] = {"changes": changes}
+    if body.confirm_internet_model:
+        sent["confirm_internet_model"] = True
     status, payload = await post_admin(
         "/v1/admin/config",
-        {"changes": changes},
+        sent,
         headers=auth_forward_headers(request),
     )
     return bridge_response(status, payload)
@@ -498,6 +595,8 @@ async def delete_installed(name: str):
     (2026-10-13)."""
     import httpx
 
+    if llm_endpoint.active():
+        raise HTTPException(status_code=409, detail=MODELS_ARE_ELSEWHERE)
     try:
         await ollama_client.delete_model(name)
     except httpx.HTTPStatusError as e:
@@ -562,6 +661,8 @@ async def start_pull(body: PullBody) -> dict[str, Any]:
     registry. A reference to a registry inside the house (a LAN host) is
     the one pull that stays allowed."""
     model = body.model.strip()
+    if llm_endpoint.active():
+        raise HTTPException(status_code=409, detail=MODELS_ARE_ELSEWHERE)
     if egress.internet_turned_off() and not _local_registry(model):
         raise egress.http_exception("model download")
     await _check_registry_host(model)
@@ -726,6 +827,9 @@ async def _ai_state(request: Request | None) -> dict[str, Any]:
         )
         seen.add(key)
     missing = [m for m in models if m["installed"] is not True and not m["duplicate"]]
+    if llm_endpoint.active():
+        # Another server's models: nothing here is Domovoi's to download.
+        models, missing = [], []
     missing_gb: float | None = 0.0
     for m in missing:
         if m["download_gb"] is None or m["installed"] is None:
