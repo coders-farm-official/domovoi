@@ -141,7 +141,10 @@ class RealLettaClient:
     """
 
     def __init__(self) -> None:
+        import httpx
         from letta_client import AsyncLetta
+
+        from domovoi import model_place
 
         # ASYNC self-hosted client. letta-client 0.1.x's create_stream() returns
         # an ASYNC generator; the sync Letta client returns a plain generator that
@@ -150,9 +153,14 @@ class RealLettaClient:
         # adapters below await uniformly. token == the LETTA_SERVER_PASSWORD set on
         # the container (SECURE=true — see docker-compose). Validated 2026-06/07
         # against letta-client 0.1.324.
+        # Its own HTTP client: what is said goes straight to the configured
+        # server, past any proxy in the environment, and follows no redirect.
         self._client = AsyncLetta(
             base_url=settings.letta_base_url,
             token=settings.letta_token,
+            httpx_client=httpx.AsyncClient(
+                timeout=60.0, follow_redirects=False, **model_place.route(settings.letta_base_url),
+            ),
         )
         self._model = settings.letta_model
         self._embedding = settings.letta_embedding_model

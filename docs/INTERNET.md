@@ -519,7 +519,10 @@ What the answer can't reach, because it isn't the server:
 - **Proxies.** A model server on this computer or your home network is
   reached directly, never through a proxy named in the environment; only one
   out on the internet may use it (after an admin's agreement), and an
-  OpenAI-compatible server and voice's requests to Ollama never do.
+  OpenAI-compatible server and voice's requests to Ollama never do. The same
+  holds for add-ons' requests to the house's model server and for chat voice
+  mode. A certificate authority named by `SSL_CERT_FILE` / `SSL_CERT_DIR` is
+  still honoured.
 - **A language model outside the house.** Ollama counts as local, but an
   `OLLAMA_URL` that points at a machine on the internet, or an Ollama
   "cloud" model (a name ending in `-cloud`), would send questions there, so

@@ -166,7 +166,7 @@ async def _send_touch(model: str, keep_alive: Any, url: str) -> None:
     try:
         from domovoi import model_place
 
-        async with httpx.AsyncClient(timeout=10.0, trust_env=model_place.proxied(url)) as c:
+        async with httpx.AsyncClient(timeout=10.0, **model_place.route(url)) as c:
             await c.post(_touch_url(url), json={"model": model, "keep_alive": keep_alive})
     except Exception as e:  # noqa: BLE001 - the next call sets it anyway
         logging.getLogger(__name__).debug("keep-alive touch for %s failed: %s", model, type(e).__name__)
@@ -261,11 +261,12 @@ def _client_class() -> Any:
     on first use (httpx is imported lazily)."""
     global _CLIENT_CLASS
     if _CLIENT_CLASS is None:
-        import httpx
 
         keep_alive_transport = _keep_alive_transport_class()
 
-        class VoiceFirstAsyncClient(httpx.AsyncClient):
+        from domovoi import ai_features
+
+        class VoiceFirstAsyncClient(ai_features.client_class()):
             def _transport_for_url(self, url: Any) -> Any:
                 inner = super()._transport_for_url(url)
                 if not ai_features_is_ollama(str(url)):

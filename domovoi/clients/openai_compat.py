@@ -137,6 +137,7 @@ class _Call:
             ),
             follow_redirects=False,
             trust_env=False,
+            verify=_ca(),
             transport=self.transport,
         )
         return self
@@ -303,6 +304,12 @@ def _tool_calls(message: dict[str, Any], finish: Any) -> list[dict[str, Any]]:
             return []
         out.append({"function": {"name": function["name"], "arguments": args}})
     return out
+
+
+def _ca() -> Any:
+    from domovoi import model_place
+
+    return model_place.ca()
 
 
 def model_place_redirect_line() -> str:

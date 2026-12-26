@@ -798,7 +798,7 @@ async def rearm_loaded(reason: str = "memory use changed") -> list[str]:
             body["options"] = {"num_ctx": ctx}
         try:
             async with httpx.AsyncClient(
-                    timeout=10.0, trust_env=model_place.proxied(_ollama_base(settings.ollama_url))) as c:
+                    timeout=10.0, **model_place.route(_ollama_base(settings.ollama_url))) as c:
                 r = await c.post(f"{_ollama_base(settings.ollama_url)}/api/generate", json=body)
                 r.raise_for_status()
             out.append(str(name))

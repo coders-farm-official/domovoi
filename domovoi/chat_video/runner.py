@@ -142,7 +142,7 @@ class RealBrains:
         try:
             import httpx
 
-            async with httpx.AsyncClient(timeout=10.0, trust_env=model_place.proxied(settings.ollama_url)) as c:
+            async with httpx.AsyncClient(timeout=10.0, **model_place.route(settings.ollama_url)) as c:
                 await c.post(f"{settings.ollama_url.rstrip('/')}/api/generate",
                              json={"model": model, "keep_alive": 0})
         except Exception as e:  # noqa: BLE001

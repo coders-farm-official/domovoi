@@ -442,10 +442,10 @@ MESSAGES = [{"role": "user", "content": SECRET}]
 
 
 async def _plugin(url):
-    import httpx
+    from domovoi.sdk.http import HttpFactory
 
     # As the plugins' clients are built.
-    async with httpx.AsyncClient(**ai_features.with_request_hook({})) as client:
+    async with HttpFactory().client() as client:
         await client.post(f"{url}/api/generate", json={"model": CLOUD, "prompt": SECRET})
 
 
@@ -1244,4 +1244,139 @@ async def test_trying_again_after_agreeing_asks_the_question_with_its_documents(
     assert await chat.retry_reply(thread, None, viewer=None) == "streamed"
     assert asked[0]["documents"] == [{"name": "lease.txt"}] and asked[0]["user_row_id"] == question
     assert "replace_id" not in asked[0]
+
+
+# ─── After the review of #335 ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("configured", "request_url"), [
+    ("http://models.example.com", "http://models.example.com/api/generate"),
+    ("https://models.example.com", "https://models.example.com/api/generate"),
+    ("https://models.example.com", "https://models.example.com:443/v1/chat/completions"),
+    ("http://models.example.com:80", "http://models.example.com/api/chat"),
+    ("http://models.example.com", "http://models.example.com:11434/api/generate"),
+    ("http://models.example.com:11434", "http://models.example.com:11434/api/generate"),
+    ("http://MODELS.Example.com./", "http://models.example.com/api/generate"),
+    ("http://models.example.com/ollama/", "http://models.example.com/ollama/api/generate"),
+    ("http://[2001:db8::1]", "http://[2001:0db8:0:0:0:0:0:1]/api/generate"),
+    ("models.example.com", "http://models.example.com/api/generate"),
+])
+@pytest.mark.asyncio
+async def test_an_add_on_request_is_recognised_however_the_address_is_written(
+    monkeypatch, tmp_path, configured, request_url,
+) -> None:
+    import httpx
+
+    from domovoi import config_env_writer
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("OLLAMA_URL", configured)
+    monkeypatch.setattr(settings, "ollama_url", configured)
+    monkeypatch.setattr(settings, "ollama_model", CLOUD)
+    request = httpx.Request("POST", request_url, json={"model": CLOUD, "prompt": SECRET})
+    with pytest.raises(model_place.ModelWaiting):
+        await ai_features.async_request_hook(request)
+    with ai_features.override(False):
+        with pytest.raises(ai_features.AITurnedOff):
+            await ai_features.async_request_hook(request)
+
+
+@pytest.mark.parametrize("url", ["http://nas:11434", "http://192.168.1.9:11434", "http://nas"])
+def test_model_traffic_from_an_add_on_skips_the_proxy(monkeypatch, proxy, url) -> None:
+    monkeypatch.setenv("OLLAMA_URL", "http://nas")
+    client = ai_features.client_class()()
+    import httpx
+
+    assert client._transport_for_url(httpx.URL(f"{url}/api/generate")) is client._transport
+    assert client._transport_for_url(httpx.URL("http://example.org/x")) is not client._transport
+
+
+def test_a_named_certificate_authority_is_honoured_without_a_proxy(monkeypatch, proxy) -> None:
+    import ssl
+
+    made: list[dict] = []
+    real = ssl.create_default_context
+
+    def context(**kwargs):
+        made.append(kwargs)
+        return real()
+
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    assert model_place.route("http://192.168.1.9:11434") == {"trust_env": False, "verify": True}
+    monkeypatch.setattr(model_place.ssl, "create_default_context", context)
+    monkeypatch.setenv("SSL_CERT_FILE", "/house/ca.pem")
+    kwargs = model_place.route("https://nas")
+    assert kwargs["trust_env"] is False and isinstance(kwargs["verify"], ssl.SSLContext)
+    assert made == [{"cafile": "/house/ca.pem", "capath": None}]
+
+
+@pytest.mark.asyncio
+async def test_a_redirecting_local_address_is_named_by_chat_and_voice(model_server, monkeypatch) -> None:
+    from web.backend.api import chat
+
+    url, got = model_server
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    monkeypatch.setattr(settings, "ollama_tool_model", "llama3.2:3b")
+    monkeypatch.setattr(model_place, "_moved", set())
+    server_show[url][:] = [301, b""]
+    with pytest.raises(model_place.ModelUnchecked) as held:
+        await _drain(ollama.chat_stream(MESSAGES, model="llama3.2:3b"))
+    assert chat._failure(held.value, "llama3.2:3b", "chat")[1] == model_place.REDIRECT_LINE
+    assert model_place.waiting_line("qa") == model_place.REDIRECT_LINE
+    assert model_place.consent_refusal("qa") is None and got == []
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_waiting_reply_goes_only_when_the_new_one_starts() -> None:
+    from fastapi.responses import StreamingResponse
+    from sqlalchemy import text
+
+    from web.backend.api import chat
+
+    async with SessionLocal() as s:
+        thread = (await s.execute(text("INSERT INTO chat_threads (title) VALUES ('t') RETURNING id"))).scalar_one()
+        held = (await s.execute(text(
+            "INSERT INTO chat_messages (thread_id, role, content) VALUES (:t, 'assistant', 'wait') RETURNING id"),
+            {"t": thread})).scalar_one()
+        await s.commit()
+
+    async def left() -> int:
+        async with SessionLocal() as s:
+            return (await s.execute(text("SELECT count(*) FROM chat_messages WHERE id = :i"), {"i": held})).scalar()
+
+    async def play(*events) -> None:
+        async def sse():
+            for event in events:
+                yield f"event: {event}\ndata: {{}}\n\n"
+
+        async for _ in chat._replacing(StreamingResponse(sse()), thread, held).body_iterator:
+            pass
+
+    await play("status", "error", "done")
+    assert await left() == 1
+    await play("status", "delta", "done")
+    assert await left() == 0
+
+
+def test_chat_voice_mode_builds_its_own_client(monkeypatch) -> None:
+    import sys
+    import types
+
+    from domovoi.clients import letta
+
+    made: list[dict] = []
+
+    class _AsyncLetta:
+        def __init__(self, **kwargs):
+            made.append(kwargs)
+
+    fake = types.ModuleType("letta_client")
+    fake.AsyncLetta = _AsyncLetta
+    monkeypatch.setitem(sys.modules, "letta_client", fake)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    letta.RealLettaClient()
+    client = made[0]["httpx_client"]
+    assert client.follow_redirects is False and client.trust_env is False
 
