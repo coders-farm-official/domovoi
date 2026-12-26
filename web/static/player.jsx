@@ -59,7 +59,6 @@ const RECENT_MAX = 60;
 // What is kept per house (House, auth.js).
 const _playerKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
 const _playerCacheTag = () => (typeof House !== 'undefined' ? House.cacheTag() : null);
-const _playerLoads = { n: 0 };   // the newest song asked for wins
 // May the browser be given an address to load now? If not, the house is asked.
 const _playerHouseSafe = () => {
   if (typeof House === 'undefined' || House.safe()) return true;
@@ -1504,9 +1503,17 @@ const PlaybackProvider = ({ children }) => {
 
   const current = index >= 0 && index < queue.length ? queue[index] : null;
 
-  // This browser's own player stops while something else answers.
+  // This browser's own player stops while something else answers. While it
+  // plays, the house is asked even with the tab in the background, so a
+  // song change there is as fresh as one in view.
   React.useEffect(() => {
     if (typeof House === 'undefined' || !House.onState) return;
+    if (House.keepAsking) {
+      House.keepAsking(() => {
+        const g = graphRef.current;
+        return !!g && g.els.some((el) => !el.paused);
+      });
+    }
     House.onState((gone) => {
       const g = graphRef.current;
       if (gone && g) g.els.forEach((el) => { try { el.pause(); } catch {} });
@@ -1748,11 +1755,6 @@ const PlaybackProvider = ({ children }) => {
     listenCtl.end();
     const g = buildGraph();
     if (!g || !item) return;
-    // A song is an address the browser asks with its cookies.
-    const mine = (_playerLoads.n += 1);
-    if (typeof House !== 'undefined' && !House.safe()) {
-      if (!(await House.check(false)) || mine !== _playerLoads.n) return;
-    }
     if (g.ctx.state === 'suspended') { try { await g.ctx.resume(); } catch {} }
     const el = activeEl();
     el.queueUid = item.uid;
@@ -1800,8 +1802,7 @@ const PlaybackProvider = ({ children }) => {
     const g = graphRef.current;
     if (nextIndex < 0 || nextIndex >= queue.length) { stop(); return; }
     const nextItem = queue[nextIndex];
-    // Not asked lately (a tab in the background): the plain load, which asks.
-    if (!g || (typeof House !== 'undefined' && !House.safe())) { setIndex(nextIndex); loadAndPlay(nextItem); return; }
+    if (!g) { setIndex(nextIndex); loadAndPlay(nextItem); return; }
 
     if (crossfade && crossfadeSec > 0) {
       const other = g.active ^ 1;
@@ -2001,6 +2002,7 @@ const PlaybackProvider = ({ children }) => {
    * with no metadata yet keeps the time as its default playback start
    * position (HTMLMediaElement), which play() honours. */
   const cueAt = React.useCallback((item, sec) => {
+    if (typeof House !== 'undefined' && House.foreign()) return;
     const g = buildGraph();
     if (!g || !item) return;
     const el = activeEl();

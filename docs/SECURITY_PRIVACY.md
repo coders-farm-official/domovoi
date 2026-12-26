@@ -857,18 +857,22 @@ a failed request, or the state or co-editing socket closing. Any other id, or
 none, holds those sends, closes its sockets (plugins' too) and puts a card
 over the page; it never reloads itself into what answers. A 5xx or unreadable
 answer (a redirect or a sign-in page included) is "can't reach the house": no
-card, and no token, key or change is sent. What this does **not** cover:
+card, and the page's own requests send no token, claim key or change (cookies,
+the device key and admin session among them, still go with anything the
+browser loads). A tab playing music keeps asking while in the background.
+What this does **not** cover:
 
-* **scripts loaded when first needed** (the editors, drawing, terminal, plugin
-  and game files): they come from whatever answers, and run in the page;
+* **scripts loaded when first needed** (the editors, drawing, terminal,
+  visualizer, plugin and game files): they come from whatever answers, and run in the page;
 
 * someone who has been on the home network: they can listen in, pass
   messages through to the real house, or copy the house's id and answer with
   it (the id is in an open route, and half of it in the cookie names);
 * a page that is reloaded or opened fresh, or a tab the phone discarded;
 * cookies, which the browser attaches to any request by itself;
-* pictures and video, and audio already loading (the next song is asked
-  about first), the listen-along stream, links and `window.open`
+* pictures and video, and audio (the next song is not fetched ahead unless
+  the house has just answered, but a song change while the house cannot be
+  reached still tries to load it), the listen-along stream, links and `window.open`
   (including the server switcher's `device_token` addresses), downloads of
   fonts named in CSS, iframes and workers inside editors;
 * the few seconds between a silent network change and the next question, and

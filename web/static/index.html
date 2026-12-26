@@ -687,6 +687,7 @@
 
     // Only asked of this page's own house (auth.js House).
     function houseSafe() { return !window.DomovoiHouseSafe || window.DomovoiHouseSafe(); }
+    var again = null;       // one more try shortly, while the house is asked
 
     function show() {
       if (done || document.getElementById('bundle-stale')) return;
@@ -743,7 +744,11 @@
     }
 
     function check() {
-      if (done || !houseSafe()) return;
+      if (done) return;
+      if (!houseSafe()) {
+        if (!again) again = setTimeout(function () { again = null; if (houseSafe()) check(); }, 3000);
+        return;
+      }
       last = Date.now();
       // no-store, so this question is never answered by the cache that is
       // the subject of the question.

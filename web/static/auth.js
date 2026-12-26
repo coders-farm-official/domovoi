@@ -145,6 +145,7 @@ const House = (() => {
   const stateListeners = [];
   const sockets = new Set();
   const tags = {};         // cache tags, when storage can't keep them
+  const busy = [];         // "still in use in the background" (keepAsking)
   let inflight = null;
   let readyPromise = null;
   let retryTimer = null;
@@ -525,7 +526,8 @@ const House = (() => {
     try {
       const beat = setInterval(() => {
         if (phase !== 'unasked' && !opening
-            && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) probe();
+            && (typeof document === 'undefined' || document.visibilityState !== 'hidden'
+              || busy.some((fn) => { try { return fn(); } catch { return false; } }))) probe();
       }, BEAT_MS);
       if (beat && typeof beat.unref === 'function') beat.unref();
     } catch { /* no timers: sends still ask by age */ }
@@ -556,6 +558,8 @@ const House = (() => {
     away: () => asks && (phase === 'unasked' || foreign || opening),
     foreign: () => foreign,
     onState(fn) { stateListeners.push(fn); },
+    // `fn()` true: ask by itself even while the tab is out of view.
+    keepAsking(fn) { busy.push(fn); },
     // A random tag of this browser's own for a house it started fresh, to
     // cache its audio apart. Never the house id: it goes out in addresses.
     cacheTag() {
