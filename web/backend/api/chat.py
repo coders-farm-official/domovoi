@@ -696,7 +696,9 @@ def _failure(exc: BaseException, model: str, role: str) -> tuple[str, str]:
         return "model_internet_off", exc.detail  # our own plain reason
     if isinstance(exc, ollama_client.OllamaChatError) and exc.detail == model_place.REDIRECT_LINE:
         return ERR_MODEL, exc.detail
-    if isinstance(exc, model_place.ModelUnchecked) and str(exc) == model_place.REDIRECT_LINE:
+    if isinstance(exc, model_place.ModelUnchecked) and str(exc) in (
+        model_place.REDIRECT_LINE, model_place.KEY_LINE,
+    ):
         return ERR_MODEL, str(exc)
     if isinstance(exc, model_place.ModelWaiting):
         return "model_waiting", str(exc)

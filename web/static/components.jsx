@@ -4346,6 +4346,12 @@ const ModelWaitingCard = ({ admin }) => {
   const waiting = ((data && data.internet_models) || []).filter((m) => m.ask);
   const note = data && data.server_note;
   const unchecked = ((data && data.internet_models) || []).find((m) => m.check);
+  // It clears by itself once the server answers.
+  React.useEffect(() => {
+    if (!unchecked) return undefined;
+    const timer = setInterval(refresh, 10000);
+    return () => clearInterval(timer);
+  }, [!!unchecked]);
   if (!admin || (!waiting.length && !note && !unchecked)) return null;
   if (!waiting.length && !note) {
     return (
@@ -4385,7 +4391,7 @@ const ModelWaitingCard = ({ admin }) => {
     <div role="alert" className="model-waiting" style={{ padding: 12, border: '1px solid var(--warn)', borderRadius: 8, marginBottom: 12 }}>
       <strong>The AI is waiting for you.</strong>
       <div style={{ margin: '4px 0 8px' }}>
-        {`${names} runs on the internet, so Domovoi sends it nothing until you agree. Timers, music and other direct commands still work.`}
+        {`${names} runs on the internet, or the server can’t tell Domovoi where it runs, so Domovoi sends it nothing until you agree. Timers, music and other direct commands still work.`}
       </div>
       <Button variant="primary" onClick={agree}>agree and use it</Button>{' '}
       <Button onClick={() => { window.location.hash = '#settings/models'; }}>pick a model in the house</Button>

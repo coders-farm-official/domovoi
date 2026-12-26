@@ -3873,6 +3873,11 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   listed in `domovoi/tests/test_model_imports.py`; code in a listed file, a
   library loaded at run time, and a plugin's own HTTP client are not held by
   the gate.
+* **The design limit.** Domovoi asks the model server where a model runs and
+  believes the answer; a server at a home address that isn't an Ollama is
+  treated as at home. A gateway or relay at a home address that passes
+  requests on to the internet is therefore treated as at home, photos
+  included. If you run one, don't point Domovoi at it unless you accept that.
 * **Only an admin adds a model on the internet.** A chat message can't pick one
   the house doesn't use, whatever it says it agrees to.
 * **Spoken scans and photo results** are left out of the history a model is

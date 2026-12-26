@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 import httpx
+from python_multipart.multipart import MultipartParser, parse_options_header
 
 from domovoi.ollama_address import dialled
 from domovoi import config_env_writer, egress, llm_endpoint
@@ -146,6 +147,16 @@ REDIRECT_LINE = "That address sends Domovoi somewhere else. Use the address it p
 _moved: set[str] = set()
 
 
+KEY_LINE = ("The model server refused Domovoi's key or sign-in. Check the API key on the "
+            "Models page.")
+#: Servers that refused the key when last asked: nothing is agreed to for one.
+_refused: set[str] = set()
+
+
+def refused_key(url: object) -> bool:
+    return server_id(url) in _refused
+
+
 def redirected(url: object) -> bool:
     return server_id(url) in _moved
 
@@ -212,6 +223,18 @@ def _time_left(deadline: float) -> float:
     return left
 
 
+#: A probe the server refused (401 or 403).
+_DENIED = "denied"
+
+
+def _serves(client: httpx.Client, url: str, headers: dict[str, str],
+            extensions: dict[str, object], deadline: float) -> bool:
+    """Whether the server answers its own listing with the key in use."""
+    with client.stream("GET", url, headers=headers, extensions=extensions,
+                       timeout=_time_left(deadline)) as answer:
+        return answer.status_code == 200
+
+
 def _is_ollama(client: httpx.Client, base: str, headers: dict[str, str],
                extensions: dict[str, object], deadline: float) -> bool | str | None:
     """Whether the server answers like an Ollama on its other two questions,
@@ -219,12 +242,13 @@ def _is_ollama(client: httpx.Client, base: str, headers: dict[str, str],
     False when it positively isn't one; :data:`_LATER` for a passing error;
     None when that can't be told."""
     address_ = httpx.URL(base)
-    later = unreadable = False
+    later = unreadable = denied = False
     for root in dict.fromkeys((base, str(address_.copy_with(path="/")).rstrip("/"))):
         for path, field in (("/api/version", "version"), ("/api/tags", "models")):
             with client.stream("GET", root + path, headers=headers, extensions=extensions,
                                timeout=_time_left(deadline)) as answer:
                 status = answer.status_code
+                denied = denied or status in (401, 403)
                 if _transient(status):
                     later = True
                     continue
@@ -232,6 +256,8 @@ def _is_ollama(client: httpx.Client, base: str, headers: dict[str, str],
             if status == 200 and isinstance(payload, dict) and field in payload:
                 return True
             unreadable = unreadable or not _says_no_such_thing(status, payload)
+    if denied:
+        return _DENIED
     if later:
         return _LATER
     return None if unreadable else False
@@ -252,6 +278,24 @@ def _bounded_json(response: httpx.Response, deadline: float) -> object:
         return None
 
 
+#: A server that keeps failing the question while its own listing answers:
+#: (how many times, since when). That many, over that long, is not passing.
+_unsaid: dict[tuple[str, str], tuple[int, float]] = {}
+_UNSAID_TRIES = 3
+_UNSAID_SEC = 60.0
+
+
+def _never_says(key: tuple[str, str], status: int, serving: bool) -> bool:
+    """Counts a failure to say. "Starting up", "busy" and "slow down" never
+    count, nor does a server whose own listing fails too."""
+    if status not in (500, 502) or not serving:
+        _unsaid.pop(key, None)
+        return False
+    count, since = _unsaid.get(key, (0, time.monotonic()))
+    _unsaid[key] = (count + 1, since)
+    return count + 1 >= _UNSAID_TRIES and time.monotonic() - since >= _UNSAID_SEC
+
+
 def _other_server_says(client: httpx.Client, key: tuple[str, str], response: httpx.Response,
                        target: str, headers: dict[str, str],
                        extensions: dict[str, object], deadline: float) -> bool | str | None:
@@ -261,20 +305,30 @@ def _other_server_says(client: httpx.Client, key: tuple[str, str], response: htt
     status = response.status_code
     payload = None if _transient(status) else _bounded_json(response, deadline)
     _time_left(deadline)
+    root = target[: -len("/api/show")]
+    _odd.discard(key)
     if status == 200 and isinstance(payload, dict) and "error" not in payload:
-        _odd.discard(key)
+        _unsaid.pop(key, None)
         return bool(payload.get("remote_host") or payload.get("remote_model"))
     if _says_no_such_model(status, payload, key[1]):
-        _odd.discard(key)
+        _unsaid.pop(key, None)
         return MISSING
-    _odd.discard(key)
     if _transient(status):
-        return None  # "not now": asked again, and nothing is agreed to meanwhile
-    kind = _is_ollama(client, target[: -len("/api/show")], headers, extensions, deadline)
+        # "Not now": asked again, and nothing is agreed to meanwhile. Unless
+        # it is every time, while the server otherwise answers.
+        serving = status in (500, 502) and _serves(client, root + "/v1/models", headers, extensions, deadline)
+        if _never_says(key, status, serving):
+            _broken.add(key)
+        return None
+    _unsaid.pop(key, None)
+    kind = _is_ollama(client, root, headers, extensions, deadline)
     _time_left(deadline)
     if kind == _LATER:
         return None
-    if kind is False and _says_no_such_thing(status, payload):
+    if (kind == _DENIED or (kind is not True and status in (401, 403))) and not _serves(
+            client, root + "/v1/models", headers, extensions, deadline):
+        _refused.add(server_id(key[0]))  # not reached: nothing to agree to
+    elif kind is False and _says_no_such_thing(status, payload):
         _odd.add(key)  # positively not an Ollama: judged by its address
     else:
         _broken.add(key)  # it won't say and may be one: an admin is asked
@@ -299,6 +353,7 @@ def _ask(url: str, model: str, deadline: float) -> bool | str | None:
     base = url if "://" in url else dialled(url)
     key = (url, model)
     _broken.discard(key)
+    _refused.discard(server_id(url))
     limit = _probe_timeout()
     # A computer that is off fails fast; a slow answer is still waited for.
     bounds = httpx.Timeout(limit, connect=min(limit, _CONNECT_SEC))
@@ -328,6 +383,10 @@ def _ask(url: str, model: str, deadline: float) -> bool | str | None:
                     _moved.add(server_id(base))
                     return None
                 _moved.discard(server_id(base))
+                if status in (401, 403) and not other_kind:
+                    if not _serves(client, base.rstrip("/") + "/api/tags", headers, extensions, deadline):
+                        _refused.add(server_id(url))
+                        return None
                 # Starting up, or overloaded: ask again later, as for a
                 # server that is off.
                 if other_kind:
@@ -437,7 +496,7 @@ def _refresh(url: str, model: str) -> bool | None:
             answer = False  # asked again soon: it may be pulled
         elif answer is not None:
             _said[(url, model, "known")] = (time.monotonic(), answer)
-        elif (url, model) in _odd:
+        elif (url, model) in _odd or refused_key(url):
             _said.pop((url, model, "known"), None)
         else:
             # Asked and not answered (slow, starting or off): the last
@@ -903,6 +962,8 @@ def refusal_for(model: str, url: str | None = None) -> str | None:
         return UNSURE_LINE if where is None else INTERNET_OFF_LINE
     if where is None and redirected(url if url is not None else server_url()):
         return REDIRECT_LINE
+    if where is None and refused_key(url if url is not None else server_url()):
+        return KEY_LINE
     if where is None and not unclear(name, url):
         return UNSURE_WAITING_LINE
     return WAITING_LINE
@@ -915,7 +976,7 @@ def consent_refusal(role: str, model: str | None = None) -> str | None:
     why = refusal_for(name) if name else None
     # "Can't check right now" isn't a refusal to show anyone: the request
     # itself is held by the gate, as a server that isn't answering.
-    return None if why in (UNSURE_WAITING_LINE, UNSURE_LINE, REDIRECT_LINE) else why
+    return None if why in (UNSURE_WAITING_LINE, UNSURE_LINE, REDIRECT_LINE, KEY_LINE) else why
 
 
 def waiting_line(role: str) -> str | None:
@@ -932,6 +993,8 @@ def waiting_line(role: str) -> str | None:
         return WAITING_LINE
     if where is None and redirected(server_url()):
         return REDIRECT_LINE  # said instead of "can't reach"
+    if where is None and refused_key(server_url()):
+        return KEY_LINE
     return None
 
 
@@ -949,7 +1012,7 @@ async def require(model: str, url: str | None = None) -> None:
     """Raise :class:`ModelWaiting` unless the household's data may go to
     ``model`` on the server at ``url`` now."""
     why = await asyncio.to_thread(refusal_for, model, url)
-    if why == REDIRECT_LINE:
+    if why in (REDIRECT_LINE, KEY_LINE):
         raise ModelUnchecked(why)
     if why in (UNSURE_WAITING_LINE, UNSURE_LINE):
         raise ModelUnchecked("the model server can't be asked right now")
@@ -1099,26 +1162,86 @@ def _request_fields(content: bytes) -> object:
 
 
 _UPLOAD_TYPES = ("multipart/form-data", "application/x-www-form-urlencoded", "application/octet-stream")
-_FORM_MODEL = re.compile(rb'''name="?model"?[^\r\n]*\r\n(?:[^\r\n]+\r\n)*\r\n([^\r\n]*)''', re.IGNORECASE)
+#: Where each kind of server takes a file.
+_UPLOAD_PATHS = {
+    OLLAMA_KIND: ("/api/blobs/", "/v1/audio/transcriptions"),
+    OPENAI_KIND: ("/v1/audio/transcriptions", "/v1/audio/translations", "/v1/files"),
+}
+
+
+def _form_models(content_type: str, content: bytes) -> list[str] | None:
+    """The values of the form fields named exactly ``model``, by the web
+    stack's own parser; None when it can't read the body through."""
+    boundary = parse_options_header(content_type)[1].get(b"boundary")
+    if not boundary:
+        return None
+    field, value, data = bytearray(), bytearray(), bytearray()
+    headers: list[tuple[bytes, bytes]] = []
+    named: list[str] = []
+    state = {"model": False, "ended": False, "unclear": False}
+
+    def header_end() -> None:
+        headers.append((bytes(field).lower(), bytes(value)))
+        field.clear()
+        value.clear()
+
+    def headers_finished() -> None:
+        dispositions = [v for k, v in headers if k == b"content-disposition"]
+        options = parse_options_header(dispositions[0])[1] if len(dispositions) == 1 else {}
+        extended = dispositions and b"*=" in dispositions[0].replace(b"filename*=", b"")
+        state["unclear"] = state["unclear"] or b"name" not in options or bool(extended)
+        state["model"] = options.get(b"name") == b"model"
+        headers.clear()
+        data.clear()
+
+    def part_end() -> None:
+        if state["model"]:
+            named.append(data.decode("utf-8", "replace"))
+
+    try:
+        parser = MultipartParser(boundary, {
+            "on_header_field": lambda d, a, b: field.extend(d[a:b]),
+            "on_header_value": lambda d, a, b: value.extend(d[a:b]),
+            "on_header_end": header_end,
+            "on_headers_finished": headers_finished,
+            "on_part_data": lambda d, a, b: data.extend(d[a:b]) if state["model"] else None,
+            "on_part_end": part_end,
+            "on_end": lambda: state.update(ended=True),
+        })
+        parser.write(content)
+        parser.finalize()
+    except Exception:  # noqa: BLE001 — unreadable
+        return None
+    return named if state["ended"] and not state["unclear"] else None
 
 
 def _upload_fields(request: httpx.Request, content: bytes) -> dict[str, str] | None:
     """A file or form upload's model, when the body is one and can't be read
     as JSON (which Ollama does whatever the type says); else None."""
-    kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    content_type = request.headers.get("content-type", "")
+    kind = content_type.split(";")[0].strip().lower()
     if (kind not in _UPLOAD_TYPES or request.headers.get("content-encoding")
             or content.lstrip()[:1] in (b"{", b"[")):
         return None
+    named: list[str] | None = None
     if kind == "multipart/form-data":
-        named = {m.decode("utf-8", "replace") for m in _FORM_MODEL.findall(content)}
+        named = _form_models(content_type, content)
     elif kind == "application/x-www-form-urlencoded":
-        pairs = parse_qsl(content.decode("utf-8", "replace"))
-        named = {value for name, value in pairs if name.casefold() == "model"}
-    else:
-        named = set()
-    if len(named) > 1:
+        named = [v for k, v in parse_qsl(content.decode("utf-8", "replace")) if k == "model"]
+    if named is None:
+        server = OPENAI_KIND if llm_endpoint.active() else OLLAMA_KIND
+        path = request.url.path
+        known = any(path.endswith(p) or (p.endswith("/") and p in path) for p in _UPLOAD_PATHS[server])
+        if not known or (kind == "multipart/form-data" and b"model" in content.lower()):
+            raise ModelUnchecked("a model request's upload can't be read")
+        named = []
+    return _one_model(named)
+
+
+def _one_model(named: list[str]) -> dict[str, str]:
+    if len(set(named)) > 1:
         raise ModelUnchecked("a model request names two models")
-    return {"model": named.pop()} if named else {}
+    return {"model": named[0]} if named else {}
 
 
 async def judge_request(request: httpx.Request, base: str | None = None) -> None:
@@ -1137,6 +1260,9 @@ async def judge_request(request: httpx.Request, base: str | None = None) -> None
     # A request that names no model (a plugin's usually) is the house's own
     # model for that kind of call, and is judged as that one.
     model = str(body.get("model") or "") if isinstance(body, dict) else ""
+    in_address = request.url.params.get_list("model")
+    if in_address:  # some servers read it there
+        model = _one_model([*in_address, *([model] if model else [])])["model"]
     if base is None:
         base = f"{request.url.scheme}://{request.url.netloc.decode('ascii')}"
     saved = llm_endpoint.current() if llm_endpoint.active() else None
@@ -1196,8 +1322,13 @@ CANT_CHECK_LINE = ("Domovoi can't check the model server right now, so the AI wa
 
 
 def internet_models() -> list[dict[str, str]]:
-    """The jobs whose model runs on the internet now, for the notices."""
+    """The jobs whose model runs on the internet now, for the notices. None
+    of it while AI is off."""
+    from domovoi import ai_features
     from domovoi.config import settings
+
+    if ai_features.turned_off():
+        return []
 
     roles = [("tool", "working out commands"), ("qa", "questions"), ("vision", "pictures")]
     if getattr(settings, "chat_mode_enabled", False):
@@ -1215,8 +1346,8 @@ def internet_models() -> list[dict[str, str]]:
             entry = {"role": label, "model": name}
             if role == "chat_voice":
                 entry["off"] = "chat mode stays off"
-                letta = host_of(settings.letta_base_url)
-                if letta and not this_computer(letta):
+                if not cloud_name(name) and _means_its_own_computer(
+                        host_of(settings.letta_ollama_base_url)):
                     entry["off"] = ("chat mode stays off. Its server is on another computer: set "
                                     "LETTA_OLLAMA_BASE_URL to a network address, not localhost, and remove "
                                     "the old chat agents")
@@ -1227,7 +1358,8 @@ def internet_models() -> list[dict[str, str]]:
             out.append(entry)
         elif where is None and role != "chat_voice" and not agreed(name):
             # Held, with nothing to agree to yet: said, with a way to try again.
-            out.append({"role": label, "model": name, "check": CANT_CHECK_LINE})
+            out.append({"role": label, "model": name,
+                        "check": KEY_LINE if refused_key(server_url()) else CANT_CHECK_LINE})
     return out
 
 
