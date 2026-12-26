@@ -1009,9 +1009,12 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
       <div className="models-server" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
         {online.length > 0 && (
           <div role="alert" style={{ fontSize: 13, color: 'var(--warn-ink, var(--warn))' }}>
-            {online.some((m) => !m.ask) && (
+            {online.filter((m) => m.off).map((m) => (
+              <div key={m.role}>{`${m.model} for ${m.role}: nothing is sent to it (${m.off}).`}</div>
+            ))}
+            {online.some((m) => !m.ask && !m.off) && (
               <div>
-                {`On the internet now (or Domovoi can’t tell that it isn’t): ${online.filter((m) => !m.ask).map((m) => `${m.model} for ${m.role}`).join(', ')}. `
+                {`On the internet now (or Domovoi can’t tell that it isn’t): ${online.filter((m) => !m.ask && !m.off).map((m) => `${m.model} for ${m.role}`).join(', ')}. `
                   + 'What you say and type for those jobs leaves your house.'}
               </div>
             )}

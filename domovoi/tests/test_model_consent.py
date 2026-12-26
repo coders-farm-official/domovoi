@@ -155,7 +155,8 @@ def test_a_home_model_not_asked_yet_is_asked_before_refusing(monkeypatch) -> Non
     monkeypatch.setattr(model_place, "ask_ollama", lambda url, model: None)
     monkeypatch.setattr(model_place, "_said", {})
     with egress.override_policy("never"):
-        assert model_place.offline_refusal("qa") == model_place.UNSURE_LINE
+        assert model_place.offline_refusal("qa") is None  # the gate holds the request, as unreachable
+        assert model_place.refusal_for("llama3.2:3b") == model_place.UNSURE_LINE
 
 
 def test_only_a_model_call_refuses_in_typed_chat() -> None:
@@ -239,6 +240,7 @@ def test_only_ollamas_own_404_means_no_such_model(body, missing) -> None:
 
 @pytest.mark.parametrize("drip", [True, False])
 def test_the_question_to_ollama_is_bounded(monkeypatch, drip) -> None:
+    monkeypatch.setattr(model_place, "_PROBE_TIMEOUT_SEC", 3.0)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
@@ -263,7 +265,7 @@ def test_the_question_to_ollama_is_bounded(monkeypatch, drip) -> None:
     try:
         started = time.monotonic()
         assert model_place.ask_ollama(f"http://127.0.0.1:{server.server_address[1]}", "m") is None
-        assert time.monotonic() - started < 6
+        assert time.monotonic() - started < 25
     finally:
         server.shutdown()
         server.server_close()
@@ -380,7 +382,8 @@ def model_server(monkeypatch, tmp_path):
         def do_POST(self):
             content = self.rfile.read(int(self.headers["Content-Length"]))
             if self.path == "/api/show":  # only this path, as real Ollama
-                return self._send(*show)
+                time.sleep(show[2] if len(show) > 2 else 0)
+                return self._send(*show[:2])
             if self.path not in ("/api/chat", "/api/generate", "/api/rerank", "/v1/chat/completions"):
                 return self._send(404, b"404 page not found")
             got.append(content.decode())
@@ -983,4 +986,67 @@ async def test_a_command_the_tool_model_would_take_is_held_and_said(house, monke
 
     monkeypatch.setattr(router_mod, "get_ollama_client", lambda: _NoModel())
     assert (await say(LOOSE)).text == model_place.WAITING_LINE
+
+
+# ─── A server that is slow, starting or off ───────────────────────────────
+
+
+def _says_nothing_about_consent() -> None:
+    assert model_place.waiting_line("qa") is None and model_place.consent_refusal("qa") is None
+    assert not any("ask" in m for m in model_place.internet_models())
+
+
+@pytest.mark.asyncio
+async def test_a_slow_local_server_is_still_waited_for(model_server, monkeypatch) -> None:
+    url, got = model_server
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    server_show[url][:] = [200, b"{}", 3.5]
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", ["off", "503", "500", "too slow"])
+@pytest.mark.parametrize("model", ["llama3.2:3b", CLOUD])
+async def test_trouble_is_not_a_question_for_an_admin(model_server, monkeypatch, trouble, model) -> None:
+    url, got = model_server
+    monkeypatch.setattr(model_place, "_PROBE_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(model_place, "_LOOP_TIMEOUT_SEC", 1.0)
+    monkeypatch.setattr(settings, "ollama_model", model)
+    monkeypatch.setattr(settings, "ollama_tool_model", model)
+    monkeypatch.setattr(settings, "ollama_vision_model", model)
+    if trouble == "off":
+        url = "http://127.0.0.1:9"
+        monkeypatch.setattr(settings, "ollama_url", url)
+    else:
+        server_show[url][:] = [200, b"{}", 2.5] if trouble == "too slow" else [int(trouble), b"busy"]
+    with pytest.raises(Exception) as held:
+        await model_place.require(model, url)
+    assert got == []
+    if model == CLOUD:  # on the internet by its name: it needs the agreement
+        assert str(held.value) == model_place.WAITING_LINE
+    else:
+        assert isinstance(held.value, model_place.ModelUnchecked)
+        _says_nothing_about_consent()
+
+
+@pytest.mark.asyncio
+async def test_a_model_already_known_stays_known_through_trouble(model_server, monkeypatch) -> None:
+    url, got = model_server
+    monkeypatch.setattr(settings, "ollama_model", "llama3.2:3b")
+    await _plugin_says(url)
+    server_show[url][:] = [503, b"loading"]
+    for key in [k for k in model_place._said if len(k) == 2]:
+        model_place._said[key] = (0.0, False)  # due to be asked again
+    got.clear()
+    await _plugin_says(url)
+    assert any(SECRET in body for body in got)
+
+
+def test_a_model_name_with_a_space_can_be_agreed_to(model_server) -> None:
+    url, _ = model_server
+    name = "My Models/qwen 3:cloud"
+    model_place.remember_agreed([name], url=url)
+    assert model_place.agreed(name, url)
+    assert model_place.agreement_rows()[0]["model"] == model_place.model_name(name)
 

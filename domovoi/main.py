@@ -10795,8 +10795,14 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
     # "Stop using this" on the Models page: an agreement taken back. Not a
     # setting, so it is taken out before the settings are read.
     withdrawn = body.changes.pop("model_agreement_withdraw", None)
-    if isinstance(withdrawn, str) and await asyncio.to_thread(model_place.withdraw, withdrawn):
-        await _log_model_agreement("stopped using a model on the internet", [withdrawn])
+    if isinstance(withdrawn, str):
+        try:
+            gone = await asyncio.to_thread(model_place.withdraw, withdrawn)
+        except (OSError, ValueError) as e:
+            log.warning("model agreement not taken back, .env write failed: %s", type(e).__name__)
+            raise HTTPException(status_code=500, detail=_env_write_refusal(e))
+        if gone:
+            await _log_model_agreement("stopped using a model on the internet", [withdrawn])
     started = time.monotonic()
     applied: list[str] = []
     restart_required: list[str] = []
@@ -11618,8 +11624,12 @@ async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> di
                              if k.startswith("llm_openai_") and k.endswith("model") and v
                              and (where_internet or model_place.cloud_name(v))]
             if agreed_models:
-                await _record_model_agreements(
-                    request, model_place.remember_agreed, agreed_models, url=changes["llm_openai_url"])
+                try:
+                    await _record_model_agreements(
+                        request, model_place.remember_agreed, agreed_models, url=changes["llm_openai_url"])
+                except (OSError, ValueError) as e:
+                    log.warning("model server save: agreement not kept: %s", type(e).__name__)
+                    raise HTTPException(status_code=500, detail=_env_write_refusal(e))
         try:
             write_env_values(changes)
         except Exception as e:  # noqa: BLE001

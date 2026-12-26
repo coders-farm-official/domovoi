@@ -1820,8 +1820,7 @@ async def _answer(
     # a model that can't be checked is left to the gate at the request.
     waiting = await asyncio.to_thread(
         model_place.consent_refusal, "vision" if has_images and not override else "qa", model)
-    if (waiting is not None and waiting != model_place.UNSURE_WAITING_LINE
-            and not (dturn is not None and dturn.immediate is not None)):
+    if waiting is not None and not (dturn is not None and dturn.immediate is not None):
         if replace_id is not None:  # "try again": the reply it had stays
             return _retry_refused("model_waiting", waiting)
         return await _immediate_reply(thread_id, waiting, {"model_role": "model_waiting"})

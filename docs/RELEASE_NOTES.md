@@ -58,7 +58,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   page. A model server Domovoi can't vouch for counts as the internet until
   you agree: one reached by a name with a dot in it, or one (a proxy, say)
   that can't say where its models run. Domovoi no longer follows a model
-  server's redirect: enter its final address. A model on
+  server's redirect: enter its final address. While the model that works out
+  commands is waiting, loosely worded requests are answered with "an admin
+  needs to agree"; the usual phrases still work. Chat voice mode now also
+  needs its memory model to be a local Ollama one (the default is). A model on
   another server (or an Ollama on another computer) can only start simple
   things: timers, reminders, lists, the time, sums, the calendar, headlines
   and music. Say the usual phrases for everything else. If you already use an

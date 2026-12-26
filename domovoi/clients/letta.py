@@ -187,11 +187,14 @@ class RealLettaClient:
                 if not str(getattr(a, "name", "")).startswith("domovoi-"):
                     continue
                 config = getattr(a, "llm_config", None)
-                if await asyncio.to_thread(
-                    model_place.agent_is_internet,
-                    getattr(config, "model", None), getattr(config, "model_endpoint", None),
+                # And what it was made to embed its memory with.
+                memory = getattr(a, "embedding_config", None)
+                for model, endpoint in (
+                    (getattr(config, "model", None), getattr(config, "model_endpoint", None)),
+                    (getattr(memory, "embedding_model", None), getattr(memory, "embedding_endpoint", None)),
                 ):
-                    return True
+                    if await asyncio.to_thread(model_place.agent_is_internet, model, endpoint):
+                        return True
         except Exception as e:  # noqa: BLE001 — can't tell
             log.warning("letta: couldn't read the agents' models: %s", type(e).__name__)
             return True

@@ -46,8 +46,11 @@ _NONLOCAL_BIND = "/proc/sys/net/ipv4/ip_nonlocal_bind"
 _KNOWN_SEC = 60.0
 #: And how long "it couldn't say" does.
 _UNKNOWN_SEC = 5.0
-#: One whole question to Ollama, and the longest answer read.
-_PROBE_TIMEOUT_SEC = 2.0
+#: One whole question to Ollama, and the longest answer read. A request waits
+#: this long on a busy house server; a question asked on the event loop (a
+#: model on this computer never asked about before) waits less.
+_PROBE_TIMEOUT_SEC = 15.0
+_LOOP_TIMEOUT_SEC = 2.0
 _PROBE_MAX_BYTES = 2 * 1024 * 1024
 #: The oldest answer about another computer's model still acted on while it
 #: is asked again.
@@ -117,45 +120,58 @@ MISSING = "missing"
 _odd: set[tuple[str, str]] = set()
 
 
+def _probe_timeout() -> float:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return _PROBE_TIMEOUT_SEC
+    return _LOOP_TIMEOUT_SEC
+
+
 def ask_ollama(url: str, model: str) -> bool | str | None:
     """What the Ollama at ``url`` says ``model`` is: True for a cloud model,
-    False for one on that computer, None when it can't say."""
+    False for one on that computer, None when it can't say now."""
 
     base = url if "://" in url else "http://" + url
     key = (url, model)
-    _odd.discard(key)
-    deadline = time.monotonic() + _PROBE_TIMEOUT_SEC
+    limit = _probe_timeout()
+    deadline = time.monotonic() + limit
     try:
-        with httpx.Client(timeout=_PROBE_TIMEOUT_SEC, trust_env=False, follow_redirects=False) as client:
+        with httpx.Client(timeout=limit, trust_env=False, follow_redirects=False) as client:
             with client.stream("POST", base.rstrip("/") + "/api/show", json={"model": model},
                                headers={"Accept-Encoding": "identity"}) as response:
-                # Ollama's own "model 'x' not found"; another server's bare
-                # 404 (no such route) says nothing about the model.
-                missing = response.status_code == 404
-                if response.status_code != 200 and not missing:
-                    _odd.add(key)
+                status = response.status_code
+                # Starting up, or overloaded: ask again later, as for a
+                # server that is off.
+                if status >= 500 or status in (408, 429):
+                    return None
+                if status != 200 and not 400 <= status < 500:
                     return None
                 body = b""
                 for piece in response.iter_raw():
                     body += piece
                     if len(body) > _PROBE_MAX_BYTES or time.monotonic() > deadline:
-                        _odd.add(key)
                         return None
-        payload = json.loads(body)
-        if missing:
-            said = payload.get("error") if isinstance(payload, dict) else None
-            if "not found" in str(said or "").lower():
-                return MISSING
-            _odd.add(key)
-            return None
-    except (httpx.ConnectError, httpx.ConnectTimeout):
-        return None  # switched off
+    except httpx.TransportError:
+        return None  # off, slow or cut off
     except Exception as e:  # noqa: BLE001 — unknown
-        _odd.add(key)
         log.debug("couldn't ask what %s is: %s", model, type(e).__name__)
         return None
-    if not isinstance(payload, dict):
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        payload = None
+    if status == 404 and isinstance(payload, dict) and "not found" in str(payload.get("error") or "").lower():
+        # Ollama's own "model 'x' not found"; another server's bare 404 (no
+        # such route) says nothing about the model.
+        _odd.discard(key)
+        return MISSING
+    if status != 200 or not isinstance(payload, dict):
+        # It answered and can't say (a proxy without /api/show): an admin
+        # is asked.
+        _odd.add(key)
         return None
+    _odd.discard(key)
     return bool(payload.get("remote_host") or payload.get("remote_model"))
 
 
@@ -175,18 +191,23 @@ def _model_state(url: str, model: str, *, wait: bool) -> bool | None:
     if hit is not None and hit[0] > now:
         return hit[1]
     host = host_of(url)
-    if wait or (host is not None and this_computer(host)):
+    here = host is not None and this_computer(host)
+    #: The last definite answer about this server's model.
+    known = _said.get((url, model, "known"))
+    if known is None and (wait or here):
         return _refresh(url, model)  # this computer answers in milliseconds
-    # Another computer's Ollama isn't waited for on a voice turn: what it
-    # said lately stands while it is asked again.
+    # A model already classified, or another computer's Ollama, isn't waited
+    # for: what it said stands while it is asked again.
     if key not in _asking:
         _asking.add(key)
         try:
             threading.Thread(target=_refresh, args=(url, model), daemon=True).start()
         except RuntimeError:
             _asking.discard(key)
+    if known is not None and (here or (hit is not None and now - hit[0] <= _STALE_SEC)):
+        return known[1]
     if hit is None or now - hit[0] > _STALE_SEC:
-        return None
+        return None if known is None else known[1]
     return hit[1]
 
 
@@ -201,6 +222,14 @@ def _refresh(url: str, model: str) -> bool | None:
         keep = _UNKNOWN_SEC if answer is None or answer == MISSING else _KNOWN_SEC
         if answer == MISSING:
             answer = False  # asked again soon: it may be pulled
+        elif answer is not None:
+            _said[(url, model, "known")] = (time.monotonic(), answer)
+        elif (url, model) in _odd:
+            _said.pop((url, model, "known"), None)
+        else:
+            # Slow, starting or off: the last definite answer stands.
+            known = _said.get((url, model, "known"))
+            answer = None if known is None else known[1]
         _said[(url, model)] = (time.monotonic() + keep, answer)
         return answer
     finally:
@@ -385,9 +414,9 @@ def offline_refusal(role: str, model: str | None = None, *, url: str | None = No
     if settings.use_stubs and not cloud_name(model or llm_endpoint.model(role)):
         return None
     where = placement(role, model, url=url)
-    if where in (COMPUTER, HOME):
-        return None
-    return UNSURE_LINE if where is None else INTERNET_OFF_LINE
+    if where in (COMPUTER, HOME) or (where is None and not unclear(model or llm_endpoint.model(role), url)):
+        return None  # can't check: the gate holds the request itself
+    return INTERNET_OFF_LINE
 
 
 def consent(model: str) -> dict[str, str]:
@@ -479,7 +508,8 @@ def _kept() -> dict[str, tuple[str, str]]:
     for entry in entries:
         key, _, rest = entry.partition("|")
         when, _, who = rest.partition("|")
-        out[key] = (when, unquote(who))
+        # Percent-encoded, so a model name with a space in it can't split.
+        out[unquote(key)] = (when, unquote(who))
     return out
 
 
@@ -487,7 +517,11 @@ def _keep(kept: dict[str, tuple[str, str]]) -> None:
     from domovoi.config_env_writer import write_env_values
 
     write_env_values({_AGREED: " ".join(
-        f"{key}|{when}|{quote(who, safe='')}" for key, (when, who) in sorted(kept.items()))})
+        f"{quote(key, safe='@:/.-_')}|{when}|{quote(who, safe='')}" for key, (when, who) in sorted(kept.items()))})
+
+
+#: Agreeing and taking back read the list and write it whole.
+_keeping = threading.Lock()
 
 
 def _agreements() -> set[str]:
@@ -507,20 +541,21 @@ def remember_agreed(models: list[str], *, url: str | None = None, who: str = "")
     """Keep the agreement for ``models`` on the server at ``url`` (default:
     the one in use). Raises when the settings file can't be written."""
     server = url if url is not None else server_url()
-    kept = _kept()
     when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
-    new = [_agreement(m, server) for m in models if m]
-    new = [key for key in new if key not in kept]
-    if new:
-        _keep({**kept, **{key: (when, who) for key in new}})
+    with _keeping:
+        kept = _kept()
+        new = [key for key in (_agreement(m, server) for m in models if m) if key not in kept]
+        if new:
+            _keep({**kept, **{key: (when, who) for key in new}})
 
 
 def withdraw(key: str) -> bool:
     """Take an agreement back: nothing more is sent from the next request."""
-    kept = _kept()
-    if kept.pop(key, None) is None:
-        return False
-    _keep(kept)
+    with _keeping:
+        kept = _kept()
+        if kept.pop(key, None) is None:
+            return False
+        _keep(kept)
     return True
 
 
@@ -565,7 +600,10 @@ def consent_refusal(role: str, model: str | None = None) -> str | None:
     """:func:`refusal_for` for the model doing ``role``; None when no model
     does it (there is nowhere to send, and that is its own message). Blocks."""
     name = model or llm_endpoint.model(role)
-    return refusal_for(name) if name else None
+    why = refusal_for(name) if name else None
+    # "Can't check right now" isn't a refusal to show anyone: the request
+    # itself is held by the gate, as a server that isn't answering.
+    return None if why in (UNSURE_WAITING_LINE, UNSURE_LINE) else why
 
 
 def waiting_line(role: str) -> str | None:
@@ -583,6 +621,11 @@ def waiting_line(role: str) -> str | None:
     return None
 
 
+class ModelUnchecked(httpx.ConnectError):
+    """Where the model runs can't be asked right now (the server is off,
+    slow or starting): the same to a caller as a server that isn't answering."""
+
+
 class ModelWaiting(httpx.ConnectError):
     """A request :func:`require` stopped before it left: callers that only
     handle transport errors treat the model as not reachable."""
@@ -592,6 +635,8 @@ async def require(model: str, url: str | None = None) -> None:
     """Raise :class:`ModelWaiting` unless the household's data may go to
     ``model`` on the server at ``url`` now."""
     why = await asyncio.to_thread(refusal_for, model, url)
+    if why in (UNSURE_WAITING_LINE, UNSURE_LINE):
+        raise ModelUnchecked("the model server can't be asked right now")
     if why is not None:
         raise ModelWaiting(why)
 
@@ -685,7 +730,11 @@ def internet_models() -> list[dict[str, str]]:
         where = placement(role)
         if where == INTERNET or (where is None and role != "chat_voice" and unclear(name)):
             entry = {"role": label, "model": name}
-            if role != "chat_voice" and not egress.internet_turned_off() and not agreed(name):
+            if role == "chat_voice":
+                entry["off"] = "chat mode stays off"
+            elif egress.internet_turned_off():
+                entry["off"] = "internet access is turned off"
+            elif not agreed(name):
                 entry["ask"] = earlier_consent(name)
             out.append(entry)
     return out
