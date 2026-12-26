@@ -98,8 +98,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   Domovoi asks the model server where a model runs and believes the answer,
   and a server at a home address that isn't an Ollama counts as at home. So a
   gateway or relay at home that passes requests on to the internet counts as
-  at home too, photos included: if you run one, don't use it unless you accept
-  that. A wrong API key is said as that, and nothing is asked to be agreed.
+  at home too, photos included, even when your internet answer is No: if you
+  run one, don't use it unless you accept that. When Domovoi can tell that an
+  API key is wrong, it says so and asks for nothing to be agreed.
   If your Ollama sits behind a proxy that asks for a name and password, voice
   can't sign in to it. A password written into a server address is kept out
   of the logs. Spoken news keeps its pauses.
