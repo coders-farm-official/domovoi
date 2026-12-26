@@ -27,6 +27,7 @@ import ipaddress
 import json
 import logging
 import os
+import posixpath
 import socket
 import ssl
 import threading
@@ -36,7 +37,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
-from domovoi import egress, llm_endpoint
+from domovoi import config_env_writer, egress, llm_endpoint
 
 log = logging.getLogger(__name__)
 
@@ -551,6 +552,36 @@ def address(url: object) -> tuple[str, int] | None:
     return host, port
 
 
+def _segments(path: str) -> list[str]:
+    """A URL path's parts, percent-decoding first, with "//", "." and ".."
+    resolved."""
+    return [p for p in posixpath.normpath("/" + unquote(path)).split("/") if p]
+
+
+def _server_path(path: str) -> list[str]:
+    """The parts of a server address's path before the API's own."""
+    text = "/" + "/".join(_segments(path))
+    for marker in ("/api/", "/v1/"):
+        text = (text + "/").split(marker, 1)[0]
+    return [p for p in text.split("/") if p]
+
+
+def under(url: object, server: object) -> bool:
+    """Whether the request ``url`` lies under ``server``'s path (every path
+    does when it has none): ``/ollama`` covers ``/ollama/api/…``, not
+    ``/ollamax`` or ``/other``. The host and port are :func:`address`'s."""
+    try:
+        asked = urlsplit(str(url)).path
+        text = str(server)
+        prefix = _server_path(urlsplit(text if "://" in text else "http://" + text).path)
+    except ValueError:
+        return True  # can't tell: judged as the model server
+    spellings = [_segments(asked)]
+    if "%" in asked:  # a server that doesn't decode it sees it as written
+        spellings.append([p for p in asked.split("/") if p])
+    return any(parts[: len(prefix)] == prefix for parts in spellings)
+
+
 def server_id(url: object) -> str:
     """A model server's identity: scheme, :func:`address` and any path
     before the API's own."""
@@ -561,11 +592,9 @@ def server_id(url: object) -> str:
     if where is None:
         return text
     parts = urlsplit(text)
-    path = parts.path
-    for marker in ("/api/", "/v1/"):
-        path = path.split(marker, 1)[0]
+    path = "".join("/" + p for p in _server_path(parts.path))
     host = f"[{where[0]}]" if ":" in where[0] else where[0]
-    return f"{parts.scheme.lower()}://{host}:{where[1]}{path.rstrip('/')}"
+    return f"{parts.scheme.lower()}://{host}:{where[1]}{path}"
 
 
 def server_url() -> str:
@@ -603,10 +632,6 @@ def _keep(kept: dict[str, tuple[str, str]]) -> None:
         f"{quote(key, safe='@:/.-_')}|{when}|{quote(who, safe='')}" for key, (when, who) in sorted(kept.items()))})
 
 
-#: Agreeing and taking back read the list and write it whole.
-_keeping = threading.Lock()
-
-
 def _agreements() -> set[str]:
     return set(_kept())
 
@@ -625,7 +650,7 @@ def remember_agreed(models: list[str], *, url: str | None = None, who: str = "")
     the one in use). Raises when the settings file can't be written."""
     server = url if url is not None else server_url()
     when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
-    with _keeping:
+    with config_env_writer.LOCK:
         kept = _kept()
         new = [key for key in (_agreement(m, server) for m in models if m) if key not in kept]
         if new:
@@ -634,7 +659,7 @@ def remember_agreed(models: list[str], *, url: str | None = None, who: str = "")
 
 def withdraw(key: str) -> bool:
     """Take an agreement back: nothing more is sent from the next request."""
-    with _keeping:
+    with config_env_writer.LOCK:
         kept = _kept()
         if kept.pop(key, None) is None:
             return False

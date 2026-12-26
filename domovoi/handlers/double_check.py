@@ -33,6 +33,8 @@ something is verified when offline.
 
 from __future__ import annotations
 
+import asyncio
+
 import logging
 import re
 
@@ -755,12 +757,12 @@ class DoubleCheckHandler(Handler):
             question, ctx, session, weather_plugin_failed=weather_plugin_failed
         )
 
-    def _ai_off(self, ctx: Context) -> Response | None:
+    async def _ai_off(self, ctx: Context) -> Response | None:
         """The fixed reply while AI features are off: a fact-check or a
         web answer is the model reading the search results, so there is
         nothing to do without it (domovoi/ai_features.py). None when on."""
         if ai_features.enabled():
-            waiting = model_place.waiting_line("qa")
+            waiting = await asyncio.to_thread(model_place.waiting_line, "qa")
             if waiting is None:
                 return None
             return Response(text=waiting, session_id=ctx.session_id, matched_handler=self.name)
@@ -774,7 +776,7 @@ class DoubleCheckHandler(Handler):
         self, question: str, ctx: Context, session: AsyncSession,
         *, weather_plugin_failed: bool = False,
     ) -> Response:
-        off = self._ai_off(ctx)
+        off = await self._ai_off(ctx)
         if off is not None:
             return off
         if categorize_question(question) == CATEGORY_WEATHER:
@@ -841,7 +843,7 @@ class DoubleCheckHandler(Handler):
     async def _verify(self, ctx: Context, session: AsyncSession) -> Response:
         """The main fact-check path: pull last_assistant_response,
         extract a claim, search, judge."""
-        off = self._ai_off(ctx)
+        off = await self._ai_off(ctx)
         if off is not None:
             return off
         if await self._last_response_kept_out(ctx, session):
@@ -884,7 +886,7 @@ class DoubleCheckHandler(Handler):
     ) -> Response:
         """Tool-call entry point + the back half of the fast-path flow:
         we already have a claim, search and judge it."""
-        off = self._ai_off(ctx)
+        off = await self._ai_off(ctx)
         if off is not None:
             return off
         outcome = await self._search(claim)
