@@ -116,6 +116,10 @@ const House = (() => {
     'domovoi-guest-wifi-screen'];
   // Never read by their bare name once a house has an id: they move first.
   const SECRETS = ['domovoi-claim-key', 'domovoi-resume-key', 'domovoi-guest-wifi-screen'];
+  // Never taken through the server switcher to another house: the page
+  // house's guest screen permission and the listens not yet sent to it.
+  const STAYS_HOME = ['domovoi-guest-wifi-screen', 'domovoi-guest-wifi-screen-id',
+    'domovoi-listen-outbox'];
   const PROBE_TIMEOUT_MS = 8000;
   const RELOAD_GAP_MS = 20 * 1000;
 
@@ -139,7 +143,8 @@ const House = (() => {
   const settleListeners = [];
 
   const lastKey = () => suffixed('domovoi-house-last');
-  // 'adopted' | 'own' | 'refused' (set aside; rescue may still move it).
+  // 'adopted' | 'own' | 'refused' (set aside; rescue may still move it) |
+  // 'pending' (set aside undecided: asked again at the next load).
   const markerKey = (h) => `${suffixed('domovoi-house')}#${h}`;
   // The id whose names are read and written now. Before the first answer,
   // the last one heard from this server: reading storage sends nothing.
@@ -191,7 +196,7 @@ const House = (() => {
     // house takes them, a copy is kept for a switcher server not asked yet.
     const viaSwitcher = !!base();
     if (!viaSwitcher && otherServerTokens()) {
-      GLOBAL.forEach((n) => transfer(n, `${n}#legacy`, false));
+      GLOBAL.filter((n) => !STAYS_HOME.includes(n)).forEach((n) => transfer(n, `${n}#legacy`, false));
     }
     const token = suffixed(TOKEN);
     if (!transfer(token, `${token}#${h}`, true, overwrite)) return;   // no room: stay as before
@@ -201,6 +206,7 @@ const House = (() => {
       transfer(k, `${k}#${h}`, true, overwrite && n !== 'domovoi-resume-key');
     });
     GLOBAL.forEach((n) => {
+      if (viaSwitcher && STAYS_HOME.includes(n)) return;
       transfer(n, `${n}#${h}`, !viaSwitcher, overwrite);
       if (viaSwitcher) transfer(`${n}#legacy`, `${n}#${h}`, false);
     });
@@ -220,9 +226,10 @@ const House = (() => {
     try {
       const st = await timed(`${base()}/api/auth/status`, { credentials: 'omit' });
       if (st.ok) {
-        // An unclaimed house takes any token: that proves nothing.
+        // An unclaimed (or --reset-admin) house takes any token: that proves
+        // nothing, and refuses nothing.
         const s = await st.json();
-        if (s && s.setup_complete === false) return 'refused';
+        if (s && s.setup_complete === false) return 'unclaimed';
       }
       const r = await timed(`${base()}/api/satellites`, {
         credentials: 'omit', headers: { 'X-Device-Token': token },
@@ -258,9 +265,16 @@ const House = (() => {
   // Resolves false when the house did not answer enough to decide.
   const adopt = async (h) => {
     const mark = get(markerKey(h));
-    if (mark === 'refused') {
+    if (mark === 'refused' || mark === 'pending') {
       const held = get(`${suffixed(TOKEN)}#${h}`);
+      const old = get(suffixed(TOKEN));
       if (held) await rescue(h, held);
+      else if (mark === 'pending' && old) {
+        // Only the old token now: a device key may have been made here since.
+        const verdict = await tryToken(old);
+        if (verdict === 'accepted') move(h, true);
+        else if (verdict === 'refused') set(markerKey(h), 'refused');
+      }
       return true;
     }
     if (mark) return true;
@@ -271,12 +285,13 @@ const House = (() => {
     if (verdict === 'none') return false;
     if (get(markerKey(h))) return true;            // another tab settled it meanwhile
     if (verdict === 'accepted') move(h);
-    else if (verdict === 'refused') {
+    else if (verdict === 'refused' || verdict === 'unclaimed') {
       const known = await knowsMe(null);
       if (known === null) return false;
       if (get(markerKey(h))) return true;
-      if (known) { set(suffixed(REFUSED), token); move(h); }
-      else set(markerKey(h), 'refused');
+      // Only a real refusal is recorded against the token.
+      if (known) { if (verdict === 'refused') set(suffixed(REFUSED), token); move(h); }
+      else set(markerKey(h), verdict === 'refused' ? 'refused' : 'pending');
     }
     return true;                                   // 'later': decided another day
   };
@@ -292,7 +307,9 @@ const House = (() => {
     if (mark === 'adopted' || mark === 'own' || !hasOld()) return;
     if (token === get(suffixed(TOKEN))) { move(h, true); return; }
     const byId = await knowsMe(token);
-    if (byId === null) return;
+    // No answer: the new token goes under this house's name, so it never
+    // overwrites the old one, and the next load asks again.
+    if (byId === null) { if (!mark) set(markerKey(h), 'pending'); return; }
     if (byId) {
       ['domovoi-client-id', 'domovoi-device-name'].forEach((n) => {
         const v = get(n);
@@ -416,7 +433,7 @@ const House = (() => {
     freshId() {
       const h = current();
       const mark = h ? get(markerKey(h)) : null;
-      return mark === 'own' || mark === 'refused' ? h : null;
+      return mark && mark !== 'adopted' ? h : null;
     },
     // This browser holds another house's pairing for this address. (A bare
     // token this house refused is not proof of another house.)

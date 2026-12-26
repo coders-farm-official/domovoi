@@ -3238,12 +3238,15 @@ off](#node:ai-off).
   [When AI is off](#node:ai-off).
 - **The dashboard looks old after an update**: reload the page once.
 - **Two Domovois in one browser** (yours and a relative's, both often
-  `domovoi.local`): each keeps its own pairing, name and private chats. The
-  first time you open the other one it says "This is a different Domovoi";
-  enter that house's household token. A browser that got mixed up before the
-  1.6.2 update may need pairing once more, and so may any browser if an
-  earlier version is put back. This is a help against mix-ups, not protection
-  from a house you don't trust.
+  `domovoi.local`): a paired browser's dashboard keeps each house's pairing,
+  name and private chats apart. Browsers that aren't paired, the server
+  switcher's saved list and Games don't yet. The first time you open the other
+  house it may say "This is a different Domovoi"; enter that house's
+  household token. A browser that got mixed up before the 1.6.2 update may
+  need pairing once more. If the household token was changed and the browser
+  lost its device key (cleared cookies, say), pair and then claim your person
+  again. If 1.6.1 is put back, pair again and pick your name again. This is a
+  help against mix-ups, not protection from a house you don't trust.
 - **A word is said wrong**: [Say it like](#node:voice).
 - **It hears a person's or room's name when nobody spoke**: the names and
   command words Domovoi gives speech recognition as a hint came back on
