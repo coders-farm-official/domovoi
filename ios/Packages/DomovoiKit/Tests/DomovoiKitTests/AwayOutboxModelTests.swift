@@ -746,7 +746,7 @@ final class AwayOutboxModelTests: XCTestCase {
         XCTAssertTrue(c.running)
         XCTAssertNotNil(c.link)
         let ready = await awayEventually(30) { c.phase == .ready }
-        XCTAssertTrue(ready)
+        XCTAssertTrue(ready, "phase \(c.phase)")
         c.chatClosed()
         let stopped = await awayEventually(30) { !c.running }
         XCTAssertTrue(stopped, "closing it at home stops the engine at once")

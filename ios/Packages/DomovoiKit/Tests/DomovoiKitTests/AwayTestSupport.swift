@@ -135,6 +135,7 @@ actor FakeAwayHouse {
     private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
 
     init(answer: @Sendable @escaping (PhoneMessage) -> [Reply] = { _ in [] }) {
+        _ = LegacyAwayPolicy.once  // a house in any test, so the DAC1 policy never depends on test order
         self.answer = answer
     }
 
