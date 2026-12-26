@@ -32,6 +32,7 @@ Stdlib, :mod:`domovoi.config_env_writer`, :mod:`domovoi.egress` and
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 import os
@@ -397,6 +398,27 @@ def online_by_name(url: object) -> bool:
     return bool(host) and not egress.is_local_host(host)
 
 
+def agreeing_keys(changes: Mapping[str, str]) -> list[str]:
+    """The ``model@server`` keys a save of ``changes`` agrees to: every model
+    in it that the gate will take for the internet. Its cards name these."""
+    from domovoi import model_place
+
+    if changes.get("llm_kind") != OPENAI:
+        return []
+    url = changes.get("llm_openai_url") or ""
+    online = bool(changes.get("llm_internet_ok")) or (
+        online_by_name(url) and not egress.internet_turned_off())
+    models = {changes.get(f"llm_openai_{n}") for n in ("model", "tool_model", "vision_model")}
+    return sorted(f"{model_place.model_name(m, exact=True)}@{model_place.server_id(url)}"
+                  for m in models if m and (online or model_place.cloud_name(m)))
+
+
+def confirm_mark(keys: list[str]) -> str:
+    """What ties a card's code to the keys it showed, so that a "yes" sent
+    back after the model or the server changed counts for nothing."""
+    return hashlib.sha256("\n".join(keys).encode("utf-8")).hexdigest()[:16]
+
+
 def check_key(key: str) -> str:
     key = str(key or "").strip()
     if len(key) > MAX_KEY_CHARS or (key and not _KEY_RE.fullmatch(key)):
@@ -535,7 +557,6 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
     if needed and agreeing:
         needed = [{**needed[0], "text": needed[0]["text"] + "\n\nThis agrees to: "
                    + ", ".join(agreeing) + f" at {url}."}, *needed[1:]]
-    needed = [c for c in needed if c["code"] not in confirmed]
     changes.update({
         "llm_kind": OPENAI,
         "llm_openai_url": url,
@@ -543,4 +564,9 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
         "llm_plain_http_ok": plain_ok if url.startswith("http://") else "",
         "llm_internet_ok": origin(url) if target.where == INTERNET else "",
     })
+    keys = agreeing_keys(changes)
+    if keys:
+        mark = confirm_mark(keys)
+        needed = [c if c["code"] == "plain-http" else {**c, "code": f"{c['code']}:{mark}"} for c in needed]
+    needed = [c for c in needed if c["code"] not in confirmed]
     return changes, needed

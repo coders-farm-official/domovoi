@@ -1008,7 +1008,9 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
   const agreeModel = async (name, ask) => {
     if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, use it' })) return;
     try {
-      await apiPatch('/api/config/editable', { changes: { model_agreement_give: [name] } });
+      const res = await apiPatch('/api/config/editable', { changes: { model_agreement_give_keys: [ask.key] } });
+      const why = res && res.rejected && (res.rejected.model_agreement || res.rejected.__persist__);
+      if (why) fire(why, { stay: true, key: 'model-server' });
     } catch (e) {
       const msg = mutationErrorText(e, 'Saving your answer');
       if (msg) fire(msg, { stay: true, key: 'model-server' });
@@ -1377,7 +1379,8 @@ const ModelsPanel = () => {
             return { ...res, rejected: {}, declined: true };
           }
         }
-        res = await apiPost('/api/models/active', { ...body, confirm_internet_model: true });
+        res = await apiPost('/api/models/active', { ...body, confirm_internet_model: true,
+                                                    model_agreement_keys: res.confirm.map((w) => w.key) });
       }
       await refreshActive();
       return res;

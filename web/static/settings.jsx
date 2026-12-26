@@ -2872,7 +2872,10 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
           if (!agreed) break;
         }
         if (agreed) {
-          res = await apiPatch('/api/config/editable', { changes: edits, confirm_internet_model: true });
+          res = await apiPatch('/api/config/editable', {
+            changes: { ...edits, model_agreement_keys: res.confirm.map((w) => w.key) },
+            confirm_internet_model: true,
+          });
         }
       }
       setResult(res);

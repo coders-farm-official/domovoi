@@ -10795,7 +10795,12 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
     # "Stop using this" on the Models page: an agreement taken back. Not a
     # setting, so it is taken out before the settings are read.
     withdrawn = body.changes.pop("model_agreement_withdraw", None)
-    given = body.changes.pop("model_agreement_give", None)
+    # A "yes" names the model@server its card showed. A page loaded before
+    # that sends model names only (``model_agreement_give``): nothing is kept.
+    old_yes = body.changes.pop("model_agreement_give", None)
+    given = body.changes.pop("model_agreement_give_keys", None)
+    confirmed_keys = body.changes.pop("model_agreement_keys", None)
+    shown = tuple(str(k) for k in confirmed_keys) if isinstance(confirmed_keys, list) else ()
     if isinstance(withdrawn, str):
         try:
             gone = await asyncio.to_thread(model_place.withdraw, withdrawn)
@@ -10912,6 +10917,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
         model_refused, model_confirm = await asyncio.to_thread(
             model_place.config_consent, dict(persist), body.confirm_internet_model,
             await _admin_session_name(request) if body.confirm_internet_model else "",
+            shown,
         )
         added = [r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)
                  if r["key"] not in kept_before]
@@ -10919,10 +10925,15 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
             await _log_model_agreement("agreed to a model on the internet", added)
         # The Models page's "send attachments there too": the agreement
         # alone, with nothing to change.
+        if old_yes is not None:
+            rejected["model_agreement"] = model_place.AGREEMENT_CHANGED_LINE
         if isinstance(given, list) and not egress.internet_turned_off():
             try:
-                await _record_model_agreements(
-                    request, model_place.remember_current, [str(m) for m in given])
+                wanted = [str(k) for k in given]
+                if set(wanted) - await asyncio.to_thread(model_place.answerable_keys):
+                    rejected["model_agreement"] = model_place.AGREEMENT_CHANGED_LINE
+                else:
+                    await _record_model_agreements(request, model_place.remember_keys, wanted)
             except (OSError, ValueError) as e:
                 log.warning("config save: model agreement not kept: %s", type(e).__name__)
                 rejected["__persist__"] = _env_write_refusal(e)
@@ -11613,7 +11624,6 @@ async def test_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
 async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> dict[str, Any]:
     """Save the choice. Written to .env first (both processes read it from
     there), so an unsaved choice never takes effect."""
-    from domovoi import egress
     from domovoi import reapply as reapply_registry
     from domovoi import config_env_writer
     from domovoi.config_env_writer import write_env_values
@@ -11630,21 +11640,17 @@ async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> di
         # The settings and, with them, what the admin just confirmed: written
         # as one step, the agreement after the settings so it is kept as the
         # server now in use names its models.
-        agreed_models = []
-        if body.confirm:
-            where_internet = bool(changes.get("llm_internet_ok")) or (
-                llm_endpoint.online_by_name(changes.get("llm_openai_url"))
-                and not egress.internet_turned_off())
-            agreed_models = [str(v) for k, v in changes.items()
-                             if k.startswith("llm_openai_") and k.endswith("model") and v
-                             and (where_internet or model_place.cloud_name(v))]
-        who = await _admin_session_name(request) if agreed_models else ""
+        # Only for the keys the confirmed cards named.
+        keys = llm_endpoint.agreeing_keys(changes)
+        mark = llm_endpoint.confirm_mark(keys)
+        agreed_keys = keys if any(c.endswith(f":{mark}") for c in body.confirm) else []
+        who = await _admin_session_name(request) if agreed_keys else ""
         kept_before = {r["key"] for r in model_place.agreement_rows()}
         def _write() -> None:
             with config_env_writer.LOCK:
                 write_env_values(changes)
-                if agreed_models:
-                    model_place.remember_agreed(agreed_models, url=changes["llm_openai_url"], who=who)
+                if agreed_keys:
+                    model_place.remember_keys(agreed_keys, who=who)
 
         try:
             # In a thread: the settings lock may wait on another process.

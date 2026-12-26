@@ -538,12 +538,16 @@ async def test_words_leaving_the_computer_are_agreed_to_first(monkeypatch, env_f
     async with _http() as c:
         h = bearer(ADMIN)
         r = await c.post("/v1/admin/llm-endpoint", json=body, headers=h)
-        assert [w["code"] for w in r.json()["confirm"]] == ["leaves-house", "plain-http"]
-        r = await c.post("/v1/admin/llm-endpoint", json={**body, "confirm": ["leaves-house"]}, headers=h)
+        codes = [w["code"] for w in r.json()["confirm"]]
+        assert [code.split(":")[0] for code in codes] == ["leaves-house", "plain-http"]
+        r = await c.post("/v1/admin/llm-endpoint", json={**body, "confirm": codes[:1]}, headers=h)
         assert r.json()["saved"] is False and not env_file.exists()
-        r = await c.post("/v1/admin/llm-endpoint",
-                         json={**body, "confirm": ["leaves-house", "plain-http"]}, headers=h)
+        # A yes given for another model doesn't carry over.
+        r = await c.post("/v1/admin/llm-endpoint", json={**body, "model": "bigger", "confirm": codes}, headers=h)
+        assert r.json()["saved"] is False and not env_file.exists()
+        r = await c.post("/v1/admin/llm-endpoint", json={**body, "confirm": codes}, headers=h)
         assert r.json()["saved"] is True
+        assert model_place.agreed("big", "http://api.example.com")
         assert llm_endpoint.current().plain_http_ok == "http://api.example.com:80"
         with egress.override_policy("never"):
             r = await c.post("/v1/admin/llm-endpoint", json={"model": "other"}, headers=h)
@@ -606,3 +610,27 @@ async def test_the_models_page_with_another_server(fake, monkeypatch) -> None:
     # A phone switching a model changes this server's choice, not Ollama's.
     out = await models_api.set_active(models_api.SetActiveBody(role="qa", model="small"), None)
     assert sent == [("/v1/admin/llm-endpoint", {"model": "small"})] and out["rejected"] == {}
+
+
+@pytest.mark.asyncio
+async def test_a_yes_from_a_card_counts_only_for_what_the_card_showed(monkeypatch, env_file) -> None:
+    install_fake_db(monkeypatch, admin=True, sessions={ADMIN})
+
+    async def give(client, **changes):
+        r = await client.post("/v1/admin/config", json={"changes": changes}, headers=bearer(ADMIN))
+        assert r.status_code == 200, r.text
+        return r.json()["rejected"]
+
+    use("http://api.example.com")
+    async with _http() as c:
+        shown = (await c.get("/v1/admin/llm-endpoint", headers=bearer(ADMIN))).json()["internet_models"]
+        key = next(m["ask"]["key"] for m in shown if "ask" in m)
+        assert key == "big@http://api.example.com:80"
+        # A page from before sends names only.
+        assert "model_agreement" in await give(c, model_agreement_give=["big"])
+        use("http://other.example.com")
+        assert "model_agreement" in await give(c, model_agreement_give_keys=[key])
+        assert model_place.agreement_rows() == []
+        use("http://api.example.com")
+        assert await give(c, model_agreement_give_keys=[key]) == {}
+    assert [row["key"] for row in model_place.agreement_rows()] == [key]

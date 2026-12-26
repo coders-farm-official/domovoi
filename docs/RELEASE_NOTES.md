@@ -71,7 +71,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   does (a private IP address, a one-word name, or a name ending in `.local` or
   `.lan`, for example) and it doesn't say the model runs elsewhere. Any other name
   with a dot in it counts as the internet, even if it is a computer in your
-  house (`box.home`, `gpu.fritz.box` or a Tailscale name, say): after
+  house (`box.home`, `gpu.fritz.box` or a Tailscale name, say), and so does a
+  name with accented or other non-English letters: after
   updating, the AI waits until an admin agrees. With your
   internet answer **No**, a model on the internet isn't used at all. Domovoi
   believes what the server says, so know the limit: a gateway or relay at home

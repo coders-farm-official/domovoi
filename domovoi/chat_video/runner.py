@@ -135,6 +135,8 @@ class RealBrains:
         it doesn't crowd out the voice models on a small server. Best
         effort; the voice and chat models are never touched."""
         model = (settings.ollama_vision_model or "").strip()
+        if ai_features.turned_off():
+            return  # AI off: nothing at all goes to a model server
         if llm_endpoint.active():
             return  # another server: its memory isn't ours to free
         if not model or model in {settings.ollama_model, settings.ollama_tool_model}:
