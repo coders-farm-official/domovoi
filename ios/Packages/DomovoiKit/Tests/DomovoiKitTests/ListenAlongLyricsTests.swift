@@ -550,12 +550,10 @@ final class ListenAlongLyricsTests: XCTestCase {
         let started = Shared<Bool>(false)
         let ranOut = Shared<Bool>(false)
         let release = DispatchSemaphore(value: 0)
-        house.hook.withLock {
-            $0 = { path in
-                guard path == "/api/music/now-playing", !started.current else { return }
-                started.set(true)
-                if release.wait(timeout: .now() + 10) == .timedOut { ranOut.set(true) }
-            }
+        house.hook = { path in
+            guard path == "/api/music/now-playing", !started.current else { return }
+            started.set(true)
+            if release.wait(timeout: .now() + 10) == .timedOut { ranOut.set(true) }
         }
         let held = Task { @MainActor in await r.model.readNowPlaying() }
         await pump("the read is held in flight") { started.current }

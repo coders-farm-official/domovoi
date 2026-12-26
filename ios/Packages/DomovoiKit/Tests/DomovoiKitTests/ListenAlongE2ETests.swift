@@ -36,7 +36,8 @@ final class ListenAlongE2ETests: XCTestCase {
             audio: audio,
             session: RecordingPlayerAudioSession(),
             lockScreen: RecordingNowPlayingPublisher(),
-            wait: { _ in try await Task.sleep(for: .seconds(3600)) }
+            wait: { _ in try await Task.sleep(for: .seconds(3600)) },
+            pollWait: { _ in try await Task.sleep(for: .seconds(3600)) }
         )
         return (made, audio)
     }

@@ -30,7 +30,12 @@ final class ListenAlongTests: XCTestCase {
         /// Called (on the stub's thread, after the answer is chosen and before
         /// it is returned) for every request that isn't the health check. A
         /// test blocks one here to hold a read in flight.
-        let hook = Mutex<(@Sendable (String) -> Void)?>(nil)
+        private let hookLock = NSLock()
+        private var hookBody: (@Sendable (String) -> Void)?
+        var hook: (@Sendable (String) -> Void)? {
+            get { hookLock.lock(); defer { hookLock.unlock() }; return hookBody }
+            set { hookLock.lock(); defer { hookLock.unlock() }; hookBody = newValue }
+        }
 
         func on(_ path: String, _ answer: StubURLProtocol.Answer...) {
             answers.withLock { $0[path, default: []].append(contentsOf: answer) }
@@ -53,7 +58,7 @@ final class ListenAlongTests: XCTestCase {
                     all[path] = list
                     return first
                 }
-                hook.withLock { $0 }?(path)
+                hook?(path)
                 return chosen
             }
         }
@@ -99,7 +104,11 @@ final class ListenAlongTests: XCTestCase {
             wait: { sec in
                 waits.add(sec)
                 if sec >= 5 { try await Task.sleep(for: .seconds(3600)) }
-            }
+            },
+            // The now-playing poll: parked, like the heartbeat. A test reads
+            // now-playing by hand; no real 3 s timer is left sleeping behind
+            // a finished test.
+            pollWait: { _ in try await Task.sleep(for: .seconds(3600)) }
         )
         return Rig(model: model, audio: audio, session: session, lock: lock, waits: waits)
     }

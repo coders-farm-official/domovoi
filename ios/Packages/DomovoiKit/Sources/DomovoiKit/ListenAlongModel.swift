@@ -589,24 +589,36 @@ public final class ListenAlongModel {
         // same room's stream replaced): it is about what was left, and none
         // of it is kept.
         guard hostRoom == host, streamURL == stream else { return }
-        reads += 1
+        record(rooms, host: host)
         let hostCard = rooms.first { $0.roomID == host } ?? rooms.first { $0.roomID == room }
         guard let card = hostCard else { return }
         song = card.song
         trackID = card.trackID
         elapsedSec = card.elapsedSec
         if let state = card.state, state == "play" || state == "pause" { self.state = state }
-        // The lyrics follow the host's own row only: the room joined from may
-        // be on another song than the player the phone hears.
-        if let own = rooms.first(where: { $0.roomID == host }) {
-            // How far behind the phone is, read as the answer comes.
-            let behind = lag.add(audio.aheadMs)
-            heard = ListenHeardRules.next(
-                before: heard, trackID: own.trackID, state: own.state ?? self.state ?? "pause",
-                elapsedSec: own.elapsedSec, durationSec: own.song?.durationSec, behindSec: behind, nowMs: clock()
-            )
-        }
+        // The state is the house's (set above), for the reading's own.
+        recordHeard(rooms, host: host)
         publishLockScreen()
+    }
+
+    /// Count one landed now-playing read. Its own synchronous method, so no
+    /// in-place change of model state is made inside the `async` read after an
+    /// `await` (see ``recordHeard(_:host:)``).
+    private func record(_ rooms: [NowPlayingRoom], host: String) {
+        reads &+= 1
+    }
+
+    /// Take the lyrics' reading of the host's own row (the room joined from
+    /// may be on another song than the player the phone hears), sampling how
+    /// far behind the phone is as the answer comes. Synchronous, like
+    /// ``record(_:host:)``.
+    private func recordHeard(_ rooms: [NowPlayingRoom], host: String) {
+        guard let own = rooms.first(where: { $0.roomID == host }) else { return }
+        let behind = lag.add(audio.aheadMs)
+        heard = ListenHeardRules.next(
+            before: heard, trackID: own.trackID, state: own.state ?? state ?? "pause",
+            elapsedSec: own.elapsedSec, durationSec: own.song?.durationSec, behindSec: behind, nowMs: clock()
+        )
     }
 
     private func forgetHeard() {

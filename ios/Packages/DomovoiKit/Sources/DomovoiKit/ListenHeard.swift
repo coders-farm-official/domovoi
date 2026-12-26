@@ -217,6 +217,12 @@ public final class ListenLyricsOffer {
         // The song changed while this read was out: its answer is not this
         // song's, and the newer ask owns the state now.
         guard askedTrack == trackID else { return }
+        settle(trackID, result)
+    }
+
+    /// Take the answer in: a synchronous method, so the counters aren't
+    /// changed in place inside the `async` refresh after its `await`.
+    private func settle(_ trackID: Int64, _ result: MusicLyricsResult) {
         offered = ListenLyricsRules.offered(was: offered, result: result)
         if ListenLyricsRules.isDefinite(result) {
             settledTrack = trackID
