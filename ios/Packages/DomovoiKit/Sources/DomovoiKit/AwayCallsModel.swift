@@ -644,7 +644,6 @@ public final class AwayCallsModel {
         relistenTask = nil
         let mine = listenToken
         listenTask = Task { @MainActor [weak self] in
-            var retry = true
             // The stream ended or failed in transit with NO answer from the
             // house (Android's `StreamEnd.Dropped`). An ERR is the house
             // answering, never this.
@@ -670,11 +669,14 @@ public final class AwayCallsModel {
                         }
                     case .event(let body):
                         guard let event = AwayCallListenEvent.parse(body) else { continue }
-                        if case .listenEnded = event {
-                            // Not a fight: look again later (Android's rule).
+                        if case .listenEnded(let reason) = event {
+                            // Not a fight: look again later. Android waits 300 s
+                            // for "replaced" and backs off normally otherwise.
                             replaced = true
-                            wait = Self.replacedRelistenMs
+                            if reason == "replaced" { wait = Self.replacedRelistenMs }
                             self.listenReplaced = true
+                            // The house answered; an earlier drop isn't true now.
+                            self.listenDropped = false
                         }
                         self.listenSaid(event)
                     }
@@ -701,14 +703,13 @@ public final class AwayCallsModel {
             // The stream ended or failed with no answer from the house about
             // calls and not because a newer listen replaced it: it dropped.
             // What it said before is no longer true.
-            if retry && dropped && !replaced {
+            if dropped && !replaced {
                 self.listenDropped = true
                 self.listenAudio = nil
                 // A refusal from before is replaced by "can't reach".
                 self.listenRefusal = nil
             }
             if let c = self.call, c.phase == .ringing { self.endCall(c, CallsStrings.connectionLost, stop: .failed) }
-            guard retry else { return }
             // Wait in a task of its own that holds the model weakly: this
             // one ends now (a stop can cancel the wait, and a discarded model
             // isn't kept alive by it).
@@ -766,8 +767,9 @@ public final class AwayCallsModel {
             }
         case .listenEnded:
             // A newer listen of this phone (home or away) holds the house's
-            // ear; this one doesn't fight it.
-            listenAudio = nil
+            // ear; this one doesn't fight it. What the house last answered
+            // stays as it was (Android leaves its header alone here too).
+            break
         }
     }
 

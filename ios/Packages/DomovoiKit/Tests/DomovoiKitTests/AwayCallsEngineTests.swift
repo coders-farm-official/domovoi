@@ -110,6 +110,8 @@ final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
         case resp([String: Any])
         case err(String, String)
         case open([String: Any])
+        /// Open, with no answer yet (the house hasn't replied).
+        case openSilent
         case errAfter(String, String, Int)
     }
 
@@ -136,6 +138,8 @@ final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
             continuation.finish(throwing: AwayErr(code: code, detail: detail))
         case .errAfter(let code, let detail, let after):
             continuation.finish(throwing: AwayErr(code: code, detail: detail, retryAfter: after))
+        case .openSilent:
+            lock.withLock { open[request.op] = continuation }
         case .open(let body):
             continuation.yield(.resp(try JSONSerialization.data(withJSONObject: body)))
             lock.withLock { open[request.op] = continuation }
@@ -1380,10 +1384,12 @@ final class AwayCallsModelTests: XCTestCase {
             try await Task.sleep(for: .seconds(3600))
         })
         await listening(m)
+        let whyBefore = m.whyNotCall
         link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
         await waitFor("replaced, waiting five minutes") { slept.asked.contains(AwayCallsModel.replacedRelistenMs) }
-        XCTAssertNil(m.listenAudio)
+        XCTAssertNotNil(m.listenAudio, "what the house last said stays, as on Android")
         XCTAssertNotEqual(m.effectiveReach, .unreachable, "replaced is not a dropped link")
+        XCTAssertEqual(m.whyNotCall, whyBefore, "no new words while replaced: the Call button stays as it was")
         // Nothing changed: no new listen (no fight with the home line).
         m.update(away: true, active: true)
         try? await Task.sleep(for: .milliseconds(50))
@@ -1393,6 +1399,40 @@ final class AwayCallsModelTests: XCTestCase {
         m.update(away: true, active: true)
         await waitFor("a new listen") { self.listens(2) }
         await waitFor("answered") { m.listenAudio != nil }
+    }
+
+    func testAListenEndedForAnyOtherReasonBacksOffNormally() async {
+        for reason in ["something_else", nil] as [String?] {
+            setUpFresh()
+            let slept = Slept()
+            let m = model(sleep: { ms in
+                slept.note(ms)
+                try await Task.sleep(for: .seconds(3600))
+            })
+            await listening(m)
+            link.event("call.listen", reason.map { ["type": "listen_ended", "reason": $0] } ?? ["type": "listen_ended"])
+            await waitFor("waited") { !slept.asked.isEmpty }
+            XCTAssertEqual(slept.asked.first, AwayCallsModel.relistenMs, "\(reason ?? "no reason"): the normal wait, not 300 s")
+        }
+    }
+
+    func testAnEarlierDropIsntShownAsCantReachOnceTheHouseSaysReplaced() async {
+        let gate = Slept()
+        let m = model(sleep: { ms in
+            gate.note(ms)
+            while !gate.open { try await Task.sleep(for: .milliseconds(2)) }
+        })
+        link.replies["call.listen"] = .open(["calls": true, "audio": true])
+        await listening(m)
+        link.drop("call.listen")
+        await waitFor("dropped") { m.effectiveReach == .unreachable }
+        // The next listen is open but unanswered, then replaced.
+        link.replies["call.listen"] = .openSilent
+        gate.open = true
+        await waitFor("listening again") { self.listens(2) }
+        link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
+        await waitFor("no longer can't-reach") { m.effectiveReach != .unreachable }
+        XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
     }
 
     func testAReplacedListenListensAgainAfterTheSlowWait() async {
