@@ -2222,7 +2222,7 @@ public final class ShellModel {
     public var listenAlong: ListenAlongModel? {
         if let heldListenAlong { return heldListenAlong }
         guard let deviceID, !ServerCredentials.isBlank(deviceID),
-              let made = buildListenAlong(container, deviceID) else { return nil }
+              let made = buildListenAlong(container, { [weak self] in self?.deviceID ?? "" }) else { return nil }
         heldListenAlong = made
         // The rule with the phone's own player (``ListenAlongModel``):
         // joining pauses it, and it hands the lock screen back on leave.
@@ -2245,7 +2245,7 @@ public final class ShellModel {
 
     /// The real one: `AVPlayer` with a short buffer, the `.playback` session
     /// and the app's one lock-screen publisher. Nil on any platform but iOS.
-    public static func systemListenAlong(_ container: AppContainer, _ deviceID: String) -> ListenAlongModel? {
+    public static func systemListenAlong(_ container: AppContainer, _ deviceID: @escaping @MainActor () -> String) -> ListenAlongModel? {
         #if os(iOS)
         return ListenAlongModel(
             client: container.client,

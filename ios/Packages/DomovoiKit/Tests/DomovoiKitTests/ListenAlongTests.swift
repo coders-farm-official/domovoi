@@ -78,7 +78,10 @@ final class ListenAlongTests: XCTestCase {
         let waits: Waits
     }
 
-    private func rig(_ house: House) -> Rig {
+    private func rig(
+        _ house: House,
+        deviceID: @escaping @MainActor () -> String = { "ios-0011223344556677" }
+    ) -> Rig {
         house.install()
         let store = InMemoryShellStore(serverURL: server, token: "household-abc")
         store.trustServer(server, identity: TestIdentity.real.pin)
@@ -97,7 +100,7 @@ final class ListenAlongTests: XCTestCase {
         // beats by hand, so a loop's wait never returns.
         let model = ListenAlongModel(
             client: container.client,
-            deviceID: "ios-0011223344556677",
+            deviceID: deviceID,
             audio: audio,
             session: session,
             lockScreen: lock,
@@ -237,6 +240,68 @@ final class ListenAlongTests: XCTestCase {
         XCTAssertEqual("The Beatles · with kitchen", r.lock.latest?.artist)
         XCTAssertEqual(false, r.lock.latest?.scrubbable, "a room has no seek")
         XCTAssertTrue(r.waits.all.contains(15), "the heartbeat waits heartbeat_sec")
+    }
+
+    // MARK: - the device id is per house, read for each join
+
+    /// The phone's id at the house it is at: the shell reads it live, so a
+    /// house switch (or a fresh start) changes it between joins.
+    private final class LiveID: @unchecked Sendable {
+        private let value = Mutex<String>("")
+        init(_ first: String) { value.withLock { $0 = first } }
+        var current: String {
+            get { value.withLock { $0 } }
+            set { value.withLock { $0 = newValue } }
+        }
+    }
+
+    func testAChangedIdBetweenTwoJoinsIsTheOneTheSecondJoinSends() async {
+        let house = House()
+        house.on("/api/music/listen/join", joined())
+        house.on("/api/music/listen/leave", .json("{}"))
+        let id = LiveID("ios-old")
+        let r = rig(house, deviceID: { id.current })
+        let first = await r.model.joinNow("kitchen")
+        XCTAssertTrue(first)
+        await r.model.leaveNow()
+        // Another house, where this phone started fresh: a new id.
+        id.current = "ios-fresh"
+        let second = await r.model.joinNow("kitchen")
+        XCTAssertTrue(second)
+        XCTAssertEqual(
+            [#"{"device_id":"ios-old","room_id":"kitchen"}"#, #"{"device_id":"ios-fresh","room_id":"kitchen"}"#],
+            posted("/api/music/listen/join")
+        )
+    }
+
+    func testASessionsHeartbeatAndLeaveKeepTheIdItJoinedWith() async {
+        let house = House()
+        house.on("/api/music/listen/join", joined())
+        house.on("/api/music/listen/heartbeat", beat())
+        house.on("/api/music/listen/leave", .json("{}"))
+        let id = LiveID("ios-old")
+        let r = rig(house, deviceID: { id.current })
+        await r.model.joinNow("kitchen")
+        // The live id changes mid-session (started fresh here): this session
+        // is still the old id's row at the house.
+        id.current = "ios-fresh"
+        await r.model.beat()
+        await r.model.leaveNow()
+        XCTAssertEqual([#"{"device_id":"ios-old"}"#], posted("/api/music/listen/heartbeat"))
+        XCTAssertEqual([#"{"device_id":"ios-old"}"#], posted("/api/music/listen/leave"))
+    }
+
+    func testABlankIdDoesNotJoinAndSaysSo() async {
+        let house = House()
+        house.on("/api/music/listen/join", joined())
+        let id = LiveID("  ")
+        let r = rig(house, deviceID: { id.current })
+        let ok = await r.model.joinNow("kitchen")
+        XCTAssertFalse(ok)
+        XCTAssertEqual([], posted("/api/music/listen/join"), "nothing is sent for a phone with no id")
+        XCTAssertEqual(.idle, r.model.phase)
+        XCTAssertEqual("Couldn't listen along in kitchen.", r.model.takeToast())
+        XCTAssertEqual([], r.audio.started)
     }
 
     func testARefusedJoinSaysTheHousesSentenceAndStaysIdle() async {
