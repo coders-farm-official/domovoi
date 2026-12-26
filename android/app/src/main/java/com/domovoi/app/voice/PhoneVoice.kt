@@ -273,7 +273,8 @@ class PhoneVoice(
             } else {
                 val note = unloadedPronunciations(info)
                 _state.update {
-                    it.copy(pronunciationSource = note.source, pronunciationCount = note.count, pronunciationError = note.error)
+                    if (phonemizer != null) it
+                    else it.copy(pronunciationSource = note.source, pronunciationCount = note.count, pronunciationError = note.error)
                 }
             }
         }
@@ -311,8 +312,10 @@ class PhoneVoice(
             val files = PhonemizerFiles { path -> app.assets.open("phonemizer/$path") }
             val data = PhonemizerData.load(files)
             Phonemizer(data, OrtG2pModel.load(files)).also {
-                usePronunciations(it, cachedInfo())
+                // Stored before its note is written, so [refresh] can't
+                // put the unloaded one over it.
                 phonemizer = it
+                usePronunciations(it, cachedInfo())
                 Log.i(TAG, "converter loaded in ${(System.nanoTime() - t0) / 1_000_000} ms (${data.lex.size} words)")
             }
         }
