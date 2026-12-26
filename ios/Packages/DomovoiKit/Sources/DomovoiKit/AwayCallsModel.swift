@@ -388,7 +388,8 @@ public final class AwayCallsModel {
     @ObservationIgnored private var relistenTask: Task<Void, Never>?
     @ObservationIgnored private var listenToken = 0
     @ObservationIgnored private var listenReplaced = false
-    @ObservationIgnored private var ringTimeoutSec = 30
+    @ObservationIgnored var ringTimeoutSec = AwayCallsModel.defaultRingTimeoutSec
+    static let defaultRingTimeoutSec = 30
 
     // A call.
     @ObservationIgnored private var callToken = 0
@@ -483,6 +484,16 @@ public final class AwayCallsModel {
     /// away chat's link (``AwayReach/init(_:listenAnswered:)``).
     public private(set) var reach: AwayReach = .unknown
 
+    /// How many times the noted reach was thrown away (a house switch, a new
+    /// link). Away chat watches it and says its live phase again: whichever of
+    /// the two came first, the phase is always re-applied after a reset.
+    public private(set) var reachResets = 0
+
+    private func resetReach() {
+        reach = .unknown
+        reachResets += 1
+    }
+
     public func noteReach(_ reach: AwayReach) {
         if self.reach != reach { self.reach = reach }
     }
@@ -566,7 +577,7 @@ public final class AwayCallsModel {
         guard self.link !== link else { return }
         self.link = link
         // A new link is a new connection: the old phase's verdict is stale.
-        reach = .unknown
+        resetReach()
         stopListening()
         listenReplaced = false
         relisten()
@@ -596,8 +607,10 @@ public final class AwayCallsModel {
         if let c = call, !c.isOver { hangUp() }
         // What away chat said about the OLD house (can't reach, still
         // reaching) isn't true of this one; it says again when its phase moves.
-        reach = .unknown
+        resetReach()
         listenAudio = nil
+        listenReplaced = false
+        ringTimeoutSec = Self.defaultRingTimeoutSec
         rooms = deps.memory.rooms(for: deps.server())
         ringWhenAway = deps.memory.ringWhenAway(for: deps.server())
         stopListening()
