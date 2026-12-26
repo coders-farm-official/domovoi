@@ -679,7 +679,7 @@ async def test_the_core_move_endpoint(host, monkeypatch) -> None:
 
     install_fake_db(monkeypatch, admin=True, sessions={"admin-token"})
     async with AsyncClient(transport=ASGITransport(app=core_app, raise_app_exceptions=False),
-                           base_url="http://test") as c:
+                           base_url="http://127.0.0.1:6370") as c:
         monkeypatch.setattr(mf, "_update_running", lambda: True)
         r = await c.post("/v1/admin/media-folders/location", json={"root": "D:\\Media"}, headers=bearer("admin-token"))
         assert r.status_code == 409

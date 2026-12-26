@@ -4461,10 +4461,11 @@ class StreamSession:
                     self._named(), type(e).__name__,
                 )
                 log.debug("pairing: the validation error: %s", shown(e, 300))
-            # A key that couldn't be checked is never taken on trust: the
-            # lenient fallback is for a device that brought none, or a
-            # database that has no pairing table yet.
-            if presented is not None and not _is_missing_pairing_table(e):
+            # A check that couldn't run never puts a newcomer in a connected
+            # satellite's place.
+            state = getattr(getattr(self.ws, "app", None), "state", None)
+            live = (getattr(state, "active_satellites", None) or {}).get(self.satellite_id)
+            if live is not None and live is not self:
                 return False
             return not settings.satellite_pairing_strict
 

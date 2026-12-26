@@ -198,7 +198,7 @@ RAW_SOCKETS = {
     "domovoi/clients/mpd_protocol.py", "domovoi/connectivity.py", "domovoi/doc_sandbox/serve.py",
     "domovoi/docker_names.py", "domovoi/friend_houses/loopback.py", "domovoi/help_desk/known.py",
     "domovoi/lan_address.py", "domovoi/lan_name/service.py", "domovoi/model_place.py",
-    "domovoi/mpd_provisioner.py", "domovoi/net_safety.py", "domovoi/printing/discovery.py",
+    "domovoi/mpd_provisioner.py", "domovoi/net_safety.py", "domovoi/onlink.py", "domovoi/printing/discovery.py",
     "domovoi/printing/http11.py", "domovoi/printing/lan_target.py", "domovoi/printing/mdns.py",
     "domovoi/sd_notify.py", "domovoi/server_identity.py", "domovoi/streaming.py",
     "domovoi/usb_stick/stick/room/console.py", "web/backend/short_address.py",

@@ -62,8 +62,14 @@ def test_half_a_surrogate_pair_is_hashed_not_raised() -> None:
     assert admin_auth.token_sha256(HALF) != admin_auth.token_sha256("key")
 
 
-@pytest.mark.parametrize("strict", [True, False])
-async def test_a_key_that_cannot_be_checked_is_never_taken_on_trust(monkeypatch, strict) -> None:
+@pytest.mark.parametrize(("strict", "connected", "accepted"), [
+    (True, False, False),
+    (False, False, True),      # the lenient house's fallback, as before
+    (False, True, False),      # but never in a connected satellite's place
+])
+async def test_a_check_that_cannot_run_never_takes_a_connected_satellites_place(
+    monkeypatch, strict, connected, accepted,
+) -> None:
     from contextlib import asynccontextmanager
     from types import SimpleNamespace
 
@@ -82,9 +88,10 @@ async def test_a_key_that_cannot_be_checked_is_never_taken_on_trust(monkeypatch,
 
     monkeypatch.setattr(streaming, "session_scope", broken)
     monkeypatch.setattr(streaming.settings, "satellite_pairing_strict", strict)
+    live = {"attic": object()} if connected else {}
+    app = SimpleNamespace(state=SimpleNamespace(active_satellites=live))
     me = SimpleNamespace(
-        ws=SimpleNamespace(scope={}), satellite_id="attic", token_authenticated=False,
+        ws=SimpleNamespace(scope={}, app=app), satellite_id="attic", token_authenticated=False,
         _safe_send_text=send, _read_names=read_names, _named=lambda: "attic")
-    assert await streaming.StreamSession._validate_pairing(me, {"pairing_token": "k"}) is False
-    # A device that brought none keeps the lenient house's old behaviour.
-    assert await streaming.StreamSession._validate_pairing(me, {}) is (not strict)
+    assert await streaming.StreamSession._validate_pairing(me, {"pairing_token": "k"}) is accepted
+    assert me.token_authenticated is False
