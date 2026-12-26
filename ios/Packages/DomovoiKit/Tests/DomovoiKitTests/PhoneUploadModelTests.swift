@@ -389,11 +389,13 @@ final class PhoneUploadModelTests: XCTestCase {
         let said = Shared<PhoneServerWriteStatus?>(PhoneServerWriteStatus(libraries: [library("core:music", "Music")]))
         let posts = Posts()
         let release = HeldGate()
+        let finished = Shared<Int>(0)
         let model = model(
             said: said,
             posts: posts,
             bytes: { _ in
                 try? await release.wait(cancellable: false)
+                finished.mutate { $0 += 1 }
                 return Data("x".utf8)
             }
         )
@@ -408,7 +410,10 @@ final class PhoneUploadModelTests: XCTestCase {
         XCTAssertNil(model.toast)
         release.open()
 
-        // Let the whole round trip finish under the new house.
+        // Let the whole round trip finish under the new house: the old trip
+        // has answered (a count, not a guess), then it gets every chance to
+        // report.
+        await settleOnWall({ finished.current == 1 }, "the old trip's answer")
         for _ in 0..<2_000 { await Task.yield() }
         XCTAssertNil(
             model.toast,

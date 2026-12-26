@@ -562,10 +562,12 @@ final class DocumentsSheetModelTests: XCTestCase {
     func testARawAnswerThatLandsAfterARetryIsDropped() async throws {
         let calls = Calls()
         let letTheRawLand = HeldGate()
+        let rawAnswered = Shared<Int>(0)
         let sheetFails = Shared<Bool>(true)
         let model = sheet("takings.csv", calls: calls) { _, path in
             if path.hasPrefix("/api/documents/raw/") {
                 try? await letTheRawLand.wait(cancellable: false)
+                rawAnswered.mutate { $0 += 1 }
                 return Data("week,sales\nWHISTLES,12\n".utf8)
             }
             if sheetFails.current { throw sheetRefusal(500, body: "openpyxl fell over") }
@@ -583,6 +585,9 @@ final class DocumentsSheetModelTests: XCTestCase {
         model.read()
         await settleUntil({ model.cell(row: 0, column: 0) == "from the house" }, "the retry")
         letTheRawLand.open()
+        // The late answer has been given (a count, not a guess), then its
+        // continuation gets every chance to do the wrong thing.
+        await settleOnWall({ rawAnswered.current == 1 }, "the late raw answer")
         for _ in 0..<3000 { await Task.yield() }
 
         XCTAssertEqual("from the house", model.cell(row: 0, column: 0))
@@ -596,10 +601,12 @@ final class DocumentsSheetModelTests: XCTestCase {
     func testAGridReloadedInsideASaveIsNotMarkedSaved() async throws {
         let calls = Calls()
         let letThePutLand = HeldGate()
+        let putAnswered = Shared<Int>(0)
         let answer = Shared<String>(sheetGrid)
         let model = sheet(calls: calls) { method, _ in
             if method == "PUT" {
                 try? await letThePutLand.wait(cancellable: false)
+                putAnswered.mutate { $0 += 1 }
                 return Data(#"{"rel_path":"a spreadsheet.xlsx"}"#.utf8)
             }
             return Data(answer.current.utf8)
@@ -616,6 +623,7 @@ final class DocumentsSheetModelTests: XCTestCase {
         model.read()
         await settleUntil({ model.cell(row: 0, column: 0) == "Someone else's" }, "the reread")
         letThePutLand.open()
+        await settleOnWall({ putAnswered.current == 1 }, "the late save answer")
         for _ in 0..<3000 { await Task.yield() }
 
         // The reread's grid is what is on screen and what `dirty` compares
