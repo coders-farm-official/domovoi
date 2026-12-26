@@ -187,13 +187,13 @@ final class ServerPickerModelTests: XCTestCase {
     // MARK: - coming back from the Local Network alert
 
     /// A picker whose sweeps answer `outcomes` in turn (the last one again
-    /// once they run out), counting the runs. While `held` is true a sweep
-    /// waits, so a test can act during one.
+    /// once they run out), counting the runs. While a `held` gate is given, a sweep
+    /// waits at it until the test opens it, so a test can act during one.
     private func makeScriptedPicker(
         store: InMemoryShellStore,
         outcomes: [SweepOutcome],
         runs: Shared<Int>,
-        held: Shared<Bool> = Shared(false)
+        held: HeldGate? = nil
     ) -> ServerPickerModel {
         ServerPickerModel(
             store: store,
@@ -202,7 +202,7 @@ final class ServerPickerModelTests: XCTestCase {
                     count += 1
                     return count
                 }
-                for _ in 0..<settleYieldLimit where held.current { await Task.yield() }
+                if let held { try? await held.wait(cancellable: false) }
                 return outcomes[min(run, outcomes.count) - 1]
             },
             probe: { _ in nil }
@@ -304,7 +304,7 @@ final class ServerPickerModelTests: XCTestCase {
     /// believed and it is run once more, and only once.
     func testComingBackMidSweepSweepsOnceMoreWhenItEndsEmpty() async {
         let runs = Shared<Int>(0)
-        let held = Shared(true)
+        let held = HeldGate()
         let picker = makeScriptedPicker(
             store: InMemoryShellStore(),
             outcomes: [.swept(servers: [])],
@@ -317,7 +317,7 @@ final class ServerPickerModelTests: XCTestCase {
 
         picker.appBecameActive()
         XCTAssertEqual(1, runs.current, "nothing is started over a running sweep")
-        held.mutate { $0 = false }
+        held.open()
         await settleAll(picker)
 
         XCTAssertEqual(2, runs.current, "the empty sweep ran again, and the second one did not loop")

@@ -28,31 +28,10 @@ final class VideosModelTests: XCTestCase {
 
     /// The filter's debounce, as a gate a test opens.
     ///
-    /// Bounded rather than `while !open`: an unreleased wait that spun for
-    /// ever would be a hung suite instead of a failed test, which is the trap
-    /// ``settle(for:what:)`` exists for.
-    private final class Waits: Sendable {
-        let asked = Shared<[Int64]>([])
-        private let opened = Shared<Bool>(false)
-
-        func release() {
-            opened.set(true)
-        }
-
-        var sleeper: @Sendable (Int64) async throws -> Void {
-            let asked = self.asked
-            let opened = self.opened
-            return { ms in
-                asked.mutate { $0.append(ms) }
-                for _ in 0..<settleYieldLimit {
-                    if opened.current { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                throw CancellationError()
-            }
-        }
-    }
+    /// A wait suspends until `release()`, however long that takes (see
+    /// ``HeldGate``). A case that never releases fails on its own settle
+    /// budget rather than hanging the suite.
+    private typealias Waits = SleepGate
 
     /// The house's `/api/videos`. Two libraries, so the grouping and the
     /// totals have something to be wrong about.

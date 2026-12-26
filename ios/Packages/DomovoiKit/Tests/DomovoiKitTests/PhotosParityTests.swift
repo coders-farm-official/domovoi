@@ -295,7 +295,7 @@ final class PhotosParityTests: XCTestCase {
         defer { next.stop() }
         await settle("the first page") { again.lines("GET /api/photos/timeline").contains { $0.contains("sort=oldest") } }
         XCTAssertFalse(again.lines("GET /api/photos/timeline").contains { !$0.contains("sort=oldest") && !$0.contains("sort=probe") },
-                       "never newest first")
+                       "never newest first: \(again.lines("GET /api/photos/timeline")) support=\(next.sortSupport)")
 
         // A search is best match first: no order is sent, and the control is not offered.
         next.typed("dog")
@@ -566,11 +566,11 @@ final class PhotosParityTests: XCTestCase {
 
     func testADropDuringAFetchLeavesNothingAndTheHookRuns() async {
         let path = PhotosRules.faceThumbPath(42)
-        let release = Shared<Bool>(false)
+        let release = HeldGate()
         let started = Shared<Int>(0)
         let store = PhotoThumbStore(fetch: { _ in
             started.mutate { $0 += 1 }
-            for _ in 0..<settleYieldLimit where !release.current { await Task.yield() }
+            try? await release.wait(cancellable: false)
             return Data(repeating: 9, count: 200)
         })
         let dropped = Shared<Int>(0)
@@ -579,7 +579,7 @@ final class PhotosParityTests: XCTestCase {
         await settle("in flight") { started.current == 1 }
         store.dropFaces()
         XCTAssertEqual(1, dropped.current, "the screen's decoded copies are told")
-        release.set(true)
+        release.open()
         for _ in 0..<500 { await Task.yield() }
         XCTAssertNil(store.thumb(path), "a crop that was on its way when the drop came does not land")
         XCTAssertEqual(0, store.count)
@@ -709,11 +709,11 @@ final class PhotosParityTests: XCTestCase {
     func testACropAskedForJustBeforeADropCanBeAskedForAgain() async {
         let path = PhotosRules.faceThumbPath(42)
         let ident = PhotosRules.faceThumbIdent(42)
-        let release = Shared<Bool>(false)
+        let release = HeldGate()
         let calls = Shared<Int>(0)
         let store = PhotoThumbStore(fetch: { _ in
             calls.mutate { $0 += 1 }
-            for _ in 0..<settleYieldLimit where !release.current { await Task.yield() }
+            try? await release.wait(cancellable: false)
             return Data(repeating: 5, count: 200)
         })
         store.want(path, ident: ident)                  // the new page asks…
@@ -723,7 +723,7 @@ final class PhotosParityTests: XCTestCase {
         XCTAssertEqual(before + 1, store.faceEpoch, "the view sees the epoch move and asks again")
         store.want(path, ident: ident)                  // the view's second ask loads
         await settle("second asked") { calls.current == 2 }
-        release.set(true)
+        release.open()
         await settle("loaded") { if case .image? = store.thumb(path) { true } else { false } }
         XCTAssertEqual(1, store.count)
     }

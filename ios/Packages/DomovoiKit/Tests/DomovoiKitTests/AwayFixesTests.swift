@@ -652,7 +652,10 @@ final class AwaySendLockTests: XCTestCase {
         m.open(thread: 6, title: "another")     // cancellation: the person moved on
         XCTAssertFalse(m.sending)
         XCTAssertTrue(m.send("second"))
-        let done = await awayEventually { !m.sending }
+        // A positive wait gets the suite's 30 s ceiling (`awayExpect`'s), not
+        // `awayEventually`'s 3 s default: CI's loaded runner took 5.5 s over
+        // this case's 3 s budget.
+        let done = await awayEventually(30) { !m.sending }
         XCTAssertTrue(done)
     }
 }

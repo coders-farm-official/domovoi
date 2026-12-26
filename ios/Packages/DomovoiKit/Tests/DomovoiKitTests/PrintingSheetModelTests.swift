@@ -27,40 +27,9 @@ final class PrintingSheetModelTests: XCTestCase {
     // MARK: - the rig
 
     /// A gate that stands in for `Task.sleep`: a 400 ms debounce and a 2 s
-    /// poll are lines in a test rather than seconds of it. Bounded, so a
-    /// wiring that never waits fails instead of hanging.
-    private final class Clock: Sendable {
-        let asked = Shared<[Int64]>([])
-        let gaveUp = Shared<Bool>(false)
-        private let permits = Shared<Int>(0)
-
-        func tick(_ count: Int = 1) { permits.mutate { $0 += count } }
-
-        var sleeper: @Sendable (Int64) async throws -> Void {
-            let asked = self.asked
-            let permits = self.permits
-            let gaveUp = self.gaveUp
-            return { ms in
-                asked.mutate { $0.append(ms) }
-                for _ in 0..<settleYieldLimit {
-                    if permits.mutate({ (value: inout Int) -> Bool in
-                        // Cancellation under the permits' lock, before the
-                        // take: a cancelled waiter must not spend a permit
-                        // meant for its successor. This closure runs off the
-                        // main actor; `RoomsModelTests.Waits` has the story
-                        // (its poll flake, 2026-11-17).
-                        guard !Task.isCancelled, value > 0 else { return false }
-                        value -= 1
-                        return true
-                    }) { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                gaveUp.set(true)
-                throw CancellationError()
-            }
-        }
-    }
+    /// poll are lines in a test rather than seconds of it. Held until the test
+    /// lets it through (see ``HeldGate``).
+    private typealias Clock = SleepGate
 
     /// Printer 1 prints in black and white on A4 and scans; printer 2 prints
     /// in colour on two paper sizes and does not scan. Mono-only on one and
@@ -371,7 +340,6 @@ final class PrintingSheetModelTests: XCTestCase {
             { server.asked.current.filter { $0 == "/api/print/preview" }.count == before + 1 },
             "the second preview"
         )
-        XCTAssertFalse(clock.gaveUp.current)
         model.stop()
     }
 
@@ -495,7 +463,6 @@ final class PrintingSheetModelTests: XCTestCase {
         XCTAssertEqual(model.endMessage, "Printed: notes (3 pages)")
         XCTAssertEqual(model.job?.canCancel, false)
         XCTAssertEqual(clock.asked.current.filter { $0 == PrintingJobModel.jobPollMs }.count, 2)
-        XCTAssertFalse(clock.gaveUp.current)
 
         // The sheet is the job now: changing an option asks for no preview.
         let previews = server.asked.current.filter { $0 == "/api/print/preview" }.count
@@ -640,7 +607,6 @@ final class PrintingSheetModelTests: XCTestCase {
         XCTAssertEqual(saved.current, 1, "the folder behind the sheet was told once")
         XCTAssertFalse(model.canScanMore)
         XCTAssertFalse(model.canFinish)
-        XCTAssertFalse(clock.gaveUp.current)
         _ = server
     }
 

@@ -215,33 +215,33 @@ final class ListsModelTests: XCTestCase {
     func testTheAddFieldEmptiesOnSendAndGetsItsWordsBackAfterAFailedAdd() async {
         let field = ListAddField("  Milk ")
         let sent = Shared<[String]>([])
-        let release = Shared<Bool>(false)
+        let release = HeldGate()
+        let releaseSecond = HeldGate()
 
         let first = Task { @MainActor in
             await field.submit { (words: String) async throws(DomovoiError) -> String in
                 sent.mutate { $0.append(words) }
-                for _ in 0..<settleYieldLimit where !release.current { await Task.yield() }
+                try? await release.wait(cancellable: false)
                 throw DomovoiError.unreachable("offline")
             }
         }
         await settleUntil({ sent.current == ["Milk"] }, "the send")
         XCTAssertEqual("", field.text, "the box is not empty while the add travels")
-        release.set(true)
+        release.open()
         let failed = await first.value
         XCTAssertNotNil(failed, "something was sent")
         XCTAssertEqual("Milk", field.text, "the failed add's words did not come back")
 
         // Typed again while the add was out: that is never overwritten.
-        release.set(false)
         let second = Task { @MainActor in
             await field.submit { (_: String) async throws(DomovoiError) -> String in
-                for _ in 0..<settleYieldLimit where !release.current { await Task.yield() }
+                try? await releaseSecond.wait(cancellable: false)
                 throw DomovoiError.unreachable("offline")
             }
         }
         await settleUntil({ field.text.isEmpty }, "the second send")
         field.text = "Eggs"
-        release.set(true)
+        releaseSecond.open()
         _ = await second.value
         XCTAssertEqual("Eggs", field.text, "a failed add overwrote what was typed since")
 

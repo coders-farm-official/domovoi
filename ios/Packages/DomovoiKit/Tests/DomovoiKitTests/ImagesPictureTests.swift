@@ -25,11 +25,7 @@ final class ImagesPictureTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     func testItAsksForThePluginsFileRouteWithTheNameEscapedWhole() async {
@@ -94,15 +90,12 @@ final class ImagesPictureTests: XCTestCase {
     /// released, so the race runs in the order that breaks a model with no
     /// epoch rather than in whichever order the scheduler happens to pick.
     func testASlowFirstFetchCannotOverwriteARetrysAnswer() async {
-        let release = Shared<Bool>(false)
+        let release = HeldGate()
         let calls = Shared<Int>(0)
         let model = ImagesPictureModel(name: "robot-01.png") { _ in
             let mine = calls.mutate { (count: inout Int) -> Int in count += 1; return count }
             if mine == 1 {
-                for _ in 0..<settleYieldLimit {
-                    if release.current { break }
-                    await Task.yield()
-                }
+                try? await release.wait(cancellable: false)
                 // The old answer, and the one that must land nowhere.
                 throw DomovoiError.unreachable("house A dropped the connection")
             }
@@ -117,7 +110,7 @@ final class ImagesPictureTests: XCTestCase {
         await settleUntil { model.load != .loading }
         XCTAssertEqual(.bytes(imagesBigEnough()), model.load, "the retry's answer is the one on screen")
 
-        release.set(true)
+        release.open()
         // Give the first continuation every chance to do the wrong thing.
         for _ in 0..<2000 { await Task.yield() }
         XCTAssertEqual(

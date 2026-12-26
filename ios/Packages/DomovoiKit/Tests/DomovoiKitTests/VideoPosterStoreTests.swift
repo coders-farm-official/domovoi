@@ -32,10 +32,19 @@ final class VideoPosterStoreTests: XCTestCase {
         let answers = Shared<[String: Data]>([:])
         let asked = Shared<[String]>([])
         /// Paths whose answer waits until ``release()``.
-        let held = Shared<Set<String>>([])
+        private let held = Shared<Set<String>>([])
+        private let gate = Shared<HeldGate>(HeldGate())
+
+        /// Hold the answers for `paths` (a fresh gate each time) until
+        /// ``release()``.
+        func hold(_ paths: Set<String>) {
+            gate.set(HeldGate())
+            held.set(paths)
+        }
 
         func release() {
             held.set([])
+            gate.current.open()
         }
 
         /// `count` bytes of nothing, which is a picture as far as this store
@@ -48,13 +57,12 @@ final class VideoPosterStoreTests: XCTestCase {
             let answers = self.answers
             let asked = self.asked
             let held = self.held
+            let gate = self.gate
             return { path in
                 asked.mutate { $0.append(path) }
-                for _ in 0..<settleYieldLimit {
-                    if !held.current.contains(path) { break }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
+                // Held until released, however long the test takes; a
+                // cancelled fetch stops waiting.
+                if held.current.contains(path) { try await gate.current.wait() }
                 guard let bytes = answers.current[path] else {
                     throw DomovoiError.unreachable("no poster")
                 }
@@ -141,7 +149,7 @@ final class VideoPosterStoreTests: XCTestCase {
         let posters = Posters()
         posters.answers.set(["/p/1": Posters.image(512), "/p/2": Data()])
         let store = VideoPosterStore(fetch: posters.fetch)
-        posters.held.set(["/p/1", "/p/2"])
+        posters.hold(["/p/1", "/p/2"])
 
         store.want("/p/1")
         store.want("/p/1")
@@ -225,7 +233,7 @@ final class VideoPosterStoreTests: XCTestCase {
 
         // The first one is held open while the rest fill the cache past its
         // capacity, so it is the one eviction would reach for.
-        posters.held.set(["/p/0"])
+        posters.hold(["/p/0"])
         store.want("/p/0")
         for index in 1...VideoPosterStore.capacity { store.want("/p/\(index)") }
 
@@ -261,7 +269,7 @@ final class VideoPosterStoreTests: XCTestCase {
         let posters = Posters()
         posters.answers.set(["/p/1": Posters.image(512)])
         let store = VideoPosterStore(fetch: posters.fetch)
-        posters.held.set(["/p/1"])
+        posters.hold(["/p/1"])
 
         store.want("/p/1")
         XCTAssertEqual(.loading, store.poster("/p/1"))
@@ -283,7 +291,7 @@ final class VideoPosterStoreTests: XCTestCase {
         let posters = Posters()
         posters.answers.set(["/p/1": Posters.image(512)])
         let store = VideoPosterStore(fetch: posters.fetch)
-        posters.held.set(["/p/1"])
+        posters.hold(["/p/1"])
 
         store.want("/p/1")
         store.serverChanged()

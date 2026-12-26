@@ -327,13 +327,13 @@ final class PairingFieldModelTests: XCTestCase {
     /// it assumes. Both waits are bounded.
     func testTheButtonSaysCheckingWhileItIsInFlight() async {
         let arrived = Shared<Bool>(false)
-        let release = Shared<Bool>(false)
+        let release = HeldGate()
         let field = PairingFieldModel(
             store: InMemoryShellStore(serverURL: server),
             label: ShellStrings.replace,
             check: { _, _ in
                 arrived.set(true)
-                for _ in 0..<settleYieldLimit where !release.current { await Task.yield() }
+                try? await release.wait(cancellable: false)
                 return .accepted
             }
         )
@@ -347,7 +347,7 @@ final class PairingFieldModelTests: XCTestCase {
         XCTAssertFalse(field.canSubmit, "and it cannot be tapped twice")
         XCTAssertFalse(field.isEnabled)
 
-        release.set(true)
+        release.open()
         let answer = await submitting.value
         XCTAssertEqual(.accepted, answer)
         XCTAssertEqual(ShellStrings.replace, field.buttonLabel, "and back again afterwards")

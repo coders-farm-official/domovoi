@@ -27,24 +27,21 @@ final class ChatVideoModelTests: XCTestCase {
     /// The poll's wait, as a gate a test opens one tick at a time.
     private final class Ticks: Sendable {
         let asked = Shared<[Int64]>([])
-        private let allowed = Shared<Int>(0)
+        private let level = LevelGate()
 
-        func tick() { allowed.mutate { $0 += 1 } }
+        func tick() { level.bump() }
 
+        /// The n-th wait passes once n ticks have come, however long that
+        /// takes (see ``LevelGate``).
         var sleeper: @Sendable (Int64) async throws -> Void {
             let asked = self.asked
-            let allowed = self.allowed
+            let level = self.level
             return { ms in
                 let mine = asked.mutate { list -> Int in
                     list.append(ms)
                     return list.count
                 }
-                for _ in 0..<settleYieldLimit {
-                    if allowed.current >= mine { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                throw CancellationError()
+                try await level.wait(atLeast: mine)
             }
         }
     }

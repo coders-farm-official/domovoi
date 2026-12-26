@@ -464,16 +464,15 @@ final class PersonScopeTests: XCTestCase {
 
     func testAReadBegunUnderOneIdentityAndAnsweringAfterTheChangeIsDropped() async {
         let container = bareContainer()
-        let first = Shared<Bool>(false)
+        let first = HeldGate()
         let calls = Shared<Int>(0)
         let read = ApiRead<String>(in: container, identity: .person) {
             let call = calls.mutate { n -> Int in n += 1; return n }
             if call == 1 {
-                // A fetch that ignores cancellation and answers late.
-                for _ in 0..<settleYieldLimit {
-                    if first.current { break }
-                    await Task.yield()
-                }
+                // A fetch that ignores cancellation and answers late: held
+                // until the test lets it, not for a budget of turns that
+                // could run out before the identity has changed.
+                try? await first.wait(cancellable: false)
                 return "alex's"
             }
             return "nobody's"
@@ -485,7 +484,7 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertNil(read.data, "not emptied in the same turn")
         let reread = await awayEventually { read.data == "nobody's" }
         XCTAssertTrue(reread, "a read in use did not ask again under the new identity")
-        first.set(true)
+        first.open()
         for _ in 0..<2000 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual("nobody's", read.data, "the old identity's late answer was drawn")
