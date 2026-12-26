@@ -52,6 +52,26 @@ class ForHouse(private val current: () -> String) {
 fun homeLineClears(shown: String?, raisedAtHome: String?, fromAway: String?): Boolean =
     shown != null && shown == raisedAtHome && shown != fromAway
 
+/** Whether a ring from away may be given to a home line that never got it:
+ *  the away side was [deliberate]ly replaced or stopped, or the line began
+ *  listening after the ring came, so it is surely alive. A line from before
+ *  may be a socket left behind with the home Wi-Fi. */
+fun mayHandOver(deliberate: Boolean, homeSince: Long, ringAt: Long): Boolean = deliberate || homeSince > ringAt
+
+/** Each call is said as missed once: the first word wins, so a later one
+ *  without the caller's name doesn't write over "Kitchen called". */
+class MissedOnce(private val keep: Int = 32) {
+    private val said = LinkedHashSet<String>()
+
+    /** True the first time [callId] is named. */
+    @Synchronized
+    fun first(callId: String): Boolean {
+        if (!said.add(callId)) return false
+        if (said.size > keep) said.remove(said.first())
+        return true
+    }
+}
+
 /** The away link's last word: [audio] is `call.listen`'s (null: not heard),
  *  [refused] the house's own sentence for refusing the listen. */
 data class AwayHouse(

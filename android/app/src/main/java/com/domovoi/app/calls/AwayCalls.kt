@@ -37,6 +37,9 @@ sealed interface CallReply {
     data class Dropped(val byeCode: String?) : CallReply
 }
 
+/** The house ended a listen because another of this phone's took its place. */
+val StreamEnd.replaced: Boolean get() = this is StreamEnd.Ended && reason == "replaced"
+
 /** How an open `call.listen` or `call.media` ended. */
 sealed interface StreamEnd {
     /** Its last EVENT (`listen_ended` / `ended`), with the reason. */

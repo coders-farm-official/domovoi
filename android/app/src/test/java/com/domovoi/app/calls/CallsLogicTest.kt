@@ -145,7 +145,7 @@ class CallsLogicTest {
         assertTrue("onEvent = { ev -> synchronized(ringLock) { if (live()) onAwayEvent(ev, link.link, server) } }" in source)
         assertTrue("keep = { synchronized(ringLock) { live() && keepListen(server, it)" in source)
         assertTrue("onEvent = { onAwayEvent(it, mine, server) }" in source)
-        assertTrue("if (!forHouse.write(norm(server)) { heardFromHouse(ev, link) }" in source)
+        assertTrue("if (!forHouse.write(norm(server)) { heardFromHouse(ev, link, norm(server)) }" in source)
         val tail = source.substringAfter("val line = link.run()").substringBefore("CallRingService.stop(context)")
         assertTrue("if (live()) {" in tail)
         // No listen writes what is known of a house past the guard.
@@ -169,9 +169,9 @@ class CallsLogicTest {
         val source = listOf("src/main/java", "app/src/main/java")
             .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
         val stop = source.substringAfter("fun stopLine() {").substringBefore("private suspend fun lineLoop()")
-        assertTrue("dropHomeRing()" in stop)
+        assertTrue("dropHomeRing(lineEnded = false)" in stop)
         val loop = source.substringAfter("private suspend fun lineLoop()").substringBefore("@Volatile private var wasListening")
-        assertTrue("dropHomeRing()" in loop)
+        assertTrue("dropHomeRing(lineEnded = true)" in loop)
         assertFalse("_incoming.value = null" in loop)
         // Room mode, a forgotten house and an unpair still take an away ring.
         assertEquals(5, source.split("silenceAwayRing()\n").size - 1)
@@ -204,5 +204,35 @@ class CallsLogicTest {
         val reset = watch.indexOf("awayHouseFor(seenServer, house, _awayHouse.value)")
         assertTrue(reset >= 0)
         assertTrue(reset < watch.indexOf("job = scope.launch { listenInApp("))
+    }
+
+    @Test fun aCallIsSaidAsMissedOnce() {
+        val once = MissedOnce(keep = 2)
+        assertTrue(once.first("a"))
+        assertFalse("the second word, with or without a name", once.first("a"))
+        assertTrue(once.first("b"))
+        assertTrue(once.first("c"))
+        assertTrue("only the newest are kept", once.first("a"))
+    }
+
+    /** The wiring, read from the source: it needs a house on both lines. */
+    @Test fun aRingTheHomeLineCanAnswerIsHandedOverNotMissed() {
+        val source = listOf("src/main/java", "app/src/main/java")
+            .map { java.io.File(it, "com/domovoi/app/calls/CallsController.kt") }.first { it.isFile }.readText()
+        val drop = source.substringAfter("private fun dropAwayRing(").substringBefore("private fun handToHomeLine(")
+        assertTrue(drop.indexOf("handToHomeLine(ring, ") in 0 until drop.indexOf("notifier.cancelRing(callId)"))
+        assertTrue("if (!left) sayMissed(callId, ring.from.label, line?.goneReason(callId))" in drop)
+        // Every missed call goes through the once-only word.
+        assertEquals(1, source.split("notifier.missed(").size - 1)
+        assertEquals(2, source.split("makeWayFor(ev.ring.callId)").size - 1)
+    }
+
+    @Test fun onlyASurelyLivingHomeLineIsGivenARingItNeverGot() {
+        assertTrue("the house replaced the away listen", mayHandOver(true, homeSince = 1, ringAt = 9))
+        assertTrue("the line began after the ring", mayHandOver(false, homeSince = 10, ringAt = 9))
+        assertFalse("a line from before, perhaps left behind", mayHandOver(false, homeSince = 1, ringAt = 9))
+        assertTrue(StreamEnd.Ended("replaced").replaced)
+        assertFalse(StreamEnd.Dropped(null).replaced)
+        assertFalse(StreamEnd.Ended("x").replaced)
     }
 }

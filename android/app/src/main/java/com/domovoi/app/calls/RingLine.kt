@@ -67,6 +67,8 @@ class RingLineMachine(
     private val rings = LinkedHashMap<String, Ring>()
     private val answering = HashSet<String>()
 
+    private val GONE_KEPT = 8
+
     /** The rings held now, oldest first. */
     val ringing: List<Ring> get() = rings.values.toList()
 
@@ -104,7 +106,14 @@ class RingLineMachine(
                 listOf(LineEvent.Rang(ring))
             }
             "ring_cancel" -> {
-                if (callId == null || rings.remove(callId) == null) return emptyList()
+                if (callId == null) return emptyList()
+                if (rings.remove(callId) == null) {
+                    if (CallProof.validCallId(callId)) {
+                        gone[callId] = frame.str("reason") ?: "caller_ended"
+                        if (gone.size > GONE_KEPT) gone.remove(gone.keys.first())
+                    }
+                    return emptyList()
+                }
                 answering -= callId
                 listOf(LineEvent.Cancelled(callId, frame.str("reason") ?: "caller_ended"))
             }
@@ -127,6 +136,25 @@ class RingLineMachine(
             }
             else -> emptyList()
         }
+    }
+
+    /** Calls this line was told are over though it never held them (the
+     *  house's cancel can reach this line before the phone adopts the ring). */
+    private val gone = LinkedHashMap<String, String>()
+
+    /** Why [callId] is already over, if this line heard so. */
+    @Synchronized
+    fun goneReason(callId: String): String? = gone[callId]
+
+    /** A ring the house sent this phone another way (away), answerable here
+     *  from now: the house takes an answer from whichever line a rung phone
+     *  has. False while this line isn't listening, or once it heard the
+     *  call is over. */
+    @Synchronized
+    fun adopt(ring: Ring): Boolean {
+        if (phase != Phase.LISTENING || ring.callId in gone) return false
+        rings[ring.callId] = ring
+        return true
     }
 
     /** The `answer` frame for a ring this phone holds, when a PERSON pressed
