@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android room mode no longer says it was muted when it is only <!-- manual: none (nothing to do or see) -->
+  stopping** (next Android app release). Leaving room mode just after the wake
+  word could tell the house the phone had been muted, so another device in the
+  room could be asked to take over the command.
 * **Android: switching the phone's chat model between CPU and GPU while it <!-- manual: none (nothing new to do; the switch now works) -->
   is still loading now loads it on the new one** (next Android app release).
   It could stay unloaded until your next question, and "retry" after a failed
