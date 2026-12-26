@@ -9,6 +9,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android: a long document's summary no longer risks being read twice at <!-- manual: none (a timing fix; nothing to do or see) -->
+  once when Chat opens** (next Android app release). Its progress card also
+  no longer says "paused" while a part is being read.
 * **Android room mode no longer says it was muted when it is only <!-- manual: none (nothing to do or see) -->
   stopping** (next Android app release). Leaving room mode just after the wake
   word could tell the house the phone had been muted, so another device in the
