@@ -4362,7 +4362,9 @@ const ModelWaitingCard = ({ admin }) => {
     }
     setErr(null);
     try {
-      await apiPatch('/api/config/editable', { changes: {}, confirm_internet_model: true });
+      await apiPatch('/api/config/editable', {
+        changes: { model_agreement_give: [...new Set(waiting.map((m) => m.model))] },
+      });
     } catch (e) {
       setErr(mutationErrorText(e, 'Saving your answer'));
     }

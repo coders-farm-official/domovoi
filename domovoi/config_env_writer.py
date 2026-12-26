@@ -153,11 +153,44 @@ def _env_lines(text: str) -> list[str]:
     return [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
 
 
-#: Held across each read-merge-replace of the settings file, and by a caller
-#: whose new value is worked out from the old one. Only the core writes the
-#: file while it runs (the dashboard asks the core; the install and update
-#: scripts run when it doesn't).
-LOCK = threading.RLock()
+class _SettingsLock:
+    """Held across each read-merge-replace of the settings file, and by a
+    caller whose new value is worked out from the old one. Threads take it in
+    turn, and so do processes: provision.sh writes the file while the core may
+    be running, so on Linux the file's folder is locked too (no lock file to
+    leave behind)."""
+
+    def __init__(self) -> None:
+        self._threads = threading.RLock()
+        self._depth = 0
+        self._folder: int | None = None
+
+    def __enter__(self) -> None:
+        self._threads.acquire()
+        self._depth += 1
+        if self._depth > 1:
+            return
+        try:
+            import fcntl
+
+            self._folder = os.open(str(_ENV_FILE.parent), os.O_RDONLY)
+            fcntl.flock(self._folder, fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            self._close()  # Windows, or no such folder yet: threads only
+
+    def _close(self) -> None:
+        if self._folder is not None:
+            os.close(self._folder)  # closing releases the lock
+            self._folder = None
+
+    def __exit__(self, *exc: object) -> None:
+        self._depth -= 1
+        if self._depth == 0:
+            self._close()
+        self._threads.release()
+
+
+LOCK = _SettingsLock()
 
 
 def write_env_values(

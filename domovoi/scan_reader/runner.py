@@ -114,7 +114,12 @@ class RealVision:
 
         model = llm_endpoint.model("vision").strip()
         # A scanned page is the household's paper: home only.
-        if not model or not await asyncio.to_thread(model_place.library_ok, "vision"):
+        if not model:
+            raise VisionUnavailable()
+        home = await asyncio.to_thread(model_place.library_state, "vision")
+        if home is None:
+            raise ModelPending()  # asked, unanswered: the page waits
+        if not home:
             raise VisionUnavailable()
         msgs = [{"role": "system", "content": letter.TRANSCRIBE_SYSTEM},
                 {"role": "user", "content": letter.TRANSCRIBE_QUESTION,
@@ -173,14 +178,14 @@ def vision_allowed() -> bool:
     """The picture model may be asked: AI features on and a vision model set."""
     # Without waiting: a voice turn asks this.
     return (not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
-            and model_place.library_ok("vision", wait=False))
+            and model_place.library_ok("vision", wait=False, offering=True))
 
 
 def vision_pending(*, wait: bool = True) -> bool:
     """Whether it isn't known yet where the picture model runs, so it can't
     be said whether pages may go to it. ``wait``: ask now (a thread's job)."""
     return (not ai_features.turned_off() and bool(llm_endpoint.model("vision").strip())
-            and model_place.placement("vision", wait=wait) is None)
+            and model_place.placement("vision", wait=wait, offering=not wait) is None)
 
 
 def can_read() -> bool:

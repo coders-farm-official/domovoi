@@ -10795,6 +10795,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
     # "Stop using this" on the Models page: an agreement taken back. Not a
     # setting, so it is taken out before the settings are read.
     withdrawn = body.changes.pop("model_agreement_withdraw", None)
+    given = body.changes.pop("model_agreement_give", None)
     if isinstance(withdrawn, str):
         try:
             gone = await asyncio.to_thread(model_place.withdraw, withdrawn)
@@ -10918,9 +10919,10 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
             await _log_model_agreement("agreed to a model on the internet", added)
         # The Models page's "send attachments there too": the agreement
         # alone, with nothing to change.
-        if body.confirm_internet_model and not body.changes and not egress.internet_turned_off():
+        if isinstance(given, list) and not egress.internet_turned_off():
             try:
-                await _record_model_agreements(request, model_place.remember_current)
+                await _record_model_agreements(
+                    request, model_place.remember_current, [str(m) for m in given])
             except (OSError, ValueError) as e:
                 log.warning("config save: model agreement not kept: %s", type(e).__name__)
                 rejected["__persist__"] = _env_write_refusal(e)

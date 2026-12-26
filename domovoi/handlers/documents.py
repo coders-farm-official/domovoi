@@ -58,6 +58,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi.clients.ollama import _sayable
 from domovoi import model_place
 from domovoi import asking, off_answers
 from domovoi.confirmations import request_confirmation, take_parked_choice, PENDING_CONFIRMATION_KEY
@@ -412,7 +413,7 @@ class DocumentsHandler(Handler):
         await self._set(session, ctx, LAST_KEY, {"rel": sp.rel, "title": sp.title})
         if sp.is_short():
             await self._set(session, ctx, READING_KEY, None)
-            return self._read_reply(ctx, " ".join(sp.sentences))
+            return self._read_reply(ctx, await _sayable(" ".join(sp.sentences)))
         if ctx.session_id is None or not ctx.answerable:
             # Nobody can answer a question here (the dashboard's play box):
             # the start, said as the start.
@@ -440,7 +441,7 @@ class DocumentsHandler(Handler):
         left = sum(len(s.split()) for s in sentences[end:])
         if not left:
             await self._set(session, ctx, READING_KEY, None)
-            return self._read_reply(ctx, text + " That's the end." if pos else text)
+            return self._read_reply(ctx, await _sayable(text) + " That's the end." if pos else await _sayable(text))
         state = {"rel": sp.rel, "title": sp.title, "mtime": sp.mtime, "pos": end, "last": pos,
                  "size": reading.PART_WORDS}
         await self._set(session, ctx, READING_KEY, state)
@@ -448,12 +449,12 @@ class DocumentsHandler(Handler):
             tail = " That's the start. There's about %s more: say continue reading to hear it." % _minutes(left)
             if ctx.session_id is not None and ctx.answerable:
                 await self._park(ctx, session, DOC_PAUSED, tail, ttl=_play_sec(words) + CHOICE_TTL_SEC)
-            return self._read_reply(ctx, text + tail)
+            return self._read_reply(ctx, await _sayable(text) + tail)
         tail = " There's about %s more. Should I go on?" % _minutes(left)
         # The question comes at the end of the part: its window opens once
         # the part has played.
         await self._park(ctx, session, DOC_MORE, tail, ttl=_play_sec(words) + CHOICE_TTL_SEC)
-        return self._read_reply(ctx, asking.ask(ctx, text + tail), ask=True)
+        return self._read_reply(ctx, asking.ask(ctx, await _sayable(text) + tail), ask=True)
 
     async def _resume(self, state: dict, ctx: Context, session: AsyncSession, *, at: int | None = None) -> Response:
         try:

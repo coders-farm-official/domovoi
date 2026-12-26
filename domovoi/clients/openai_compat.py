@@ -57,10 +57,12 @@ class OllamaChatError(RuntimeError):
     ``detail`` is the server's own words. Both are for the server log and
     for telling the cases apart, not for showing to a user."""
 
-    def __init__(self, status: int | None, detail: str) -> None:
+    def __init__(self, status: int | None, detail: str, *, ours: bool = False) -> None:
         self.status = status
         self.detail = detail
-        super().__init__(f"{status} {detail}" if status is not None else detail)
+        # What is logged when the exception is: never the server's own words,
+        # which may repeat what was asked. Our own lines are said.
+        super().__init__(detail if ours else f"model server error {status} ({len(detail)} characters)")
 
 
 class Blocked(httpx.ConnectError):
@@ -156,12 +158,12 @@ async def _raw(response: httpx.Response, limit: int, deadline: float) -> AsyncIt
     encoding = (response.headers.get("content-encoding") or "identity").strip().lower()
     if encoding != "identity":
         # Asked for none: a compressed answer could unpack to any size.
-        raise OllamaChatError(None, "the server sent a compressed answer")
+        raise OllamaChatError(None, "the server sent a compressed answer", ours=True)
     total = 0
     async for piece in response.aiter_raw():
         total += len(piece)
         if total > limit or time.monotonic() > deadline:
-            raise OllamaChatError(None, "the server's answer was too long")
+            raise OllamaChatError(None, "the server's answer was too long", ours=True)
         yield piece
 
 
@@ -185,7 +187,7 @@ async def _json(
         try:
             return json.loads(content)
         except (ValueError, RecursionError):
-            raise OllamaChatError(None, "the server's answer isn't JSON") from None
+            raise OllamaChatError(None, "the server's answer isn't JSON", ours=True) from None
 
     try:
         return await asyncio.wait_for(go(), total)
@@ -202,7 +204,7 @@ async def list_models(
         payload = await _json(call, "GET", "/v1/models", None, limit=MAX_MODELS_BYTES, total=timeout)
     rows = payload.get("data") if isinstance(payload, dict) else payload
     if not isinstance(rows, list):
-        raise OllamaChatError(None, "the server's answer isn't a model list")
+        raise OllamaChatError(None, "the server's answer isn't a model list", ours=True)
     names = set()
     for row in rows[:MAX_MODELS]:
         name = row.get("id") if isinstance(row, dict) else None
@@ -354,7 +356,7 @@ async def complete(
             raise TypeError
         calls = _tool_calls(message, choice.get("finish_reason"))
     except (KeyError, IndexError, TypeError, AttributeError):
-        raise OllamaChatError(None, "the server's answer isn't a chat reply") from None
+        raise OllamaChatError(None, "the server's answer isn't a chat reply", ours=True) from None
     return {"message": {"content": strip_thinking(content)[:MAX_REPLY_CHARS], "tool_calls": calls}}
 
 
@@ -395,7 +397,7 @@ async def _deltas(
         buffer += piece
         *lines, buffer = buffer.split(b"\n")
         if len(buffer) > MAX_LINE_BYTES:
-            raise OllamaChatError(None, "the server's answer was too long")
+            raise OllamaChatError(None, "the server's answer was too long", ours=True)
         for line in lines:
             line = line.strip()
             if not line.startswith(b"data:"):
@@ -427,7 +429,7 @@ async def _deltas(
                 continue
             sent += len(delta)
             if sent > MAX_REPLY_CHARS:
-                raise OllamaChatError(None, "the server's answer was too long")
+                raise OllamaChatError(None, "the server's answer was too long", ours=True)
             if held is None:
                 yield delta
                 continue
