@@ -133,6 +133,15 @@ def peer_address(conn: Any) -> str | None:
     return client.host if client is not None else None
 
 
+#: Relay headers :func:`domovoi.local_peer.from_this_pc` doesn't look at. A
+#: "this PC only" route is left to its own check only without them.
+_NOT_SEEN_BY_THIS_PC_RULE = (b"via", b"x-forwarded-proto", b"cf-connecting-ip", b"true-client-ip")
+
+
+def this_pc_rule_can_judge(scope: dict[str, Any]) -> bool:
+    return not any(k.lower() in _NOT_SEEN_BY_THIS_PC_RULE for k, _ in scope.get("headers") or ())
+
+
 def is_outside(conn: Any) -> bool:
     """Whether ``conn`` (a request or a socket) comes from outside the
     home. What can't be told is outside."""

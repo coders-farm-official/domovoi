@@ -31,7 +31,8 @@ GATES = frozenset({
 
 #: The dashboard's routes that wear no gate, and what an outside caller with
 #: nothing gets from each: "refused" (the middleware's default), "open" (the
-#: sign-in surface, outside_policy.OPEN_ROUTES) or "static" (shipped files).
+#: sign-in surface, outside_policy.OPEN_ROUTES), "own" (a stricter check of
+#: its own, OWN_CHECK_ROUTES) or "static" (shipped files).
 #: A new ungated route fails the test below until it is written here.
 POLICY: dict[tuple[str, str], str] = {
     ("GET", "/api/audiobooks"): "refused",
@@ -122,7 +123,7 @@ POLICY: dict[tuple[str, str], str] = {
     ("GET", "/api/podcasts/subscriptions"): "refused",
     ("GET", "/api/podcasts/subscriptions/{sub_id}/artwork"): "refused",
     ("GET", "/api/podcasts/subscriptions/{sub_id}/episodes"): "refused",
-    ("POST", "/api/satellites/media/claim"): "refused",
+    ("POST", "/api/satellites/media/claim"): "own",
     ("POST", "/api/satellites/{room_id}/dropin/end"): "refused",
     ("POST", "/api/satellites/{room_id}/dropin/start"): "refused",
     ("GET", "/api/satellites/{room_id}/timer-announcements"): "refused",
@@ -165,6 +166,7 @@ def test_every_ungated_route_says_what_outside_gets() -> None:
     gone = sorted(set(POLICY) - {(m, p) for m, p, _ in ROUTES})
     assert not gone, f"POLICY names routes that no longer exist: {gone}"
     assert {k for k, v in POLICY.items() if v == "open"} == set(outside_policy.OPEN_ROUTES)
+    assert {k for k, v in POLICY.items() if v == "own"} == set(outside_policy.OWN_CHECK_ROUTES)
 
 
 async def test_every_route_refuses_an_outside_caller_with_nothing(monkeypatch) -> None:
@@ -173,7 +175,7 @@ async def test_every_route_refuses_an_outside_caller_with_nothing(monkeypatch) -
     through: list[tuple[str, str, int]] = []
     async with _outside_client() as c:
         for method, path, _ in ROUTES:
-            if method == "WEBSOCKET" or POLICY.get((method, path)) in ("open", "static"):
+            if method == "WEBSOCKET" or POLICY.get((method, path)) in ("open", "own", "static"):
                 continue
             r = await c.request(method, _url(path))
             refused = r.status_code == 401 and r.json().get("code") == outside_gate.CODE

@@ -12,6 +12,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from domovoi import outside_gate
+
 #: ``(method, path)`` an outside caller may use with nothing.
 OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/health"),
@@ -23,6 +25,13 @@ OPEN_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/auth/resume"),
     ("POST", "/api/auth/phone-grant/exchange"),
     ("POST", "/api/auth/phone-grant/revoke"),
+})
+
+#: Routes with a check of their own that no outside caller passes: they
+#: answer for themselves, in their own words.
+OWN_CHECK_ROUTES: frozenset[tuple[str, str]] = frozenset({
+    # A one-time pass, this PC only, no forwarding header.
+    ("POST", "/api/satellites/media/claim"),
 })
 
 _MAX_STATIC_PATH = 512
@@ -58,6 +67,8 @@ def is_open(scope: dict[str, Any], static_dir: Path) -> bool:
         method = "GET"
     if (method, path) in OPEN_ROUTES:
         return True
+    if (method, path) in OWN_CHECK_ROUTES:
+        return outside_gate.this_pc_rule_can_judge(scope)
     if method != "GET":
         return False
     if len(path) <= _MAX_STATIC_PATH and _PLUGIN_STATIC.match(path):
