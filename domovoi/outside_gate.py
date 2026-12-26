@@ -49,6 +49,10 @@ MESSAGE = (
     "You're connecting from outside your home network. "
     "Sign in or pair this browser to continue."
 )
+#: What a caller who sent a household token that wasn't taken is told: the
+#: device tier's own words, which the released apps read as "this token is
+#: refused" (they stop sending it and ask to pair), with the same code.
+TOKEN_MESSAGE = f"{admin_auth.DEVICE_TOKEN_HEADER} or admin session required"
 SOCKET_CLOSE_REFUSED = 1008
 SOCKET_CLOSE_BUSY = 1013
 #: Set in the scope of a room socket let through from outside: its own
@@ -245,6 +249,13 @@ async def admit_request(conn: Any, method: str) -> str:
     return "throttled" if result == "throttled" else "no"
 
 
+def _own_page(conn: Any, origin_ok: Callable[[Any], bool]) -> bool:
+    try:
+        return origin_ok(conn)
+    except ValueError:      # an Origin that is no address at all
+        return False
+
+
 async def admit_socket(
     conn: Any, token: str | None, origin_ok: Callable[[Any], bool],
 ) -> str:
@@ -256,7 +267,7 @@ async def admit_socket(
     if result in ("ok", "admin"):
         return "yes"
     # What a browser attaches by itself counts only from its own page.
-    if origin_ok(conn) and (result == "cookie-only" or await _admin_cookie_ok(conn)):
+    if _own_page(conn, origin_ok) and (result == "cookie-only" or await _admin_cookie_ok(conn)):
         return "yes"
     if result != "throttled":
         query = await _query_token(conn)
@@ -374,15 +385,18 @@ class OutsideGate:
     ) -> None:
         headers = {"Cache-Control": "no-store"}
         if verdict == "throttled":
-            error = admin_auth.device_token_throttled_error(conn)
+            by_header = admin_auth.device_token_from_request(conn)
+            error = admin_auth.device_token_throttled_error(
+                conn, ledger="" if by_header else admin_auth.query_token_ledger(conn))
             headers.update(error.headers or {})
             response: Any = JSONResponse(
                 {"detail": error.detail, "code": CODE}, status_code=429, headers=headers)
         elif _wants_page(conn, scope["method"]):
             response = HTMLResponse(_PAGE, status_code=401, headers=headers)
         else:
+            detail = TOKEN_MESSAGE if admin_auth.device_token_from_request(conn) else MESSAGE
             response = JSONResponse(
-                {"detail": MESSAGE, "code": CODE}, status_code=401, headers=headers)
+                {"detail": detail, "code": CODE}, status_code=401, headers=headers)
         await response(scope, receive, send)
 
 
