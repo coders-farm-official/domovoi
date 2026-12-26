@@ -7149,7 +7149,10 @@ class StreamSession:
                         )
                     # Refresh the in-memory mirror from the authoritative DB flag
                     # (covers a reconnect that re-bound this session mid-chat).
-                    self.conversational_mode = bool(chat_ctx.get("conversational_mode"))
+                    # Not put back by a turn that read it before a mute.
+                    self.conversational_mode = (
+                        bool(chat_ctx.get("conversational_mode")) and not self._mute_heard
+                    )
                     if chat_ctx.get("conversational_mode"):
                         # Chat mode is outside the reply limit: Letta has
                         # its own timeout, and the chat turn swallows a
@@ -8552,7 +8555,8 @@ class StreamSession:
         t0 = time.monotonic()
         # Any conversational turn (including the exit) resets the abandoned-chat
         # clock so the silence watchdog only fires on a genuinely idle open mic.
-        self.conversational_mode = True
+        # A mute during this turn ended the chat: it stays ended.
+        self.conversational_mode = not self._mute_heard
         self._chat_last_activity = asyncio.get_running_loop().time()
         if exiting:
             spoken = "Okay, talk to you later."
@@ -8770,7 +8774,7 @@ class StreamSession:
             await self._safe_send_text({
                 "type": "response_end",
                 "interrupted": interrupted,
-                "expect_followup": not interrupted,
+                "expect_followup": not interrupted and not self._mute_heard,
             })
         return "".join(full_parts).strip()
 
@@ -10968,8 +10972,10 @@ class StreamSession:
                 await self.stop_wake_recording()
             except Exception as e:  # noqa: BLE001 — the socket may be gone
                 log.warning("wake recording: stopping at a mute failed: %s", e)
-        if self.conversational_mode:
-            await self._clear_chat_mode()
+        chatting = self.conversational_mode
+        # The stored flag too: it may say chat when this session's doesn't.
+        await self._clear_chat_mode()
+        if chatting:
             await self.send_chat_end(reason="muted")
 
     async def _on_capture_cancel(self, ctrl: dict[str, Any]) -> None:

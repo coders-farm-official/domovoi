@@ -114,7 +114,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   others. A run cut off by a power cut or restart is not carried on hours
   later. On a Windows or Mac computer, the satellites wait for that part of
   the update too, and a run waits while a channel switch or an offline kit is
-  going on.
+  going on. One limit: a Setup started from the Domovoi icon on a Windows PC
+  is only noticed once it is installing, so let it finish before you press
+  **Upgrade all satellites**. **Restart Domovoi** waits while a satellite is
+  being upgraded.
 * **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
   card on Home and on Music has a **Listen along** button, the same as in the
   phone apps: this browser plays what the room plays, while the room keeps

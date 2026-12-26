@@ -853,6 +853,10 @@ def _strip_loose(said: str, phrases: list[str]) -> str:
 
 
 def _strip_phrases(said: str, phrases: list[str]) -> str:
+    return _strip_loose(_strip_whole(said, phrases), phrases)
+
+
+def _strip_whole(said: str, phrases: list[str]) -> str:
     for phrase in phrases:
         words = [re.escape(w) for w in re.findall(r"[^\W_]+", phrase)]
         if not words:
@@ -861,7 +865,7 @@ def _strip_phrases(said: str, phrases: list[str]) -> str:
         # (spaces, ; / _ and the like are read as a pause at most).
         pattern = r"(?<![^\W_])" + r"[\W_]*".join(words) + r"(?![^\W_])"
         said = re.sub(pattern, " ", said, flags=re.IGNORECASE)
-    return _strip_loose(said, phrases)
+    return said
 
 
 def speakable(text_: str, phrases: list[str]) -> str:
@@ -910,6 +914,28 @@ def unheard(text_: str, phrases: list[str]) -> str:
     """``text_`` exactly as written when nothing of it would be heard as a
     wake phrase, else :func:`speakable` of it."""
     return speakable(text_, phrases) if holds_wake_phrase(text_, phrases) else text_
+
+
+async def say_saved(text_: str) -> str:
+    """The household's own saved words (notes, remembered facts) as a room
+    may say them: only a whole wake phrase is left out. Not the loose match
+    :func:`speakable` makes, which would take "Alex" for "Alexa" out of
+    someone's note. Text without one is returned as written."""
+    from domovoi.speech_sanitize import sanitize_for_speech
+
+    try:
+        phrases = await wake_phrases()
+        said = sanitize_for_speech(text_)
+        if _strip_whole(said, phrases) == said and sanitize_for_speech(said) == said:
+            return text_
+        for _ in range(_SETTLE_PASSES):
+            before = said
+            said = _strip_whole(sanitize_for_speech(said), phrases)
+            if said == before:
+                return re.sub(r"[^\S\n]+", " ", said).strip()
+    except Exception as e:  # noqa: BLE001 — never said unfiltered
+        log.warning("couldn't take wake phrases out of saved words: %s", type(e).__name__)
+    return ""
 
 
 _REST_IN_INBOX = "… The rest is in the Friend Houses inbox."
