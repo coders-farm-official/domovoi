@@ -38,6 +38,92 @@ can listen to unencrypted LAN traffic — including the household token as a
 real client presents it — and then do anything on the daily tier; the admin
 tier is what keeps it from going further.
 
+## Reaching your house from outside
+
+Domovoi is made for the home network. If you put your own reverse proxy,
+tunnel or public address in front of it, a visitor from outside is not a
+guest: the dashboard (port 6369) and the core (port 6370) give them nothing
+until they are paired or signed in (`domovoi/outside_gate.py`).
+
+A caller who sent a household token that isn't taken is answered in the
+device tier's own words (`X-Device-Token or admin session required`, with the
+same code), so a phone app asks to be paired again.
+
+**Who counts as outside.** The connection's address, and every address a
+forwarding header names (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`,
+`CF-Connecting-IP`, `True-Client-IP`), must all be home addresses. **Your
+proxy must set or append `X-Forwarded-For` with the visitor's address**: what
+it says is all Domovoi has to go on. A request that says it was
+forwarded but names nobody, or an address that can't be read, is outside.
+Home means loopback, private IPv4, link-local and unique-local IPv6, the
+`100.64.0.0/10` range and a Tailscale tailnet, and a global IPv6 address on
+the same `/64` as one of the server's own (tunnel interfaces don't count).
+
+**What an outside visitor gets with nothing:** the dashboard's own files,
+`/api/health`, `/api/house`, `/api/auth/status`, signing in, resuming a
+sign-in, and exchanging or ending a phone's admin grant. Everything else
+answers `401` with `code: "outside_home"` (sockets are closed before they are
+accepted). Sign in as admin or pair with the household token and the browser
+works as at home. Before first-run setup nothing but that list is served
+outside, and setup itself can't be done from outside.
+
+**On the core (6370)** only `/v1/health` and `/v1/alive` are open outside.
+The drop-in, kids' listen and calls sockets ask for their own sign-in as
+before. **Room devices** carry no household token, so they are judged by
+their pairing: a device already paired may connect its sockets from outside;
+a first pairing, an approval request and a connection without a pairing key
+are refused there. Its downloads (sounds, code, wake words, the time) are
+served only to the address a paired, currently connected device speaks from,
+so a satellite outside the home cannot update itself while it is
+disconnected, nor when its forwarding headers name two different outside
+addresses (two proxies in a row, say). Anyone else on
+that satellite's public address can fetch those downloads while it is
+connected. The tray's "this PC only" routes are unchanged.
+
+**IPv6.** Both servers listen on IPv4 only, so an ordinary install never sees
+an IPv6 visitor. A global IPv6 address appears only if you set `WEB_HOST`
+to an IPv6 address or your own proxy takes IPv6. Then your home devices are
+recognised when the server can see the home's IPv6 network. It can't on the
+Mac install (the server runs in a virtual machine), on a server with no
+global IPv6 address of its own, or across several IPv6 networks: those
+devices are asked to pair or sign in once. "At home" checks for calls, kids'
+room listening and setting up chat from away are unchanged: they still treat
+any global IPv6 address as outside.
+
+**Limits.** A forwarder that passes on no address and no forwarding header at
+all (a plain TCP tunnel, a router that rewrites the source address) looks
+like home; a public name in `Host` alone isn't taken as evidence, because a
+household may use its own domain at home. The same goes for a proxy that adds
+no address of its own but passes on whatever `X-Forwarded-For` the visitor
+sent: a visitor can then claim a home address. In nginx that line is
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Don't publish
+Domovoi through a forwarder that can't do that. Calls and kids' room listening
+keep their own, narrower "at home" check, which behind a proxy on another
+machine sees the proxy: there the household token is what protects them. From
+outside, a paired or signed-in browser's media cookie counts on any read, not
+only for pictures and sound.
+
+**What this does not cover.** The rule is for the dashboard (`6369`) and the
+core (`6370`). Other ports never reach it:
+
+* **Each room's music stream** (`8050`, `8051`, …) asks for no sign-in.
+  Satellites and listen along play it straight from that port. If you forward
+  or proxy these ports, anyone who reaches them hears what the room is
+  playing. Don't.
+* **These stream ports listen on every address of the server, IPv6 included**,
+  unlike `6369` and `6370`. On the Windows install the firewall rules, and on
+  the Mac install its packet-filter redirect, let only the home network in.
+  A Linux install adds no firewall of its own, so your router is what keeps
+  them in, for IPv6 too: an ordinary firewall on the server (`ufw`, for one)
+  doesn't stop ports Docker publishes.
+* **A plugin that runs its own server** (Jellyfin, RomM, Kiwix) publishes that
+  server's port. Whatever sign-in that server has is all there is.
+
+Pictures, covers and everything a satellite downloads from your house come
+through `6370` or `6369`, so the rule does cover those.
+
+None of this adds encryption: use HTTPS in your proxy.
+
 ## The tiers
 
 ```mermaid
@@ -1486,7 +1572,9 @@ fetcher — the podcast poller, the news fetcher, the radio stream relays
   IPv6. A feed or a redirect naming one of those (`http://[that address]:6370/`)
   is fetched: a blind GET at a device in the house, which anything on the
   home network can already reach. Nothing checks the prefixes on the
-  server's own network interfaces.
+  server's own network interfaces. (This is the rule for what the server
+  fetches. Who counts as a visitor from outside is judged differently: see
+  [Reaching your house from outside](#reaching-your-house-from-outside).)
 - The connection is then opened to one of the addresses that check judged,
   **not to the name again**. Left to itself an HTTP client looks the name
   up a second time when it connects, and a name whose DNS answers

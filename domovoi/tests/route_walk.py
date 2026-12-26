@@ -35,4 +35,24 @@ except ImportError:  # pragma: no cover — older FastAPI flattens on include
         return [r for r in routes if isinstance(r, APIRoute)]
 
 
-__all__ = ["iter_route_contexts"]
+def every_route(routes):
+    """``(method, path, dependant)`` for every API route and socket, sockets
+    as method ``WEBSOCKET``.
+
+    From 0.139 an included router's socket has an empty ``path`` on its
+    context (the real one is on ``starlette_route``), so a walk that reads
+    ``path`` alone skips those sockets without saying so."""
+    out = []
+    for rc in iter_route_contexts(routes):
+        context = getattr(rc, "_route_context", None)
+        built = getattr(context, "starlette_route", None) or getattr(rc, "route", rc)
+        path = getattr(rc, "path", None) or getattr(built, "path", None)
+        dependant = getattr(rc, "dependant", None) or getattr(built, "dependant", None)
+        if not path or dependant is None:
+            continue
+        methods = getattr(rc, "methods", None) or {"WEBSOCKET"}
+        out += [(m, path, dependant) for m in sorted(methods) if m not in ("HEAD", "OPTIONS")]
+    return out
+
+
+__all__ = ["every_route", "iter_route_contexts"]

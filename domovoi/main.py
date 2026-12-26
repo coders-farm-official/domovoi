@@ -55,6 +55,7 @@ from domovoi import held_announcements  # noqa: E402
 from domovoi import turn_watchdog  # noqa: E402
 from domovoi import join_problems, server_identity  # noqa: E402
 from domovoi import web_hop  # noqa: E402
+from domovoi import core_outside_policy, outside_gate  # noqa: E402
 from domovoi import room_ids  # noqa: E402
 from domovoi.room_devices import require_id_paths  # noqa: E402
 from domovoi import crypto_backend  # noqa: E402
@@ -1473,6 +1474,19 @@ app = FastAPI(title="Voice Domovoi", lifespan=lifespan)
 # CORE-42. Innermost: an admin write restarts the idle hour only once the
 # route answered 2xx; a refused write (422, 404, 409...) changes nothing.
 app.add_middleware(admin_auth_mod.AdminActivityMiddleware)
+# A caller from outside the home network is paired or signed in before they
+# get anything (domovoi/outside_gate.py); room devices' sockets and downloads
+# by their pairing (domovoi/core_outside_policy.py). Inside the house-cookie
+# middleware and the dashboard's hop, so it sees this house's cookies and the
+# caller's own address.
+app.add_middleware(
+    outside_gate.OutsideGate,
+    is_open=core_outside_policy.is_open,
+    socket_token=admin_auth_mod.device_token_from_websocket,
+    origin_ok=lambda conn: origin_allowed(conn.headers.get("origin")),
+    room_socket=core_outside_policy.room_socket,
+    room_fetch=core_outside_policy.room_fetch,
+)
 # The device cookies are named per house (domovoi/house_id.py).
 app.add_middleware(house_id.HouseCookieMiddleware)
 # CORE-8. The core has no browser UI of its own, which is exactly why it
@@ -1980,6 +1994,15 @@ def _arrival_ports(request: Any) -> set[int] | None:
     return {port} if port else None
 
 
+def _from_outside(request: Any) -> bool:
+    """Whether a request comes from outside the home, for what gets logged
+    about it. A stand-in with no connection (an in-process call) is not."""
+    try:
+        return outside_gate.is_outside(request)
+    except AttributeError:
+        return False
+
+
 def _room_device_source(conn: Any) -> str | None:
     """The address one room device is calling from, for the "set up for a
     different server" inference (join_problems.identity_checked), or None
@@ -1993,7 +2016,10 @@ def _room_device_source(conn: Any) -> str | None:
                 or conn.client.host in admin_auth_mod.TRUSTED_PROXIES)
                 and not conn.headers.get("x-forwarded-for")):
             return None
-        return admin_auth_mod.request_source(conn)
+        source = admin_auth_mod.request_source(conn)
+        # A caller from the internet is no room device of this house to warn
+        # about (domovoi/outside_gate.py).
+        return None if outside_gate.address_class(source) == "outside" else source
     except Exception:  # noqa: BLE001 — a hint must never break the caller
         return None
 
@@ -2134,16 +2160,19 @@ async def health(
                 if source is not None:
                     join_problems.identity_checked(source)
         else:
-            log.warning(
-                "refused to sign the identity proof for %s: it is not an "
-                "address of this server. Only if someone set a satellite up "
-                "with that address (a name, a NAT or a port-forward that "
-                "reaches this server) does it belong in TRUSTED_HOSTS; "
-                "otherwise something between a satellite and this server may "
-                "be relaying its questions, and it must not be listed.", addr,
-            )
-            # And where an admin looks: Settings → Rooms says it too.
-            join_problems.addr_refused(addr)
+            # Nothing is logged or shown on Rooms for a caller from outside
+            # the home: they would choose what it says.
+            if request is None or not _from_outside(request):
+                log.warning(
+                    "refused to sign the identity proof for %s: it is not an "
+                    "address of this server. Only if someone set a satellite up "
+                    "with that address (a name, a NAT or a port-forward that "
+                    "reaches this server) does it belong in TRUSTED_HOSTS; "
+                    "otherwise something between a satellite and this server may "
+                    "be relaying its questions, and it must not be listed.", addr,
+                )
+                # And where an admin looks: Settings → Rooms says it too.
+                join_problems.addr_refused(addr)
             block: dict[str, Any] = identity.public_document()
             block["challenge"] = challenge
             block["addr_refused"] = addr
