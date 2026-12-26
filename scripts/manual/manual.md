@@ -3245,8 +3245,10 @@ off](#node:ai-off).
   household token. A browser that got mixed up before the 1.6.2 update may
   need pairing once more. If the household token was changed and the browser
   lost its device key (cleared cookies, say), pair and then claim your person
-  again. If 1.6.1 is put back, pair again and pick your name again. This is a
-  help against mix-ups, not protection from a house you don't trust.
+  again (which may need an approval). A guest Wi-Fi screen set up through the
+  server switcher may need turning on again. If 1.6.1 is put back, pair again,
+  pick your name again and turn a guest Wi-Fi screen on again. This is a help
+  against mix-ups, not protection from a house you don't trust.
 - **A word is said wrong**: [Say it like](#node:voice).
 - **It hears a person's or room's name when nobody spoke**: the names and
   command words Domovoi gives speech recognition as a hint came back on

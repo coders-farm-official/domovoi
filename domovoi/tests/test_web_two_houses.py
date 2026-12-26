@@ -101,6 +101,7 @@ const load = async (storage, net, opts = {}) => {
       });
     }
     if (path === '/api/auth/status') {
+      if (net.statusDown) return reply(500, { detail: 'broken' });
       return reply(200, { setup_complete: !net.unclaimed, authenticated: false });
     }
     if (net.status) return reply(net.status, { detail: 'broken' });
@@ -287,13 +288,19 @@ const scenarios = {
       const p = await load(storage, net);
       await p.post();
       const marked = Object.keys(storage.dump()).filter((k) => k.startsWith('domovoi-device-token-refused'));
-      delete net.unclaimed; delete net.status; delete net.knows;
+      delete net.unclaimed; delete net.status; delete net.knows; delete net.statusDown;
       const q = await load(storage, net);
       await q.post();
       return { marked, sent: sent(q) };
     };
     return { unclaimed: await run({ unclaimed: true }), reset_admin: await run({ unclaimed: true, knows: 'A' }),
              broken: await run({ status: 500 }) };
+  },
+  // The claimed question fails on a house that would take any token: nothing moves.
+  async claimed_unknown() {
+    const storage = makeStorage(OLD);
+    await load(storage, { house: 'B', unclaimed: true, statusDown: true });
+    return { bare: storage.getItem('domovoi-device-token'), claim: storage.getItem('domovoi-claim-key') };
   },
   // Through the server switcher the other house gets neither the guest
   // screen key nor the unsent listens of the page's house.
@@ -405,7 +412,8 @@ const scenarios = {
 """
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
-         "open_tab,visibility,no_answer,in_app,not_a_refusal,switcher,no_answer_at_pairing")
+         "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
+         "no_answer_at_pairing")
 
 
 def _run(tmp_path: Path, mode: str, names: str) -> dict:
@@ -516,6 +524,10 @@ def test_only_a_real_refusal_is_recorded_against_the_token(results, house: str) 
     r = results["not_a_refusal"][house]
     assert r["marked"] == []
     assert "token-A" in r["sent"] and "claim-A" in r["sent"]
+
+
+def test_a_house_that_cannot_say_whether_it_is_claimed_takes_nothing(results) -> None:
+    assert results["claimed_unknown"] == {"bare": "token-A", "claim": "claim-A"}
 
 
 def test_the_switcher_takes_no_screen_key_or_listens_to_another_house(results) -> None:

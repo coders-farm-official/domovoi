@@ -225,12 +225,12 @@ const House = (() => {
   const tryToken = async (token) => {
     try {
       const st = await timed(`${base()}/api/auth/status`, { credentials: 'omit' });
-      if (st.ok) {
-        // An unclaimed (or --reset-admin) house takes any token: that proves
-        // nothing, and refuses nothing.
-        const s = await st.json();
-        if (s && s.setup_complete === false) return 'unclaimed';
-      }
+      // Whether the house is claimed must be known before its yes counts.
+      if (!st.ok) return st.status === 503 ? 'none' : 'later';
+      // An unclaimed (or --reset-admin) house takes any token: that proves
+      // nothing, and refuses nothing.
+      const s = await st.json();
+      if (s && s.setup_complete === false) return 'unclaimed';
       const r = await timed(`${base()}/api/satellites`, {
         credentials: 'omit', headers: { 'X-Device-Token': token },
       });
