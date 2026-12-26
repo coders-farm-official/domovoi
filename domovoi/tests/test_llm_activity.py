@@ -150,6 +150,7 @@ def test_chat_stream_counts_while_it_streams(monkeypatch) -> None:
 
     # Consent is its own test (test_model_consent.py); this server is made up.
     monkeypatch.setattr(model_place, "refusal_for", lambda model, url=None: None)
+    monkeypatch.setattr(model_place, "held_already", lambda model, url: None)
     monkeypatch.setattr(settings, "ollama_url", "http://ollama.test:11434")
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient",

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import hashlib
 import json
 import logging
 import os
@@ -32,7 +33,7 @@ import socket
 import ssl
 import threading
 import time
-from dataclasses import InitVar, dataclass
+from dataclasses import InitVar, dataclass, replace
 from datetime import datetime, timezone
 from urllib.parse import quote, unquote, urlsplit
 
@@ -175,6 +176,74 @@ def route(url: object) -> dict[str, object]:
     return {"trust_env": proxied(url), "verify": ca()}
 
 
+def _says_no_such_model(status: int, payload: object) -> bool:
+    return (status == 404 and isinstance(payload, dict)
+            and "not found" in str(payload.get("error") or "").lower())
+
+
+def _transient(status: int) -> bool:
+    """A status that says "not now" rather than "no such thing"."""
+    return status in (408, 429) or (status >= 500 and status != 501)
+
+
+def _is_ollama(client: httpx.Client, base: str, headers: dict[str, str],
+               extensions: dict[str, object]) -> bool | None:
+    """Whether the server answers like an Ollama on its other two questions,
+    at the configured base or at the root of that computer and port; None
+    when it doesn't answer them."""
+    address_ = httpx.URL(base)
+    unanswered = False
+    for root in dict.fromkeys((base, str(address_.copy_with(path="/")).rstrip("/"))):
+        for path, field in (("/api/version", "version"), ("/api/tags", "models")):
+            with client.stream("GET", root + path, headers=headers, extensions=extensions) as answer:
+                unanswered = unanswered or _transient(answer.status_code)
+                if answer.status_code != 200:
+                    continue
+                payload = _bounded_json(answer)
+            if isinstance(payload, dict) and field in payload:
+                return True
+    return None if unanswered else False
+
+
+def _bounded_json(response: httpx.Response) -> object:
+    """The answer's JSON, read no further than the probe's limit; None when
+    it is longer or isn't JSON."""
+    body = b""
+    for piece in response.iter_raw():
+        body += piece
+        if len(body) > _PROBE_MAX_BYTES:
+            return None
+    try:
+        return json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _other_server_says(client: httpx.Client, key: tuple[str, str], response: httpx.Response,
+                       target: str, headers: dict[str, str],
+                       extensions: dict[str, object]) -> bool | str | None:
+    """The answer from a server configured as another kind. A definite one
+    is Ollama's. Otherwise only a server that is positively not an Ollama is
+    left to its address: an Ollama that won't say is not known."""
+    status = response.status_code
+    payload = _bounded_json(response)
+    if status == 200 and isinstance(payload, dict) and "error" not in payload:
+        _odd.discard(key)
+        return bool(payload.get("remote_host") or payload.get("remote_model"))
+    if _says_no_such_model(status, payload):
+        _odd.discard(key)
+        return MISSING
+    _odd.discard(key)
+    if _transient(status):
+        return None  # "not now": asked again, and nothing is agreed to meanwhile
+    kind = _is_ollama(client, target[: -len("/api/show")], headers, extensions)
+    if kind is False:
+        _odd.add(key)  # positively not an Ollama: judged by its address
+    elif kind:
+        _broken.add(key)  # an Ollama that refuses the question: an admin is asked
+    return None
+
+
 def ask_ollama(url: str, model: str) -> bool | str | None:
     """What the Ollama at ``url`` says ``model`` is: True for a cloud model,
     False for one on that computer, None when it can't say now."""
@@ -208,22 +277,14 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
             with client.stream("POST", target, json={"model": model}, headers=headers,
                                extensions=extensions) as response:
                 status = response.status_code
-                if 300 <= status < 400:
-                    # From another kind of server it only means it has no
-                    # such question; its own requests say where they go.
-                    if other_kind:
-                        _odd.add(key)
-                    else:
-                        _moved.add(server_id(base))
+                if 300 <= status < 400 and not other_kind:
+                    _moved.add(server_id(base))
                     return None
                 _moved.discard(server_id(base))
                 # Starting up, or overloaded: ask again later, as for a
                 # server that is off.
-                if status >= 500 and other_kind and client.get(
-                    target.replace("/api/show", "/v1/models"), headers=headers, extensions=extensions,
-                ).status_code == 200:
-                    _broken.add(key)
-                    return None
+                if other_kind:
+                    return _other_server_says(client, key, response, target, headers, extensions)
                 if status >= 500 or status in (408, 429):
                     return None
                 if status != 200 and not 400 <= status < 500:
@@ -237,6 +298,8 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
                     if time.monotonic() > deadline:
                         return None
     except httpx.TransportError:
+        if other_kind:
+            _odd.discard(key)  # what it was last time doesn't judge this time
         return None  # off, slow or cut off
     except Exception as e:  # noqa: BLE001 — unknown
         log.debug("couldn't ask what %s is: %s", model, type(e).__name__)
@@ -430,6 +493,8 @@ def placement(role: str, model: str | None = None, *, url: str | None = None,
         letta = host_of(settings.letta_base_url)
         if letta is None or (letta and not (this_computer(letta) or egress.is_local_host(letta))):
             return INTERNET
+        if _means_its_own_computer(host_of(settings.letta_ollama_base_url)):
+            return INTERNET
     if not host or this_computer(host):
         pass
     else:
@@ -483,12 +548,26 @@ CHAT_VOICE_ONLINE_LINE = (
 )
 
 
+def _means_its_own_computer(host: str | None) -> bool:
+    """Whether ``host``, in Letta's configuration, names a computer only
+    Letta can see while Letta isn't on this one: its own, which can't be
+    asked where its models run."""
+    from domovoi.config import settings
+
+    letta = host_of(settings.letta_base_url)
+    if not letta or this_computer(letta):
+        return False
+    return not host or host in _CONTAINER_NAMES or this_computer(host)
+
+
 def agent_is_internet(model: object, endpoint: object) -> bool:
     """A chat voice agent as it was made: whether what is said to it may
     reach the internet. Unknown counts."""
     name = str(model or "").strip().removeprefix("ollama/")
     host = host_of(endpoint)
     if not name or not host or not (this_computer(host) or egress.is_local_host(host)):
+        return True
+    if _means_its_own_computer(host):
         return True
     url, _ = _ollama_role("chat_voice", name)
     # Judged where the agent sends: a container's name for this computer, or
@@ -819,6 +898,26 @@ async def require(model: str, url: str | None = None) -> None:
         raise ModelWaiting(why)
 
 
+def held_already(model: str, url: str) -> None:
+    """Raise now what :func:`judge` is sure to raise, from what is already
+    known and without asking anyone: for a caller about to wait in a queue."""
+    from domovoi import ai_features
+
+    if ai_features.turned_off():
+        raise ai_features.AITurnedOffConnectError("a request to the language model")
+    host = host_of(url)
+    known = _said.get((url, model, "known"))
+    elsewhere = cloud_name(model) or bool(known and known[1]) or bool(
+        host and not this_computer(host) and not egress.is_local_host(host)
+    )
+    if not elsewhere:
+        return
+    if egress.internet_turned_off():
+        raise ModelWaiting(INTERNET_OFF_LINE)
+    if not agreed(model, url):
+        raise ModelWaiting(WAITING_LINE)
+
+
 def carries_data(path: str) -> bool:
     while "//" in path:
         path = path.replace("//", "/")
@@ -858,6 +957,12 @@ class JudgedTarget:
     def url(self, path: str) -> str:
         return self.base.rstrip("/") + path
 
+    @property
+    def question_url(self) -> str:
+        """Where this server is asked where the model runs: the same base the
+        content goes to."""
+        return self.url("/api/show")
+
     def covers(self, url: object) -> bool:
         """Whether ``url`` is a request to this target's server."""
         return address(url) == address(self.base) and under(url, self.base)
@@ -878,7 +983,15 @@ async def judge(
     if base is None and endpoint is None and llm_endpoint.active():
         endpoint = llm_endpoint.current()
     if endpoint is not None:
-        kind, base = OPENAI_KIND, endpoint.url
+        # The one canonical base: the question, the send and the agreement
+        # are all built from it.
+        try:
+            base = llm_endpoint.normalize_url(endpoint.url)
+        except llm_endpoint.Refused as e:
+            from domovoi.clients import openai_compat
+
+            raise openai_compat.Blocked(e) from None
+        kind, endpoint = OPENAI_KIND, replace(endpoint, url=base)
         # An address Domovoi may not use at all is said first: there would be
         # nothing for an admin to agree to.
         from domovoi.clients import openai_compat
@@ -886,7 +999,7 @@ async def judge(
         try:
             await asyncio.to_thread(
                 llm_endpoint.check, base, plain_http_ok=endpoint.plain_http_ok,
-                internet_ok=endpoint.internet_ok, home_only=endpoint.home_only,
+                internet_ok=endpoint.internet_ok, home_only=endpoint.home_only, canonical=True,
             )
         except llm_endpoint.Refused as e:
             raise openai_compat.Blocked(e) from None
@@ -902,6 +1015,36 @@ def settings_url() -> str:
     return str(settings.ollama_url or "")
 
 
+def judged_mark(request: httpx.Request, content: bytes) -> str:
+    """What of a request was judged: changed afterwards, it is judged again."""
+    return f"{request.method} {request.url} {hashlib.sha256(content).hexdigest()}"
+
+
+#: The fields of a request the gate reads, which Ollama matches whatever
+#: their capitals: only the plain spelling is let through.
+_READ_FIELDS = frozenset({"model", "messages", "prompt", "images", "tools", "options"})
+
+
+def _request_fields(content: bytes) -> object:
+    """``content`` as the model server will read it, or raise: one JSON value,
+    no name twice, none of the gate's names in other capitals."""
+
+    def pairs(items: list[tuple[str, object]]) -> dict[str, object]:
+        if len({name for name, _ in items}) != len(items):
+            raise ModelUnchecked("a model request names a field twice")
+        return dict(items)
+
+    try:
+        body = json.loads(content, object_pairs_hook=pairs)
+    except (ValueError, UnicodeDecodeError):
+        raise ModelUnchecked("a model request isn't one JSON value") from None
+    if isinstance(body, dict) and any(
+        name.casefold() in _READ_FIELDS and name not in _READ_FIELDS for name in body
+    ):
+        raise ModelUnchecked("a model request names a field in capitals")
+    return body
+
+
 async def judge_request(request: httpx.Request, base: str | None = None) -> None:
     """Judge an httpx request to the model server at ``base`` (default: the
     request's own host and port): every one with a body, whatever its fields,
@@ -912,10 +1055,7 @@ async def judge_request(request: httpx.Request, base: str | None = None) -> None
     content = await request.aread()
     if not content:
         return
-    try:
-        body = json.loads(content)
-    except (ValueError, UnicodeDecodeError):
-        body = None
+    body = _request_fields(content)
     # A request that names no model (a plugin's usually) is the house's own
     # model for that kind of call, and is judged as that one.
     model = str(body.get("model") or "") if isinstance(body, dict) else ""
@@ -928,6 +1068,7 @@ async def judge_request(request: httpx.Request, base: str | None = None) -> None
         target = await judge(model or _house_default(body), base=base)
     if not target.covers(str(request.url)):
         raise ModelWaiting(WAITING_LINE)
+    request.extensions["domovoi_judged"] = judged_mark(request, content)
 
 
 def _house_default(body: object) -> str:

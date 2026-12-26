@@ -83,6 +83,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   still work), a weather add-on is passed over for Domovoi's own weather on
   loosely worded questions, chat voice mode is limited the same way, and your
   photos, videos and scans are not sent to a model outside your home.
+  A server address written by hand (with `/v1`, say) is read the same way
+  everywhere; one that can't be read is shown on the Models page and the AI
+  waits. A model server that only has a passing error no longer asks an admin
+  to agree: the AI says it can't check right now. An add-on's model request is
+  refused if it names a field twice or in capitals, or follows a redirect.
+  Chat voice mode stays off when its server is on another computer and points
+  at a model on its own. A password written into a server address is kept out
+  of the logs. Spoken news keeps its pauses.
 * **Upgrading all satellites has a Stop button, and copes with trouble better.** <!-- manual: updates -->
   **Stop** lets the satellite being upgraded finish and starts no more. A
   satellite that failed last time is tried last, so it can't hold up the

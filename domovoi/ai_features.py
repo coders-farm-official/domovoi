@@ -486,7 +486,9 @@ def model_server_of(url: str) -> str | None:
             break  # judged where it actually goes, below
     if where[1] == OLLAMA_DEFAULT_PORT:
         parts = urlsplit(str(url))
-        return f"{parts.scheme}://{parts.netloc}"
+        cut = max(parts.path.rfind("/api/"), parts.path.rfind("/v1/"))
+        prefix = parts.path[:cut] if cut >= 0 else parts.path
+        return f"{parts.scheme}://{parts.netloc}{prefix.rstrip('/')}"
     return None
 
 
@@ -608,6 +610,24 @@ def client_class(base: Any = None) -> Any:
     from domovoi import model_place
 
     class ModelDirectClient(base or httpx.AsyncClient):  # type: ignore[misc, valid-type]
+        async def _send_single_request(self, request: Any) -> Any:
+            """The last step before the wire, after every request hook and for
+            each redirect: what is sent is what was judged, and a model
+            request follows no redirect."""
+            url = str(request.url)
+            if not is_model_request(url):
+                return await super()._send_single_request(request)
+            if turned_off():
+                raise _connect_error_class()("a request to the language model", request=request)
+            content = await request.aread()
+            if request.extensions.get("domovoi_judged") != model_place.judged_mark(request, content):
+                await model_place.judge_request(request, model_server_of(url))
+            response = await super()._send_single_request(request)
+            if 300 <= response.status_code < 400:
+                await response.aclose()
+                raise model_place.ModelUnchecked(model_place.REDIRECT_LINE)
+            return response
+
         def _transport_for_url(self, url: Any) -> Any:
             if is_ollama(str(url)) and not model_place.proxied(str(url)):
                 return self._transport

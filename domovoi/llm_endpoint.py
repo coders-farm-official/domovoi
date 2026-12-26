@@ -33,6 +33,7 @@ Stdlib, :mod:`domovoi.config_env_writer`, :mod:`domovoi.egress` and
 from __future__ import annotations
 
 import ipaddress
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -41,6 +42,8 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from domovoi import config_env_writer, egress, net_safety
+
+log = logging.getLogger(__name__)
 
 OLLAMA = "ollama"
 OPENAI = "openai"
@@ -93,6 +96,8 @@ class Endpoint:
     plain_http_ok: str = ""
     #: The one origin an admin agreed to send to over the internet.
     internet_ok: str = ""
+    #: Why the saved address can't be used, for the Models page.
+    url_problem: str = ""
     #: Set for one call: never over the internet (the photo library).
     home_only: bool = False
 
@@ -113,13 +118,30 @@ def _usable_key(key: str) -> str:
     return key if len(key) <= MAX_KEY_CHARS and _KEY_RE.fullmatch(key or "") else ""
 
 
+_warned: set[str] = set()
+
+
 def _from(values: Mapping[str, str]) -> Endpoint:
     def get(name: str) -> str:
         return str(values.get(FIELDS[name]) or "").strip()
 
+    kind = OPENAI if get("llm_kind").lower() == OPENAI else OLLAMA
+    # The address is made canonical here, once, whatever wrote it (the
+    # dashboard, .env by hand, the environment, a restored backup): nothing
+    # past this point sees what was typed. One that can't be is no address.
+    url, problem = get("llm_openai_url"), ""
+    if url:
+        try:
+            url = normalize_url(url)
+        except Refused as e:
+            url, problem = "", str(e)
+            if kind == OPENAI and str(e) not in _warned:
+                _warned.add(str(e))
+                log.warning("the model server's address can't be used (%s): the AI waits", e)
     return Endpoint(
-        kind=OPENAI if get("llm_kind").lower() == OPENAI else OLLAMA,
-        url=get("llm_openai_url").rstrip("/"),
+        kind=kind,
+        url=url,
+        url_problem=problem,
         # A hand-set key with odd characters is no key: it would end up
         # in an HTTP library's error text.
         api_key=_usable_key(get("llm_api_key")),
@@ -227,15 +249,20 @@ def normalize_url(url: object) -> str:
         raise Refused("url", "Don't put a name or password in the address; use the API key box.")
     if parts.query or parts.fragment or "?" in text or "#" in text:
         raise Refused("url", "Leave off everything after a ? or # in the address.")
+    # A path a library would rewrite on the way out can't be kept as one.
+    if "%" in parts.path or any(piece in (".", "..") for piece in parts.path.split("/")):
+        raise Refused("url", "Leave \".\", \"..\" and \"%\" out of the address's path.")
     host = (parts.hostname or "").rstrip(".")
     if not host or "%" in host or not re.fullmatch(r"[A-Za-z0-9._:\-]+", host):
         raise Refused("url", "That address has no usable computer name in it.")
     netloc = f"[{host}]" if ":" in host else host.lower()
     if port is not None:
         netloc += f":{port}"
+    # Every trailing "/v1" (Domovoi adds its own), so that doing this twice
+    # changes nothing.
     path = parts.path.rstrip("/")
-    if path.endswith("/v1"):
-        path = path[:-3]
+    while path.endswith("/v1"):
+        path = path[:-3].rstrip("/")
     return f"{parts.scheme.lower()}://{netloc}{path}"
 
 
@@ -280,12 +307,16 @@ def classify(host: str) -> tuple[str, list[str]]:
 
 def check(
     url: str, *, plain_http_ok: str = "", internet_ok: str = "", home_only: bool = False,
+    canonical: bool = False,
 ) -> Target:
     """Whether Domovoi may send to ``url`` now. ``internet_ok`` and
     ``plain_http_ok`` are the origins an admin agreed to; a name that has
     moved to the internet since isn't covered. ``home_only`` refuses the
     internet whatever was agreed. Blocks on DNS. Raises :class:`Refused`."""
-    url = normalize_url(url)
+    if not canonical:  # an address just typed
+        url = normalize_url(url)
+    elif not url:
+        raise Refused("url", "Enter the server's address.")
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     offline = egress.internet_turned_off()
@@ -381,6 +412,7 @@ def view() -> dict[str, Any]:
     return {
         "kind": ep.kind,
         "url": ep.url,
+        "url_problem": ep.url_problem,
         "key_set": bool(ep.api_key),
         "model": ep.model,
         "tool_model": ep.tool_model,

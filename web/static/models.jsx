@@ -1026,6 +1026,11 @@ const ModelServerCard = ({ saved, onSaved, fire }) => {
             ))}
           </div>
         )}
+        {saved.url_problem && (
+          <div role="alert" style={{ fontSize: 13, color: 'var(--warn-ink, var(--warn))' }}>
+            {`The saved server address can’t be used, so the AI waits. ${saved.url_problem}`}
+          </div>
+        )}
         {saved.server_note && (
           <div role="alert" style={{ fontSize: 13, color: 'var(--warn-ink, var(--warn))' }}>{saved.server_note}</div>
         )}

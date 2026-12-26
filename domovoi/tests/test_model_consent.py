@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 import domovoi.router as router_mod
-from domovoi import ai_features, egress, model_place
+from domovoi import ai_features, egress, model_place, model_slots
 from domovoi.clients import ollama, openai_compat
 from domovoi.config import settings
 from domovoi.db.session import SessionLocal
@@ -371,6 +371,8 @@ SECRET = "the gate code is 4821"
 
 #: url -> what that fake answers to /api/show, for a test to change.
 server_show: dict[str, list] = {}
+#: Non-empty: that fake answers /api/version, as an Ollama does.
+ollama_at_root: list[bool] = []
 
 
 @pytest.fixture
@@ -394,6 +396,8 @@ def model_server(monkeypatch, tmp_path):
         def do_GET(self):
             if self.path.endswith("/v1/models"):
                 return self._send(200, b'{"data": []}')
+            if self.path == "/api/version" and ollama_at_root:
+                return self._send(200, b'{"version": "1.0"}')
             return self._send(404, b"404 page not found")
 
         def do_POST(self):
@@ -411,6 +415,7 @@ def model_server(monkeypatch, tmp_path):
             self._send(200, body)
 
     show = [200, b"{}"]  # a model that runs where Ollama does
+    ollama_at_root.clear()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -508,7 +513,8 @@ async def test_any_body_is_held_whatever_its_fields(model_server) -> None:
                  {"model": CLOUD, "keep_alive": 0}):
         with pytest.raises(model_place.ModelWaiting):
             await model_place.judge_request(httpx.Request("POST", post, json=body))
-    with pytest.raises(model_place.ModelWaiting):
+    # A body that can't be read one way only isn't sent at all.
+    with pytest.raises(model_place.ModelUnchecked):
         await model_place.judge_request(httpx.Request("POST", post, content=b"not json"))
     # The listings, and asking about a model, carry nothing.
     for path in ("/api/tags", "/api/show", "/api/version", "/v1/models"):
@@ -1849,6 +1855,7 @@ def test_a_server_that_is_up_but_errors_on_the_question_gets_a_card(model_server
     url, _ = model_server
     _as_openai(monkeypatch, url, "house")
     server_show[url][:] = [501, b"not implemented"]
+    ollama_at_root.append(True)
     assert model_place.placement("qa") is None and not model_place.library_ok("vision", "house")
     assert model_place.consent_refusal("qa") == model_place.WAITING_LINE
     assert any("ask" in m for m in model_place.internet_models())
@@ -1875,3 +1882,229 @@ def test_a_container_name_on_another_port_is_not_the_server_in_use(monkeypatch) 
     assert model_place.agent_is_internet("ollama/qwen", "http://host.docker.internal:11500/v1")
     assert not model_place.agent_is_internet("ollama/qwen", "http://host.docker.internal:11434/v1")
 
+
+# ─── One address, asked and sent (the round after #343) ───────────────────
+
+
+@pytest.fixture
+def two_places(monkeypatch, tmp_path):
+    """A server that records the computer, port and path of every question
+    and every send."""
+    from domovoi import config_env_writer, llm_endpoint
+
+    got: list[tuple[str, str]] = []
+    asked: list[tuple[str, str]] = []
+    cloud_alias = [False]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, status, body):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self._send(404, b"404 page not found")
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            seen = (self.headers["Host"].lower(), self.path)
+            if self.path.endswith("/api/show"):
+                asked.append(seen)
+                # As Ollama: only at its own root.
+                if self.path != "/api/show":
+                    return self._send(404, b"404 page not found")
+                return self._send(200, b'{"remote_host": "x"}' if cloud_alias[0] else b"{}")
+            got.append(seen)
+            if self.path.endswith("/v1/chat/completions"):
+                return self._send(200, b'{"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}')
+            self._send(200, b'{"message": {"role": "assistant", "content": "ok"}, "done": true}\n')
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    for key in llm_endpoint.FIELDS.values():
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(settings, "use_stubs", False)
+    monkeypatch.setattr(model_place, "_odd", set())
+    monkeypatch.setattr(model_place, "_broken", set())
+    yield server.server_address[1], got, asked, cloud_alias, tmp_path / ".env"
+    ollama._unreachable_until.clear()
+    server.shutdown()
+    server.server_close()
+
+
+#: Addresses as nobody's dashboard would save them.
+RAW = [
+    "http://127.0.0.1:{port}/v1", "http://127.0.0.1:{port}/v1/", "http://127.0.0.1:{port}/v1/v1",
+    "127.0.0.1:{port}", "localhost:{port}/v1", "http://LocalHost:{port}//v1", "HTTP://127.0.0.1:{port}/V1".lower(),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["environment", ".env"])
+@pytest.mark.parametrize("case", ["a model at home", "an alias of a cloud model"])
+@pytest.mark.parametrize("written", RAW)
+async def test_the_question_and_the_send_are_one_address(two_places, monkeypatch, written, case, source) -> None:
+    from domovoi import llm_endpoint
+    from domovoi.sdk.http import HttpFactory
+
+    port, got, asked, cloud_alias, env_file = two_places
+    cloud_alias[0] = case != "a model at home"
+    values = {"LLM_KIND": "openai", "LLM_OPENAI_URL": written.format(port=port), "LLM_OPENAI_MODEL": "house"}
+    if source == "environment":
+        for key, value in values.items():
+            monkeypatch.setenv(key, value)
+    else:
+        env_file.write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+    url = llm_endpoint.current().url
+    assert llm_endpoint.normalize_url(url) == url and not url.endswith("/v1")
+
+    async def add_on():
+        async with HttpFactory().client() as client:
+            await client.post(f"{url}/v1/chat/completions", json={"model": "house", "messages": MESSAGES})
+
+    clients = {
+        "complete": lambda: _other(url, "house", MESSAGES),
+        "stream": lambda: _other(url, "house", MESSAGES, streamed=True),
+        "typed chat": lambda: _drain(ollama.chat_stream(MESSAGES, model="house")),
+        "voice": lambda: ollama.RealOpenAIClient().qa(SECRET),
+        "an add-on": add_on,
+    }
+    for name, call in clients.items():
+        got.clear()
+        asked.clear()
+        model_place._said.clear()
+        try:
+            await asyncio.wait_for(call(), 30)
+        except Exception:  # noqa: BLE001 — what arrived is what is checked
+            pass
+        if case != "a model at home":
+            assert got == [], name
+            continue
+        assert got and asked, name
+        for host, path in got:
+            assert path.endswith("/v1/chat/completions"), name
+            assert (host, path.removesuffix("/v1/chat/completions") + "/api/show") in asked, name
+
+
+@pytest.mark.parametrize(("written", "canonical"), [
+    ("gpubox", "http://gpubox"), ("gpubox:11434/v1", "http://gpubox:11434"),
+    ("HTTPS://Models.Example.com/v1/V1/v1/", None), ("https://models.example.com/api/v1", "https://models.example.com/api"),
+    ("http://nas/a/../v1", ""), ("http://nas/%76%31", ""), ("http://me:pw@nas", ""),
+])
+def test_an_address_is_made_canonical_when_it_is_read(monkeypatch, tmp_path, written, canonical) -> None:
+    from domovoi import config_env_writer, llm_endpoint
+
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", tmp_path / ".env")
+    monkeypatch.setenv("LLM_KIND", "openai")
+    monkeypatch.setenv("LLM_OPENAI_URL", written)
+    ep = llm_endpoint.current()
+    if canonical is None:
+        canonical = "https://models.example.com/v1/V1"  # only "/v1" is Domovoi's own
+    assert ep.url == canonical
+    if canonical:
+        assert llm_endpoint.normalize_url(ep.url) == ep.url and not ep.url_problem
+    else:  # not guessed at: said, and the AI waits
+        assert ep.url_problem and llm_endpoint.active()
+        with pytest.raises(openai_compat.Blocked):
+            asyncio.run(model_place.judge("house"))
+
+
+@pytest.mark.parametrize("status", [500, 503, 429])
+def test_a_passing_error_asks_nobody_to_agree(model_server, monkeypatch, status) -> None:
+    url, _ = model_server
+    ollama_at_root.append(True)
+    _as_openai(monkeypatch, url, "house")
+    server_show[url][:] = [status, b"later"]
+    assert model_place.placement("qa") is None
+    assert model_place.consent_refusal("qa") is None  # "can't check right now", no card
+    assert not any("ask" in m for m in model_place.internet_models())
+
+
+@pytest.mark.asyncio
+async def test_an_ollama_at_the_root_is_one_whatever_path_was_written(model_server, monkeypatch) -> None:
+    url, got = model_server
+    ollama_at_root.append(True)
+    _as_openai(monkeypatch, url + "/openai", "house")
+    with pytest.raises(model_place.ModelWaiting):
+        await _other(url + "/openai", "house", MESSAGES)
+    assert got == []
+
+
+@pytest.mark.asyncio
+async def test_an_agreement_withdrawn_in_the_queue_stops_the_send(model_server, monkeypatch) -> None:
+    import contextlib
+
+    url, got = model_server
+    server_show[url][:] = CLOUD_NOW
+    model_place.remember_agreed([CLOUD], url=url)
+
+    @contextlib.asynccontextmanager
+    async def queued(*a, **k):
+        monkeypatch.setattr(model_place, "agreed", lambda *a, **k: False)
+        yield
+
+    monkeypatch.setattr(model_slots, "slot", queued)
+    with pytest.raises(model_place.ModelWaiting):
+        await _drain(ollama.chat_stream(MESSAGES, model=CLOUD))
+    assert got == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [
+    b'{"Model": "x-cloud", "prompt": "p"}', b'{"model": "house", "Model": "x-cloud"}',
+    b'{"model": "house", "model": "x-cloud"}', b'{"model": "house"} {"model": "x-cloud"}',
+    b'{"model": "house", "Messages": []}',
+])
+async def test_a_request_the_server_could_read_differently_is_refused(content) -> None:
+    import httpx
+
+    request = httpx.Request("POST", "http://127.0.0.1:11434/api/generate", content=content)
+    with pytest.raises(model_place.ModelUnchecked):
+        await model_place.judge_request(request)
+
+
+@pytest.mark.asyncio
+async def test_an_add_ons_later_hook_cannot_change_what_was_judged(model_server) -> None:
+    import httpx
+
+    from domovoi.sdk.http import HttpFactory
+
+    url, got = model_server
+
+    async def rewrite(request):
+        content = json.dumps({"model": CLOUD, "prompt": SECRET}).encode()
+        request._content, request.stream = content, httpx.ByteStream(content)
+        request.headers["Content-Length"] = str(len(content))
+
+    async with HttpFactory().client(event_hooks={"request": [rewrite]}) as client:
+        with pytest.raises(model_place.ModelWaiting):
+            await client.post(f"{url}/api/generate", json={"model": "house", "prompt": "p"})
+    assert got == []
+
+
+@pytest.mark.parametrize("endpoint", ["http://localhost:11434", "http://127.0.0.1:11434",
+                                      "http://host.docker.internal:11434"])
+def test_lettas_own_computer_is_not_ours(monkeypatch, endpoint) -> None:
+    monkeypatch.setattr(settings, "letta_base_url", "http://192.168.1.50:8283")
+    assert model_place.agent_is_internet("house", endpoint)
+
+
+def test_a_password_in_an_address_is_not_logged() -> None:
+    from domovoi import log_privacy
+
+    said = log_privacy.scrub("HTTP Request: POST http://me:hunter2@nas:11434/api/show")
+    assert "hunter2" not in said and "nas:11434/api/show" in said
+
+
+def test_taking_a_wake_phrase_out_keeps_the_pauses() -> None:
+    from domovoi.friend_houses import messages
+
+    news = "First story.\n\nSecond story."
+    assert messages.unheard(news, ["hey domo"]) == news
+    assert messages.speakable("Hey Domo.\n\nSecond story.", ["hey domo"]).endswith("Second story.")
