@@ -61,7 +61,6 @@ from typing import Any
 
 from sqlalchemy import text
 
-from domovoi.config import settings
 from domovoi.friend_houses import connect as fc
 from domovoi.friend_houses import envelope as fe
 from domovoi.friend_houses import identity as fid
@@ -726,6 +725,10 @@ def _builtin_wake_phrases() -> set[str]:
         pass
     # The assistant's name as written too: the list above keeps a to z only,
     # which runs "Mister Biscuit" together and spoils "Zo\u00eb".
+    # Imported here: a module-level object in this package is state the tests
+    # put back after each one (domovoi/tests/fh_state_reset.py).
+    from domovoi.config import settings
+
     # A name with vowel signs would split into pieces that are words of their
     # own, so only one made of whole letters is added.
     written = unicodedata.normalize("NFC", (settings.bot_name or "").lower())
