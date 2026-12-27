@@ -323,6 +323,11 @@ extension RoomEngine {
             s.lateMute.onReady(now: parts.clock(), house: s.house ?? "")
         }
         if let again { send(again) }
+        // The Mute as it is now (a restart while muted, a change made while
+        // the socket was down), after every `ready`, never a stale one.
+        sendLock.lock()
+        sendMicState()
+        sendLock.unlock()
         outcome?.complete("ready")
         send(RoomProtocol.volumeStatus(level: parts.gain.level))
         sendConfigStatus()
@@ -369,7 +374,7 @@ extension RoomEngine {
     /// core lists it. Sent once: every caller returns straight after.
     func tellStopped(claim: Int?, utt: Int?, reason: String) {
         let revoked = claim != nil && claims.revoked(claim)
-        if let frame = WakeClaim.stoppedFrame(claim: claim, revoked: revoked, utt: utt, reason: reason) { send(frame) }
+        if let frame = WakeClaim.stoppedFrame(claim: claim, revoked: revoked, utt: utt, reason: reason) { sendThenMicState(frame) }
     }
 
     func onError(reason: String?, code: String?) {

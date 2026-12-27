@@ -77,6 +77,8 @@ public enum CallNotices {
     public static let roomBusy = "That room is already in a call."
     public static let roomOffline = "That room isn't connected right now."
     public static let stopped = "The call stopped unexpectedly."
+    /// A mute ended the call (`target_muted`, `domovoi/mic_state.py`).
+    public static let mutedEnded = DropInStrings.mutedEnded
 
     static let tryAnotherNetwork = "This network may block direct calls. Try Wi-Fi or another network."
     static let tryAgain = "Try again."
@@ -125,6 +127,8 @@ public enum CallNotices {
             return CallNotice(words: roomBusy, tryLine: tryLater, action: message)
         case "room_offline":
             return CallNotice(words: roomOffline, action: message)
+        case DropInStrings.muted:
+            return CallNotice(words: mutedEnded)
         default:
             // A reason from the house this build knows words for.
             if let said = AwayCallStrings.reasons[reason] { return CallNotice(words: said) }
@@ -153,6 +157,7 @@ public enum CallNotices {
         case "no_answer": return "nobody answered"
         case "caller_cancelled": return "the caller hung up before an answer"
         case "calls_off": return "calls were switched off"
+        case DropInStrings.muted: return DropInStrings.mutedEnded
         // `DropInStrings.connectionLost` ("connection lost") was retired on
         // main for Android's cut-off sentence; the room's own lower-case
         // `closed` keeps its words here.

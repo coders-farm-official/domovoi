@@ -122,6 +122,22 @@ public enum DropInStrings {
         return said
     }
 
+    /// The refusal code for a muted microphone (`domovoi/mic_state.py` `CODE`),
+    /// on an `error` frame, a call's `ERR`, a `listen_stopped`, and as a
+    /// `dropin_end` reason.
+    public static let muted = "target_muted"
+
+    /// The words when the house sent none (`mic_state.py` `ONE`).
+    public static let mutedRoom = "That room's microphone is muted."
+
+    /// A drop-in or a listen-in that a mute ended (`dropin_end` reason
+    /// ``muted``).
+    public static let mutedEnded = "That room's microphone was muted, so the call ended."
+
+    /// What a person on a call is told the other room did (`peer_mic`) when
+    /// the frame carries no sentence of its own.
+    public static let peerMuted = "The room muted its microphone."
+
     /// `dropinRefusalWords`, `DropinCallClient.kt:284-294`, word for word. An unknown code gets ``couldNotConnect``:
     /// a raw code is never shown (the house's own sentence, when it sends one,
     /// comes through ``refusal(_:detail:room:)``).
@@ -132,6 +148,10 @@ public enum DropInStrings {
         case "target_busy": return "that room is already in a call"
         case "initiator_busy": return "this phone is already in a call"
         case "disabled": return "drop-in is turned off in settings"
+        // `domovoi/mic_state.py` `ONE`. The house's own sentence (it names
+        // every microphone of the room) comes through
+        // ``refusal(_:detail:room:)`` first.
+        case muted: return mutedRoom
         case "log_unavailable", "unavailable": return "the call couldn't start. try again in a moment"
         // `unauthorized` is the core's own code when the upgrade carried no
         // household token (`phone_dropin.py:44-51`); Android's words

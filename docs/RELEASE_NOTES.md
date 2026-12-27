@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
+  (next iPhone app release). A phone set up as a room now tells the house
+  whenever its Mute changes, including after the app restarts or reconnects
+  while muted. A drop-in, a call or a listen-in to a muted room is refused with
+  the house's words ("That room's microphone is muted."), and one already
+  going ends when the room is muted ("That room's microphone was muted, so the
+  call ended."). In a call someone answered, the call stays up and shows a line
+  when the room mutes. A house that doesn't know about this yet is told nothing
+  new.
+
 * **iPhone: music, podcasts and audiobooks keep playing behind your own <!-- manual: phone-music -->
   proxy or tunnel** (next iPhone app release). A paired phone now sends your
   house's pairing key with the audio address for a song, an episode or a

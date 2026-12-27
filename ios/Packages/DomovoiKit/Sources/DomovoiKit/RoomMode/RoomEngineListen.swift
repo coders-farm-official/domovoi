@@ -287,7 +287,13 @@ extension RoomEngine {
         // no added delay.
         var claim: Int?
         if claimsActive() {
-            let (n, decision) = claimWake(l, word: wakeWord ?? l.words.first ?? shared.withLock { $0.wakeWord }, score: wakeScore)
+            let (n, decision, mutedFirst) = claimWake(l, word: wakeWord ?? l.words.first ?? shared.withLock { $0.wakeWord }, score: wakeScore)
+            if mutedFirst {
+                // Muted before the claim could go: none went, so the turn
+                // is cancelled below with no claim to speak of.
+                try turnAfterWake(l, ears, firstTrigger: firstTrigger, wokeAt: wokeAt, wakeScore: wakeScore, wakeWord: wakeWord, claim: nil)
+                return
+            }
             if decision.role != .owner {
                 try quietListen(l, ears, claim: n, decision: decision)
                 ears.resetWake()
@@ -313,12 +319,15 @@ extension RoomEngine {
     /// Sends `wake_claim` and waits for its grant; no answer is owning the
     /// turn. The microphone keeps buffering meanwhile (``RoomAudioSource``'s
     /// two-second ring), so what is said during the wait is not lost.
-    func claimWake(_ l: RoomListening, word: String, score: Float?) -> (Int, WakeClaim.Decision) {
+    /// A Mute since the turn began (or now) sends no claim: the house takes
+    /// a claim as proof of an open microphone. The last answer says so.
+    func claimWake(_ l: RoomListening, word: String, score: Float?) -> (Int, WakeClaim.Decision, Bool) {
         let claim = claims.open()
         let floor = WakeClaim.floorDbfs(l.preWake)
-        let sent = send(RoomProtocol.wakeClaim(claim: claim, word: word, score: score, floorDbfs: floor))
-        let grant = claims.await(claim, timeoutMS: sent ? parts.claimWaitMS : 0)
-        return (claim, WakeClaim.decide(grant))
+        seams.withLock { $0.beforeClaim }?()
+        let result = sendUnlessMuted(RoomProtocol.wakeClaim(claim: claim, word: word, score: score, floorDbfs: floor), mutes: l.mutes)
+        let grant = claims.await(claim, timeoutMS: result == .sent ? parts.claimWaitMS : 0)
+        return (claim, WakeClaim.decide(grant), result == .muted)
     }
 
     /// A claim answered `quiet`: no chime, no greeting, no music stop. The
@@ -380,7 +389,7 @@ extension RoomEngine {
         update { $0.micLive = false }
         // A call that opened under the stream: none of it is to be used.
         if canCancel && callOpening { reason = WakeClaim.call }
-        send(RoomProtocol.quietEnd(claim: claim, frames: stream.frames, reason: reason))
+        sendThenMicState(RoomProtocol.quietEnd(claim: claim, frames: stream.frames, reason: reason))
     }
 
     func turnAfterWake(
@@ -414,6 +423,15 @@ extension RoomEngine {
             }
             ears.resetWake()
             ears.resetVoice()
+            return
+        }
+        // Muted since this turn began (the Mute tapped after the wake, even
+        // if unmuted again): no music stop, no greeting, no chime. A claim
+        // that went out is cancelled; none went if the Mute came first.
+        if muteHit(l) {
+            tellStopped(claim: claim, utt: nil, reason: WakeClaim.muted)
+            ears.resetWake()
+            setPhase(.listening)
             return
         }
         shared.withLock { $0.pendingMusic = nil }
@@ -581,10 +599,19 @@ extension RoomEngine {
             tellStopped(claim: claim, utt: utt, reason: WakeClaim.muted)
             return .cancelled
         }
-        guard send(RoomProtocol.utteranceStart(trigger: trigger, utt: utt, backlogMS: 0, wakeMS: wakeMS,
-                                               wakeScore: wakeScore, wakeWord: wakeWord, claim: claim)) else {
+        seams.withLock { $0.beforeUtteranceStart }?()
+        switch sendUnlessMuted(RoomProtocol.utteranceStart(trigger: trigger, utt: utt, backlogMS: 0, wakeMS: wakeMS,
+                                                          wakeScore: wakeScore, wakeWord: wakeWord, claim: claim), mutes: l.mutes) {
+        case .sent: break
+        case .failed:
             shared.withLock { $0.captureUtt = nil }
             return .dropped
+        case .muted:
+            // Muted in the last moment: no start went, so only the claim
+            // (if one went) is cancelled.
+            shared.withLock { $0.captureUtt = nil }
+            tellStopped(claim: claim, utt: nil, reason: WakeClaim.muted)
+            return .cancelled
         }
         setPhase(.capturing)
         update { $0.micLive = true }

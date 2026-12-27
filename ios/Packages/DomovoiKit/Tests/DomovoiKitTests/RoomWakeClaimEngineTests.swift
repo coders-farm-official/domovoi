@@ -1393,6 +1393,84 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         XCTAssertFalse(r.engine.shared.withLock { $0.responseEndSeen })
     }
 
+
+    // MARK: - the Mute the house believes (`mic_state`)
+
+    private static let withMic = withCancel + ["mic_state"]
+
+    /// The Mute the house last heard: the `muted` of the last `mic_state`,
+    /// and whether that frame is also the last frame of any kind.
+    private func lastWord(_ s: FakeRoomSocket) -> (muted: Bool?, last: Bool) {
+        let frames = s.frames
+        guard let at = frames.lastIndex(where: { $0["type"]?.stringValue == "mic_state" }) else { return (nil, false) }
+        var muted: Bool?
+        if case .bool(let b)? = frames[at]["muted"] { muted = b }
+        return (muted, at == frames.count - 1)
+    }
+
+    /// A Mute that lands after the turn took its count and before the claim
+    /// goes: no claim goes (the house reads one as an open microphone), and
+    /// the house's last word is `mic_state {muted: true}`.
+    func testAMuteBetweenTheWakeAndTheClaimSendsNoClaim() throws {
+        let r = rig(ready: Self.ready(features: Self.withMic, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        let fired = RoomLock(false)
+        let stopsBefore = r.music.stops.withLock { $0 }
+        r.engine.seams.withLock { $0.beforeClaim = { [weak engine = r.engine] in
+            engine?.setMuted(true)
+            fired.withLock { $0 = true }
+        } }
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.release(1)
+        waitFor("the window") { fired.withLock { $0 } }
+        waitFor("the turn is over") { !r.engine.shared.withLock { $0.inTurn } }
+        XCTAssertTrue(claimFrames(socket).isEmpty, "a claim after the mute would say the microphone is open")
+        XCTAssertEqual(0, r.clips.chimes, "no chime or greeting for a muted turn")
+        XCTAssertEqual(0, r.music.stops.withLock { $0 } - stopsBefore, "the music is not stopped")
+        XCTAssertNil(socket.first("utterance_start"))
+        let word = lastWord(socket)
+        XCTAssertEqual(true, word.muted)
+        XCTAssertTrue(word.last, "\(socket.types())")
+    }
+
+    /// The same window before the trigger `utterance_start`.
+    func testAMuteBetweenTheClaimAndTheUtteranceStartSendsNoStart() throws {
+        let r = rig(ready: Self.ready(features: Self.withMic, room: Self.claimRoom), claimWaitMS: WakeClaim.failOpenMS)
+        let socket = try up(r, held: false)
+        let fired = RoomLock(false)
+        r.engine.seams.withLock { $0.beforeUtteranceStart = { [weak engine = r.engine] in
+            engine?.setMuted(true)
+            fired.withLock { $0 = true }
+        } }
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        waitFor("the window") { fired.withLock { $0 } }
+        waitFor("the turn is over") { !r.engine.shared.withLock { $0.inTurn } }
+        XCTAssertNil(socket.first("utterance_start"))
+        XCTAssertEqual(true, lastWord(socket).muted)
+        // Whatever follows the claim, the last thing said is the Mute.
+        XCTAssertTrue(lastWord(socket).last, "\(socket.types())")
+    }
+
+    /// A claim that is then told to stand down sends nothing more: the last
+    /// frame is still `mic_state` with the current state, so the house never
+    /// keeps the "open" the claim implied. A Mute after it says so too.
+    func testAfterAClaimThatStandsDownTheLastFrameIsTheCurrentMute() throws {
+        let r = rig(ready: Self.ready(features: Self.withMic, room: Self.claimRoom))
+        let socket = try up(r, held: true)
+        r.source.queue(FakeRoomEars.wakeMark, frames: 1)
+        r.source.release(1)
+        waitFor("wake_claim") { !self.claimFrames(socket).isEmpty }
+        var word = lastWord(socket)
+        XCTAssertEqual(false, word.muted)
+        XCTAssertTrue(word.last, "the claim is followed by the Mute: \(socket.types())")
+        r.engine.setMuted(true)
+        socket.say(#"{"type":"wake_grant","claim":1,"turn":"t1","role":"quiet","stream_ms":0}"#)
+        waitFor("the turn is over") { !r.engine.shared.withLock { $0.inTurn } }
+        word = lastWord(socket)
+        XCTAssertEqual(true, word.muted)
+        XCTAssertTrue(word.last, "\(socket.types())")
+    }
+
 }
 
 private extension RoomJSON {
