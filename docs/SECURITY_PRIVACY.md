@@ -99,7 +99,7 @@ default name) that names nobody is still treated as outside, and never as
 browser is asked to sign in for what the page reads and changes. A page on another
 site driving a browser here is not a visitor: a browser that says so
 (`Sec-Fetch-Site: cross-site`) meets the usual cross-site checks, and a change
-it sends under its own `Origin` is never taken as this PC's (one that hides
+it sends under a public `Origin` is never taken as this PC's (one that hides
 it, `Origin: null`, is left to those checks).
 Because of
 this, a browser on the server itself has to open Domovoi as `localhost`, by
