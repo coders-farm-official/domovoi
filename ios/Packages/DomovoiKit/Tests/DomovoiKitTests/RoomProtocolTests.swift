@@ -32,6 +32,9 @@ final class RoomProtocolTests: XCTestCase {
         // claiming device adds, at the end of its `supports`.
         if case .array(var supports)? = want["supports"], let adds = try fixtures()["room_turns"]?["hello_supports_adds"]?.stringValue {
             supports.append(.string(adds))
+            // And `mic_state` (the Mute, after the claim): the fixture's own
+            // ability, which the room's hello adds at the end.
+            supports.append(.string(RoomProtocol.micStateAbility))
             want["supports"] = .array(supports)
         }
         // Several words per room (1.4.0): a fresh room (no model loaded yet)

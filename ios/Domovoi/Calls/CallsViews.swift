@@ -20,6 +20,12 @@ struct CallsCallCard: View {
                         .font(.footnote.monospacedDigit())
                         .foregroundStyle(Color.fgMuted)
                 }
+                if case .live = call.phase, let note = calls.peerMicNote {
+                    Text(verbatim: note)
+                        .font(.footnote)
+                        .foregroundStyle(Color.fgMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: 12) { controls(call) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

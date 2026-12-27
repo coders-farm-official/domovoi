@@ -851,6 +851,33 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertEqual(m.call?.phase, .ended("This network doesn't give the phone an address the house can reach."))
     }
 
+    /// `call.start` refused for a muted room (`target_muted`): the house's
+    /// words as written, else "That room's microphone is muted.".
+    func testAMutedRoomRefusalShowsItsDetailElseTheFallback() async {
+        link.replies["call.start"] = .err("target_muted", "The microphones in that room are muted.")
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        XCTAssertEqual(m.call?.phase, .ended("The microphones in that room are muted."))
+        XCTAssertFalse(link.ops().contains("call.media"))
+
+        link.replies["call.start"] = .err("target_muted", "")
+        m.dismiss()
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        XCTAssertEqual(m.call?.phase, .ended("That room's microphone is muted."))
+    }
+
+    /// A mute that ends a call from away.
+    func testAMuteEndingACallFromAwaySaysSo() async {
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { link.ops().contains("call.media") }
+        link.event("call.media", ["type": "ended", "reason": "target_muted"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("That room's microphone was muted, so the call ended."))
+    }
+
     /// The link not opening is told to the house as `call.result`, and the
     /// house's `ended` says why.
     func testAFailedLinkIsReported() async {

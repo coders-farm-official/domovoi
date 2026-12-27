@@ -52,7 +52,22 @@ public enum RoomProtocol {
         // One turn per wake word (1.5.0, ``WakeClaim``): in a room with
         // another satellite the phone claims each wake.
         out.append(WakeClaim.ability)
+        // A muted microphone is never opened for a drop-in or a listen-in
+        // (domovoi/mic_state.py): the house is told every Mute change.
+        out.append(micStateAbility)
         return out
+    }
+
+    /// The satellite ability, and the `ready.features` name, of ``micState(muted:)``
+    /// (`domovoi/mic_state.py` `ABILITY`).
+    public static let micStateAbility = "mic_state"
+
+    /// `{"type":"mic_state","muted":bool}` (domovoi/streaming.py's `mic_state`
+    /// frame): what this phone's Mute is. Only to a core whose
+    /// `ready.features` lists `mic_state` (``gatedTypes``): after every
+    /// `ready` and at every change.
+    public static func micState(muted: Bool) -> Frame {
+        ["type": .string("mic_state"), "muted": .bool(muted)]
     }
 
     /// `RoomProtocol.kt:56-73`.
@@ -235,6 +250,8 @@ public enum RoomProtocol {
         // One turn per wake word (``WakeClaim``).
         "wake_claim": WakeClaim.ability,
         "quiet_end": WakeClaim.ability,
+        // The Mute, said to a core that takes it (``micState(muted:)``).
+        "mic_state": micStateAbility,
         // A capture the owner stopped with no `utterance_end` (mute, a call).
         "capture_cancel": WakeClaim.cancelAbility,
     ]

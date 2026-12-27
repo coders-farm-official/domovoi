@@ -182,6 +182,9 @@ public final class CallsModel {
     public private(set) var call: CallsCall?
     public private(set) var muted = false
     public private(set) var elapsedSec = 0
+    /// What the room said of its own Mute during a live call (`peer_mic`),
+    /// or nil. The call stays up; the screen shows this line under its title.
+    public private(set) var peerMicNote: String?
     /// Turning ringing on or off is under way.
     public private(set) var settingUp = false
     /// The last setup refusal, as a sentence.
@@ -511,7 +514,7 @@ public final class CallsModel {
             answered(callID, path: path)
         case .error(let code, let callID, _):
             if let callID { callError(code, callID) } else { lineRefusal(code) }
-        case .pong, .other:
+        case .pong, .other, .peerMic:
             break
         }
     }
@@ -785,12 +788,19 @@ public final class CallsModel {
             audioOut.sendText(sig)
             return
         }
+        if let frame = CallsFrames.parse(text), case .peerMic(let muted, let detail) = frame {
+            // The room's Mute during a call a person answered: the call
+            // stays up, and this line says so. An unmute clears it.
+            peerMicNote = muted ? (DropInStrings.houseRefusalSentence(detail) ?? DropInStrings.peerMuted) : nil
+            return
+        }
         if let frame = CallsFrames.parse(text), case .error(let code, _, let detail) = frame {
             // The house's own sentence when it sent a plain one (Android's
             // `houseRefusalSentence`, `DropinCallClient.kt:271`), else the
-            // answer-lost words as before.
+            // answer-lost words as before. A muted room has words of its own.
             endCall(c, DropInStrings.houseRefusalSentence(detail)
-                ?? (code == "call_gone" ? CallsStrings.roomHungUp : CallsStrings.couldntOpen), stop: .failed)
+                ?? (code == DropInStrings.muted ? DropInStrings.mutedRoom
+                    : code == "call_gone" ? CallsStrings.roomHungUp : CallsStrings.couldntOpen), stop: .failed)
             return
         }
         guard let frame = DropInFrame.parse(text) else { return }
@@ -805,7 +815,8 @@ public final class CallsModel {
             startClock()
             ringer?.callConnected(id: c.id)
         case "dropin_end":
-            endCall(c, c.phase == .live ? CallsStrings.ended : CallsStrings.couldntOpen, stop: .callerEnded)
+            endCall(c, frame.reason == DropInStrings.muted ? DropInStrings.mutedEnded
+                        : c.phase == .live ? CallsStrings.ended : CallsStrings.couldntOpen, stop: .callerEnded)
         default:
             break
         }
@@ -857,6 +868,7 @@ public final class CallsModel {
         }
         lease?.release()
         lease = nil
+        peerMicNote = nil
         muted = false
         var ended = c
         ended.phase = .ended(sentence)

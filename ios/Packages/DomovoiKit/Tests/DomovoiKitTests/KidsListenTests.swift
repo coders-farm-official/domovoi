@@ -270,6 +270,24 @@ final class KidsListenTests: XCTestCase {
         XCTAssertEqual(rig.model.state, .ended(note: "You're no longer a parent for the Nursery, so listening stopped."))
     }
 
+    /// A muted room: the house's `detail` is shown (a mid-listen mute and a
+    /// refused start both send `listen_stopped`), else the drop-in words.
+    func testListenStoppedForAMutedRoomShowsTheDetailElseTheFallback() async {
+        for (frame, note) in [
+            (#"{"type":"listen_stopped","code":"target_muted","detail":"That room's microphone is muted."}"#,
+             "That room's microphone is muted."),
+            (#"{"type":"listen_stopped","code":"target_muted","detail":"The microphones in that room are muted."}"#,
+             "The microphones in that room are muted."),
+            (#"{"type":"listen_stopped","code":"target_muted"}"#, "That room's microphone is muted."),
+        ] {
+            let rig = rig()
+            await live(rig)
+            say(rig, frame)
+            await settle({ !rig.model.state.isBusy }, "stopped")
+            XCTAssertEqual(rig.model.state, .ended(note: note), frame)
+        }
+    }
+
     func testListenStoppedWithoutWordsFallsBackToTheCodesWords() async {
         let rig = rig()
         await rig.model.refresh()

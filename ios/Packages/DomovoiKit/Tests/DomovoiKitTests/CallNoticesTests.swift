@@ -103,6 +103,9 @@ final class CallNoticesTests: XCTestCase {
         XCTAssertEqual(CallNotices.dropInEnded("caller_cancelled"), "the caller hung up before an answer")
         XCTAssertEqual(CallNotices.dropInEnded("calls_off"), "calls were switched off")
         XCTAssertEqual(CallNotices.dropInEnded("closed"), "connection lost")
+        XCTAssertEqual(CallNotices.dropInEnded("target_muted"), "That room's microphone was muted, so the call ended.")
+        XCTAssertEqual(CallNotices.forReason("target_muted", messagePath: true),
+                       CallNotice(words: "That room's microphone was muted, so the call ended.", reason: "target_muted"))
         XCTAssertEqual(CallNotices.dropInEnded("silence"), "the call stopped unexpectedly")
     }
 

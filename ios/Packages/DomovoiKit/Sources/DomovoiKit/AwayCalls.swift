@@ -482,6 +482,7 @@ public enum AwayCallStrings {
         "calls_off": "Calls are turned off in this house.",
         "calls_away_off": "Calls from away are turned off in this house.",
         "room_offline": "That room isn't connected right now.",
+        "target_muted": DropInStrings.mutedRoom,
         "room_no_aec": "That room can't take calls. It needs a microphone that cancels echo.",
         "room_busy": "That room is already in a call.",
         "kids_room": "That's a kids' room. Only its parents or an admin can listen in, at home.",

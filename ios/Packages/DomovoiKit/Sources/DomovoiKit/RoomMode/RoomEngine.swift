@@ -519,11 +519,24 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             if on { s.muteCount += 1 }
         }
         if on { muteQuietStream() }
+        // Still under the send lock: the frame says the Mute as it is now,
+        // and a `ready` landing at the same time says it after this one.
+        sendMicState()
         sendLock.unlock()
         update {
             $0.muted = on
             if on { $0.micLive = false }
         }
+    }
+
+    /// The Mute as it is now, to a house that said `mic_state` in its
+    /// `ready.features` and only on a session it has accepted. Read at the
+    /// moment of sending, never carried from an earlier one. The caller holds
+    /// ``sendLock``, so two of these never cross.
+    func sendMicState() {
+        let (muted, ready, features): (Bool, Bool, Set<String>) = shared.withLock { ($0.muted, $0.ready, $0.features) }
+        guard ready, features.contains(RoomProtocol.micStateAbility) else { return }
+        send(RoomProtocol.micState(muted: muted))
     }
 
     /// A mute after a quiet stream already over, whose turn may still be
