@@ -116,6 +116,15 @@ def confirmation(name: str) -> str:
     return f"Okay, I'll speak in {name}'s voice now."
 
 
+async def _said_confirmation(name: str) -> str:
+    """:func:`confirmation` as a room is told it: the assistant's name may
+    be a voice's, and is left in."""
+    from domovoi.friend_houses import messages
+
+    return messages.unheard(confirmation(name), messages.without_assistant_name(
+        await messages.wake_phrases()))
+
+
 async def apply(app: Any, room_id: str, name: str | None) -> dict[str, Any]:
     """Set ``room_id``'s voice from the dashboard, as "switch to <name>'s
     voice" said in the room would:
@@ -171,8 +180,8 @@ async def apply(app: Any, room_id: str, name: str | None) -> dict[str, Any]:
                 400, f"{room_id}'s device keeps a voice of its own: pick one by name")
         try:
             await session.announce(
-                confirmation(name), defer_to_capture=True, voice=name,
-                pi_action="set_voice", pi_action_arg=name, kind="user",
+                await _said_confirmation(name), defer_to_capture=True, voice=name,
+                pi_action="set_voice", pi_action_arg=name, kind="user", own_words=True,
             )
         except Exception as e:  # noqa: BLE001 - AnnounceNotStarted / Interrupted / a dead socket
             reason = getattr(e, "reason", None)
@@ -201,7 +210,8 @@ async def apply(app: Any, room_id: str, name: str | None) -> dict[str, Any]:
         spoken = name or (default or {}).get("name")
         if spoken:
             try:
-                await session.announce(confirmation(spoken), defer_to_capture=True, kind="user")
+                await session.announce(await _said_confirmation(spoken), defer_to_capture=True,
+                                       kind="user", own_words=True)
                 said = True
             except Exception as e:  # noqa: BLE001 - kept anyway; the room was busy
                 log.info("room voice: %s did not say the confirmation: %s", room_id, e)

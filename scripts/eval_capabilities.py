@@ -937,7 +937,9 @@ FIXTURE_READS: list[tuple[str, re.Pattern[str], Any]] = [
      lambda h, p: [{"board": "android_room" if h.get("asker") == "room_mode_phone" else "pi"}]),
     # The household's own wake words (saved words are read back without
     # them): none.
-    ("wake words", re.compile(r"SELECT phrase FROM wake_words", re.I), lambda h, p: []),
+    ("wake words", re.compile(r"SELECT slug, phrase FROM wake_words", re.I), lambda h, p: []),
+    ("wake rooms", re.compile(r"SELECT room_id, state, slug, slugs FROM room_wake_words", re.I),
+     lambda h, p: []),
 ]
 
 

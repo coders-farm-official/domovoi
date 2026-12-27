@@ -4971,6 +4971,7 @@ class StreamSession:
             # after a disconnect, unlike the live caches around it: it is
             # the room's last known word, and an offline room still has one.
             wake = _clean_wake_slug(ctrl.get("wake_word"))
+            self.wake_word_reported = wake
             if wake is not None:
                 words = getattr(self.ws.app.state, "satellite_wake_word", None)
                 if words is None:
@@ -7723,6 +7724,9 @@ class StreamSession:
                 if target is None or target is self:
                     continue
                 try:
+                    # announce() leaves wake phrases out itself. Nothing is
+                    # awaited before it here: the speaker may hang up right
+                    # after its reply, and the message must still go.
                     await target.announce(
                         response.announce_text, kind="user",
                         origin=held_announcements.Origin("voice", ask_room=self.room_id))
@@ -9671,8 +9675,15 @@ class StreamSession:
         during_call: bool = False,
         hold: bool = True,
         origin: "held_announcements.Origin | None" = None,
+        own_words: bool = False,
     ) -> bool | None:
         """Inject a TTS-synthesized announcement into this Pi's stream.
+
+        A wake phrase in use in the house is left out of ``text``, so a new
+        caller is safe without thinking about it. ``own_words=True``: a
+        fixed line of the house's own that has to say such a word, with
+        nothing outside, stored or model-written left unfiltered in it
+        (every such call is listed in tests/test_wake_own_words.py).
 
         A satellite that is itself on a call doesn't say it then: it is held
         and said once the room's call is over (``_hold_announcement``), and
@@ -9772,6 +9783,11 @@ class StreamSession:
         ``announced_to`` list. The dead session is also removed from
         ``active_sessions`` so the next broadcast doesn't try again.
         """
+        if text and not own_words:
+            from domovoi.friend_houses import messages as wake_words
+
+            # The last read, no await: nothing here may wait on a database.
+            text = wake_words.unheard(text, wake_words.known_wake_phrases()) or "."
         # A device whose hello declared `supports` without
         # "announce_after_session_end" never said it plays out-of-turn
         # speech: nothing is sent, and `reason='unsupported'` tells the

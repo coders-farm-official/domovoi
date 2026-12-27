@@ -200,6 +200,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Answers are checked so they don't say the wake word aloud.** A wake word <!-- manual: talk -->
   in something a model wrote is left out. This helps against slips; it is not
   a guarantee.
+* **Only the wake words your rooms use are left out of what is said.** A name <!-- manual: talk -->
+  like Alexa or Jarvis is said unless a satellite or phone in room mode wakes
+  on that word. Announcements, song and book titles, headlines and lists are
+  now checked too.
 * **Domovoi no longer drops names that sound like a wake word.** Only a whole <!-- manual: talk -->
   wake word is left out of what it says aloud, friends' messages included, so
   "Alex" is no longer taken for "Alexa". The other side of this: a word that

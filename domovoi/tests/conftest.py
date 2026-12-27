@@ -501,6 +501,10 @@ def _isolate_update_state(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(self_restart, "_UNIT_DIRS", (str(tmp_path / "no-systemd-units"),))
     monkeypatch.setattr(self_restart, "_REQUEST", None)
+    # Nor the wake phrases one test's house had.
+    ollama = sys.modules.get("domovoi.clients.ollama")
+    if ollama is not None:
+        monkeypatch.setattr(ollama, "_WAKE_PHRASES", None)
     # Nor is one room's upgrade, which would hold the next test's pull.
     main = sys.modules.get("domovoi.main")
     if main is not None:

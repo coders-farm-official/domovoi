@@ -738,24 +738,121 @@ def _builtin_wake_phrases() -> set[str]:
     return phrases
 
 
+#: The wake words in use as last worked out (empty: never worked out).
+_LAST_IN_USE: set[str] = set()
+#: The core app, for what the devices report (:func:`attach`). Both are
+#: containers so the test-side reset puts them back.
+_APP_REF: list[Any] = []
+
+#: Stock words whose model may fire on the name without the "hey".
+_BARE_NAMES = {"hey jarvis": "jarvis", "hey mycroft": "mycroft", "hey rhasspy": "rhasspy"}
+_VERSIONED_RE = re.compile(r"^(?P<base>[a-z_]+)_v\d+(?:\.\d+)+\Z")
+
+
+def attach(app: Any) -> None:
+    """The core app: its connected devices say which words they listen for."""
+    _APP_REF[:] = [app]
+
+
 def known_wake_phrases() -> list[str]:
-    """:func:`wake_phrases` without asking the database."""
-    return sorted(_builtin_wake_phrases() | _LAST_TRAINED, key=len, reverse=True)
+    """:func:`wake_phrases` without asking anything: the last answer, or
+    every word the house knows when there has never been one."""
+    return sorted(_LAST_IN_USE or (_builtin_wake_phrases() | _LAST_TRAINED), key=len, reverse=True)
+
+
+def _slug_phrase(slug: str, trained: dict[str, str]) -> str | None:
+    """What is said to wake on the model named ``slug``, None when nothing
+    here knows that model (a deleted word, a file of a device's own)."""
+    from domovoi import wake_default
+
+    if (m := _VERSIONED_RE.match(slug)) and m.group("base") in wake_default.STOCK_SLUGS:
+        slug = m.group("base")
+    if slug in trained:
+        return trained[slug]
+    if slug in wake_default.PUBLISHED:
+        return wake_default.PUBLISHED[slug].phrase
+    if slug in wake_default.BUILTIN_WORDS:
+        return wake_default.BUILTIN_WORDS[slug][1]
+    if slug in wake_default.STOCK_SLUGS:
+        return slug.replace("_", " ")
+    return None
+
+
+def _device_words() -> tuple[set[str], bool]:
+    """The words connected devices report listening for, and whether one of
+    them (with a microphone) reports none: its word is then unknown here,
+    whatever its room was given."""
+    state = getattr(_APP_REF[0], "state", None) if _APP_REF else None
+    slugs: set[str] = set()
+    unsaid = False
+    slugs.update((getattr(state, "satellite_wake_word", None) or {}).values())
+    for words in (getattr(state, "satellite_wake_words", None) or {}).values():
+        slugs.update(words or ())
+    live: dict[int, Any] = {}
+    for name in ("active_sessions", "active_satellites"):
+        for sess in (getattr(state, name, None) or {}).values():
+            live[id(sess)] = sess
+    mic = getattr(state, "satellite_mic_enabled", None) or {}
+    for sess in live.values():
+        own = [*(getattr(sess, "wake_words_reported", None) or ())]
+        if word := getattr(sess, "wake_word_reported", None):
+            own.append(word)
+        slugs.update(own)
+        if not own and mic.get(getattr(sess, "satellite_id", None)) is not False:
+            unsaid = True
+    return slugs, unsaid
+
+
+async def _words_in_use() -> set[str]:
+    """The wake phrases some device in this house listens for now: each
+    room's given words (``room_wake_words``; a waiting room also boots on
+    Hey Jarvis) and what devices report. A device that says no word, a word
+    nothing here knows, or a house with none at all means every word known
+    (never none)."""
+    global _LAST_TRAINED
+    from domovoi import wake_default
+    from domovoi.config import settings
+
+    async with _db() as s:
+        rooms = (await s.execute(text(
+            # Only a device that still exists: a deleted one, or an empty
+            # room, listens for nothing.
+            "SELECT room_id, state, slug, slugs FROM room_wake_words w WHERE EXISTS "
+            "(SELECT 1 FROM satellites s WHERE s.satellite_id = w.room_id "
+            "OR s.room_id = w.room_id)"))).all()
+        rows = (await s.execute(text("SELECT slug, phrase FROM wake_words"))).all()
+    trained = {str(slug): str(phrase).lower() for slug, phrase in rows if slug and phrase}
+    _LAST_TRAINED = set(trained.values())
+    slugs, unsaid = _device_words()
+    for _room_id, state, slug, listed in rooms:
+        slugs |= {w for w in (slug, *(listed or ())) if w}
+        if state == "pending":
+            slugs.add(wake_default.BOOT_WORD)
+    found = [_slug_phrase(str(w), trained) for w in slugs if w]
+    phrases = {p.lower() for p in found if p}
+    phrases |= {_BARE_NAMES[p] for p in phrases & set(_BARE_NAMES)}
+    # The assistant's name as written, when it is a word a device wakes on.
+    written = unicodedata.normalize("NFC", (settings.bot_name or "").lower())
+    name = " ".join(re.findall(r"[^\W_]+", written))
+    letters = re.sub(r"[^a-z]", "", written)
+    if (len(name) >= 3 and all(c.isalnum() or c in " .'\u2019-_" for c in written)
+            and any(re.sub(r"[^a-z]", "", p) == letters and letters for p in phrases)):
+        phrases.add(name)
+    if unsaid or None in found or not phrases:
+        phrases |= _builtin_wake_phrases() | _LAST_TRAINED
+    return phrases
 
 
 async def wake_phrases() -> list[str]:
-    """Every phrase a speaker in this house might wake to: the stock and
-    published words, the assistant's own name, and the household's trained
-    words (as last read, when they can't be read now)."""
-    global _LAST_TRAINED
+    """The wake phrases in use in this house (:func:`_words_in_use`), or
+    the last answer when they can't be read now."""
     try:
-        async with _db() as s:
-            _LAST_TRAINED = {
-                str(phrase).lower()
-                for (phrase,) in await s.execute(text("SELECT phrase FROM wake_words")) if phrase
-            }
-    except Exception:  # noqa: BLE001 — the built-in and last-read phrases still apply
-        pass
+        found = await _words_in_use()
+    except Exception as e:  # noqa: BLE001 — the last answer, or every word
+        log.debug("wake words in use not read: %s", type(e).__name__)
+    else:
+        _LAST_IN_USE.clear()
+        _LAST_IN_USE.update(found)
     return known_wake_phrases()
 
 
@@ -881,6 +978,15 @@ def unheard(text_: str, phrases: list[str]) -> str:
     """``text_`` exactly as written when nothing of it would be heard as a
     wake phrase, else :func:`speakable` of it."""
     return speakable(text_, phrases) if holds_wake_phrase(text_, phrases) else text_
+
+
+def without_assistant_name(phrases: list[str]) -> list[str]:
+    """``phrases`` less the assistant's own name, for replies whose fixed
+    lines say it ("say 'Good morning Domovoi'")."""
+    from domovoi.config import settings
+
+    names = {"domovoi", re.sub(r"[^a-z]", "", (settings.bot_name or "").lower())} - {""}
+    return [p for p in phrases if re.sub(r"[^a-z]", "", p) not in names]
 
 
 async def say_saved(text_: str) -> str:

@@ -977,6 +977,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi import wake_tuning as _wake_tuning
 
     _wake_tuning.attach(app)
+    from domovoi.friend_houses import messages as _wake_words
+
+    _wake_words.attach(app)
     # The satellite upgrades this core asked for and how each ended
     # (domovoi/satellite_upgrades.py): room → record, from the request until
     # the satellite says hello again, then kept a while. NOT cleared on
@@ -4051,6 +4054,11 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
         if not phone_voice.announce_pace_allowed(await phone_voice.announce_source(request)):
             raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
+    # announce() leaves out the wake words as last read: read them now, a
+    # word may have changed since anyone spoke.
+    from domovoi.friend_houses.messages import wake_phrases
+
+    await wake_phrases()
     announced: list[str] = []
     after_call: list[str] = []
     refs: dict[str, str] = {}

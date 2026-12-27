@@ -184,6 +184,7 @@ def _pick_from(transcript: str, names: list[str]) -> int | None:
 
 
 class PrintingHandler(Handler):
+    says_own_name = True        # its fixed lines say the name
     name = "printing"
     # band rationale: after chat_mode (220) and before voice_notes (230)
     # and the Documents plan's documents (225). Its "^print (.+)$" is

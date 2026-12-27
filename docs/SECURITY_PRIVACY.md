@@ -4997,15 +4997,27 @@ to the chat model.
 ### Wake phrases in what is said aloud
 
 A speaker in one room can hear what another room says. So before Domovoi says
-words from a model's answer or a document read aloud, a friend, a plugin with
-the `friend_houses` permission, the calendar, reminders, saved notes and
-remembered facts, or "say that again", it leaves out every **whole** wake
-phrase the house's speakers answer to: the built-in and published words, the
-assistant's name, and the household's trained words.
+words from a model's answer, a document or recipe, a friend, a plugin, the calendar,
+reminders, timers, saved notes and remembered facts, lists, news headlines,
+song, book and file names, "say that again", and every announcement, it leaves
+out each **whole** wake phrase **in use in the house**: the word each
+satellite and room-mode phone listens for now (the ones given on the
+dashboard and the ones devices report). A name equal to a wake word nothing
+listens for, such as a person called Alexa in a house that only wakes on
+"Domovoi", is said. For "Hey Jarvis", "Hey Mycroft" and "Hey Rhasspy" the name
+alone counts too, as those models can fire on it. The assistant's name counts
+when it is a word something wakes on. If a connected device doesn't say which
+word it listens for and none was given to it, or nothing is known at all,
+**every** built-in, published and trained word and the assistant's name are
+left out; if the list can't be read, the last one read is used.
 
-Some speech is **not** filtered: greetings, announcements made from a room,
-the dashboard or a routine, list items the household added, news headlines,
-song and file names, and lines from plugins without that permission.
+The filter is on by default: every spoken reply and announcement goes through
+it unless the code says the line is the house's own. Not filtered: the
+greetings an admin types for the house to say on waking; the answer to "what's
+your wake word"; spoken Wi-Fi details
+(a password with a word missing is wrong); and what a chat only shows on screen.
+The help, about-this-house, music, printing, home-server, media-search and voice replies
+keep the assistant's name, a song title holding it included.
 
 - A whole phrase is its words, in order, each a whole word: any capitals and
   any punctuation or spacing between them ("Hey, JARVIS!", "hey-jarvis",
@@ -5032,6 +5044,9 @@ song and file names, and lines from plugins without that permission.
   so that real names are never dropped. This is therefore not proof against a
   model, a calendar feed or a friend who tries to get a wake word said: it
   helps against slips. A speaker might still wake on a near spelling.
+- A wake word glued to more characters ("Alexa2", "AlexaPlay") is also left in.
+  Whether the voice then says "alexa" clearly depends on the speech engine;
+  these are cases for the planned test with synthesized speech.
 
 Removing a friend keeps the conversation, marked "no longer a friend", so
 it can be read or exported before it is deleted.

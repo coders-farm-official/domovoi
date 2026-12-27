@@ -122,6 +122,10 @@ class SpeechAPI:
         length cap. Raises ``ValueError`` for empty text; an engine
         failure raises like the TTS client does. The core process only."""
         text = await self._said(text)
+        if (text or "").strip():
+            from domovoi.friend_houses import messages as wake_words
+
+            text = wake_words.unheard(text, await wake_words.wake_phrases())
         if not (text or "").strip():
             raise ValueError("speech.render: nothing to say")
         import io
@@ -184,14 +188,18 @@ class SpeechAPI:
 
         Only a voice turn can say it: typed chat, the dashboard's play box
         and ``/v1/intent`` have no room speaker, and get False. Empty text
-        is refused, and the line is cut to :data:`INTERIM_MAX_CHARS`. For a
-        plugin with the ``friend_houses`` permission the line goes through
-        the wake-phrase filter ``announce`` uses. Never raises: a TTS
-        failure is False too."""
+        is refused, and the line is cut to :data:`INTERIM_MAX_CHARS`. Wake
+        phrases in use in the house are left out, as from every spoken line
+        (a ``friend_houses`` plugin's gets the friend text's whole filter).
+        Never raises: a TTS failure is False too."""
         try:
             if not callable(getattr(ctx, "speak_interim", None)):
                 return False
             line = await self._said(text)
+            if (line or "").strip():
+                from domovoi.friend_houses import messages as wake_words
+
+                line = wake_words.unheard(line, await wake_words.wake_phrases())
             return await _interim.say(ctx, line, handler=self._handler_label())
         except Exception as e:  # noqa: BLE001 - an interim line is best-effort
             log.warning("speech.interim (plugin %s) failed: %s", self.slug, e)
@@ -215,6 +223,10 @@ class SpeechAPI:
         the ``AnnounceNotStarted`` reasons, ``interrupted`` or ``error``)."""
         missed: set[str] = set()
         text = await self._said(text)
+        if (text or "").strip():
+            from domovoi.friend_houses import messages as wake_words
+
+            text = wake_words.unheard(text, await wake_words.wake_phrases())
         if not (text or "").strip():
             return [], missed
         if _active_sessions_provider is None:

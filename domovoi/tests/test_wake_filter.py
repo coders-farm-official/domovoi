@@ -73,6 +73,7 @@ async def test_saved_words_and_friend_words_follow_the_same_rule(monkeypatch) ->
 def test_the_assistants_name_is_matched_as_written(monkeypatch) -> None:
     from domovoi.config import settings
 
+    fm._LAST_IN_USE.clear()
     monkeypatch.setattr(settings, "bot_name", "Mister Biscuit")
     assert "mister biscuit" in fm.known_wake_phrases()
     said = fm.unheard("I am Mister Biscuit, sir.", fm.known_wake_phrases())
@@ -82,6 +83,7 @@ def test_the_assistants_name_is_matched_as_written(monkeypatch) -> None:
 def test_a_name_with_a_curly_apostrophe_is_matched(monkeypatch) -> None:
     from domovoi.config import settings
 
+    fm._LAST_IN_USE.clear()
     monkeypatch.setattr(settings, "bot_name", "O\u2019Brien")
     said = fm.unheard("This is O\u2019Brien speaking.", fm.known_wake_phrases())
     assert "Brien" not in said and "speaking" in said

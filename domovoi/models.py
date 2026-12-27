@@ -311,6 +311,9 @@ class Context(BaseModel):
 
 class Response(BaseModel):
     text: str
+    # A fixed line of the house's own that has to say a wake word (nothing
+    # outside, stored or model-written left unfiltered in it): not filtered.
+    own_words: bool = False
     session_id: UUID | None = None
     matched_handler: str | None = None
     # OPEN enum (design §6.4): core stamps fast / fast_offline / llm /
