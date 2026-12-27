@@ -101,4 +101,18 @@ class HeldAnnouncementsTest {
         assertEquals(unsaid, h.notice(h.lines.value, here, 3)?.notice)
         assertEquals(unsaid, held().let { it.notice(it.lines.value, here, 3)?.notice })
     }
+
+    /** The form the app of 1.6.1's line saved: no owner at all. */
+    @Test fun aNoticeSavedBeforeOwnersIsShownToWhoeverHasThePhoneNow() {
+        val house = ServerScope("http://192.168.1.20:6369", null)
+        val old = """[{"ref":"r1","address":"http://192.168.1.20:6369","sentAt":1,"notice":"wasn't said"}]"""
+        var kept = old
+        val before = HeldAnnouncements({ kept }, { kept = it })
+        assertEquals("without the step it never shows", null, before.notice(before.lines.value, house, 7L))
+        val upgraded = HeldAnnouncements({ kept }, { kept = it }, fromBeforeOwners = true)
+        assertEquals("r1", upgraded.notice(upgraded.lines.value, house, 7L)?.ref)
+        // Kept that way: the next start needs no step.
+        val after = HeldAnnouncements({ kept }, { kept = it })
+        assertEquals("r1", after.notice(after.lines.value, house, 7L)?.ref)
+    }
 }

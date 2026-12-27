@@ -12,9 +12,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Mute now ends a chat or a question too.** Muting a satellite during <!-- manual: rooms -->
   "let's chat", or while it waits for your answer, ends that; after you
   unmute it waits for its wake word. It also stops a wake-word recording.
-  Satellites get this with **Upgrade satellite**. The server now also ends it
-  for a satellite not yet upgraded when that one was muted while listening,
-  but it can't tell if it was muted while a reply was still playing.
+  Satellites get this with **Upgrade satellite**.
 * **Two Domovois in one browser no longer mix each other up.** If you open <!-- manual: troubleshooting -->
   your own house and a relative's in the same browser (both often answer as
   `domovoi.local`), a paired browser's dashboard now keeps each house's
@@ -38,7 +36,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   listening to the end of your command; its copy is dropped unless it's
   needed. A drop-in, call, chat or letter is never started for a command you muted
   out of.
-  No "Upgrade satellite" or app update needed.
+  Needs **Upgrade satellite** (and the next Android app release for a phone in
+  room mode); until then a muted device behaves as before.
 * **Voice ID no longer learns from another room's microphone.** When the <!-- manual: people, rooms -->
   best microphone for a command is in a linked room, Domovoi still tells who
   is speaking, but saves nothing to anyone's voice.
@@ -139,8 +138,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   (next Android app release). Instead of one small grey line there is a moving
   picture of the cat, a badge, a headline and what happens next: connecting,
   the house getting ready, waiting, restarting, can't reach (with **Try now**
-  and **What can I do?**), turned off, and for calls: ringing, connecting, in a
-  call, and why a call didn't go through (with **Try again** and **Send a
+  and **What can I do?**), turned off, and for calls from away: ringing,
+  connecting, in a call, and why a call didn't go through (with **Try again** and **Send a
   message** where they help). The header's green or red dot is now a mark with
   its own shape and words. The picture holds still when the phone is set to
   remove animations.
@@ -162,8 +161,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 * **Android: see the lyrics while listening along** (next Android app <!-- manual: phone-music -->
   release). The "Listening along with…" bar has a **Lyrics** button that shows
-  the words of the room's song, moving line by line with what your phone is
-  playing, and following it to the next song.
+  the words of the room's song and follows it to the next one; where the
+  lyrics are timed, they move line by line with what your phone is playing.
 * **Mute in Android room mode now stops the very last bit of sound** (next <!-- manual: none (a timing fix; Mute works as before) -->
   Android app release). Tapping Mute could still send about one thirtieth of
   a second more from the microphone. Now nothing more is picked up and sent
@@ -420,9 +419,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   restart), the sender is told when it was sent from the dashboard, by voice
   or intercom, in chat, or by a routine: the dashboard shows a notice, a room
   or phone that asked by voice or chat hears or reads "Your message for the
-  kitchen wasn't said: …", and a routine's run log is updated. The Announce
-  button in the phone apps does not report back yet: it says "announced" for
-  a room that is on a call; that comes with the next app releases. Needs the
+  kitchen wasn't said: …", and a routine's run log is updated. The Android app
+  (next app release) reports back too: it says an announcement will be said
+  when the call ends, and shows the sender a notice if it never was. The iPhone app does not report back yet: it says "announced"
+  for a room that is on a call; that comes with a later release. Needs the
   V127 migration. The words of the announcement are not stored, so a restart
   drops it (you are told).
 * **A reverse proxy under a public name** that rewrites the `Host` header <!-- manual: none (only for people who run their own reverse proxy) -->

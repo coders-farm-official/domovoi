@@ -130,6 +130,40 @@ class AwaySessionTest {
         }
     }
 
+    @Test fun aCheckOnADeadOpenLinkGivesUpAndSaysSo() = runBlocking {
+        // Reads and answers pings, never the request.
+        FakeHouse { c -> while (c.next(3_000) != null) Unit }.use { house ->
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, requestMs = 300)
+            s.acquire()
+            assertEquals(false, kotlinx.coroutines.withTimeout(10_000) { s.lightCheck() })
+            assertEquals(AwayLink.Failed(AwayText.UNREACHABLE), s.link.value)
+        }
+    }
+
+    @Test fun anotherLinksTrafficDoesNotMakeADeadChatLinkLookAlive() = runBlocking {
+        val accepted = AtomicInteger()
+        FakeHouse { c ->
+            if (accepted.incrementAndGet() == 1) {
+                // The chat link: it never answers anything.
+                while (c.next(3_000) != null) Unit
+            } else {
+                // The ring-only link: heard from all the time.
+                repeat(100) {
+                    c.send(AwayWire.PONG, 0)
+                    Thread.sleep(50)
+                }
+            }
+        }.use { house ->
+            val s = AwaySession(Loop(house), { enrolment(house) }, "1.5.0", scope, requestMs = 1_500)
+            s.acquire()
+            s.connection()
+            val ring = s.openSeparate()
+            assertEquals(false, kotlinx.coroutines.withTimeout(10_000) { s.lightCheck() })
+            assertEquals(AwayLink.Failed(AwayText.UNREACHABLE), s.link.value)
+            ring.close()
+        }
+    }
+
     @Test fun aFrameFromTheHouseIsProofAndAClosedLinkDropsIt() = runBlocking {
         FakeHouse { c ->
             c.next()

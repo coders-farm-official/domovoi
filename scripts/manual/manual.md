@@ -2439,7 +2439,8 @@ and why it last dropped off.
 - Mute that satellite while you're still talking and another one that
   heard you takes over. Mute is per device: the others keep listening.
   Muting a moment after the wake word works; later on, only one spare is
-  kept, so muting that one too ends the turn with no answer.
+  kept, so muting that one too ends the turn with no answer. The satellite
+  you mute needs **Upgrade satellite** for this.
 - Mute also ends a chat, a question waiting for your answer and a
   wake-word recording; after unmuting, say the wake word. A satellite needs
   **Upgrade satellite** for this.

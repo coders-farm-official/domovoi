@@ -1,6 +1,14 @@
 package com.domovoi.app.ui.components
 
 import android.os.Build
+import com.domovoi.app.ui.theme.Domovoi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Row
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -73,5 +81,20 @@ internal fun rememberMediaPermission(permission: String?): MediaPermission {
     }
     return MediaPermission(state.readable, state.onlySelected, asked, stale) {
         if (permission != null) launcher.launch(LocalMedia.permissionsToAsk(Build.VERSION.SDK_INT, permission))
+    }
+}
+
+/** Over a list read under "Select photos": it is only what was chosen, and
+ *  Android's question again adds to it (or allows everything). */
+@Composable
+internal fun SelectedOnlyNotice(access: MediaPermission, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "only the photos and videos you chose are shown",
+            style = MaterialTheme.typography.bodySmall,
+            color = Domovoi.colors.fgMuted,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = access.ask) { Text("choose more", color = Domovoi.colors.brand) }
     }
 }

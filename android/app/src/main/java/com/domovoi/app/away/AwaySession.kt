@@ -4,6 +4,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,6 +81,9 @@ class AwaySession(
     private val currentServer: () -> String = { "" },
     /** Wall-clock ms; the tests move it. */
     private val clock: () -> Long = System::currentTimeMillis,
+    /** How long the light check's request may take before the link is taken
+     *  for dead: nothing else bounds a request on an open connection. */
+    private val requestMs: Long = REQUEST_MS,
     /** The failure line the app kept for [server] (its saved note: "turned
      *  off", "not set up", ...), which the chat list shows while this session
      *  is idle. A dial treats it as the line shown. */
@@ -260,7 +266,21 @@ class AwaySession(
         val before = _link.value
         val via = AwayCarrier()
         return try {
-            client.list(archived = false, via = via)
+            val conn = connection()
+            val asked = conn.mark()
+            val busy = conn.openRequests > 0
+            // On its own job: a write stuck on a dead link can't be cancelled,
+            // only closed under.
+            val asking = CoroutineScope(SupervisorJob() + Dispatchers.IO).async { client.list(archived = false, via = via) }
+            val answered = try {
+                withTimeoutOrNull(requestMs) { asking.await() }
+            } finally {
+                asking.cancel()
+            }
+            if (answered == null) {
+                if (!stillHeard(conn, asked, busy)) dropDead(conn)
+                return false
+            }
             via.house?.let(::noteHouseAnswered)
             true
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -274,6 +294,20 @@ class AwaySession(
             keepWorseFailure(before)
             false
         }
+    }
+
+    /** Whether a link whose check ran out of time may well be alive: it was
+     *  heard from since it was asked, or it was [busy] with another request
+     *  (a picture going up can hold the check back) and was heard not long
+     *  ago. Its own frames only: another link's say nothing of this one. */
+    private fun stillHeard(conn: AwayConnection, asked: Long, busy: Boolean): Boolean =
+        conn.heardSince(asked) || (busy && conn.silentMs < BUSY_QUIET_MS)
+
+    /** A connection that stopped answering: gone, and said so. */
+    private fun dropDead(conn: AwayConnection) {
+        synchronized(this) { if (current === conn) current = null }
+        scope.launch(Dispatchers.IO) { runCatching { conn.close() } }
+        setFailed(AwayText.UNREACHABLE)
     }
 
     private fun keepWorseFailure(before: AwayLink) {
@@ -627,6 +661,12 @@ class AwaySession(
     companion object {
         /** "Shortly after the chat closes" (core-0070). */
         const val STOP_AFTER_MS = 20_000L
+
+        /** A chat list over a slow onion answers well within this. */
+        const val REQUEST_MS = 30_000L
+
+        /** The longest a busy link may be silent and still be kept. */
+        const val BUSY_QUIET_MS = 90_000L
 
         /** How long after a house was last known to be starting (or the
          *  phone's first failed try) "getting ready" may still be said. */

@@ -121,6 +121,10 @@ class OnceCloseLink(private val link: CallLink, private val onClose: () -> Unit)
     }
 }
 
+/** The ring-only link isn't opened while the line at home listens: nothing
+ *  was tried, so nothing is known or said of the house, and no back-off. */
+class HomeLineStandDown : java.io.IOException("the line at home is listening")
+
 /**
  * Android's "Ring this phone when I'm away" (1.6.0 C2b, opt-in): a link of
  * its own whose FIRST request is `{"op": "call.listen", "ring_only": true}`.
@@ -149,6 +153,14 @@ class AwayRingLink(
     /** Done once [stop] was asked for: ends a wait between two tries. */
     private val stopped = kotlinx.coroutines.CompletableDeferred<Unit>()
 
+    /** A [wake] not yet used by a wait. */
+    private val wakes = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    /** Try again now: the network changed, or the home line lost the house. */
+    fun wake() {
+        wakes.trySend(Unit)
+    }
+
     /** The link listening now (a ring on it is answered on it), or null. */
     val link: CallLink? get() = current
 
@@ -174,14 +186,19 @@ class AwayRingLink(
 
     /** [sleep], cut short by [stop]: a link stopped while it waits (up to 10
      *  minutes) ends now, not then. */
-    private suspend fun pause(ms: Long) = coroutineScope {
+    private suspend fun pause(ms: Long): Boolean = coroutineScope {
+        var early = false
         val timer = launch { sleep(ms) }
         val woken = launch {
-            stopped.await()
+            kotlinx.coroutines.selects.select<Unit> {
+                stopped.onAwait { }
+                wakes.onReceive { early = true }
+            }
             timer.cancel()
         }
         timer.join()
         woken.cancel()
+        early
     }
 
     /** Runs until stopped (or refused for good); returns the line to show. */
@@ -200,9 +217,13 @@ class AwayRingLink(
                     open()
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
+                } catch (e: HomeLineStandDown) {
+                    attempt = 0
+                    pause(STAND_DOWN_MS)
+                    continue
                 } catch (e: Exception) {
                     onEnd(StreamEnd.Dropped(null))
-                    pause(backoff(attempt++))
+                    if (pause(backoff(attempt++))) attempt = 0
                     continue
                 }
                 // Stopped while it dialled (it can take a minute): nothing is
@@ -213,6 +234,8 @@ class AwayRingLink(
                 }
                 current = link
                 lastLink = link
+                // A wake from before this link connected is used up by it.
+                wakes.tryReceive()
                 var refusedByPhone = false
                 val end = AwayCallClient { link }.listen(ringOnly = true, onAnswer = { answer ->
                     keep(answer).also { if (!it) refusedByPhone = true }
@@ -239,7 +262,7 @@ class AwayRingLink(
                     }
                     is Next.Reconnect -> {
                         attempt = if (next.afterMs == 0L) 0 else attempt + 1
-                        if (next.afterMs > 0) pause(next.afterMs)
+                        if (next.afterMs > 0 && pause(next.afterMs)) attempt = 0
                     }
                 }
             }
@@ -255,6 +278,10 @@ class AwayRingLink(
         /** A refusal or a BYE that rests on the house's state: left alone for
          *  10 minutes (as a failed proof at home, RingLinePolicy.LOCKOUT_MS). */
         const val SLOW_RETRY_MS = 10 * 60_000L
+
+        /** How often a link standing down looks again by itself; [wake] is
+         *  what usually ends the wait. */
+        const val STAND_DOWN_MS = 30_000L
 
         private val BACKOFF_MS = longArrayOf(5_000, 15_000, 30_000, 60_000, 120_000, 300_000)
 

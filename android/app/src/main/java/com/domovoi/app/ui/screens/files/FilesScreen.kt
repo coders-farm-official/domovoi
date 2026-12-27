@@ -130,6 +130,7 @@ import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.components.EmptyState
 import com.domovoi.app.ui.components.ErrorState
 import com.domovoi.app.ui.components.LoadingState
+import com.domovoi.app.ui.components.SelectedOnlyNotice
 import com.domovoi.app.ui.components.rememberMediaPermission
 import com.domovoi.app.ui.components.PageHeader
 import com.domovoi.app.ui.components.Pill
@@ -753,6 +754,10 @@ internal fun FilesBrowser(source: FileSource, uploadMode: Boolean = false) {
                     )
                     Spacer(Modifier.height(8.dp))
                 }
+            }
+
+            if (selectedId != null && permitted && access.onlySelected && listing.items.isNotEmpty()) {
+                SelectedOnlyNotice(access)
             }
 
             val errorTitle = if (source.onPhone) "couldn't open this folder" else "couldn't reach the server"

@@ -61,6 +61,7 @@ import com.domovoi.app.player.PlayItem
 import com.domovoi.app.player.QueueWindow
 import com.domovoi.app.ui.components.EmptyState
 import com.domovoi.app.ui.components.MediaPermission
+import com.domovoi.app.ui.components.SelectedOnlyNotice
 import com.domovoi.app.ui.components.rememberMediaPermission
 import com.domovoi.app.ui.components.PageHeader
 import com.domovoi.app.ui.components.fmtDur
@@ -327,6 +328,9 @@ private fun LocalVideosGrid(upload: DeviceUploader?, access: MediaPermission) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (access.onlySelected) {
+                item(key = "local-videos-selected", span = { GridItemSpan(maxLineSpan) }) { SelectedOnlyNotice(access) }
+            }
             items(videos.orEmpty(), key = { it.id }) { v ->
                 Column {
                     LocalVideoTile(v) { feedStart = videos.orEmpty().indexOf(v) }

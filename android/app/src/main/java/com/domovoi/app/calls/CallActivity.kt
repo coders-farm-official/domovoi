@@ -69,7 +69,7 @@ class CallActivity : ComponentActivity() {
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val id = pendingAnswer
         pendingAnswer = null
-        if (id != null && granted) calls.answer(id)
+        if (id != null && granted) answer(id)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -117,7 +117,9 @@ class CallActivity : ComponentActivity() {
 
     private fun answer(callId: String) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            calls.answer(callId)
+            if (!calls.answer(callId)) {
+                calls.notice.value?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+            }
         } else {
             pendingAnswer = callId
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -145,6 +147,7 @@ private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClo
     val notice by calls.notice.collectAsState()
     val status by calls.status.collectAsState()
     val awayState by calls.away.state.collectAsState()
+    val answeringId by calls.answeringId.collectAsState()
     val awayMuted by calls.away.muted.collectAsState()
     val awaySpeaker by calls.away.speaker.collectAsState()
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding()) {
@@ -175,11 +178,20 @@ private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClo
                         ) { Text("Hang up") }
                     }
                 }
-                r != null -> HouseStage(StageView(Stage.Ringing, name = r.from.label), StageSize.Full) { a ->
-                    when (a) {
-                        StageAction.Decline -> calls.decline(r.callId)
-                        StageAction.Answer -> onAnswer(r.callId)
-                        else -> Unit
+                r != null -> {
+                    // Answer pressed, the house not heard from yet: said so.
+                    val pressed = answeringId == r.callId
+                    val view = StageView(Stage.Ringing, name = r.from.label, text = AwayCallText.CONNECTING.takeIf { pressed })
+                    HouseStage(
+                        view,
+                        StageSize.Full,
+                        actions = if (pressed) listOf(StageAction.Decline) else view.actions,
+                    ) { a ->
+                        when (a) {
+                            StageAction.Decline -> calls.decline(r.callId)
+                            StageAction.Answer -> onAnswer(r.callId)
+                            else -> Unit
+                        }
                     }
                 }
                 else -> {

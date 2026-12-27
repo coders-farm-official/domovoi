@@ -31,6 +31,8 @@ data class HeldLine(
     val notice: String? = null,
     /** Whose phone this was when it was sent: only they are told. */
     val owner: Long? = null,
+    /** Saved before lines had an owner: shown to whoever has the phone. */
+    val unowned: Boolean = false,
 ) {
     fun isFrom(server: ServerScope): Boolean = ServerScope(address, fingerprint).isSameServer(server)
 }
@@ -45,6 +47,9 @@ class HeldAnnouncements(
     private val load: () -> String?,
     private val save: (String) -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
+    /** True once, on the first start of an app that keeps owners: what is
+     *  saved was written by one that didn't. */
+    fromBeforeOwners: Boolean = false,
 ) {
     private val list = ListSerializer(HeldLine.serializer())
     private val _lines = MutableStateFlow(
@@ -57,6 +62,10 @@ class HeldAnnouncements(
         if (next == _lines.value) return
         _lines.value = next
         save(DomovoiJson.encodeToString(list, next))
+    }
+
+    init {
+        if (fromBeforeOwners) set(_lines.value.map { if (it.owner == null) it.copy(unowned = true) else it })
     }
 
     /** The refs an announce to [server] answered with (none from an older
@@ -86,7 +95,7 @@ class HeldAnnouncements(
 
     /** The oldest of [server]'s notices for [owner] not yet dismissed. */
     fun notice(lines: List<HeldLine>, server: ServerScope, owner: Long? = null): HeldLine? =
-        lines.firstOrNull { it.notice != null && it.owner == owner && it.isFrom(server) }
+        lines.firstOrNull { it.notice != null && (it.owner == owner || it.unowned) && it.isFrom(server) }
 
     fun dismiss(ref: String) = synchronized(this) { set(_lines.value.filterNot { it.ref == ref }) }
 
@@ -132,10 +141,13 @@ class HeldAnnouncements(
 
         fun forApp(context: Context): HeldAnnouncements {
             val prefs = context.applicationContext.getSharedPreferences("held_announcements", Context.MODE_PRIVATE)
-            return HeldAnnouncements(
+            val held = HeldAnnouncements(
                 load = { prefs.getString("lines", null) },
                 save = { prefs.edit().putString("lines", it).apply() },
+                fromBeforeOwners = !prefs.getBoolean("owners_kept", false),
             )
+            prefs.edit().putBoolean("owners_kept", true).apply()
+            return held
         }
     }
 }

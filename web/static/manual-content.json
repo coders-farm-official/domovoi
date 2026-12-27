@@ -5213,7 +5213,7 @@
        "text": "One wake word is one turn: the first satellite to hear it answers, the others stay quiet, and Domovoi transcribes the microphone that heard you best."
       },
       {
-       "text": "Mute that satellite while you're still talking and another one that heard you takes over. Mute is per device: the others keep listening. Muting a moment after the wake word works; later on, only one spare is kept, so muting that one too ends the turn with no answer."
+       "text": "Mute that satellite while you're still talking and another one that heard you takes over. Mute is per device: the others keep listening. Muting a moment after the wake word works; later on, only one spare is kept, so muting that one too ends the turn with no answer. The satellite you mute needs **Upgrade satellite** for this."
       },
       {
        "text": "Mute also ends a chat, a question waiting for your answer and a wake-word recording; after unmuting, say the wake word. A satellite needs **Upgrade satellite** for this."
