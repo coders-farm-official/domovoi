@@ -2066,7 +2066,7 @@ public final class ShellModel {
             // reworded (`StationsStrings`, `PhoneMediaStrings`).
             return nil
         }
-        guard let made = buildPlayer(container, deviceID) else { return nil }
+        guard let made = buildPlayer(container, { [weak self] in self?.deviceID ?? "" }) else { return nil }
         playerBuilds += 1
         heldPlayer = made
         // Told on the next turn, never here: this getter runs inside view
@@ -2091,7 +2091,7 @@ public final class ShellModel {
         // a session for this phone's queue. Only while paired, never in room
         // mode, and only for a shell given the preference (the app's).
         if let autoplay = upNextAutoplay {
-            made.upNext = makeUpNext(for: made, deviceID: deviceID, autoplay: autoplay)
+            made.upNext = makeUpNext(for: made, autoplay: autoplay)
         }
         return made
     }
@@ -2111,7 +2111,9 @@ public final class ShellModel {
 
     /// The phone's Up next over `player`, keyed by the server the app talks
     /// to (`AppContainer.kt`, 4fb53334).
-    private func makeUpNext(for player: PlayerModel, deviceID: String, autoplay: UpNextAutoplayStore) -> PhoneUpNext {
+    private func makeUpNext(for player: PlayerModel, autoplay: UpNextAutoplayStore) -> PhoneUpNext {
+        // Read live: the id is per house (see ``deviceID``), and a switch changes it.
+        let deviceID: @MainActor () -> String = { [weak self] in self?.deviceID ?? "" }
         let store = container.store
         let lock = container.lock
         let client = container.client
@@ -2121,7 +2123,7 @@ public final class ShellModel {
         let env = PhoneUpNextEnv(
             server: { ServerCredentials.normalize(store.serverURL) },
             paired: { [weak self] in (self?.isPaired ?? false) && !lock.roomModeActive },
-            deviceID: { deviceID },
+            deviceID: deviceID,
             autoplayChoice: { autoplay.choice },
             autoplayDefault: { server in defaults.autoplayDefault(for: server) },
             readAutoplayDefault: { server in
@@ -2145,7 +2147,7 @@ public final class ShellModel {
                 }
             }
         )
-        return PhoneUpNext(api: HttpUpNextApi(client: client, deviceID: { deviceID }), host: player, env: env)
+        return PhoneUpNext(api: HttpUpNextApi(client: client, deviceID: deviceID), host: player, env: env)
     }
 
     /// Whether a player exists **without building one**.
@@ -2222,7 +2224,7 @@ public final class ShellModel {
     public var listenAlong: ListenAlongModel? {
         if let heldListenAlong { return heldListenAlong }
         guard let deviceID, !ServerCredentials.isBlank(deviceID),
-              let made = buildListenAlong(container, deviceID) else { return nil }
+              let made = buildListenAlong(container, { [weak self] in self?.deviceID ?? "" }) else { return nil }
         heldListenAlong = made
         // The rule with the phone's own player (``ListenAlongModel``):
         // joining pauses it, and it hands the lock screen back on leave.
@@ -2245,7 +2247,7 @@ public final class ShellModel {
 
     /// The real one: `AVPlayer` with a short buffer, the `.playback` session
     /// and the app's one lock-screen publisher. Nil on any platform but iOS.
-    public static func systemListenAlong(_ container: AppContainer, _ deviceID: String) -> ListenAlongModel? {
+    public static func systemListenAlong(_ container: AppContainer, _ deviceID: @escaping @MainActor () -> String) -> ListenAlongModel? {
         #if os(iOS)
         return ListenAlongModel(
             client: container.client,

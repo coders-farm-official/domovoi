@@ -94,7 +94,7 @@ import UIKit
 ///
 /// Returns nil for a platform with no engine; see
 /// ``ShellModel/systemPlayer(_:_:)``.
-public typealias ShellPlayerBuilder = @MainActor (AppContainer, String) -> PlayerModel?
+public typealias ShellPlayerBuilder = @MainActor (AppContainer, @escaping @MainActor () -> String) -> PlayerModel?
 
 extension ShellModel {
 
@@ -108,7 +108,7 @@ extension ShellModel {
     /// One player serves songs and books alike, and a book is the case that
     /// flag was written for; the engine reads it per `setRate`, so a song
     /// played at 1.0 is unaffected either way.
-    public static func systemPlayer(_ container: AppContainer, _ deviceID: String) -> PlayerModel? {
+    public static func systemPlayer(_ container: AppContainer, _ deviceID: @escaping @MainActor () -> String) -> PlayerModel? {
         #if os(iOS)
         return PlayerModel(
             client: container.client,
@@ -263,7 +263,12 @@ public final class PlayerModel {
     // MARK: - what it was built from
 
     private let client: DomovoiClient
-    private let deviceID: String
+    /// This phone's device id at the house it is at now: per server, so read
+    /// at each request and never held (see ``ShellModel/deviceID``). A request
+    /// takes it **before** its round trip, so an operation that started under
+    /// one id is sent under it, and one that finished after a house switch is
+    /// dropped by ``sameServer(_:)`` rather than sent under the new house's id.
+    private let deviceID: @MainActor () -> String
     private let engine: any PlayerAudioEngine
     private let session: any PlayerAudioSessionControl
     private let nowPlaying: any PlayerNowPlayingPublisher
@@ -344,7 +349,7 @@ public final class PlayerModel {
 
     public init(
         client: DomovoiClient,
-        deviceID: String,
+        deviceID: @escaping @MainActor () -> String,
         engine: any PlayerAudioEngine,
         session: any PlayerAudioSessionControl,
         nowPlaying: any PlayerNowPlayingPublisher,
@@ -357,6 +362,19 @@ public final class PlayerModel {
         self.nowPlaying = nowPlaying
         self.clock = clock
         wire()
+    }
+
+    /// A fixed id (tests, and anything that has one for good).
+    public convenience init(
+        client: DomovoiClient,
+        deviceID: String,
+        engine: any PlayerAudioEngine,
+        session: any PlayerAudioSessionControl,
+        nowPlaying: any PlayerNowPlayingPublisher,
+        clock: any PlayerClock = PlayerSystemClock()
+    ) {
+        self.init(client: client, deviceID: { deviceID }, engine: engine, session: session,
+                  nowPlaying: nowPlaying, clock: clock)
     }
 
     deinit {
@@ -1302,8 +1320,11 @@ public final class PlayerModel {
             return await store.open(item, server: item.origin ?? activeServer)
         }
         guard let path = PlayerServerPositions.path(for: item) else { return .start }
+        // The id, like the server, is taken before the round trip.
+        let who = deviceID()
+        guard !ServerCredentials.isBlank(who) else { return .start }
         let wantedServer = activeServer
-        let query = PlayerServerPositions.readQuery(deviceID: deviceID, personID: listenerPersonID)
+        let query = PlayerServerPositions.readQuery(deviceID: who, personID: listenerPersonID)
         let read: PlayerPositionRead
         do {
             read = try await client.get(path + query, as: PlayerPositionRead.self)
@@ -1337,9 +1358,13 @@ public final class PlayerModel {
         // still running", and a check that always answered no would be a
         // throttle in name only.
         guard !saving else { return }
+        // This house's id for this phone, now: a blank one (a shell with none)
+        // saves nothing rather than a row of nobody's.
+        let who = deviceID()
+        guard !ServerCredentials.isBlank(who) else { return }
         saving = true
         let body = PlayerServerPositions.saveBody(
-            deviceID: deviceID, personID: listenerPersonID, positionSec: positionSec, speed: speed
+            deviceID: who, personID: listenerPersonID, positionSec: positionSec, speed: speed
         )
         // The server this is for is captured **now**: a save that lands after
         // the shell moved house must not be sent to the new one.

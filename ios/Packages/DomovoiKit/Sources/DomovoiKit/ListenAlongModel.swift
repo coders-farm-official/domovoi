@@ -28,7 +28,7 @@ extension ListenAlongAudio {
 }
 
 /// How the shell builds listening along (``ShellModel/listenAlong``).
-public typealias ShellListenAlongBuilder = @MainActor (AppContainer, String) -> ListenAlongModel?
+public typealias ShellListenAlongBuilder = @MainActor (AppContainer, @escaping @MainActor () -> String) -> ListenAlongModel?
 
 /// A stand-in that records what it was told, for the package tests and for a
 /// platform with no audio.
@@ -171,7 +171,18 @@ public final class ListenAlongModel {
     // MARK: - built from
 
     private let client: DomovoiClient
-    private let deviceID: String
+    /// This phone's device id **at the house it is at now**: the id is per
+    /// server (a fresh start at a house gets its own), so it is read for every
+    /// new join and never held for the life of the app.
+    private let deviceID: @MainActor () -> String
+    /// The id the session now running joined with. Its heartbeat and its
+    /// leave carry this one, whatever ``deviceID`` says by then, the way
+    /// ``joinedServer`` is kept: a leave still reaches the row it joined as.
+    private var sessionDeviceID: String?
+    /// The audio, the audio session and the lock screen are taken. Torn down by
+    /// this, not by ``phase``: a join that begins while listening sets `.joining`
+    /// and, if it then fails, must still stop what is really playing.
+    private var engaged = false
     private let audio: any ListenAlongAudio
     private let session: any PlayerAudioSessionControl
     private let lockScreen: (any PlayerNowPlayingPublisher)?
@@ -213,7 +224,7 @@ public final class ListenAlongModel {
 
     public init(
         client: DomovoiClient,
-        deviceID: String,
+        deviceID: @escaping @MainActor () -> String,
         audio: any ListenAlongAudio,
         session: any PlayerAudioSessionControl,
         lockScreen: (any PlayerNowPlayingPublisher)?,
@@ -236,6 +247,22 @@ public final class ListenAlongModel {
             self?.reconnectAttempt = 0
             self?.reconnecting = false
         }
+    }
+
+    /// A fixed id (tests, and anything that has one for good).
+    public convenience init(
+        client: DomovoiClient,
+        deviceID: String,
+        audio: any ListenAlongAudio,
+        session: any PlayerAudioSessionControl,
+        lockScreen: (any PlayerNowPlayingPublisher)?,
+        events: AppContainer? = nil,
+        wait: @Sendable @escaping (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        clock: @Sendable @escaping () -> Int64 = TokenHealth.monotonicMs,
+        pollWait: @Sendable @escaping (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) {
+        self.init(client: client, deviceID: { deviceID }, audio: audio, session: session, lockScreen: lockScreen,
+                  events: events, wait: wait, clock: clock, pollWait: pollWait)
     }
 
     public func takeToast() -> String? {
@@ -289,10 +316,27 @@ public final class ListenAlongModel {
 
     @discardableResult
     private func sendJoin(_ room: String, generation mine: Int, silently: Bool) async -> Bool {
+        // This join's id, read now: the id is per house, and a person may have
+        // started fresh at this one since the last join. A phone with none
+        // does not join (an id of nobody would be a row of nobody's).
+        guard generation == mine else { return false }
+        let id = deviceID()
+        guard !ServerCredentials.isBlank(id) else {
+            finish(saying: silently ? ListenAlongStrings.notListening : ListenAlongStrings.noDeviceID(room))
+            return false
+        }
+        // A silent rejoin inside a session posts through the client, which
+        // follows the live server: if the app has moved house since the
+        // session joined, it must not post this phone to the new one.
+        if silently, serverMoved {
+            finish(saying: nil)
+            return false
+        }
+        sessionDeviceID = id
         do throws(DomovoiError) {
             let answer = try await client.post(
                 ListenAlongPath.join,
-                body: ListenAlongBodies.join(room: room, deviceID: deviceID),
+                body: ListenAlongBodies.join(room: room, deviceID: id),
                 as: ListenAlongAnswer.self
             )
             guard generation == mine else { return false }
@@ -314,13 +358,24 @@ public final class ListenAlongModel {
         }
     }
 
+    /// The app talks to another house than the session joined. Heartbeat,
+    /// leave and control go through the client, which follows the live server,
+    /// so until ``serverChanged(to:)`` runs (from the shell's refresh) they
+    /// must not be sent: the old house drops the phone after 60 s on its own.
+    private var serverMoved: Bool {
+        guard let joinedServer, let now = currentServer?() else { return false }
+        return now != joinedServer
+    }
+
     /// Leave: the phone stops, the rooms play on. The house's 404
     /// `not_listening` is the same outcome (it had forgotten the phone).
     public func leave() {
         guard isActive else { return }
         let client = self.client
-        let body = ListenAlongBodies.device(deviceID)
+        let body = ListenAlongBodies.device(sessionDeviceID ?? deviceID())
+        let moved = serverMoved
         finish(saying: nil)
+        guard !moved else { return }
         Task {
             do throws(DomovoiError) {
                 try await client.send(method: "POST", path: ListenAlongPath.leave, body: body)
@@ -336,9 +391,12 @@ public final class ListenAlongModel {
     /// house answered, or the failure.
     @discardableResult
     public func leaveNow() async -> DomovoiError? {
+        let body = ListenAlongBodies.device(sessionDeviceID ?? deviceID())
+        let moved = serverMoved
         finish(saying: nil)
+        if moved { return nil }
         do throws(DomovoiError) {
-            try await client.send(method: "POST", path: ListenAlongPath.leave, body: ListenAlongBodies.device(deviceID))
+            try await client.send(method: "POST", path: ListenAlongPath.leave, body: body)
             return nil
         } catch let trouble {
             return trouble
@@ -364,6 +422,7 @@ public final class ListenAlongModel {
 
     public func control(_ action: MusicTransportAction) {
         guard phase == .listening, let host = hostRoom, action != .stop else { return }
+        if serverMoved { finish(saying: nil); return }
         // Shown at once; the heartbeat and the push say what really happened.
         if action == .pause { state = "pause" }
         if action == .resume { state = "play" }
@@ -391,11 +450,13 @@ public final class ListenAlongModel {
     /// and the end-to-end check call it directly.
     public func beat() async {
         guard phase == .listening else { return }
+        if serverMoved { finish(saying: nil); return }
         let mine = generation
         let answer: ListenAlongAnswer
+        let id = sessionDeviceID ?? deviceID()
         do throws(DomovoiError) {
             answer = try await client.post(
-                ListenAlongPath.heartbeat, body: ListenAlongBodies.device(deviceID), as: ListenAlongAnswer.self
+                ListenAlongPath.heartbeat, body: ListenAlongBodies.device(id), as: ListenAlongAnswer.self
             )
         } catch let trouble {
             guard generation == mine else { return }
@@ -504,6 +565,7 @@ public final class ListenAlongModel {
         self.room = answer.roomID ?? room
         apply(answer, url: url, force: !wasListening)
         if !wasListening {
+            engaged = true
             joinedServer = currentServer?()
             // The rule: joining pauses the phone's own playback.
             pauseLocal?()
@@ -570,7 +632,7 @@ public final class ListenAlongModel {
             events.removeStateEventSink(eventSink)
             self.eventSink = nil
         }
-        if was == .listening {
+        if was == .listening || engaged {
             audio.stop()
             lockScreen?.publish(nil)
             lockScreen?.setEnabled([])
@@ -578,6 +640,7 @@ public final class ListenAlongModel {
             session.deactivate()
             reclaimLockScreen?()
         }
+        engaged = false
         phase = .idle
         room = nil
         hostRoom = nil
@@ -590,6 +653,7 @@ public final class ListenAlongModel {
         listeners = []
         reconnecting = false
         joinedServer = nil
+        sessionDeviceID = nil
         if let message { toast = message }
     }
 
