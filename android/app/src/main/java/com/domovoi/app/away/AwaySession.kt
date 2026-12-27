@@ -267,7 +267,7 @@ class AwaySession(
         val via = AwayCarrier()
         return try {
             val conn = connection()
-            val asked = clock()
+            val asked = conn.mark()
             val busy = conn.openRequests > 0
             // On its own job: a write stuck on a dead link can't be cancelled,
             // only closed under.
@@ -296,14 +296,12 @@ class AwaySession(
         }
     }
 
-    /** Whether a link whose check ran out of time may well be alive: the
-     *  house was heard from since it was asked, or it was [busy] with another
-     *  request (a picture going up can hold the check back) and was heard not
-     *  long ago. */
-    private fun stillHeard(conn: AwayConnection, asked: Long, busy: Boolean): Boolean {
-        val heard = _heard.value?.takeIf { it.server == conn.house } ?: return false
-        return heard.atMs > asked || (busy && clock() - heard.atMs < BUSY_QUIET_MS)
-    }
+    /** Whether a link whose check ran out of time may well be alive: it was
+     *  heard from since it was asked, or it was [busy] with another request
+     *  (a picture going up can hold the check back) and was heard not long
+     *  ago. Its own frames only: another link's say nothing of this one. */
+    private fun stillHeard(conn: AwayConnection, asked: Long, busy: Boolean): Boolean =
+        conn.heardSince(asked) || (busy && conn.silentMs < BUSY_QUIET_MS)
 
     /** A connection that stopped answering: gone, and said so. */
     private fun dropDead(conn: AwayConnection) {

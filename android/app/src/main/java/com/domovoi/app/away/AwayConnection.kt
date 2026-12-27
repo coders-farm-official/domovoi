@@ -154,6 +154,17 @@ class AwayConnection private constructor(
      *  now (for tests: none may be left held once its caller is gone). */
     val openRequests: Int get() = requests.size
 
+    /** When a frame (or the handshake) last came in on this connection. */
+    @Volatile private var lastHeardAt = monotonic()
+
+    /** How long this connection, and no other, has been silent. */
+    val silentMs: Long get() = monotonic() - lastHeardAt
+
+    /** This connection's steady clock, to say whether it was heard since. */
+    fun mark(): Long = monotonic()
+
+    fun heardSince(mark: Long): Boolean = lastHeardAt > mark
+
     private fun start() {
         scope.launch { readLoop() }
         scope.launch { pingLoop() }
@@ -204,6 +215,7 @@ class AwayConnection private constructor(
                 if (size == 0) return end(null)
                 val data = ByteArray(size).also { input.readFully(it) }
                 val msg = AwayWire.parseHouse(transport.decrypt(data), transport.hybrid) ?: return end(null)
+                lastHeardAt = monotonic()
                 runCatching { onHeard?.invoke() }
                 if (msg.kind == AwayWire.HOUSE_REKEY) {
                     transport.rekeyRecv() // the house's sending key changes now
