@@ -10893,7 +10893,8 @@ def _env_write_refusal(e: BaseException) -> str:
     and the character) as it is; anything else, an OSError with the
     server's absolute path in it, as a fixed sentence (the log keeps the
     detail)."""
-    if isinstance(e, ValueError) and not isinstance(e, UnicodeError):
+    if isinstance(e, config_env_writer.DamagedNotKept) or (
+            isinstance(e, ValueError) and not isinstance(e, UnicodeError)):
         return str(e)
     return "couldn't save the settings"
 

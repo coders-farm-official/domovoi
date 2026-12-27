@@ -67,6 +67,13 @@ accepted). Sign in as admin or pair with the household token and the browser
 works as at home. Before first-run setup nothing but that list is served
 outside, and setup itself can't be done from outside.
 
+**A damaged settings file.** Before Domovoi rewrites a `domovoi/.env` that
+holds zero bytes, it keeps the file as found beside it, as
+`domovoi/.env.damaged-<date>`, readable by its owner only and never written
+over. It holds the same secrets as `.env`. Git, the Files page, kits and
+satellite downloads leave `.env.` files out, and backups don't take it. Delete
+it once you have checked your settings.
+
 **A proxy with its own sign-in.** Before the dashboard sends your changes or
 your pairing token, it asks
 `GET /api/house`, with no cookie, which house is answering. A proxy that signs

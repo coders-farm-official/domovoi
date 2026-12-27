@@ -892,7 +892,10 @@ def _settings_problem() -> str | None:
     snapshot = get_cached_snapshot() or {}
     remembered = (snapshot["settings_problem"] if "settings_problem" in snapshot
                   else remembered_settings.problem(config_env_writer._ENV_FILE))
-    return " ".join(line for line in (settings_file.problem(), remembered) if line) or None
+    copies = config_env_writer.damaged_copies()
+    kept = (f"Domovoi found domovoi/.env damaged and kept it as it was in domovoi/{copies[-1].name}. "
+            "Check your settings, then delete that copy.") if copies else None
+    return " ".join(line for line in (settings_file.problem(), remembered, kept) if line) or None
 
 
 async def _knows_browser_id(s: Any, request: Request) -> bool:

@@ -7607,8 +7607,10 @@ decide_ai() {
     prev=$(dotenv_get AI_FEATURES 2>/dev/null) || prev=""
   fi
   if [ -z "$prev" ]; then
-    # The line is gone: what the household had stands, over an option too.
+    # The line is gone: what the household had stands, over --ai-models too,
+    # but never over an explicit No.
     prev=$(ai_remembered)
+    [ "$AI_FLAG" != no ] || prev=""
     case ${prev,,} in
       true|1|yes|on) AI=yes; AI_WHY="AI was on here (the line is gone from domovoi/.env)"; AI_FROM_ENV=1; return 0 ;;
       false|0|no|off|disabled|n|f|never) AI=no; AI_WHY="AI was off here (the line is gone from domovoi/.env)"; AI_FROM_ENV=1; return 0 ;;
@@ -7616,7 +7618,7 @@ decide_ai() {
     prev=""
     # Installed before, with no line and nothing remembered: a "yes" nobody
     # gave isn't written (env_keys); the core reads the file as it is.
-    if [ -f "$CHECKOUT/domovoi/.env" ] && [ ! -f "$ENV_CREATING" ]; then AI_UNSETTLED=1; fi
+    if [ -z "$AI_FLAG" ] && [ -f "$CHECKOUT/domovoi/.env" ] && [ ! -f "$ENV_CREATING" ]; then AI_UNSETTLED=1; fi
   fi
   if [ -n "$AI_FLAG" ]; then
     AI=$AI_FLAG

@@ -4929,6 +4929,18 @@ case_ai_line_lost() {
   run_prov "${wsl_args[@]}" --ai-models --skip-models
   check "remembered off: exit 0" eq "$RC" 0
   check "remembered off: kept off" has_line "$envf" "AI_FEATURES=false"
+  # An explicit No beats a remembered yes.
+  sed -i '/^AI_FEATURES=/d' "$envf"
+  echo true >"$SHIM_STATE/ai-remembered"
+  run_prov "${wsl_args[@]}" --no-ai-models --skip-models
+  check "explicit No: exit 0" eq "$RC" 0
+  check "explicit No: written" has_line "$envf" "AI_FEATURES=false"
+  # An explicit yes with nothing remembered is written.
+  sed -i '/^AI_FEATURES=/d' "$envf"
+  rm -f "$SHIM_STATE/ai-remembered"
+  run_prov "${wsl_args[@]}" --ai-models --skip-models
+  check "explicit yes: exit 0" eq "$RC" 0
+  check "explicit yes: written" has_line "$envf" "AI_FEATURES=true"
   end_case
 }
 case_ai_models_left_out() {

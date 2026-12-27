@@ -5,6 +5,7 @@ new house, and takes the defaults."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -416,3 +417,59 @@ def test_a_copy_without_the_switches_and_a_lost_file_stays_careful(house_env, mo
     config_env_writer.write_env_values({"bot_name": "y"})
     _restart(monkeypatch)
     assert _answers() == (False, "never", False)
+
+
+# ─── The damaged file is kept before anything is dropped from it ───
+
+DAMAGED = b"BOT_NAME=x\n\x00\x00DATABASE_URL=postgresql://u:p@h/d\n"
+
+
+def _save_something(path: Path) -> None:
+    config_env_writer.write_env_values({"bot_name": "y"})
+
+
+def _remove_something(path: Path) -> None:
+    config_env_writer.remove_env_keys(["BOT_NAME"], path)
+
+
+@pytest.mark.parametrize("rewrite", [_save_something, _remove_something])
+def test_a_rewrite_keeps_the_damaged_file_first(env, rewrite) -> None:
+    env.write_bytes(DAMAGED)
+    rewrite(env)
+    assert b"\x00" not in env.read_bytes()
+    (copy,) = config_env_writer.damaged_copies(env)
+    assert copy.name.startswith(".env.damaged-") and copy.read_bytes() == DAMAGED
+    if os.name == "posix":
+        assert copy.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_second_damage_does_not_write_over_the_first_copy(env) -> None:
+    for data in (DAMAGED, DAMAGED + b"\x00"):
+        env.write_bytes(data)
+        _save_something(env)
+    assert sorted(c.read_bytes() for c in config_env_writer.damaged_copies(env)) == [DAMAGED, DAMAGED + b"\x00"]
+
+
+@pytest.mark.parametrize("rewrite", [_save_something, _remove_something])
+def test_no_copy_no_rewrite(env, monkeypatch, rewrite) -> None:
+    env.write_bytes(DAMAGED)
+    real = os.open
+
+    def refuse(path, *args, **kwargs):
+        if ".damaged-" in str(path):
+            raise OSError(28, "no space")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(config_env_writer.os, "open", refuse)
+    with pytest.raises(config_env_writer.DamagedNotKept, match="nothing was changed"):
+        rewrite(env)
+    assert env.read_bytes() == DAMAGED
+
+
+def test_health_says_where_the_copy_is(env) -> None:
+    from web.backend import main as web
+
+    env.write_bytes(DAMAGED)
+    _save_something(env)
+    (copy,) = config_env_writer.damaged_copies(env)
+    assert f"domovoi/{copy.name}" in web._settings_problem()

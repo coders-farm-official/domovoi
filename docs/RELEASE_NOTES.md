@@ -29,7 +29,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   remember is off; to turn it on again, set it in Settings or write its line. Once
   Domovoi has read the line that turned one off, or you turned it off in
   Settings, deleting the line doesn't turn it back on. Some other things you
-  turned off, such as lyrics search, can come back on: check Settings.
+  turned off, such as lyrics search, can come back on: check Settings. Before
+  Domovoi saves over a damaged file it keeps a copy, exactly as found, as
+  `domovoi/.env.damaged-<date>` (it holds your passwords and keys: delete it
+  once you have checked your settings). If it can't keep the copy, it changes
+  nothing.
 * **With AI off, Domovoi's server doesn't contact the AI server at all.** <!-- manual: none (nothing to do) -->
   Not even to list its models, so turning AI on again can't say in advance
   what is already downloaded. Add-ons' requests to it are refused too.
