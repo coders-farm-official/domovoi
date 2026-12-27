@@ -205,6 +205,7 @@ def _and_join(names: list[str]) -> str:
 
 
 class VoiceHandler(Handler):
+    says_own_name = True        # its fixed lines say the name
     name = "voice"
     # band rationale: device-control cluster near the top. Regexes are anchored on voice
     #   vocabulary ("what voices...", "switch to X", "let me hear X's voice")

@@ -45,6 +45,7 @@ from domovoi.models import Context, Intent, Response
 
 
 class HouseFactsHandler(Handler):
+    own_words = True            # explains the wake word and the assistant
     name = "house_facts"
     # band rationale: identity cluster, right after help (105) and help_desk
     #   (106). Every pattern is a whole closed question about the assistant

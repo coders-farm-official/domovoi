@@ -1157,40 +1157,24 @@ async def _answer_loud(
     return response
 
 
-#: Handlers whose replies carry names and titles from outside or from what
-#: the household stored. (Reminders, notes, memories, the calendar, documents
-#: and "say that again" filter their own.) Wi-Fi replies are left exact: a
-#: password said with a word missing is wrong.
-_OUTSIDE_TEXT_HANDLERS = frozenset({
-    "cooking", "documents", "dropin", "homelab", "intercom", "library", "lists",
-    "media_search", "music", "music_alias", "music_queue_voice", "music_rooms",
-    "news", "playlist", "printing", "routines", "spoken_audio",
-    "spoken_audio_rooms", "timer", "voice_profile",
-})
-#: Those whose own fixed lines say the assistant's name ("while Domovoi is
-#: offline", the voice sample to repeat): the name is left in for them.
-_NAMING_HANDLERS = frozenset({"homelab", "media_search", "music", "printing", "voice_profile"})
-
-
-async def _unheard_outside_reply(response: Response) -> None:
-    """A reply naming a timer's label, a title, a headline or anything a
-    plugin says carries no wake phrase in use."""
-    name = response.matched_handler
-    if not response.text or name is None:
+async def _unheard_reply(response: Response) -> None:
+    """Every reply that is said loses the wake phrases in use in the house,
+    whoever made it, unless its handler or the reply itself says it is the
+    house's own fixed words (:attr:`Handler.own_words`,
+    :attr:`Handler.says_own_name`, :attr:`Response.own_words`)."""
+    handler = HANDLER_BY_NAME.get(response.matched_handler or "")
+    if not response.text or response.own_words or getattr(handler, "own_words", False) is True:
         return
-    handler = HANDLER_BY_NAME.get(name)
-    if name in _OUTSIDE_TEXT_HANDLERS or getattr(handler, "plugin_slug", None) is not None:
-        if name not in _NAMING_HANDLERS:
-            response.text = await say_saved(response.text) or "Okay."
-            return
-        from domovoi.friend_houses import messages
+    from domovoi.friend_houses import messages
 
-        try:
-            phrases = messages.without_assistant_name(await messages.wake_phrases())
-            response.text = messages.unheard(response.text, phrases) or "Okay."
-        except Exception as e:  # noqa: BLE001 — never said unfiltered
-            log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
-            response.text = "Okay."
+    try:
+        phrases = await messages.wake_phrases()
+        if getattr(handler, "says_own_name", False) is True:
+            phrases = messages.without_assistant_name(phrases)
+        response.text = messages.unheard(response.text, phrases) or "Okay."
+    except Exception as e:  # noqa: BLE001 — never said unfiltered
+        log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
+        response.text = "Okay."
 
 
 async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response:
@@ -1214,7 +1198,7 @@ async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response
         with stream_watchdog.turn(ctx):
             response = await _route_turn(intent, ctx, session)
             if ctx.trigger != "typed":          # shown, not said
-                await _unheard_outside_reply(response)
+                await _unheard_reply(response)
             return response
     except Exception:
         log.exception("turn %r failed while routing; saying so", said(intent.transcript))
@@ -2107,7 +2091,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     if qa_waiting is not None:
         response = Response(
             text=qa_waiting, session_id=session_id, matched_handler=None, matched_path="qa",
-            online=ctx.online, expect_followup=False,
+            online=ctx.online, expect_followup=False, own_words=True,
         )
         await _persist_turn(
             session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,

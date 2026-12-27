@@ -100,19 +100,19 @@ async def test_a_failed_read_keeps_the_last_answer(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(("handler", "filtered"), [
-    ("timer", True), ("spoken_audio", True), ("news", True), ("wifi", False),
+    ("timer", True), ("spoken_audio", True), ("news", True), ("a_new_one", True), ("wifi", False),
 ])
 async def test_replies_naming_outside_text_are_filtered(monkeypatch, handler, filtered) -> None:
     monkeypatch.setattr(fm, "_db", _db([("den", "chosen", "alexa_house", None)]))
     reply = Response(text="Timer set for 5 minutes, labeled alexa.", matched_handler=handler)
-    await router._unheard_outside_reply(reply)
+    await router._unheard_reply(reply)
     assert ("alexa" not in reply.text) is filtered
 
 
 async def test_a_reply_whose_fixed_line_says_the_name_keeps_it(monkeypatch) -> None:
     monkeypatch.setattr(fm, "_db", _db([("den", "chosen", "domovoi_v1", ["domovoi_v1", "alexa_house"])]))
     reply = Response(text="I can't look up alexa while Domovoi is offline.", matched_handler="music")
-    await router._unheard_outside_reply(reply)
+    await router._unheard_reply(reply)
     assert "alexa" not in reply.text and "Domovoi" in reply.text
 
 
@@ -128,3 +128,12 @@ async def test_an_announcement_from_a_phone_is_filtered(monkeypatch) -> None:
     phone_voice._fan_out(_app(active_sessions={"den": _Room()}), response, "phone-1")
     await asyncio.gather(*list(phone_voice._BACKGROUND))
     assert heard == ["says dinner"]
+
+
+async def test_an_announcement_is_filtered_unless_it_is_the_houses_own_line(monkeypatch) -> None:
+    import inspect
+
+    from domovoi.streaming import StreamSession
+
+    signature = inspect.signature(StreamSession.announce)
+    assert signature.parameters["own_words"].default is False

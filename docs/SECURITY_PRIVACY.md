@@ -4984,11 +4984,13 @@ word it listens for and none was given to it, or nothing is known at all,
 **every** built-in, published and trained word and the assistant's name are
 left out; if the list can't be read, the last one read is used.
 
-Not filtered: the greetings an admin types for the house to say on waking,
-the house's own fixed lines (so the music, printing, home-server, media-search
-and voice replies keep the assistant's name, a song title holding it
-included), what a chat only shows on screen, and spoken Wi-Fi details (a
-password with a word missing is wrong).
+The filter is on by default: every spoken reply and announcement goes through
+it unless the code says the line is the house's own. Not filtered: the
+greetings an admin types for the house to say on waking; the help, help-desk
+and about-this-house answers, which explain the wake word; spoken Wi-Fi details
+(a password with a word missing is wrong); and what a chat only shows on screen.
+The music, printing, home-server, media-search, and voice replies
+keep the assistant's name, a song title holding it included.
 
 - A whole phrase is its words, in order, each a whole word: any capitals and
   any punctuation or spacing between them ("Hey, JARVIS!", "hey-jarvis",

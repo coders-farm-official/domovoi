@@ -188,6 +188,13 @@ class Handler(ABC):
     tool_schema: dict[str, Any]
     fast_paths: list[FastPath]                 # (pattern, method) tuples accepted as sugar
     requires_network: RequiresNetwork = "no"
+    # What is said aloud has wake phrases in use left out of it (router.route).
+    # Opting out is for fixed text of the house's own, and is listed in
+    # tests/test_wake_own_words.py. ``own_words``: not filtered at all (lines
+    # that explain the wake word, a password that has to be exact).
+    # ``says_own_name``: the assistant's name is left in, nothing else.
+    own_words: bool = False
+    says_own_name: bool = False
     display: HandlerDisplay                    # REQUIRED — web filters + Android tone map
     # Namespaced confirmation kinds this handler can resume: "core.<kind>"
     # for core handlers, "<slug>.<kind>" for plugin handlers. The mediated

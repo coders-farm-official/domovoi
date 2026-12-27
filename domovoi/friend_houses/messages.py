@@ -815,7 +815,11 @@ async def _words_in_use() -> set[str]:
 
     async with _db() as s:
         rooms = (await s.execute(text(
-            "SELECT room_id, state, slug, slugs FROM room_wake_words"))).all()
+            # Only a device that still exists: a deleted one, or an empty
+            # room, listens for nothing.
+            "SELECT room_id, state, slug, slugs FROM room_wake_words w WHERE EXISTS "
+            "(SELECT 1 FROM satellites s WHERE s.satellite_id = w.room_id "
+            "OR s.room_id = w.room_id)"))).all()
         rows = (await s.execute(text("SELECT slug, phrase FROM wake_words"))).all()
     trained = {str(slug): str(phrase).lower() for slug, phrase in rows if slug and phrase}
     _LAST_TRAINED = set(trained.values())

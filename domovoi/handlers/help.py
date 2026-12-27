@@ -118,6 +118,7 @@ def _has(state: HouseState, needs: frozenset[str]) -> bool:
 
 
 class HelpHandler(Handler):
+    own_words = True            # explains the wake word and the assistant
     name = "help"
     # band rationale: identity cluster with dismiss/voice_profile. Every
     #   pattern is a whole closed question about the assistant itself, so it

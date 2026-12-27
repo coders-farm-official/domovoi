@@ -228,7 +228,8 @@ class ChatModeHandler(Handler):
             )
         refusal = await model_place.chat_voice_refusal()
         if refusal is not None:
-            return Response(text=refusal, session_id=ctx.session_id, matched_handler=self.name)
+            return Response(text=refusal, session_id=ctx.session_id, matched_handler=self.name,
+                            own_words=True)      # a fixed line naming the assistant
         app = ctx.app
         live_rooms = (
             getattr(getattr(app, "state", None), "active_sessions", None) or {}

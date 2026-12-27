@@ -765,7 +765,8 @@ class DoubleCheckHandler(Handler):
             waiting = await asyncio.to_thread(model_place.waiting_line, "qa")
             if waiting is None:
                 return None
-            return Response(text=waiting, session_id=ctx.session_id, matched_handler=self.name)
+            return Response(text=waiting, session_id=ctx.session_id, matched_handler=self.name,
+                            own_words=True)      # a fixed line naming the assistant
         return Response(
             text=ai_features.off_lookup_line(admin=ctx.proven_admin),
             session_id=ctx.session_id,

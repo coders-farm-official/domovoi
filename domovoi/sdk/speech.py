@@ -188,10 +188,10 @@ class SpeechAPI:
 
         Only a voice turn can say it: typed chat, the dashboard's play box
         and ``/v1/intent`` have no room speaker, and get False. Empty text
-        is refused, and the line is cut to :data:`INTERIM_MAX_CHARS`. For a
-        plugin with the ``friend_houses`` permission the line goes through
-        the wake-phrase filter ``announce`` uses. Never raises: a TTS
-        failure is False too."""
+        is refused, and the line is cut to :data:`INTERIM_MAX_CHARS`. Wake
+        phrases in use in the house are left out, as from every spoken line
+        (a ``friend_houses`` plugin's gets the friend text's whole filter).
+        Never raises: a TTS failure is False too."""
         try:
             if not callable(getattr(ctx, "speak_interim", None)):
                 return False

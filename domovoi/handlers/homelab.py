@@ -232,6 +232,7 @@ def _format_rooms_summary(active_rooms: list[str]) -> str:
 
 
 class HomelabHandler(Handler):
+    says_own_name = True        # its fixed lines say the name
     name = "homelab"
     # band rationale: utility; anchored status vocabulary, no known collisions.
     priority_band = 250
