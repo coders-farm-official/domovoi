@@ -4989,7 +4989,7 @@ it unless the code says the line is the house's own. Not filtered: the
 greetings an admin types for the house to say on waking; the answer to "what's
 your wake word"; spoken Wi-Fi details
 (a password with a word missing is wrong); and what a chat only shows on screen.
-The music, printing, home-server, media-search, and voice replies
+The help, about-this-house, music, printing, home-server, media-search and voice replies
 keep the assistant's name, a song title holding it included.
 
 - A whole phrase is its words, in order, each a whole word: any capitals and
