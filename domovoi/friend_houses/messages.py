@@ -772,7 +772,8 @@ def safe_name(name: str, phrases: list[str]) -> str:
 #   * a shorter form only when it is a phrase of its own ("jarvis" and
 #     "domovoi" are; a trained "hey biscuit" leaves "biscuit" alone).
 # Full-width and other compatibility letters are the same letters, and
-# invisible characters neither break a word nor glue two together.
+# invisible characters don't hide a phrase, nor glue it to the next word (a
+# soft hyphen or a joiner is part of the word it sits in).
 
 # How many clean-then-filter passes a text may take to settle. One that
 # hasn't settled by then is cut down to plain words (see speakable).
@@ -780,15 +781,20 @@ _SETTLE_PASSES = 32
 
 
 #: Characters nothing is seen or heard of, as they may sit inside a word:
-#: the zero-width space every format character and filler is turned into,
+#: what format characters and fillers are turned into (:func:`_plain`),
 #: combining marks and variation selectors.
-_UNSEEN = "[\u200b\u0300-\u036f\ufe00-\ufe0f\U000e0100-\U000e01ef]*"
+_UNSEEN = ("[\u200b\u200d\u0300-\u036f\u17b4\u17b5\u180b-\u180f"
+           "\ufe00-\ufe0f\U000e0100-\U000e01ef]*")
+#: Format characters that hold a word together: soft hyphen and joiners.
+_JOINERS = frozenset("\u00ad\u200c\u200d\u2060\ufeff")
 #: Letters by Unicode's reckoning that show as nothing (Hangul fillers).
 _FILLERS = frozenset("\u115f\u1160\u3164\uffa0")
 
 
 def _plain(ch: str) -> str:
     """One character as the matcher reads it."""
+    if ch in _JOINERS:
+        return "\u200d"
     if ch in _FILLERS or unicodedata.category(ch) == "Cf":
         return "\u200b"
     folded = unicodedata.normalize("NFKC", ch)
@@ -804,16 +810,17 @@ def _plain(ch: str) -> str:
 def _cut(said: str, phrases: list[str]) -> str:
     """``said`` with each whole wake phrase replaced by a space, else
     ``said`` itself, untouched."""
-    flat = "".join(map(_plain, said))
+    flat = "".join(map(_plain, unicodedata.normalize("NFC", said)))
     out = flat
     for phrase in phrases:
-        words = re.findall(r"[^\W_]+", "".join(map(_plain, phrase)).replace("\u200b", ""))
+        words = re.findall(r"[^\W_]+", "".join(
+            map(_plain, unicodedata.normalize("NFC", phrase))).replace("\u200b", "").replace("\u200d", ""))
         if not words:
             continue
         # Between the words: anything that isn't a letter or digit
         # (spaces, ; / _ and the like are read as a pause at most).
-        pattern = r"(?<![^\W_])" + r"[\W_]*".join(
-            _UNSEEN.join(map(re.escape, word)) for word in words) + r"(?![^\W_])"
+        pattern = "(?<![^\\W_])(?<![^\\W_]\u200d)" + r"[\W_]*".join(
+            _UNSEEN.join(map(re.escape, word)) for word in words) + "(?!\u200d*[^\\W_])"
         out = re.sub(pattern, " ", out, flags=re.IGNORECASE)
     return said if out == flat else out
 

@@ -7,7 +7,7 @@ import pytest
 
 from domovoi.friend_houses import messages as fm
 
-PHRASES = sorted({*fm._STOCK_WAKE_PHRASES, "hey biscuit"}, key=len, reverse=True)
+PHRASES = sorted({*fm._STOCK_WAKE_PHRASES, "hey biscuit", "rene"}, key=len, reverse=True)
 
 
 @pytest.mark.parametrize("said", [
@@ -21,6 +21,8 @@ PHRASES = sorted({*fm._STOCK_WAKE_PHRASES, "hey biscuit"}, key=len, reverse=True
     "Biscuit is my dog.",
     "Hey, the biscuits are ready.",
     "Domingo ate the demo.",
+    "Alexa\u00adndra called.",                        # a soft hyphen holds the word
+    "Ren\u0065\u0301e is here.",                      # decomposed: not "rene"
 ])
 def test_names_near_a_wake_word_are_kept(said: str) -> None:
     assert fm.says_wake_phrase(said, PHRASES) is False
@@ -42,6 +44,8 @@ def test_names_near_a_wake_word_are_kept(said: str) -> None:
     ("Ale\u200bxa now", "now"),
     ("Ale\u034fxa now", "now"),                       # a mark nothing is heard of
     ("Ale\u3164xa now", "now"),                       # a filler
+    ("Ale\u00adxa now", "now"),
+    ("Ale\u180bxa now", "now"),
     ("Alexa\u2122 now", "\u2122 now"),
     ("Jarvis\u00b2 now", "\u200b\u00b2 now"),
 ])
