@@ -246,7 +246,8 @@ def write_env_values(
 
 
 def _without_zeros(path: Path, text: str) -> str:
-    """``text`` minus a power cut's zero bytes. The rewrite hides the damage,
+    """``text`` minus the lines a power cut's zero bytes are in (what is left
+    of such a line can't be trusted). The rewrite hides the damage,
     so it is recorded first (remembered_settings.damaged)."""
     if "\0" not in text:
         return text
@@ -254,8 +255,7 @@ def _without_zeros(path: Path, text: str) -> str:
         from domovoi import remembered_settings
 
         remembered_settings.damaged(path)
-    # A line break, not nothing: zeros may stand where one was.
-    return re.sub("\0+", "\n", text)
+    return "\n".join(line for line in text.split("\n") if "\0" not in line)
 
 
 def _written(path: Path, names: Iterable[str]) -> None:

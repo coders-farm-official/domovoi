@@ -360,24 +360,45 @@ def test_a_stricter_line_typed_by_hand_survives_damage_and_a_restart(house_env, 
     assert not ai_features.enabled() and egress.policy() == "never"
 
 
-@pytest.mark.parametrize("answer", ["never", "sometimes"])
-def test_the_settings_built_at_start_follow_the_switches(house_env, monkeypatch, answer) -> None:
-    from domovoi import internet_profile
+def _real_start(env: Path, monkeypatch, *, set_up: bool = True):
+    """The core's own settling step, the database standing in."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from domovoi import config, internet_profile
     from domovoi import main as core
 
+    @asynccontextmanager
+    async def session():
+        yield None
+
+    async def claimed(_session) -> bool:
+        return set_up
+
     monkeypatch.setenv("HF_HUB_OFFLINE", "")  # set then restored, so nothing leaks
-    applied = []
+    monkeypatch.setattr(config, "HF_HUB_OFFLINE_SET_BY_PROFILE", False)
+    built = Settings(_env_file=str(env))
+    monkeypatch.setattr(core, "settings", built)
+    monkeypatch.setattr(internet_profile, "settings", built)
+    monkeypatch.setattr(core, "session_scope", session)
+    monkeypatch.setattr(core.admin_auth_mod, "has_admin_auth", claimed)
+    remembered_settings.apply(built, env)
+    asyncio.run(core._settle_remembered_settings())
+    return built
+
+
+@pytest.mark.parametrize("answer", ["never", "sometimes"])
+def test_the_settings_built_at_start_follow_the_switches(house_env, monkeypatch, answer) -> None:
     house_env.write_text(
         f"AI_FEATURES=false\nINTERNET_ACCESS={answer}\nLOOKUP_ALWAYS_ALLOW=false\n", encoding="utf-8")
     _core_start(house_env, True)
     _zeros(house_env)
     _restart(monkeypatch)
-    built = Settings(_env_file=str(house_env))
-    monkeypatch.setattr(core, "settings", built)
-    monkeypatch.setattr(internet_profile, "apply_answer", lambda old, new: applied.append(new))
-    core._follow_live_switches()
-    assert applied == [answer]
+    built = _real_start(house_env, monkeypatch)
     assert (built.ai_features, built.internet_access, built.lookup_always_allow) == (False, answer, False)
+    # Restart-tier followers too: the workers are built after this.
+    assert built.podcast_feed_poller_enabled is False
+    assert built.news_enabled is (answer == "sometimes")
 
 
 def test_a_copy_without_the_switches_and_a_lost_file_stays_careful(house_env, monkeypatch) -> None:
@@ -391,7 +412,7 @@ def test_a_copy_without_the_switches_and_a_lost_file_stays_careful(house_env, mo
     copy.write_text(json.dumps(kept), encoding="utf-8")
     _gone(house_env)
     _restart(monkeypatch)
-    _core_start(house_env, True)
+    _real_start(house_env, monkeypatch)
     config_env_writer.write_env_values({"bot_name": "y"})
     _restart(monkeypatch)
     assert _answers() == (False, "never", False)

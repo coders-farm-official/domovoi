@@ -307,7 +307,7 @@ def apply(settings: Any, env_file: Path) -> None:
 
 def needs_database() -> bool:
     """Whether :func:`resolve` has anything to ask it about."""
-    return bool(_unsure) or CAREFUL_ONE in _running.values()
+    return bool(_unsure) or CAREFUL_ONE in _running.values() or bool(_unreadable_switches())
 
 
 def resolve(settings: Any, *, set_up: bool | None, keep: bool = True) -> None:
@@ -367,17 +367,22 @@ def _switches_read() -> dict[str, str | None]:
     return out
 
 
-def _keep_unreadable_switches() -> None:
-    """A set-up house: a switch that was never read and isn't in the copy is
-    kept as the careful one, so a save that makes the file readable again
-    doesn't reopen it."""
+def _unreadable_switches() -> dict[str, str]:
+    """The live switches that can't be read and aren't in the copy, each with
+    its careful value."""
     from domovoi import config_env_writer, settings_file
 
     env_file = _env_file or config_env_writer._ENV_FILE
-    never = {name: CAREFUL_SWITCHES[name] for name in SWITCHES
-             if not _in_environment(name) and settings_file.value(env_file, name)[0] == settings_file.NEVER}
+    return {name: CAREFUL_SWITCHES[name] for name in SWITCHES
+            if not _in_environment(name) and settings_file.value(env_file, name)[0] == settings_file.NEVER}
+
+
+def _keep_unreadable_switches() -> None:
+    """A set-up house: such a switch is kept as the careful one, so a save
+    that makes the file readable again doesn't reopen it."""
+    never = _unreadable_switches()
     if never:
-        _update({}, lines=set(), switches=never, env_file=env_file)
+        _update({}, lines=set(), switches=never, env_file=_env_file)
 
 
 def remember(settings: Any) -> None:

@@ -454,7 +454,7 @@ def _follow_live_switches() -> None:
     old = settings.internet_access
     if answer and egress.normalize_policy(old) != answer:
         settings.internet_access = answer
-        internet_profile.apply_answer(old, answer)
+        internet_profile.apply_at_start(answer)
         if egress.apply_process_env():  # "never": no model downloads this run
             config.HF_HUB_OFFLINE_SET_BY_PROFILE = True  # so lifting it asks for a restart
 
