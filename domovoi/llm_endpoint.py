@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
-from domovoi import config_env_writer, egress, net_safety
+from domovoi import config_env_writer, egress, net_safety, settings_file
 
 log = logging.getLogger(__name__)
 
@@ -154,18 +154,23 @@ def _from(values: Mapping[str, str]) -> Endpoint:
     )
 
 
-def _file_values(path: Path) -> dict[str, str]:
+def _file_values(path: Path) -> tuple[dict[str, str], bool]:
+    """The server choice as the file has it. A file that can't be read, or
+    that was there and is now empty or gone, leaves the last one standing."""
+    last = settings_file.kept.get(str(path))
     try:
-        if not path.is_file():
-            return {}
+        if not path.is_file() or (last is not None and path.stat().st_size == 0):
+            return dict(last or {}), last is None and not path.exists()
         from dotenv import dotenv_values
 
-        return {
+        values = {
             k.upper(): v for k, v in dotenv_values(path).items()
             if k.upper() in FIELDS.values() and v is not None
         }
     except (OSError, ValueError, UnicodeDecodeError):
-        return {}
+        return dict(last or {}), False
+    settings_file.kept[str(path)] = values
+    return dict(values), True
 
 
 def current() -> Endpoint:
@@ -184,8 +189,10 @@ def current() -> Endpoint:
     cached = _cache
     if cached is not None and cached[0] == key:
         return cached[1]
-    value = _from({**_file_values(Path(path)), **env})
-    _cache = (key, value)
+    values, read = _file_values(Path(path))
+    value = _from({**values, **env})
+    if read:  # a failed read is tried again at the next call
+        _cache = (key, value)
     return value
 
 

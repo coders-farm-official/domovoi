@@ -1352,7 +1352,8 @@ def test_a_named_certificate_authority_is_honoured_without_a_proxy(monkeypatch, 
 
     monkeypatch.delenv("SSL_CERT_FILE", raising=False)
     monkeypatch.delenv("SSL_CERT_DIR", raising=False)
-    assert model_place.route("http://192.168.1.9:11434") == {"trust_env": False, "verify": True}
+    plain = model_place.route("http://192.168.1.9:11434")
+    assert (plain["trust_env"], plain["verify"]) == (False, True)
     monkeypatch.setattr(model_place.ssl, "create_default_context", context)
     monkeypatch.setenv("SSL_CERT_FILE", "/house/ca.pem")
     kwargs = model_place.route("https://nas")

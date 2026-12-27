@@ -447,6 +447,15 @@ def _reset_friend_houses_state():
 
 
 @pytest.fixture(autouse=True)
+def _no_remembered_settings():
+    """The last values read from a settings file (domovoi/settings_file.py)
+    are process-wide."""
+    from domovoi import settings_file
+
+    settings_file.forget()
+
+
+@pytest.fixture(autouse=True)
 def _no_earlier_decoder_deaths():
     """The plugin decoders' record of recent deaths is module-wide, and two
     deaths close together charge nobody: a crash an earlier test caused must

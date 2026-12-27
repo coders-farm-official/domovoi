@@ -799,6 +799,8 @@ const AiFeaturesCard = ({ ai, internetOff, onSet }) => {
     else run({ enabled: true });
   };
   const size = ai.missing_gb != null ? `about ${ai.missing_gb.toFixed(1)} GB` : 'several GB';
+  // With AI off the AI server isn't asked, so what is already here isn't known.
+  const unchecked = !on && missing.length > 0 && (ai.models || []).every((m) => m.installed == null);
   return (
     <Card title="AI chat and questions"
           sub={on
@@ -834,17 +836,21 @@ const AiFeaturesCard = ({ ai, internetOff, onSet }) => {
       )}
       {asking && !ai.memory_blocked && (
         <div style={{ padding: '12px 14px', fontSize: 13, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div>Turning AI on downloads {size} of AI models:</div>
+          <div>{unchecked
+            ? 'Turning AI on downloads whichever of these AI models aren’t here yet (Domovoi doesn’t ask while AI is off):'
+            : `Turning AI on downloads ${size} of AI models:`}</div>
           <AiDownloadList ai={ai}/>
           <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
             {internetOff
-              ? 'This box is set to stay off the internet, so they can’t be downloaded now. AI turns on, and a question says the model isn’t installed until it is.'
+              ? (unchecked
+                ? 'This box is set to stay off the internet, so any that aren’t here yet can’t be downloaded now. AI turns on, and a question says if its model is missing.'
+                : 'This box is set to stay off the internet, so they can’t be downloaded now. AI turns on, and a question says the model isn’t installed until it is.')
               : 'The download runs in the background (progress below), and you can leave this page. Questions work once it finishes.'}
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Button variant="primary" icon={internetOff ? 'power' : 'download'} disabled={busy}
                     onClick={() => run({ enabled: true, install: !internetOff })}>
-              {internetOff ? 'turn on anyway' : `download ${size} and turn on`}
+              {internetOff ? 'turn on anyway' : unchecked ? 'turn on and download what’s missing' : `download ${size} and turn on`}
             </Button>
             <Button icon="x" disabled={busy} onClick={() => setAsking(false)}>cancel</Button>
           </div>

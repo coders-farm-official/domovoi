@@ -15,8 +15,8 @@ its own raw ``httpx`` client is outside this gate — its author's job
 
 The household's AI switch is enforced here too (SDK 1.7): while AI
 features are off (``domovoi/ai_features.py``) every request to this box's
-Ollama (port 11434, or the configured ``OLLAMA_URL``) but its read-only
-listings raises ``ai_features.AITurnedOffConnectError`` before anything is
+Ollama (port 11434, or the configured ``OLLAMA_URL``), its read-only
+listings included, raises ``ai_features.AITurnedOffConnectError`` before anything is
 sent — denied by host and port, so the OpenAI-compatible ``/v1/...`` paths
 are covered as well as the native ones — so a plugin's
 summary or answer step fails cleanly, the way it fails when Ollama is

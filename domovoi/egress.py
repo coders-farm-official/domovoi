@@ -64,7 +64,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
-from domovoi import config_env_writer, net_safety, off_answers, off_switches
+from domovoi import config_env_writer, net_safety, off_answers, off_switches, settings_file
 
 if TYPE_CHECKING:  # pragma: no cover
     import fastapi
@@ -162,18 +162,11 @@ def _environ_value(environ: Mapping[str, str]) -> str | None:
 
 def _env_file_value(path: Path) -> str | None:
     """The raw value of an uncommented ``INTERNET_ACCESS=`` line in the
-    ``.env`` at ``path``, or None (no file, no line, unreadable)."""
-    try:
-        if not path.is_file():
-            return None
-        from dotenv import dotenv_values
-
-        for key, val in dotenv_values(path).items():
-            if key.upper() == ENV_KEY and val is not None:
-                return val
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
-    return None
+    ``.env`` at ``path``, or None (no file, no line). One that can't be read
+    keeps the last value read; with none it is ``never``
+    (domovoi/settings_file.py)."""
+    state, raw = settings_file.value(path, ENV_KEY)
+    return "never" if state == settings_file.NEVER else raw
 
 
 def read_policy(
@@ -215,7 +208,12 @@ def policy() -> str:
     cached = _cache
     if cached is not None and cached[0] == key:
         return cached[1]
-    value = normalize_policy(raw) if raw is not None else normalize_policy(_env_file_value(Path(path)))
+    if raw is not None:
+        value = normalize_policy(raw)
+    else:
+        value = normalize_policy(_env_file_value(Path(path)))
+        if settings_file.problem() is not None:
+            return value  # a failed read is tried again at the next call
     _cache = (key, value)
     return value
 
