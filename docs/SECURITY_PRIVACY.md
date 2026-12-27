@@ -5009,7 +5009,10 @@ alone counts too, as those models can fire on it. The assistant's name counts
 when it is a word something wakes on. If a connected device doesn't say which
 word it listens for and none was given to it, or nothing is known at all,
 **every** built-in, published and trained word and the assistant's name are
-left out; if the list can't be read, the last one read is used.
+left out; if the list can't be read, or hasn't been read in time, the last one
+read is used. A spoken turn never waits for that read, and announcements made
+by code use the last list, so just after a wake word changes one line may still
+say the new one.
 
 The filter is on by default: every spoken reply and announcement goes through
 it unless the code says the line is the house's own. Not filtered: the
@@ -5017,7 +5020,9 @@ greetings an admin types for the house to say on waking; the answer to "what's
 your wake word"; spoken Wi-Fi details
 (a password with a word missing is wrong); and what a chat only shows on screen.
 The help, about-this-house, music, printing, home-server, media-search and voice replies
-keep the assistant's name, a song title holding it included.
+keep the assistant's name, a song title holding it included, as do a few fixed
+lines elsewhere (a phone being told a setting belongs to the room device, the
+notes about a news article that couldn't be read, a model still waiting).
 
 - A whole phrase is its words, in order, each a whole word: any capitals and
   any punctuation or spacing between them ("Hey, JARVIS!", "hey-jarvis",

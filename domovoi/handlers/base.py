@@ -64,7 +64,7 @@ SATELLITE_SETTING_TEXT = (
 def satellite_setting_refusal(handler_name: str, ctx: Context) -> Response:
     """The reply to a phone turn that reached a satellite-only command."""
     return Response(
-        own_words=True,    # a fixed line naming the assistant
+        own_lines=[SATELLITE_SETTING_TEXT],    # a fixed line naming the assistant
         text=SATELLITE_SETTING_TEXT,
         session_id=ctx.session_id,
         matched_handler=handler_name,

@@ -36,6 +36,6 @@ def test_which_calls_opt_out() -> None:
                         isinstance(value, ast.Constant) and value.value is False):
                     found.append(path.relative_to(PACKAGE).as_posix())
     assert Counter(found) == {
-        "handlers/base.py": 1, "handlers/chat_mode.py": 1, "handlers/documents.py": 2, "handlers/double_check.py": 1,
+        "handlers/base.py": 1, "handlers/chat_mode.py": 1, "handlers/documents.py": 1, "handlers/double_check.py": 1,
         "handlers/house_facts.py": 1, "handlers/intercom.py": 1, "held_announcements.py": 1,
         "handlers/news.py": 1, "room_voice.py": 2, "router.py": 2}
