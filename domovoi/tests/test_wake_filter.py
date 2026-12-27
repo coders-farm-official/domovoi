@@ -47,7 +47,8 @@ def test_names_near_a_wake_word_are_kept(said: str) -> None:
     ("Ale\u00adxa now", "now"),
     ("Ale\u180bxa now", "now"),
     ("Alexa\u2122 now", "\u2122 now"),
-    ("Jarvis\u00b2 now", "\u200b\u00b2 now"),
+    ("Jarvis\u00b2 now", "\u200b\u00b2\u200b now"),
+    ("\u00b9Jarvis now", "\u200b\u00b9\u200b now"),
 ])
 def test_a_whole_wake_phrase_is_left_out(said: str, want: str) -> None:
     assert fm.says_wake_phrase(said, PHRASES) is True
@@ -76,3 +77,11 @@ def test_the_assistants_name_is_matched_as_written(monkeypatch) -> None:
     assert "mister biscuit" in fm.known_wake_phrases()
     said = fm.unheard("I am Mister Biscuit, sir.", fm.known_wake_phrases())
     assert "Biscuit" not in said and "sir." in said
+
+
+def test_a_name_with_a_curly_apostrophe_is_matched(monkeypatch) -> None:
+    from domovoi.config import settings
+
+    monkeypatch.setattr(settings, "bot_name", "O\u2019Brien")
+    said = fm.unheard("This is O\u2019Brien speaking.", fm.known_wake_phrases())
+    assert "Brien" not in said and "speaking" in said

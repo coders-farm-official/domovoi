@@ -4982,6 +4982,12 @@ song and file names, and lines from plugins without that permission.
 - A shorter form counts only when it is a phrase of its own. "Jarvis",
   "Domovoi", "Domo", "Alexa", "Mycroft" and "Rhasspy" are; a trained "Hey
   Biscuit" leaves "Biscuit" alone.
+- The assistant's name is left out as you wrote it when it has three or more
+  characters made of letters, digits, spaces and `. ' ’ - _`. A name written
+  with vowel signs or other combining marks (most Hindi or Thai names, say),
+  or shorter than three characters, is **not** filtered. A name holding other
+  symbols is matched only by its a to z letters run together (three or more).
+- A word broken by two or more invisible joiners in a row may be read as two.
 - A trained word is matched as its phrase is written in Settings. If you
   respelled it for the training voices ("hey ko lin"), the usual spelling
   ("Hey Colin") is said.

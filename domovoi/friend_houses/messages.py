@@ -730,7 +730,7 @@ def _builtin_wake_phrases() -> set[str]:
     # own, so only one made of whole letters is added.
     written = unicodedata.normalize("NFC", (settings.bot_name or "").lower())
     name = " ".join(re.findall(r"[^\W_]+", written))
-    if len(name) >= 3 and all(c.isalnum() or c in " .'-_" for c in written):
+    if len(name) >= 3 and all(c.isalnum() or c in " .'\u2019-_" for c in written):
         phrases.add(name)
     return phrases
 
@@ -803,8 +803,9 @@ def _plain(ch: str) -> str:
     # the trade mark sign, which would join the word before it.
     if category[0] == "L" or category == "Nd" or (len(folded) == 1 and folded.isalpha()):
         return folded
-    # "Alexa\u00b2" ends at the a, and a fraction is still said.
-    return "\u200b" + ch if category[0] == "N" else ch
+    # A footnote mark or a fraction is no part of the word beside it
+    # ("Alexa\u00b2", "\u00b9Jarvis"), and is still said.
+    return f"\u200b{ch}\u200b" if category[0] == "N" else ch
 
 
 def _cut(said: str, phrases: list[str]) -> str:
