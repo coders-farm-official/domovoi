@@ -132,8 +132,13 @@ async def from_health(session: Any, sample: dict[str, Any]) -> None:
             or (abilities is not None and abilities.allows(ABILITY))):
         return
     rest = {k: v for k, v in sample.items() if k not in _REPLAY_CHANGES}
-    seen = getattr(session, "_mic_health_seen", None)
-    session._mic_health_seen = rest
+    # Kept per device, not per connection: a copy resent just after a
+    # reconnect is still a copy.
+    all_seen = getattr(session.ws.app.state, "mic_health_seen", None)
+    if not isinstance(all_seen, dict):
+        all_seen = session.ws.app.state.mic_health_seen = {}
+    seen = all_seen.get(session.satellite_id)
+    all_seen[session.satellite_id] = rest
     if rest != seen:
         await heard(session, not expected)
 
@@ -203,8 +208,11 @@ async def _say_into_call(session: Any, phone: Any, text: str) -> None:
     from domovoi.streaming import spoken_call_audio
 
     audio = await spoken_call_audio(session, text)
-    for i in range(0, len(audio), _FRAME_BYTES):
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    for n, i in enumerate(range(0, len(audio), _FRAME_BYTES)):
         if session.dropin_peer is not phone:
             return
         await phone.ws.send_bytes(audio[i:i + _FRAME_BYTES].ljust(_FRAME_BYTES, b"\0"))
-        await asyncio.sleep(_FRAME_SEC)
+        # Against the clock, so a late wake-up doesn't add up into gaps.
+        await asyncio.sleep(max(0.0, began + (n + 1) * _FRAME_SEC - loop.time()))

@@ -240,3 +240,40 @@ async def test_a_device_with_no_microphone_is_never_the_stand_in() -> None:
     screen.mic_enabled = False
     await mic_state.heard(speaker, True)
     assert mic_state.refusal(app, KITCHEN) == mic_state.ONLY
+
+
+async def test_a_copy_resent_after_a_reconnect_is_still_a_copy() -> None:
+    from domovoi.tests.test_wake_claims import _session
+
+    app, kitchen, _ = _pair_of_sessions()
+    listening = {"mic_expected": True, "uptime_s": 60, "seq": 1}
+    await mic_state.from_health(kitchen, listening)
+    await mic_state.heard(kitchen, True)
+    again = _session(app, "k_sat", KITCHEN)
+    await mic_state.from_health(again, {**listening, "seq": 2})
+    assert mic_state.is_muted(again)
+
+
+async def test_a_mute_while_the_call_is_being_logged_opens_nothing(monkeypatch) -> None:
+    from domovoi import kids_room, streaming
+
+    _, kitchen, office = _pair_of_sessions()
+
+    async def logged(self: Any, peer: Any) -> int:
+        await mic_state.heard(office, True)          # pressed during the write
+        return 7
+
+    async def allowed(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    finished: list[int] = []
+
+    async def unopened(self: Any, call_id: int) -> None:
+        finished.append(call_id)
+
+    monkeypatch.setattr(streaming.StreamSession, "_write_call_row", logged)
+    monkeypatch.setattr(streaming.StreamSession, "_finish_unopened_row", unopened)
+    monkeypatch.setattr(kids_room, "pairing_refusal", allowed)
+    kitchen.ws.app.state.dropin_lock = asyncio.Lock()
+    assert await kitchen._begin_dropin(office) == mic_state.CODE
+    assert kitchen.dropin_peer is None and office.dropin_peer is None and finished == [7]
