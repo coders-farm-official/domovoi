@@ -9,7 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from domovoi import ai_features, config_env_writer, egress, live_env, model_place, settings_file
+from domovoi import (ai_features, config_env_writer, egress, live_env, model_place, remembered_settings,
+                     settings_file)
+from domovoi.config import Settings
 
 SWITCHES = ("AI_FEATURES", "INTERNET_ACCESS", "LOOKUP_ALWAYS_ALLOW")
 
@@ -170,3 +172,107 @@ def test_health_says_nothing_about_a_switch_the_environment_sets(env, monkeypatc
     assert main._settings_problem() is None
     monkeypatch.delenv("AI_FEATURES")
     assert main._settings_problem() == settings_file.NEVER_LINE
+
+
+# ─── Damaged, emptied and lost files (the batch's integration read, F2) ───
+
+
+def _zeros(path: Path) -> None:
+    path.write_bytes(b"\x00" * 64)
+
+
+def _nuls_inside(path: Path) -> None:
+    path.write_bytes(b"BOT_NAME=x\n\x00\x00\x00\n")
+
+
+def _restart(monkeypatch) -> None:
+    """A new process: nothing remembered but what is on disk."""
+    settings_file.forget()
+    monkeypatch.setattr(ai_features, "_cache", None)
+    monkeypatch.setattr(egress, "_cache", None)
+    monkeypatch.setattr(live_env, "_cache", {})
+
+
+def _core_start(env: Path, set_up: bool | None):
+    """As the core starts: settings from the file, then the set-up question."""
+    built = Settings(_env_file=str(env))
+    remembered_settings.apply(built, env)
+    remembered_settings.resolve(built, set_up=set_up)
+    return built
+
+
+@pytest.fixture
+def house_env(env, monkeypatch) -> Path:
+    for name in [*remembered_settings.CAREFUL, "database_url"]:
+        monkeypatch.delenv(name.upper(), raising=False)
+    return env
+
+
+@pytest.mark.parametrize("damage", [_zeros, _nuls_inside])
+def test_zero_bytes_are_never_read_as_no_answer(env, damage) -> None:
+    damage(env)
+    assert _answers() == (False, "never", False)
+
+
+@pytest.mark.parametrize("damage", [_zeros, _nuls_inside])
+def test_zero_bytes_keep_what_was_read(env, damage) -> None:
+    env.write_text("AI_FEATURES=false\nINTERNET_ACCESS=never\nLOOKUP_ALWAYS_ALLOW=false\n", encoding="utf-8")
+    assert _answers() == (False, "never", False)
+    damage(env)
+    assert _answers() == (False, "never", False)
+
+
+@pytest.mark.parametrize("damage", [_zeros, _emptied, _gone])
+def test_a_set_up_house_with_nothing_remembered_is_careful_about_both(house_env, monkeypatch, damage) -> None:
+    house_env.write_text("BOT_NAME=x\n", encoding="utf-8")
+    damage(house_env)
+    _restart(monkeypatch)
+    assert ai_features.enabled() or damage is _zeros  # before the database has said
+    built = _core_start(house_env, True)
+    assert built.dropin_enabled is False
+    assert _answers() == (False, "never", False)
+    _restart(monkeypatch)  # and at the next start, the database not asked yet
+    assert _answers() == (False, "never", False)
+
+
+@pytest.mark.parametrize("damage", [_zeros, _emptied, _gone])
+def test_a_damaged_file_gives_the_remembered_answers_after_a_restart(house_env, monkeypatch, damage) -> None:
+    house_env.write_text(
+        "DROPIN_ENABLED=false\nAI_FEATURES=true\nINTERNET_ACCESS=sometimes\nLOOKUP_ALWAYS_ALLOW=false\n",
+        encoding="utf-8")
+    _core_start(house_env, True)
+    damage(house_env)
+    _restart(monkeypatch)
+    assert _core_start(house_env, True).dropin_enabled is False
+    assert _answers() == (True, "sometimes", False)
+
+
+@pytest.mark.parametrize("damage", [_emptied, _gone])
+def test_a_new_house_takes_the_defaults_for_both(house_env, monkeypatch, damage) -> None:
+    house_env.write_text("BOT_NAME=x\n", encoding="utf-8")
+    damage(house_env)
+    _restart(monkeypatch)
+    assert _core_start(house_env, False).dropin_enabled is True
+    assert _answers() == (True, "", True)
+
+
+def test_a_file_made_again_does_not_reopen_a_switch(house_env, monkeypatch) -> None:
+    house_env.write_text("AI_FEATURES=false\nINTERNET_ACCESS=never\n", encoding="utf-8")
+    _core_start(house_env, True)
+    house_env.write_text("BOT_NAME=x\n", encoding="utf-8")  # emptied, then the update's repair
+    _restart(monkeypatch)
+    assert not ai_features.enabled() and egress.policy() == "never"
+    assert settings_file.problem() == settings_file.LAST_LINE
+    # Saying so turns it back on.
+    config_env_writer.write_env_values({"ai_features": True, "internet_access": "always"})
+    _restart(monkeypatch)
+    assert ai_features.enabled() and egress.policy() == "always"
+
+
+def test_the_server_choice_is_not_read_from_a_file_of_zeros(env) -> None:
+    from domovoi import llm_endpoint
+
+    env.write_text("LLM_KIND=openai\nLLM_OPENAI_URL=http://192.168.1.20:8000\n", encoding="utf-8")
+    assert llm_endpoint.active()
+    _zeros(env)
+    assert llm_endpoint.active()

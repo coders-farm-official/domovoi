@@ -13,12 +13,20 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   Drop-in, calls from away, USB room adoption, guests changing the music, who
   sees problems, the memory extractor and the update check keep what you chose
   (Domovoi remembers it), and Health says so. On a house already set up with
-  nothing remembered, they stay off (drop-in asks first) until you set them again.
+  nothing remembered, drop-in, calls from away, USB room adoption, guests
+  changing the music, the memory extractor and the update check are off,
+  drop-ins are also set to ring first, and only admins see problems on Home,
+  until you set them again.
   Deleting a line from `.env` no longer turns one of these back on: set it in
   Settings, or write the line.
 * **A settings file that can't be read no longer turns anything on.** <!-- manual: none (a fix; Health says it) -->
-  Domovoi keeps the last answer it read. If it never read one, AI, internet
-  access and "always allow" lookups are off until it can, and Health says so.
+  Domovoi keeps the last answer it read or remembers for AI, internet access
+  and "always allow" lookups, and Health says so. A damaged file with blank
+  (NUL) bytes in it, as a power cut can leave, counts as unreadable; an empty or
+  missing one does too on a house that has had
+  the file or is already set up, while a new house takes the usual defaults.
+  With nothing read or remembered, all three are off until the file reads.
+  Deleting the line that turned one of them off doesn't turn it back on.
 * **With AI off, Domovoi's server doesn't contact the AI server at all.** <!-- manual: none (nothing to do) -->
   Not even to list its models, so turning AI on again can't say in advance
   what is already downloaded. Add-ons' requests to it are refused too.
@@ -66,7 +74,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Visitors from outside your home network now have to sign in or pair.** <!-- manual: guests -->
   This matters if you put your own reverse proxy, tunnel or public address in
   front of Domovoi. If you didn't, and your home network uses ordinary private
-  addresses (most do), nothing changes. A home network or VPN that uses
+  addresses (most do), nothing changes, except on a Mac install opened under a
+  public-style name (a `.ts.net` name, say): its devices are now asked to pair
+  even with no proxy (not tried on a Mac). A home network or VPN that uses
   public-range addresses (Hamachi, or some building and campus networks) now
   counts as outside: pair or sign in once on each device there, and pair a new
   room satellite over an ordinary private address. Before, such a
@@ -104,7 +114,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   messages through, or copy what identifies your house. It does not protect a
   page you reload or open fresh, cannot stop your browser sending cookies and
   some picture or audio requests to whatever answers, can miss a change for a
-  few seconds, and does not protect against a plugin you installed.
+  few seconds, and does not protect against a plugin you installed. If your own
+  proxy asks for its own sign-in by redirecting, let `/api/house` through
+  without it, or the dashboard stops on "This page can't tell which house this
+  is". That lets anyone who can reach the proxy read your house's id, a random
+  number that says only that it is the same house.
 * **Two Domovois in one browser no longer mix each other up.** If you open <!-- manual: troubleshooting -->
   your own house and a relative's in the same browser (both often answer as
   `domovoi.local`), a paired browser's dashboard now keeps each house's

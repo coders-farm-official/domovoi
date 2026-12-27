@@ -71,6 +71,9 @@ _CHOICES = {"dropin_accept_mode": ("auto", "confirm", "ring")}
 _STRICTER = {"dropin_accept_mode": ("auto", "confirm", "ring"),
              "home_problems_visibility": ("everyone", "summary", "admins")}
 
+#: The switches read live (domovoi/settings_file.py), remembered as written.
+SWITCHES = ("AI_FEATURES", "INTERNET_ACCESS", "LOOKUP_ALWAYS_ALLOW")
+
 REMEMBERED = "remembered"
 CAREFUL_ONE = "careful"
 
@@ -137,20 +140,49 @@ def _load(env_file: Path | None = None) -> dict[str, Any] | None:
             return None
         kept = {n: v for n, v in values.items() if _valid(n, v)}
         lines = {n for n in data.get("lines", []) if isinstance(n, str) and n in CAREFUL}
-        return {"had_file": bool(data.get("had_file")), "settings": kept, "lines": lines}
-    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        switches = {n: v for n, v in data.get("switches", {}).items()
+                    if n in SWITCHES and (v is None or isinstance(v, str))}
+        return {"had_file": bool(data.get("had_file")), "settings": kept, "lines": lines, "switches": switches}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return None
 
 
-def _save(values: Mapping[str, Any], had_file: bool, lines: set[str], env_file: Path | None = None) -> None:
+def had_file(env_file: Path) -> bool:
+    """Whether this house is remembered to have had a settings file."""
+    memory = _load(env_file)
+    return bool(memory and memory["had_file"])
+
+
+def switch(env_file: Path, name: str) -> tuple[bool, str | None]:
+    """(whether the live switch ``name`` is remembered, its value: None for a
+    file that had no line for it)."""
+    memory = _load(env_file) if name in SWITCHES else None
+    if not memory or name not in memory["switches"]:
+        return False, None
+    return True, memory["switches"][name]
+
+
+def stricter(name: str, value: str | None) -> bool:
+    """Whether a remembered switch says something stricter than its default."""
+    if value is None:
+        return False
+    if name == "INTERNET_ACCESS":
+        from domovoi import egress
+
+        return egress.normalize_policy(value) == "never"
+    return value.strip().lower() in ("0", "false", "no", "off", "disabled", "n", "f", "never")
+
+
+def _save(values: Mapping[str, Any], had_file: bool, lines: set[str],
+          switches: Mapping[str, str | None], env_file: Path | None = None) -> None:
     where = path(env_file)
     tmp = None
     try:
         where.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(where.parent), prefix=".remembered.", suffix=".tmp")  # 0600
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"had_file": had_file, "lines": sorted(lines), "settings": dict(values)}, fh,
-                      sort_keys=True)
+            json.dump({"had_file": had_file, "lines": sorted(lines), "settings": dict(values),
+                       "switches": dict(switches)}, fh, sort_keys=True)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, where)
@@ -264,6 +296,8 @@ def resolve(settings: Any, *, set_up: bool | None, keep: bool = True) -> None:
     was read."""
     # A house configured wholly by its environment has no file to lose.
     lost = set_up is not False and not _in_environment("database_url")
+    if _unsure and lost:
+        _mark_lost()
     for name in sorted(_unsure):
         if lost:
             setattr(settings, name, CAREFUL[name])
@@ -284,10 +318,37 @@ def resolve(settings: Any, *, set_up: bool | None, keep: bool = True) -> None:
         remember(settings)
 
 
+def _mark_lost() -> None:
+    """A set-up house's file is missing or empty: the live switches must not
+    read it as a new house's, nor keep what they read before this was known."""
+    from domovoi import ai_features, egress, live_env, settings_file
+
+    settings_file.mark_lost(_env_file)
+    ai_features._cache = None
+    egress._cache = None
+    live_env._cache.clear()
+
+
+def _switches_read() -> dict[str, str | None]:
+    """The live switches as the file gives them now."""
+    from domovoi import config_env_writer, settings_file
+
+    env_file = _env_file or config_env_writer._ENV_FILE
+    out = {}
+    for name in SWITCHES:
+        if not _in_environment(name):
+            state, found = settings_file.value(env_file, name)
+            if state == settings_file.READ:
+                out[name] = found
+    return out
+
+
 def remember(settings: Any) -> None:
     """Keep the values that were really read, and a set-up house's careful
     ones."""
-    if not _read_ok and not _stick:
+    read = _switches_read()
+    # A switch with nothing in a file that isn't there says nothing to keep.
+    if not _read_ok and not _stick and not any(v is not None for v in read.values()):
         return
     with _writing:
         memory = _load()
@@ -299,7 +360,8 @@ def remember(settings: Any) -> None:
             lines.add(name)
         # Kept careful values count as a file: else the next start without one
         # reads them as a house that never had it.
-        _save(values, _had_file or bool(_stick), lines)
+        switches = {**(memory["switches"] if memory else {}), **read}
+        _save(values, _had_file or bool(_stick), lines, switches)
 
 
 def written(changes: Mapping[str, Any]) -> None:
@@ -307,14 +369,16 @@ def written(changes: Mapping[str, Any]) -> None:
     save may have made the file again, so what still runs careful is kept too,
     or the next start would open it."""
     ours = {name: value for name, value in changes.items() if _valid(name, value)}
+    switches = {name.upper(): str(value).strip().lower() for name, value in changes.items()
+                if name.upper() in SWITCHES}
     careful = {name for name, how in _running.items() if how == CAREFUL_ONE and name not in changes}
     if careful:
         _update({name: CAREFUL[name] for name in careful}, lines=careful)
     for name in changes:
         _running.pop(name, None)
         _unsure.discard(name)
-    if ours:
-        _update(ours, lines=set(ours))
+    if ours or switches:
+        _update(ours, lines=set(ours), switches=switches)
 
 
 def held(name: str, value: object) -> None:
@@ -322,15 +386,19 @@ def held(name: str, value: object) -> None:
     the house's choice all the same."""
     if _valid(name, value):
         _update({name: value}, lines=set())
+    elif name.upper() in SWITCHES:
+        _update({}, lines=set(), switches={name.upper(): str(value).strip().lower()})
 
 
-def _update(ours: Mapping[str, Any], *, lines: set[str]) -> None:
+def _update(ours: Mapping[str, Any], *, lines: set[str],
+            switches: Mapping[str, str | None] | None = None) -> None:
     with _writing:
         memory = _load()
         values = dict(memory["settings"]) if memory else {}
         values.update(ours)
-        _save(values, True if lines or memory is None else memory["had_file"],
-              (memory["lines"] if memory else set()) | lines)
+        _save(values, True if lines or switches or memory is None else memory["had_file"],
+              (memory["lines"] if memory else set()) | lines,
+              {**(memory["switches"] if memory else {}), **(switches or {})})
 
 
 def problem(env_file: Path) -> str | None:
@@ -352,5 +420,5 @@ def problem(env_file: Path) -> str | None:
             "restart Domovoi.")
 
 
-__all__ = ["CAREFUL", "CAREFUL_ONE", "LABELS", "REMEMBERED", "apply", "forget", "held", "needs_database",
-           "path", "problem", "remember", "resolve", "written"]
+__all__ = ["CAREFUL", "CAREFUL_ONE", "LABELS", "REMEMBERED", "SWITCHES", "apply", "forget", "had_file", "held",
+           "needs_database", "path", "problem", "remember", "resolve", "stricter", "switch", "written"]

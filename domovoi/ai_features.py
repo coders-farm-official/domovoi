@@ -141,7 +141,7 @@ def _from_file(path: Path) -> tuple[bool, bool]:
     state, raw = settings_file.value(path, ENV_KEY)
     if state == settings_file.NEVER:
         return False, False
-    return parse(raw), state == settings_file.READ
+    return parse(raw), state in (settings_file.READ, settings_file.KEPT)
 
 
 def read(env_path: Path | None = None, environ: Mapping[str, str] | None = None) -> bool:

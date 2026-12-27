@@ -67,6 +67,15 @@ accepted). Sign in as admin or pair with the household token and the browser
 works as at home. Before first-run setup nothing but that list is served
 outside, and setup itself can't be done from outside.
 
+**A proxy with its own sign-in.** Before the dashboard sends anything it asks
+`GET /api/house`, with no cookie, which house is answering. A proxy that signs
+people in by redirecting (Authelia, Authentik, Cloudflare Access and the like)
+redirects that question even for someone who is signed in, so the page stops on
+"This page can't tell which house this is". Let `/api/house` through without the
+proxy's sign-in. That shows anyone who can reach the proxy your house's id: a
+random number that says only "the same house as before". With no cookie or
+token sent, the answer holds nothing else about you.
+
 **On the core (6370)** only `/v1/health` and `/v1/alive` are open outside.
 The drop-in, kids' listen and calls sockets ask for their own sign-in as
 before. **Room devices** carry no household token, so they are judged by
