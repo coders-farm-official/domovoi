@@ -9,6 +9,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android: a muted phone or tablet used as a room says so at once** (next <!-- manual: none (nothing new to do; Mute is used as before) -->
+  Android app release). With the matching server update, the house hears of its
+  Mute right away, instead of up to a minute later, so nobody can drop in on it
+  in the meantime. The app also says why when a drop-in or call is refused or
+  ended because a room's microphone is muted.
 * **Mute now ends a chat or a question too.** Muting a satellite during <!-- manual: rooms -->
   "let's chat", or while it waits for your answer, ends that; after you
   unmute it waits for its wake word. It also stops a wake-word recording.
