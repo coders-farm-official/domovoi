@@ -150,6 +150,24 @@ const healthGuardCheck = (guard) => {
 /* Every check, in Health's order. `order` is where Home always listed the
  * problem (it ranks err → warn, then by it). `fix` is the page that fixes
  * it; `items` the rooms or plugins a row is about. */
+/* The open health answer with what only the signed-in house check says (GET
+ * /api/house-check `speech`: when a request timed out, how long a stall has
+ * lasted). Whether a worker is stuck right now stays the open answer's, which
+ * is read six times as often. */
+const healthWithSignedIn = (open, house) => {
+  const more = house && house.speech;
+  if (!open || !more) return open;
+  const out = Object.assign({}, open);
+  if (open.speech) {
+    const state = open.speech.state === 'stalled' ? 'stalled' : (more.state === 'slow' ? 'slow' : 'ok');
+    out.speech = Object.assign({}, more, open.speech, { state });
+  }
+  if (open.stt_engine && more.engine_last) {
+    out.stt_engine = Object.assign({}, open.stt_engine, more.engine_last);
+  }
+  return out;
+};
+
 const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, pluginErrors, acq,
                         approvals, pending, version, hardware, config, internet, guard, memory, phoneApp }) => {
   const v = viewer || {};
@@ -207,9 +225,10 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
     if (!health) add(unread(c));
     else if (waits) add(wait(c));
     else if (speech && speech.state === 'stalled') {
-      const mins = Math.max(1, Math.round((speech.stuck_for_s || 0) / 60));
+      // How long comes with the signed-in house check only.
+      const mins = speech.stuck_for_s ? Math.max(1, Math.round(speech.stuck_for_s / 60)) : null;
       add({ ...c, tone: 'err', fix: '#settings/about', fixLabel: 'restart',
-            text: `speech recognition is stuck (for ${mins} min) · the rooms can't understand anyone until Domovoi restarts` });
+            text: `speech recognition is stuck${mins ? ` (for ${mins} min)` : ''} · the rooms can't understand anyone until Domovoi restarts` });
     } else if (eng && eng.active === 'host' && eng.use_host !== false) {
       // Which one heard the latest request: on a Mac whose language models
       // share the graphics chip, a request that comes while they are
@@ -1407,8 +1426,9 @@ const HealthPanel = ({ marks = [] }) => {
     };
   }, [admin]);
 
+  const house = (viewer.paired || admin) ? houseCheck.data : null;
   const checks = healthChecks({
-    viewer, health: health.data, rooms: sats.data, roomNames: roomsDoc.data && roomsDoc.data.rooms,
+    viewer, health: healthWithSignedIn(health.data, house), rooms: sats.data, roomNames: roomsDoc.data && roomsDoc.data.rooms,
     plugins: plugins.data,
     pluginErrors: (window.DomovoiPluginErrors && window.DomovoiPluginErrors._bySlug) || {},
     acq: acq.data, approvals: approvals.data, pending: pending.data,
@@ -1419,7 +1439,6 @@ const HealthPanel = ({ marks = [] }) => {
   const audience = (!admin && !cfg.data && !cfg.error) ? 'none' : healthAudience({ viewer, visibility, shared });
   const own = checks.filter((c) => audience === 'all' || c.scope !== 'admin');
   const problems = own.filter((c) => c.tone === 'err' || c.tone === 'warn');
-  const house = (viewer.paired || admin) ? houseCheck.data : null;
   const attention = healthAttentionCount(problems, house);
   const houseErr = !!(house && (house.checks || []).some((c) => c && c.tone === 'err'));
 
@@ -1516,5 +1535,5 @@ const HealthPanel = ({ marks = [] }) => {
 window.DomovoiSettingsSections = window.DomovoiSettingsSections || {};
 window.DomovoiSettingsSections.health = { Panel: HealthPanel };
 
-Object.assign(window, { healthHouseRows, healthAttentionCount, HealthFreezes, HealthHouseCheck, healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
+Object.assign(window, { healthWithSignedIn, healthHouseRows, healthAttentionCount, HealthFreezes, HealthHouseCheck, healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
   healthLimitsWords, healthProblemsText, HealthRecentProblems, HealthPanel });

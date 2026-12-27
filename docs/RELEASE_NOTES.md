@@ -30,9 +30,19 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   app already do that.
 * **A device that hasn't paired can't put its own words into Recent problems.** <!-- manual: none (a fix; nothing to do) -->
   Warnings about a connection that was turned away no longer repeat what it
-  sent (this doesn't cover a house that turned strict satellite pairing off),
-  and the open health answer no longer says when the last spoken request was
-  heard.
+  sent (this doesn't cover a house that turned strict satellite pairing off).
+* **The open health answer says nothing about when anyone spoke.** <!-- manual: none (a fix; nothing to do) -->
+  Timed-out requests and their times are on Health only for a paired or
+  signed-in device, and the answer no longer gives your assistant's name (it
+  says "Domovoi").
+* **A proxy on the Domovoi server that hides visitors is caught for browsers.** <!-- manual: none (only a household's own proxy) -->
+  If your own proxy on that computer passes on no visitor address, a browser
+  coming through it from a public address now has to sign in or pair, and
+  can't use "this PC" actions. Home devices that reach Domovoi through such a
+  proxy under a public name have to pair too. A browser on the Domovoi
+  computer itself should open it as `localhost`, by address, or by a `.local`
+  name. Programs that aren't browsers can't be told apart: have the proxy
+  send `X-Forwarded-For`.
 * **A room's music stream is no longer reachable over IPv6.** <!-- manual: none (a fix; nothing to do) -->
   Each room's player streamed on every address of the server with no sign-in;
   it now listens on IPv4 only. Nothing to do: the players are set up again by

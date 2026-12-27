@@ -1704,7 +1704,7 @@ const HomePage = ({ counts, badges }) => {
   const refused = admin && sources.some(([, r]) => !HomeOk(r) && r.error
     && (r.error.status === 401 || r.error.status === 403));
   const rows = HomeAttentionRows({
-    viewer, health: health.data, rooms, roomNames: roomList, plugins: plugins.data,
+    viewer, health: healthWithSignedIn(health.data, viewer.paired || admin ? houseCheck.data : null), rooms, roomNames: roomList, plugins: plugins.data,
     pluginErrors: (window.DomovoiPluginErrors && window.DomovoiPluginErrors._bySlug) || {},
     acq: acq.data, approvals: approvals.data, pending: pending.data,
     version: version.data, hardware: hardware.data, config: cfg.data, phoneApp: phoneApp.data,

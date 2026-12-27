@@ -91,10 +91,34 @@ devices are asked to pair or sign in once. "At home" checks for calls, kids'
 room listening and setting up chat from away are unchanged: they still treat
 any global IPv6 address as outside.
 
-**Limits.** A forwarder that passes on no address and no forwarding header at
-all (a plain TCP tunnel, a router that rewrites the source address) looks
-like home; a public name in `Host` alone isn't taken as evidence, because a
-household may use its own domain at home. The same goes for a proxy that adds
+**A proxy on the server that adds no header.** A request from the server
+itself (loopback, one of its own addresses, or a Docker network with its
+default name) that names nobody is still treated as outside, and never as
+"this PC", when the browser says a public page sent it (`Origin` or
+`Referer`). The dashboard has browsers send this server both, so a visitor's
+browser is asked to sign in for what the page reads and changes. A page on another
+site driving a browser here is not a visitor: a browser that says so
+(`Sec-Fetch-Site: cross-site`) meets the usual cross-site checks, and a change
+it sends under a public `Origin` is never taken as this PC's (one that hides
+it, `Origin: null`, is left to those checks).
+Because of
+this, a browser on the server itself has to open Domovoi as `localhost`, by
+address, or by a `.local`, `.lan` or one-word name: another name of its own
+(`server.fritz.box`, say) reads as a public page there, at first-run setup
+too: the "sign in or pair" answer then means open it as `localhost`.
+
+Calls, kids' room listening and setting up chat from away keep their own "at
+home" check, which doesn't look at `Origin`: there the household token is what
+protects them behind such a proxy.
+
+**Limits.** What is left: a page load typed or followed from elsewhere, a
+proxy on a container network with a name of its own or on another virtual
+machine, a proxy that makes browsers send no referrer
+(`Referrer-Policy: no-referrer` of its own), and any program that isn't a browser. For those, a forwarder that
+passes on no address and no forwarding header at all (a plain TCP tunnel, a
+router that rewrites the source address) looks like home; a public name in
+`Host` alone isn't taken as evidence, because a household may use its own
+domain at home. The same goes for a proxy that adds
 no address of its own but passes on whatever `X-Forwarded-For` the visitor
 sent: a visitor can then claim a home address. In nginx that line is
 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Don't publish
@@ -109,7 +133,9 @@ routes answer a request from the server itself, on a loopback `Host`, with no
 forwarding header. A proxy on that computer that adds nothing and passes on a
 loopback `Host` (a bare nginx `proxy_pass http://127.0.0.1:6370;` does, and so
 does any plain TCP forwarder: `netsh portproxy`, `socat`, `ssh -R`) is
-indistinguishable from the computer itself. Add the `X-Forwarded-For` line
+indistinguishable from the computer itself to a program, or to a browser's
+plain page load (see "A proxy on the server that adds no header" above). Add
+the `X-Forwarded-For` line
 above to an HTTP proxy. A plain TCP forwarder can't add one, so don't put one in
 front of Domovoi.
 
@@ -8803,7 +8829,7 @@ bundle, plugin assets, API JSON, and the refusals above — carries:
 | `Content-Security-Policy` | see below | Nothing may frame this page; no plugin or object embeds; no `<base>` rewriting every relative URL on it. |
 | `X-Frame-Options` | `DENY` | The same, for anything that predates `frame-ancestors`. |
 | `X-Content-Type-Options` | `nosniff` | A stored file served back from `/api/files/raw` is treated as the type the server declared, never guessed into a page. |
-| `Referrer-Policy` | `no-referrer` | Media reads may carry the household token in the query string (`?device_token=`), and a referrer would hand that URL to whatever you click through to. |
+| `Referrer-Policy` | `same-origin` | Media reads may carry the household token in the query string (`?device_token=`), and a referrer would hand that URL to whatever you click through to: no other site is sent one. This server is, so a public page behind a proxy that hides its visitors can be told from a home one. |
 
 The policy is `default-src 'self'` with `object-src`, `base-uri` and
 `frame-ancestors` set to `'none'`, and three deliberate loosenings:

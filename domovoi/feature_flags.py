@@ -51,6 +51,10 @@ _WEB = "web/backend/api/"
 _FH = "domovoi/friend_houses/"
 
 FLAGS: tuple[Flag, ...] = (
+    Flag("house_check_speech",
+         "GET /api/house-check carries the speech watchdog's timeouts; the open "
+         "health answer no longer does.",
+         code=(("domovoi/house_check.py", '"speech": _speech_detail()'),)),
     # ── Sign-in from outside the home ───────────────────────────────
     Flag("outside_signin",
          "A caller from outside the home network must be paired or signed in; "
