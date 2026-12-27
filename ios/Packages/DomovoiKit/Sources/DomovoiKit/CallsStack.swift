@@ -79,7 +79,7 @@ public final class CallsStack {
 
     /// Stop listening to the container. The app never calls this (the stack
     /// lives as long as the app); a test does, so the models can be freed.
-    public func stop() {
+    func stop() {
         guard let first = sinks.first, let second = sinks.last, sinks.count == 2 else { return }
         container.removeServerChangeSink(first)
         container.removeNetworkChangeSink(second)

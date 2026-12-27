@@ -53,12 +53,13 @@ final class CallsStackLaunchTests: XCTestCase {
         _ container: AppContainer,
         ringer: StackRinger,
         memory: InMemoryAwayCallMemory = InMemoryAwayCallMemory(),
+        vault: CallsRingKeyVault = CallsRingKeyVault(items: InMemoryKeychain()),
         busyElsewhere: @MainActor @escaping () -> Bool = { false }
     ) -> CallsStack {
         CallsStack(
             container: container,
             ringer: ringer,
-            vault: CallsRingKeyVault(items: InMemoryKeychain()),
+            vault: vault,
             transport: URLSessionDropInTransport(),
             memory: memory,
             audio: { RecordingDropInAudio() },
@@ -87,7 +88,12 @@ final class CallsStackLaunchTests: XCTestCase {
             let memory = InMemoryAwayCallMemory()
             memory.setRooms([AwayCallRoom(roomID: "kitchen", label: "Kitchen")], for: server)
             let sinksBefore = container.serverChangeSinkCount
-            let stack = makeStack(container, ringer: ringer, memory: memory)
+            // A registered ring key, so the home line is "connecting" and a
+            // network change has something to do.
+            let vault = CallsRingKeyVault(items: InMemoryKeychain())
+            vault.set(CallsRingKey(seed: AwayKeyCodec.unbase64url(CallsProofTests.seed, size: 32)!,
+                                   deviceID: "ios-7f3a", fingerprint: "SHA256:test-house-fingerprint"), for: server)
+            let stack = makeStack(container, ringer: ringer, memory: memory, vault: vault)
             weakStack = stack
             weakModel = stack.model
             weakAway = stack.away
@@ -96,17 +102,16 @@ final class CallsStackLaunchTests: XCTestCase {
             // answer and decline reach them through it.
             XCTAssertTrue(ringer.model === stack.model)
             XCTAssertTrue(ringer.away === stack.away)
-            XCTAssertEqual(stack.model.line, .off)
             XCTAssertNil(stack.model.call)
             XCTAssertNil(stack.away.call)
             XCTAssertEqual(stack.away.rooms.map(\.roomID), ["kitchen"], "the rooms remembered for the server are read at once")
 
-            // The sinks are the container's real ones. The network change is
-            // fired first: the two hops run in order on the main actor, so
-            // the server change's effect (the away model forgets what the
-            // old house said and reads the memory again) being seen means
-            // the network hop has run too, with no waiting on a clock.
-            memory.setRooms([AwayCallRoom(roomID: "den", label: "Den")], for: server)
+            // The sinks are the container's real ones. The network change
+            // first, alone: the home line was waiting ("connecting"), and a
+            // network change makes it try again, which, with no house
+            // proving itself, ends "not proven". Only the network sink does
+            // that here, so it is proven wired before the server sink fires.
+            XCTAssertEqual(stack.model.line, .notNow(CallsStrings.connecting))
             container.network.seen(.path, "default") { facts in
                 var next = facts
                 next.status = "satisfied"
@@ -119,9 +124,14 @@ final class CallsStackLaunchTests: XCTestCase {
                 return next
             }
             XCTAssertEqual(container.network.changeCount, 1)
+            await settleOnWall({ stack.model.line == .notNow(CallsStrings.notProven) }, "the network change reached the home model")
+            XCTAssertEqual(stack.away.rooms.map(\.roomID), ["kitchen"], "the server sink has not fired")
+
+            // Then the server change: the away model forgets what the old
+            // house said and reads its memory again.
+            memory.setRooms([AwayCallRoom(roomID: "den", label: "Den")], for: server)
             container.serverAddressChanged()
             await settleOnWall({ stack.away.rooms.map(\.roomID) == ["den"] }, "the server change reached the away model")
-            XCTAssertEqual(stack.model.line, .off, "no ring key: the line stays off through both changes")
 
             // The app's word and the away link.
             let link = ScriptedCallSignalling()
