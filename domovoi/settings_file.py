@@ -28,8 +28,11 @@ NEVER = "never"  # couldn't be read, and never was
 _last: dict[tuple[str, str], str | None] = {}
 _there: set[str] = set()
 _failing: dict[tuple[str, str], str] = {}
+#: Another reader's last good values, per file (llm_endpoint's server choice).
+kept: dict[str, dict[str, str]] = {}
 
 NEVER_LINE = "Domovoi couldn't read its settings, so AI is off until it can."
+OTHERS_LINE = "Domovoi couldn't read its settings, so internet access and \"always allow\" stay off until it can."
 LAST_LINE = "Domovoi couldn't read its settings, so it is keeping the last ones it read."
 
 
@@ -38,13 +41,17 @@ def forget() -> None:
     _last.clear()
     _there.clear()
     _failing.clear()
+    kept.clear()
 
 
 def problem() -> str | None:
     """The plain sentence for a switch that can't be read now, else None."""
     if not _failing:
         return None
-    return NEVER_LINE if NEVER in _failing.values() else LAST_LINE
+    never = {name for (_path, name), state in _failing.items() if state == NEVER}
+    if "AI_FEATURES" in never:
+        return NEVER_LINE
+    return OTHERS_LINE if never else LAST_LINE
 
 
 def _parse(path: Path, name: str) -> tuple[bool, str | None]:
@@ -55,17 +62,23 @@ def _parse(path: Path, name: str) -> tuple[bool, str | None]:
         # Never there: nothing set. There before: it is being replaced.
         return str(path) not in _there, None
     except (OSError, ValueError):  # no permission, a folder, not text
+        _there.add(str(path))  # it exists: gone or empty next time isn't new
         return False, None
     if not content.strip() and str(path) in _there:
         return False, None  # emptied: caught half-way through a save
+    from dotenv import dotenv_values
     from dotenv.parser import parse_stream
 
     found = None
-    for line in parse_stream(io.StringIO(content)):
-        if line.error and name in line.original.string.upper():
-            return False, None
-        if line.key and line.key.upper() == name and line.value is not None:
-            found = line.value
+    for key, val in dotenv_values(stream=io.StringIO(content)).items():
+        if key.upper() == name and val is not None:
+            found = val
+    # A broken line naming the setting matters only when no good line says it:
+    # the writer replaces the good ones and leaves such a line where it is.
+    if found is None and any(line.error and name in line.original.string.upper()
+                             for line in parse_stream(io.StringIO(content))):
+        _there.add(str(path))
+        return False, None
     if content.strip():
         _there.add(str(path))
     return True, found
@@ -89,4 +102,5 @@ def value(path: Path, name: str) -> tuple[str, str | None]:
     return state, _last.get(key)
 
 
-__all__ = ["LAST", "LAST_LINE", "NEVER", "NEVER_LINE", "READ", "forget", "problem", "value"]
+__all__ = ["LAST", "LAST_LINE", "NEVER", "NEVER_LINE", "OTHERS_LINE", "READ", "forget", "kept", "problem",
+           "value"]

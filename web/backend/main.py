@@ -26,8 +26,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from domovoi import (
-    admin_auth, ai_features, chat_access, egress, host_kind, house_id, outside_gate, server_identity, settings_file,
-    web_hop,
+    admin_auth, chat_access, config_env_writer, host_kind, house_id, outside_gate, server_identity,
+    settings_file, web_hop,
 )
 from domovoi.build_info import build_info
 from domovoi.config import settings
@@ -868,9 +868,10 @@ async def health(challenge: str | None = None) -> HealthResponse:
 
 
 def _settings_problem() -> str | None:
-    """Reads the household's switches, then says whether that failed."""
-    ai_features.enabled()
-    egress.policy()
+    """Reads the household's switches, then says whether that failed. Asked of
+    the file itself, so a switch nothing reads again can't keep the notice up."""
+    for name in ("AI_FEATURES", "INTERNET_ACCESS", "LOOKUP_ALWAYS_ALLOW"):
+        settings_file.value(config_env_writer._ENV_FILE, name)
     return settings_file.problem()
 
 

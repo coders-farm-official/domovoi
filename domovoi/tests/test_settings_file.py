@@ -101,3 +101,43 @@ def test_an_agreement_that_cannot_be_read_is_no_agreement(env) -> None:
     assert model_place.agreed("m", "http://x:11434")
     _unreadable(env)
     assert not model_place.agreed("m", "http://x:11434")
+
+
+def test_a_junk_line_does_not_stop_a_saved_answer_being_read(env) -> None:
+    env.write_text("INTERNET_ACCESS=always\nINTERNET_ACCESS never\nAI_FEATURES never\n", encoding="utf-8")
+    assert egress.policy() == "always"
+    # The writer replaces the good line and leaves the junk where it is.
+    config_env_writer.write_env_values({"internet_access": "never", "ai_features": False})
+    assert egress.policy() == "never" and not ai_features.enabled()
+    assert settings_file.problem() is None
+
+
+def test_a_value_written_as_a_reference_is_still_expanded(env, monkeypatch) -> None:
+    monkeypatch.delenv("NOT_SET_HERE", raising=False)
+    env.write_text("AI_FEATURES=${NOT_SET_HERE:-false}\nINTERNET_ACCESS=${NOT_SET_HERE:-never}\n",
+                   encoding="utf-8")
+    assert not ai_features.enabled() and egress.policy() == "never"
+
+
+@pytest.mark.parametrize("then", [_emptied, _gone])
+def test_a_file_that_was_there_but_never_read_is_not_a_new_house(env, then) -> None:
+    _unreadable(env)
+    assert not ai_features.enabled()
+    then(env)
+    assert not ai_features.enabled()
+
+
+def test_health_names_what_is_off(env) -> None:
+    env.write_text("INTERNET_ACCESS never\n", encoding="utf-8")
+    assert egress.policy() == "never" and ai_features.enabled()
+    assert settings_file.problem() == settings_file.OTHERS_LINE
+
+
+@pytest.mark.parametrize("then", [_unreadable, _emptied, _gone])
+def test_the_server_choice_survives_a_failed_read(env, then) -> None:
+    from domovoi import llm_endpoint
+
+    env.write_text("LLM_KIND=openai\nLLM_OPENAI_URL=http://192.168.1.20:8000\n", encoding="utf-8")
+    assert llm_endpoint.active()
+    then(env)
+    assert llm_endpoint.active() and llm_endpoint.current().url == "http://192.168.1.20:8000"
