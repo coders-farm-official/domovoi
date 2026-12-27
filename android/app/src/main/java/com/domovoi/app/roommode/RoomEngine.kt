@@ -1434,13 +1434,13 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             return CaptureOutcome.CANCELLED
         }
         // Behind a Mute it would tell the house this microphone is open.
-        val started = if (!ready) MicSend.FAILED else gate.send(mutes) {
+        val opened = if (!ready) MicSend.FAILED else gate.send(mutes) {
             send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord, claim))
         }
-        if (started != MicSend.SENT) {
+        if (opened != MicSend.SENT) {
             captureUtt = null
-            if (started == MicSend.MUTED) tellStopped(claim, null, WakeClaim.MUTED)
-            return if (started == MicSend.MUTED) CaptureOutcome.CANCELLED else CaptureOutcome.DROPPED
+            if (opened == MicSend.MUTED) tellStopped(claim, null, WakeClaim.MUTED)
+            return if (opened == MicSend.MUTED) CaptureOutcome.CANCELLED else CaptureOutcome.DROPPED
         }
         setPhase(Phase.CAPTURING)
         update { it.copy(micLive = true) }
