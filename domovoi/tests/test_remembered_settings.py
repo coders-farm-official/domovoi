@@ -155,12 +155,67 @@ def test_the_copy_holds_these_settings_and_nothing_secret(house) -> None:
     assert "sk-secret" not in kept and '"dropin_enabled": false' in kept
 
 
-def test_a_hand_edit_that_removes_a_line_goes_back_to_the_default(house) -> None:
+@pytest.mark.parametrize("name", NAMES)
+def test_a_file_lost_and_written_again_keeps_the_stricter_choice(house, monkeypatch, name) -> None:
     env, start = house
-    env.write_text("BOT_NAME=x\nDROPIN_ENABLED=false\n", encoding="utf-8")
-    assert start().dropin_enabled is False
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", env)
+    env.write_text(_line(name, CHOSEN[name]), encoding="utf-8")
+    start()
+    env.unlink()
+    start()
+    # A save of something else, the update's repair or an installer makes it again.
+    config_env_writer.write_env_values({"bot_name": "Jeeves"})
+    assert getattr(start(), name) == CHOSEN[name]
+    assert getattr(start(), name) == CHOSEN[name]  # and still at the start after
+    assert remembered_settings.LABELS[name] in remembered_settings.problem(env)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_removing_a_line_that_was_no_stricter_than_the_default_is_the_default(house, name) -> None:
+    env, start = house
+    env.write_text("BOT_NAME=x\n" + _line(name, _default(name)), encoding="utf-8")
+    start()
     env.write_text("BOT_NAME=x\n", encoding="utf-8")
+    assert getattr(start(), name) == _default(name)
+    assert remembered_settings.problem(env) is None
+
+
+def test_going_back_to_the_open_setting_is_said_in_the_file(house) -> None:
+    env, start = house
+    env.write_text("DROPIN_ENABLED=false\n", encoding="utf-8")
+    start()
+    env.write_text("DROPIN_ENABLED=true\n", encoding="utf-8")
     assert start().dropin_enabled is True
+
+
+@pytest.mark.parametrize("content", [b"\x00" * 64, b"DROPIN_ENABLED\n", b"DROPIN_ENABLED=false\x00\n"])
+def test_a_damaged_file_is_not_read_as_no_choice(house, content) -> None:
+    env, start = house
+    env.write_text("DROPIN_ENABLED=false\n", encoding="utf-8")
+    start()
+    env.write_bytes(content)
+    assert start().dropin_enabled is False
+
+
+def test_a_byte_order_mark_does_not_hide_the_first_line(house) -> None:
+    env, start = house
+    env.write_bytes(b"\xef\xbb\xbfDROPIN_ENABLED=false\n")
+    assert start().dropin_enabled is False
+
+
+def test_the_accept_mode_is_read_in_any_case(house) -> None:
+    env, start = house
+    env.write_text("DROPIN_ACCEPT_MODE=Ring\n", encoding="utf-8")
+    assert start().dropin_accept_mode == "ring"
+
+
+def test_a_switch_held_because_the_file_would_not_take_it_is_remembered(house) -> None:
+    env, start = house
+    env.write_text("DROPIN_ENABLED=true\n", encoding="utf-8")
+    start()
+    remembered_settings.held("dropin_enabled", False)
+    _empty(env, "dropin_enabled")
+    assert start().dropin_enabled is False
 
 
 @pytest.mark.asyncio

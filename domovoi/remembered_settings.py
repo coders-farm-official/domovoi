@@ -12,7 +12,12 @@ When a process starts (:func:`apply`), for each setting:
 
 * the environment says it: the environment decides;
 * its line reads: that is the answer, and the core remembers it;
-* it can't be read: the remembered value, and with none the careful one.
+* it can't be read: the remembered value, and with none the careful one;
+* its line is gone and what it said was stricter than the default: the
+  remembered value. A removed line can't be told from a file that was lost
+  and written again (by a save, the update's repair or an installer), so
+  going back to a more open setting takes saying so: in Settings, or with a
+  line in the file.
 
 A file that is missing or empty, with nothing remembered, may be a new house
 or a lost file. The core tells them apart once the database answers
@@ -24,11 +29,14 @@ Standard library, and ``dotenv``'s parser only when a file is read.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
 import os
+import stat
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -59,6 +67,9 @@ LABELS = {
 }
 #: A value outside these would be taken as the open one (the handlers).
 _CHOICES = {"dropin_accept_mode": ("auto", "confirm", "ring")}
+#: Choices from the most open to the strictest; the on/off ones are stricter off.
+_STRICTER = {"dropin_accept_mode": ("auto", "confirm", "ring"),
+             "home_problems_visibility": ("everyone", "summary", "admins")}
 
 REMEMBERED = "remembered"
 CAREFUL_ONE = "careful"
@@ -70,46 +81,72 @@ _read_ok: set[str] = set()
 #: No file, or an empty one, and nothing remembered: new house, or lost file?
 _unsure: set[str] = set()
 _had_file = False
+#: Names that have a line of their own in the file, at this start.
+_lines: set[str] = set()
+_env_file: Path | None = None
+_writing = threading.Lock()
 
 
 def forget() -> None:
     """Start over (tests)."""
-    global _had_file
+    global _had_file, _env_file
     _running.clear()
     _read_ok.clear()
     _unsure.clear()
+    _lines.clear()
     _had_file = False
+    _env_file = None
 
 
-def path() -> Path:
+def path(env_file: Path | None = None) -> Path:
+    """The copy of the install whose settings file is ``env_file``: one per
+    install, so a second checkout under the same account keeps its own."""
+    from domovoi import config_env_writer, off_switches
+
+    env_file = env_file or _env_file or config_env_writer._ENV_FILE
+    name = f"remembered-settings-{hashlib.sha256(str(env_file).encode('utf-8', 'replace')).hexdigest()[:8]}.json"
     override = os.environ.get("DOMOVOI_REMEMBERED_DIR")
     if override:
-        return Path(override) / "remembered-settings.json"
-    from domovoi import off_switches
-
-    return off_switches._home() / ".domovoi" / "remembered-settings.json"
+        return Path(override) / name
+    return off_switches._home() / ".domovoi" / name
 
 
-def _load() -> dict[str, Any] | None:
+def _valid(name: str, value: object) -> bool:
+    if name not in CAREFUL or type(value) is not type(CAREFUL[name]):
+        return False
+    return name not in _STRICTER or value in _STRICTER[name]
+
+
+def _load(env_file: Path | None = None) -> dict[str, Any] | None:
+    """The copy, or None: missing, not a small regular file of this user's, or
+    not what :func:`_save` writes."""
     try:
-        data = json.loads(path().read_bytes()[:8192])
+        where = path(env_file)
+        st = os.lstat(where)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 8192:
+            return None
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            return None
+        data = json.loads(where.read_bytes())
         values = data["settings"]
         if not isinstance(values, dict):
             return None
-        kept = {n: v for n, v in values.items() if n in CAREFUL and type(v) is type(CAREFUL[n])}
-        return {"had_file": bool(data.get("had_file")), "settings": kept}
+        kept = {n: v for n, v in values.items() if _valid(n, v)}
+        lines = {n for n in data.get("lines", []) if isinstance(n, str) and n in CAREFUL}
+        return {"had_file": bool(data.get("had_file")), "settings": kept, "lines": lines}
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return None
 
 
-def _save(values: Mapping[str, Any], had_file: bool) -> None:
-    where = path()
+def _save(values: Mapping[str, Any], had_file: bool, lines: set[str], env_file: Path | None = None) -> None:
+    where = path(env_file)
     tmp = None
     try:
         where.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(where.parent), prefix=".remembered.", suffix=".tmp")  # 0600
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            json.dump({"had_file": had_file, "settings": dict(values)}, fh, sort_keys=True)
+            json.dump({"had_file": had_file, "lines": sorted(lines), "settings": dict(values)}, fh,
+                      sort_keys=True)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, where)
@@ -131,23 +168,37 @@ def _read_file(env_file: Path) -> tuple[str, str]:
         return "nothing", ""
     except (OSError, ValueError):
         return "unreadable", ""
+    if "\0" in content:  # what a power cut leaves behind
+        return "unreadable", ""
     return ("read", content) if content.strip() else ("nothing", "")
 
 
-def _line(content: str, name: str) -> bool:
-    """Whether ``name`` can be read from the file's ``content``."""
+def _line(content: str, name: str) -> tuple[bool, bool]:
+    """(whether ``name`` can be read from the file's ``content``, whether it
+    has a line there)."""
     from dotenv import dotenv_values
     from dotenv.parser import parse_stream
 
     key = name.upper()
-    found = None
+    found, bare = None, False
     for env_key, value in dotenv_values(stream=io.StringIO(content)).items():
-        if env_key.upper() == key and value is not None:
-            found = value
+        if env_key.upper() == key:
+            found, bare = value if value is not None else found, value is None
     if found is None:
-        return not any(line.error and key in line.original.string.upper()
-                       for line in parse_stream(io.StringIO(content)))
-    return name not in _CHOICES or found.strip().lower() in _CHOICES[name]
+        broken = bare or any(line.error and key in line.original.string.upper()
+                             for line in parse_stream(io.StringIO(content)))
+        return not broken, False
+    return name not in _CHOICES or found.strip().lower() in _CHOICES[name], True
+
+
+def _stricter_than_default(settings: Any, name: str, value: object) -> bool:
+    default = type(settings).model_fields[name].default
+    if value == default:
+        return False
+    order = _STRICTER.get(name)
+    if order:
+        return order.index(str(value)) > order.index(str(default))
+    return value is CAREFUL[name]
 
 
 def _in_environment(name: str) -> bool:
@@ -158,17 +209,29 @@ def apply(settings: Any, env_file: Path) -> None:
     """At a process's start, right after ``settings`` is built: put the
     remembered or careful value wherever the file couldn't be read. Writes
     nothing."""
-    global _had_file
+    global _had_file, _env_file
     forget()
-    kind, content = _read_file(Path(env_file))
+    _env_file = Path(env_file)
+    kind, content = _read_file(_env_file)
     memory = _load()
     _had_file = kind != "nothing" or bool(memory and memory["had_file"])
     for name, careful in CAREFUL.items():
         if _in_environment(name):
             continue
-        if kind == "read" and _line(content, name):
-            _read_ok.add(name)
-            continue
+        if kind == "read":
+            readable, has_line = _line(content, name)
+            if readable:
+                gone = (not has_line and memory is not None and name in memory["lines"]
+                        and name in memory["settings"]
+                        and _stricter_than_default(settings, name, memory["settings"][name]))
+                if gone:
+                    setattr(settings, name, memory["settings"][name])
+                    _running[name] = REMEMBERED
+                else:
+                    _read_ok.add(name)
+                    if has_line:
+                        _lines.add(name)
+                continue
         if kind == "nothing" and not (memory and memory["had_file"]):
             if memory is None:
                 _unsure.add(name)  # the database says which this is
@@ -191,7 +254,7 @@ def needs_database() -> bool:
     return bool(_unsure) or CAREFUL_ONE in _running.values()
 
 
-def resolve(settings: Any, *, set_up: bool | None) -> None:
+def resolve(settings: Any, *, set_up: bool | None, keep: bool = True) -> None:
     """The core, once the database answers (``set_up`` None: it didn't, which
     counts as set up): settle what :func:`apply` couldn't, then remember what
     was read."""
@@ -210,42 +273,54 @@ def resolve(settings: Any, *, set_up: bool | None) -> None:
             if how == CAREFUL_ONE:
                 setattr(settings, name, type(settings).model_fields[name].default)
                 del _running[name]
-    remember(settings)
+    if keep:  # the core's to write
+        remember(settings)
 
 
 def remember(settings: Any) -> None:
     """Keep the values that were really read. A careful value is never kept."""
     if not _read_ok:
         return
-    memory = _load()
-    values = dict(memory["settings"]) if memory else {}
-    values.update({name: getattr(settings, name) for name in _read_ok})
-    _save(values, _had_file)
+    with _writing:
+        memory = _load()
+        values = dict(memory["settings"]) if memory else {}
+        values.update({name: getattr(settings, name) for name in _read_ok if _valid(name, getattr(settings, name))})
+        lines = (memory["lines"] - _read_ok if memory else set()) | _lines
+        _save(values, _had_file, lines)
 
 
 def written(changes: Mapping[str, Any]) -> None:
     """``.env`` just took ``changes``: they are the house's choice now."""
-    ours = {name: value for name, value in changes.items()
-            if name in CAREFUL and type(value) is type(CAREFUL[name])}
+    ours = {name: value for name, value in changes.items() if _valid(name, value)}
     for name in changes:
         _running.pop(name, None)
         _unsure.discard(name)
-    if not ours:
-        return
-    memory = _load()
-    values = dict(memory["settings"]) if memory else {}
-    values.update(ours)
-    _save(values, True)
+    if ours:
+        _update(ours, lines=set(ours))
+
+
+def held(name: str, value: object) -> None:
+    """An off switch held because ``.env`` couldn't take it (off_switches):
+    the house's choice all the same."""
+    if _valid(name, value):
+        _update({name: value}, lines=set())
+
+
+def _update(ours: Mapping[str, Any], *, lines: set[str]) -> None:
+    with _writing:
+        memory = _load()
+        values = dict(memory["settings"]) if memory else {}
+        values.update(ours)
+        _save(values, True if lines or memory is None else memory["had_file"],
+              (memory["lines"] if memory else set()) | lines)
 
 
 def problem(env_file: Path) -> str | None:
     """The plain sentence while this process runs on a remembered or careful
-    value the file still can't give, else None."""
+    value (until it is saved again, or a restart reads it), else None."""
     if not _running:
         return None
-    kind, content = _read_file(Path(env_file))
-    out = {how: [LABELS[n] for n, h in _running.items()
-                 if h == how and not (kind == "read" and _line(content, n))]
+    out = {how: [LABELS[n] for n, h in list(_running.items()) if h == how]
            for how in (REMEMBERED, CAREFUL_ONE)}
     parts = []
     if out[REMEMBERED]:
@@ -254,9 +329,9 @@ def problem(env_file: Path) -> str | None:
         parts.append(f"the careful ones for {', '.join(out[CAREFUL_ONE])}")
     if not parts:
         return None
-    return (f"Domovoi couldn't read some of its settings file, so it is using {' and '.join(parts)}. "
-            "Fix domovoi/.env, or save them again in Settings, then restart Domovoi.")
+    return (f"Domovoi couldn't read some of its settings from domovoi/.env, or their lines are gone, so it is "
+            f"using {' and '.join(parts)}. Save them in Settings, or fix the file and restart Domovoi.")
 
 
-__all__ = ["CAREFUL", "CAREFUL_ONE", "LABELS", "REMEMBERED", "apply", "forget", "needs_database", "path",
-           "problem", "remember", "resolve", "written"]
+__all__ = ["CAREFUL", "CAREFUL_ONE", "LABELS", "REMEMBERED", "apply", "forget", "held", "needs_database",
+           "path", "problem", "remember", "resolve", "written"]

@@ -264,6 +264,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     off_switches.replace(off_switches.recorded())
     off_switches.fail_closed()
 
+    # A missing settings file with nothing remembered: the database says
+    # whether that is a new house (domovoi/remembered_settings.py).
+    if remembered_settings.needs_database():
+        set_up: bool | None = None
+        try:
+            from web.backend.db import session_scope
+
+            async with session_scope() as s:
+                set_up = await asyncio.wait_for(admin_auth.has_admin_auth(s), 10)
+        except Exception as e:  # noqa: BLE001 - counts as set up
+            log.warning("settings: couldn't tell whether this house is set up: %s", type(e).__name__)
+        remembered_settings.resolve(settings, set_up=set_up, keep=False)
+
     # Pillow's picture-size limit, set explicitly for this whole process,
     # plugins included (domovoi/image_safety.py; delta review S7, OPS-16).
     from domovoi import image_safety

@@ -360,7 +360,8 @@ def profile_value(pd: ProfileDefault, answer: str, s: object) -> object | None:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=str(_ENV_FILE), env_file_encoding="utf-8", extra="ignore")
+    # "utf-8-sig": a byte-order mark would otherwise hide the first line.
+    model_config = SettingsConfigDict(env_file=str(_ENV_FILE), env_file_encoding="utf-8-sig", extra="ignore")
 
     # Extra host names this server answers to, comma-separated (e.g.
     # "domovoi.example.net,domovoi.tailnet.ts.net"). Both processes refuse
@@ -1673,6 +1674,13 @@ class Settings(BaseSettings):
     #               Nothing is bridged until someone in the target room
     #               says yes to their own satellite.
     dropin_accept_mode: str = "auto"
+
+    @field_validator("dropin_accept_mode", mode="before")
+    @classmethod
+    def _dropin_accept_mode_any_case(cls, value: object) -> object:
+        # "Ring" reads as "ring": the handlers compare the plain spelling.
+        return value.strip().lower() if isinstance(value, str) else value
+
     # How long a call waits for the asked room to answer (confirm and ring
     # modes). A phone gives up after this; the room's ask carries an
     # expires_at of this plus a short prompt allowance, and a "yeah" after

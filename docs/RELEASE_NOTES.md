@@ -14,6 +14,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   sees problems, the memory extractor and the update check keep what you chose
   (Domovoi remembers it), and Health says so. On a house already set up with
   nothing remembered, they stay off (drop-in asks first) until the file reads.
+  Deleting a line from `.env` no longer turns one of these back on: set it in
+  Settings, or write the line.
 * **A settings file that can't be read no longer turns anything on.** <!-- manual: none (a fix; Health says it) -->
   Domovoi keeps the last answer it read. If it never read one, AI, internet
   access and "always allow" lookups are off until it can, and Health says so.

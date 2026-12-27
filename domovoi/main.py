@@ -405,6 +405,8 @@ async def _load_held_off_switches() -> None:
     await _settle_remembered_settings()
     off_switches.load(settings)
     await off_switches.load_db(settings)
+    for name, value in off_switches.held_all().items():
+        remembered_settings.held(name, value)
     off_switches.on_late_hold = lambda names: _apply_held(names, saved_answer)
     held = off_switches.held_all()
     if not held:
