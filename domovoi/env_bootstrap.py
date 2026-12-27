@@ -334,6 +334,11 @@ def repair_env_file(
             fh.write(_repair_block(values, "\n").lstrip("\n").encode("utf-8"))
         return RepairResult(env_path, tuple(values), created=True)
 
+    if b"\0" in data:  # a power cut's zero bytes: the file is unreadable with them
+        data = data.replace(b"\0", b"")
+        with open(env_path, "r+b") as fh:
+            fh.write(data)
+            fh.truncate()
     text = data.decode("utf-8", errors="replace")
     missing = missing_helper_secrets(text)
     if not missing:

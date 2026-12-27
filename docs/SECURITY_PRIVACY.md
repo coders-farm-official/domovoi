@@ -67,7 +67,8 @@ accepted). Sign in as admin or pair with the household token and the browser
 works as at home. Before first-run setup nothing but that list is served
 outside, and setup itself can't be done from outside.
 
-**A proxy with its own sign-in.** Before the dashboard sends anything it asks
+**A proxy with its own sign-in.** Before the dashboard sends your changes or
+your pairing token, it asks
 `GET /api/house`, with no cookie, which house is answering. A proxy that signs
 people in by redirecting (Authelia, Authentik, Cloudflare Access and the like)
 redirects that question even for someone who is signed in, so the page stops on

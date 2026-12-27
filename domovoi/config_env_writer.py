@@ -215,7 +215,9 @@ def write_env_values(
             # newline="" keeps the file's own bytes: no universal-newline
             # translation of a lone "\r" (R7-ROUTE-10).
             with open(path, encoding="utf-8", newline="") as fh:
-                existing = _env_lines(fh.read())
+                # Zero bytes (a power cut's) are dropped: kept, the file would
+                # stay unreadable and this save would not apply.
+                existing = _env_lines(fh.read().replace("\0", ""))
 
         out: list[str] = []
         seen: set[str] = set()
@@ -330,7 +332,7 @@ def remove_env_keys(names: Iterable[str], env_path: Path | None = None) -> list[
     with LOCK:
         if not wanted or not path.exists():
             return []
-        raw = path.read_bytes().decode("utf-8")
+        raw = path.read_bytes().decode("utf-8").replace("\0", "")
         # Split on "\n" only, each line keeping its own ending (R7-ROUTE-10).
         lines = [ln + "\n" for ln in raw.split("\n")]
         lines[-1] = lines[-1][:-1]

@@ -262,7 +262,7 @@ def test_a_file_made_again_does_not_reopen_a_switch(house_env, monkeypatch) -> N
     house_env.write_text("BOT_NAME=x\n", encoding="utf-8")  # emptied, then the update's repair
     _restart(monkeypatch)
     assert not ai_features.enabled() and egress.policy() == "never"
-    assert settings_file.problem() == settings_file.LAST_LINE
+    assert settings_file.problem() == settings_file.KEPT_LINE
     # Saying so turns it back on.
     config_env_writer.write_env_values({"ai_features": True, "internet_access": "always"})
     _restart(monkeypatch)
@@ -276,3 +276,67 @@ def test_the_server_choice_is_not_read_from_a_file_of_zeros(env) -> None:
     assert llm_endpoint.active()
     _zeros(env)
     assert llm_endpoint.active()
+
+
+# ─── Lifting a restriction, and nothing reopening it ───
+
+
+def test_a_save_over_zero_bytes_applies(house_env, monkeypatch) -> None:
+    house_env.write_text("AI_FEATURES=true\nINTERNET_ACCESS=always\n", encoding="utf-8")
+    _core_start(house_env, True)
+    _zeros(house_env)
+    _restart(monkeypatch)
+    config_env_writer.write_env_values(
+        {"ai_features": False, "internet_access": "never", "lookup_always_allow": False})
+    assert b"\x00" not in house_env.read_bytes()
+    assert _answers() == (False, "never", False)
+
+
+def test_the_update_repair_drops_zero_bytes(env) -> None:
+    from domovoi import env_bootstrap
+
+    env.write_bytes(b"\x00" * 64 + b"\nINTERNET_ACCESS=never\n")
+    env_bootstrap.repair_env_file(env)
+    assert b"\x00" not in env.read_bytes()
+    assert egress.policy() == "never"
+
+
+def test_a_file_made_again_with_nothing_remembered_stays_careful(house_env, monkeypatch) -> None:
+    house_env.write_text("BOT_NAME=x\n", encoding="utf-8")
+    _gone(house_env)
+    _restart(monkeypatch)
+    _core_start(house_env, True)
+    config_env_writer.write_env_values({"bot_name": "y"})  # any save makes the file again
+    _restart(monkeypatch)
+    assert _answers() == (False, "never", False)
+
+
+@pytest.mark.parametrize("damage", [_zeros, _unreadable, _gone])
+def test_a_stricter_line_typed_by_hand_survives_damage_and_a_restart(house_env, monkeypatch, damage) -> None:
+    house_env.write_text("AI_FEATURES=true\nINTERNET_ACCESS=always\n", encoding="utf-8")
+    _core_start(house_env, True)
+    house_env.write_text("AI_FEATURES=false\nINTERNET_ACCESS=never\n", encoding="utf-8")
+    assert not ai_features.enabled() and egress.policy() == "never"
+    damage(house_env)
+    _restart(monkeypatch)
+    assert not ai_features.enabled() and egress.policy() == "never"
+
+
+@pytest.mark.parametrize("answer", ["never", "sometimes"])
+def test_the_settings_built_at_start_follow_the_switches(house_env, monkeypatch, answer) -> None:
+    from domovoi import internet_profile
+    from domovoi import main as core
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "")  # set then restored, so nothing leaks
+    applied = []
+    house_env.write_text(
+        f"AI_FEATURES=false\nINTERNET_ACCESS={answer}\nLOOKUP_ALWAYS_ALLOW=false\n", encoding="utf-8")
+    _core_start(house_env, True)
+    _zeros(house_env)
+    _restart(monkeypatch)
+    built = Settings(_env_file=str(house_env))
+    monkeypatch.setattr(core, "settings", built)
+    monkeypatch.setattr(internet_profile, "apply_answer", lambda old, new: applied.append(new))
+    core._follow_live_switches()
+    assert applied == [answer]
+    assert (built.ai_features, built.internet_access, built.lookup_always_allow) == (False, answer, False)

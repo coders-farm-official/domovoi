@@ -38,6 +38,8 @@ kept: dict[str, dict[str, str]] = {}
 
 NEVER_LINE = "Domovoi couldn't read its settings, so AI is off until it can."
 OTHERS_LINE = "Domovoi couldn't read its settings, so internet access and \"always allow\" stay off until it can."
+KEPT_LINE = ("A line is gone from domovoi/.env, so Domovoi is keeping your earlier choice for it. "
+             "To change it, set it in Settings or write the line.")
 LAST_LINE = "Domovoi couldn't read its settings, so it is keeping the last ones it read."
 
 
@@ -64,7 +66,9 @@ def problem() -> str | None:
     never = {name for (_path, name), state in _failing.items() if state == NEVER}
     if "AI_FEATURES" in never:
         return NEVER_LINE
-    return OTHERS_LINE if never else LAST_LINE
+    if never:
+        return OTHERS_LINE
+    return KEPT_LINE if all(state == KEPT for state in _failing.values()) else LAST_LINE
 
 
 def _parse(path: Path, name: str) -> tuple[bool, str | None]:
@@ -128,6 +132,7 @@ def value(path: Path, name: str) -> tuple[str, str | None]:
     if ok and not gone:
         _last[key] = found
         _failing.pop(key, None)
+        remembered_settings.tighten(path, key[1], found)
         return READ, found
     if gone:  # stable until the file or the copy changes: may be cached
         _last[key] = kept_value
@@ -135,7 +140,10 @@ def value(path: Path, name: str) -> tuple[str, str | None]:
             log.warning("the settings file has no %s line any more: keeping the remembered answer", key[1])
         _failing[key] = KEPT
         return KEPT, kept_value
-    if known and key not in _last:
+    # Of what was read here and what is remembered, the stricter: neither a
+    # save by the other process nor one this one hasn't read is undone.
+    if known and (key not in _last
+                  or remembered_settings.rank(key[1], kept_value) > remembered_settings.rank(key[1], _last[key])):
         _last[key] = kept_value
     state = LAST if key in _last else NEVER
     if _failing.get(key) != state:
@@ -145,5 +153,5 @@ def value(path: Path, name: str) -> tuple[str, str | None]:
     return state, _last.get(key)
 
 
-__all__ = ["KEPT", "LAST", "LAST_LINE", "NEVER", "NEVER_LINE", "OTHERS_LINE", "READ", "failing", "forget",
+__all__ = ["KEPT", "KEPT_LINE", "LAST", "LAST_LINE", "NEVER", "NEVER_LINE", "OTHERS_LINE", "READ", "failing", "forget",
            "kept", "mark_lost", "problem", "value"]

@@ -74,6 +74,10 @@ _STRICTER = {"dropin_accept_mode": ("auto", "confirm", "ring"),
 #: The switches read live (domovoi/settings_file.py), remembered as written.
 SWITCHES = ("AI_FEATURES", "INTERNET_ACCESS", "LOOKUP_ALWAYS_ALLOW")
 
+#: What each is on a set-up house with nothing to go by.
+CAREFUL_SWITCHES = {"AI_FEATURES": "false", "INTERNET_ACCESS": "never", "LOOKUP_ALWAYS_ALLOW": "false"}
+_MAX_SWITCH_CHARS = 40
+
 REMEMBERED = "remembered"
 CAREFUL_ONE = "careful"
 
@@ -162,15 +166,31 @@ def switch(env_file: Path, name: str) -> tuple[bool, str | None]:
     return True, memory["switches"][name]
 
 
-def stricter(name: str, value: str | None) -> bool:
-    """Whether a remembered switch says something stricter than its default."""
+def rank(name: str, value: str | None) -> int:
+    """How much stricter than its default a live switch's value is."""
     if value is None:
-        return False
+        return 0
     if name == "INTERNET_ACCESS":
         from domovoi import egress
 
-        return egress.normalize_policy(value) == "never"
-    return value.strip().lower() in ("0", "false", "no", "off", "disabled", "n", "f", "never")
+        return {"never": 2, "sometimes": 1}.get(egress.normalize_policy(value), 0)
+    return int(value.strip().lower() in ("0", "false", "no", "off", "disabled", "n", "f", "never"))
+
+
+def stricter(name: str, value: str | None) -> bool:
+    """Whether a live switch's value is stricter than its default."""
+    return rank(name, value) > 0
+
+
+def tighten(env_file: Path, name: str, value: str | None) -> None:
+    """A read gave a stricter answer than the remembered one (a hand edit):
+    it is remembered at once, so a file damaged next can't undo it. Only ever
+    stricter; a looser hand edit is remembered at the next start."""
+    if name not in SWITCHES or rank(name, value) == 0:
+        return
+    known, kept = switch(env_file, name)
+    if not known or rank(name, value) > rank(name, kept):
+        _update({}, lines=set(), switches={name: value[:_MAX_SWITCH_CHARS]}, env_file=env_file)
 
 
 def _save(values: Mapping[str, Any], had_file: bool, lines: set[str],
@@ -339,7 +359,7 @@ def _switches_read() -> dict[str, str | None]:
         if not _in_environment(name):
             state, found = settings_file.value(env_file, name)
             if state == settings_file.READ:
-                out[name] = found
+                out[name] = found if found is None else found[:_MAX_SWITCH_CHARS]
     return out
 
 
@@ -360,7 +380,9 @@ def remember(settings: Any) -> None:
             lines.add(name)
         # Kept careful values count as a file: else the next start without one
         # reads them as a house that never had it.
-        switches = {**(memory["switches"] if memory else {}), **read}
+        # On a set-up house that lost its file, what was never remembered is
+        # the careful one, so a save that makes the file again reopens nothing.
+        switches = {**(CAREFUL_SWITCHES if _stick else {}), **(memory["switches"] if memory else {}), **read}
         _save(values, _had_file or bool(_stick), lines, switches)
 
 
@@ -369,11 +391,14 @@ def written(changes: Mapping[str, Any]) -> None:
     save may have made the file again, so what still runs careful is kept too,
     or the next start would open it."""
     ours = {name: value for name, value in changes.items() if _valid(name, value)}
-    switches = {name.upper(): str(value).strip().lower() for name, value in changes.items()
+    switches = {name.upper(): str(value).strip().lower()[:_MAX_SWITCH_CHARS] for name, value in changes.items()
                 if name.upper() in SWITCHES}
     careful = {name for name, how in _running.items() if how == CAREFUL_ONE and name not in changes}
     if careful:
-        _update({name: CAREFUL[name] for name in careful}, lines=careful)
+        memory = _load()
+        _update({name: CAREFUL[name] for name in careful}, lines=careful,
+                switches={n: v for n, v in CAREFUL_SWITCHES.items()
+                          if not memory or n not in memory["switches"]})
     for name in changes:
         _running.pop(name, None)
         _unsure.discard(name)
@@ -391,14 +416,14 @@ def held(name: str, value: object) -> None:
 
 
 def _update(ours: Mapping[str, Any], *, lines: set[str],
-            switches: Mapping[str, str | None] | None = None) -> None:
+            switches: Mapping[str, str | None] | None = None, env_file: Path | None = None) -> None:
     with _writing:
-        memory = _load()
+        memory = _load(env_file)
         values = dict(memory["settings"]) if memory else {}
         values.update(ours)
         _save(values, True if lines or switches or memory is None else memory["had_file"],
               (memory["lines"] if memory else set()) | lines,
-              {**(memory["switches"] if memory else {}), **(switches or {})})
+              {**(memory["switches"] if memory else {}), **(switches or {})}, env_file)
 
 
 def problem(env_file: Path) -> str | None:
@@ -420,5 +445,6 @@ def problem(env_file: Path) -> str | None:
             "restart Domovoi.")
 
 
-__all__ = ["CAREFUL", "CAREFUL_ONE", "LABELS", "REMEMBERED", "SWITCHES", "apply", "forget", "had_file", "held",
-           "needs_database", "path", "problem", "remember", "resolve", "stricter", "switch", "written"]
+__all__ = ["CAREFUL", "CAREFUL_ONE", "CAREFUL_SWITCHES", "LABELS", "REMEMBERED", "SWITCHES", "apply", "forget",
+           "had_file", "held", "needs_database", "path", "problem", "rank", "remember", "resolve", "stricter",
+           "switch", "tighten", "written"]
