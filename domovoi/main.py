@@ -2109,7 +2109,7 @@ async def health(
         doc["stt_engine"] = {k: _engine.get(k) for k in (
             # Not who heard the latest turn, or why: that moves only when
             # someone speaks (the signed-in house check has it).
-            "active", "host_state", "local_standby", "use_host", "down_since",
+            "active", "host_state", "local_standby", "use_host",
             "shares_gpu")}
     if PAIRING_PROOF_VERSION:
         # 1.4.0: this server can PROVE an approval to a room device — the

@@ -92,23 +92,26 @@ room listening and setting up chat from away are unchanged: they still treat
 any global IPv6 address as outside.
 
 **A proxy on the server that adds no header.** A request from the server
-itself (loopback, one of its own addresses, or a Docker network of its own)
-that names nobody is still treated as outside, and never as "this PC",
-when the browser says a public page sent it (`Origin` or `Referer`). So a
-visitor's browser can't do anything that sends one of those: every change made
-from the dashboard does, and so do its sockets.
+itself (loopback, one of its own addresses, or a Docker network with its
+default name) that names nobody is still treated as outside, and never as
+"this PC", when the browser says a public page sent it (`Origin` or
+`Referer`). The dashboard has browsers send this server both, so a visitor's
+browser is asked to sign in for what the page reads and changes. Because of
+this, a browser on the server itself has to open Domovoi as `localhost`, by
+address, or by a `.local`, `.lan` or one-word name: another name of its own
+(`server.fritz.box`, say) reads as a public page there.
 
 Calls, kids' room listening and setting up chat from away keep their own "at
 home" check, which doesn't look at `Origin`: there the household token is what
 protects them behind such a proxy.
 
-**Limits.** What is left: page loads and reads that carry no `Origin` or
-public `Referer` (the dashboard asks browsers to send no `Referer`), and any
-program that isn't a browser. For those, a forwarder that passes on no address
-and no forwarding header at
-all (a plain TCP tunnel, a router that rewrites the source address) looks
-like home; a public name in `Host` alone isn't taken as evidence, because a
-household may use its own domain at home. The same goes for a proxy that adds
+**Limits.** What is left: a page load typed or followed from elsewhere, a
+proxy on a container network with a name of its own or on another virtual
+machine, and any program that isn't a browser. For those, a forwarder that
+passes on no address and no forwarding header at all (a plain TCP tunnel, a
+router that rewrites the source address) looks like home; a public name in
+`Host` alone isn't taken as evidence, because a household may use its own
+domain at home. The same goes for a proxy that adds
 no address of its own but passes on whatever `X-Forwarded-For` the visitor
 sent: a visitor can then claim a home address. In nginx that line is
 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Don't publish
@@ -8818,7 +8821,7 @@ bundle, plugin assets, API JSON, and the refusals above — carries:
 | `Content-Security-Policy` | see below | Nothing may frame this page; no plugin or object embeds; no `<base>` rewriting every relative URL on it. |
 | `X-Frame-Options` | `DENY` | The same, for anything that predates `frame-ancestors`. |
 | `X-Content-Type-Options` | `nosniff` | A stored file served back from `/api/files/raw` is treated as the type the server declared, never guessed into a page. |
-| `Referrer-Policy` | `no-referrer` | Media reads may carry the household token in the query string (`?device_token=`), and a referrer would hand that URL to whatever you click through to. |
+| `Referrer-Policy` | `same-origin` | Media reads may carry the household token in the query string (`?device_token=`), and a referrer would hand that URL to whatever you click through to: no other site is sent one. This server is, so a public page behind a proxy that hides its visitors can be told from a home one. |
 
 The policy is `default-src 'self'` with `object-src`, `base-uri` and
 `frame-ancestors` set to `'none'`, and three deliberate loosenings:

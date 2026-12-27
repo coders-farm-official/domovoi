@@ -194,3 +194,30 @@ def test_a_proxy_on_the_server_may_connect_from_more_than_loopback(monkeypatch) 
             assert outside_gate.is_outside(plain) is False, peer
     finally:
         onlink.reset()
+
+
+def test_the_dashboard_lets_a_browser_name_its_page_to_this_server_only() -> None:
+    """A browser sends no Origin on a same-origin read, so the Referer is what
+    names the page: no-referrer would leave every read looking like home."""
+    from web.backend.middleware import SECURITY_HEADERS
+
+    assert dict(SECURITY_HEADERS)[b"referrer-policy"] == b"same-origin"
+
+
+@pytest.mark.parametrize(("headers", "outside"), [
+    # What a browser really sends on the dashboard's own read, through a
+    # proxy that rewrites Host and adds nothing: a Referer, no Origin.
+    ({"Referer": "https://house.example.com/", "Sec-Fetch-Site": "same-origin"}, True),
+    ({"Referer": "http://localhost:6369/", "Sec-Fetch-Site": "same-origin"}, False),
+    ({"Referer": "http://192.168.1.20:6369/#music"}, False),
+])
+def test_a_dashboard_read_through_a_hiding_proxy(headers, outside) -> None:
+    from starlette.requests import HTTPConnection
+
+    from domovoi import outside_gate
+
+    conn = HTTPConnection({
+        "type": "http", "client": ("127.0.0.1", 1),
+        "headers": [(k.lower().encode(), v.encode()) for k, v in
+                    {"Host": "127.0.0.1:6369", **headers}.items()]})
+    assert outside_gate.is_outside(conn) is outside

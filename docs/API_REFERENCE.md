@@ -238,7 +238,7 @@ LAN pattern the dashboard's CORS policy uses; an absent `Origin` passes,
 which is how satellites and every non-browser client connect.
 
 **Response headers.** Every response carries `Content-Security-Policy`, `X-Frame-Options: DENY`,
-`X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. The
+`X-Content-Type-Options: nosniff` and `Referrer-Policy: same-origin`. The
 CSP allows inline and `eval`'d script (the dashboard compiles JSX in the
 browser) but forbids framing, objects and `<base>`; see
 `docs/SECURITY_PRIVACY.md`.

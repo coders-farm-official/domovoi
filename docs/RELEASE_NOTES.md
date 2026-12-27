@@ -33,8 +33,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   If your own proxy on that computer passes on no visitor address, a browser
   coming through it from a public address now has to sign in or pair, and
   can't use "this PC" actions. Home devices that reach Domovoi through such a
-  proxy under a public name have to pair too. Page loads and other programs
-  can't be told apart: have the proxy send `X-Forwarded-For`.
+  proxy under a public name have to pair too. A browser on the Domovoi
+  computer itself should open it as `localhost`, by address, or by a `.local`
+  name. Programs that aren't browsers can't be told apart: have the proxy
+  send `X-Forwarded-For`.
 * **A room's music stream is no longer reachable over IPv6.** <!-- manual: none (a fix; nothing to do) -->
   Each room's player streamed on every address of the server with no sign-in;
   it now listens on IPv4 only. Nothing to do: the players are set up again by
