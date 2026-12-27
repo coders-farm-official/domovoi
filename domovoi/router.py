@@ -1162,11 +1162,14 @@ async def _answer_loud(
 #: and "say that again" filter their own.) Wi-Fi replies are left exact: a
 #: password said with a word missing is wrong.
 _OUTSIDE_TEXT_HANDLERS = frozenset({
-    "dropin", "homelab", "intercom", "library", "lists", "media_search", "music",
-    "music_alias", "music_queue_voice", "music_rooms", "news", "playlist",
-    "printing", "routines", "spoken_audio", "spoken_audio_rooms", "timer",
-    "voice_profile",
+    "cooking", "documents", "dropin", "homelab", "intercom", "library", "lists",
+    "media_search", "music", "music_alias", "music_queue_voice", "music_rooms",
+    "news", "playlist", "printing", "routines", "spoken_audio",
+    "spoken_audio_rooms", "timer", "voice_profile",
 })
+#: Those whose own fixed lines say the assistant's name ("while Domovoi is
+#: offline", the voice sample to repeat): the name is left in for them.
+_NAMING_HANDLERS = frozenset({"homelab", "media_search", "music", "printing", "voice_profile"})
 
 
 async def _unheard_outside_reply(response: Response) -> None:
@@ -1177,7 +1180,17 @@ async def _unheard_outside_reply(response: Response) -> None:
         return
     handler = HANDLER_BY_NAME.get(name)
     if name in _OUTSIDE_TEXT_HANDLERS or getattr(handler, "plugin_slug", None) is not None:
-        response.text = await say_saved(response.text) or "Okay."
+        if name not in _NAMING_HANDLERS:
+            response.text = await say_saved(response.text) or "Okay."
+            return
+        from domovoi.friend_houses import messages
+
+        try:
+            phrases = messages.without_assistant_name(await messages.wake_phrases())
+            response.text = messages.unheard(response.text, phrases) or "Okay."
+        except Exception as e:  # noqa: BLE001 — never said unfiltered
+            log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
+            response.text = "Okay."
 
 
 async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response:
@@ -1200,7 +1213,8 @@ async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response
     try:
         with stream_watchdog.turn(ctx):
             response = await _route_turn(intent, ctx, session)
-            await _unheard_outside_reply(response)
+            if ctx.trigger != "typed":          # shown, not said
+                await _unheard_outside_reply(response)
             return response
     except Exception:
         log.exception("turn %r failed while routing; saying so", said(intent.transcript))

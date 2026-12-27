@@ -4026,13 +4026,17 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
         if not phone_voice.announce_pace_allowed(await phone_voice.announce_source(request)):
             raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
+    # Typed words said in the rooms: without a wake word one listens for.
+    from domovoi.friend_houses.messages import say_saved
+
+    message = await say_saved(body.message) or "."
     announced: list[str] = []
     after_call: list[str] = []
     refs: dict[str, str] = {}
     for sess in targets:
         try:
             origin = held_announcements.Origin("dashboard")
-            held = await sess.announce(body.message, kind="user", origin=origin)
+            held = await sess.announce(message, kind="user", origin=origin)
             announced.append(sess.room_id)
             if held is True:
                 after_call.append(sess.room_id)

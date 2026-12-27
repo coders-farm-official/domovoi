@@ -2808,7 +2808,8 @@ For a plugin with the `friend_houses` permission, `sdk.speech.announce` and
 `render` filter **every** line, a plain `str` too, in case a friend's
 words reached it some other way, with the same rules as a friend's
 message read aloud: whole wake phrases are taken out (a name that only
-sounds close stays), and the line stops at 400 characters
+sounds close stays; every plugin's replies and spoken lines lose the wake
+words the house listens for), and the line stops at 400 characters
 (ending "…"). **The same goes for every reply your voice handlers give**:
 the room hears `Response.text` filtered, and unless you set
 `history_text` the chat history, the conversation log and the chat model

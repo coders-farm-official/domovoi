@@ -4970,7 +4970,7 @@ to the chat model.
 ### Wake phrases in what is said aloud
 
 A speaker in one room can hear what another room says. So before Domovoi says
-words from a model's answer, a document, a friend, a plugin, the calendar,
+words from a model's answer, a document or recipe, a friend, a plugin, the calendar,
 reminders, timers, saved notes and remembered facts, lists, news headlines,
 song, book and file names, "say that again", and every announcement, it leaves
 out each **whole** wake phrase **in use in the house**: the word each
@@ -4985,8 +4985,10 @@ word it listens for and none was given to it, or nothing is known at all,
 left out; if the list can't be read, the last one read is used.
 
 Not filtered: the greetings an admin types for the house to say on waking,
-the house's own fixed lines, and spoken Wi-Fi details (a password with a word
-missing is wrong).
+the house's own fixed lines (so the music, printing, home-server, media-search
+and voice replies keep the assistant's name, a song title holding it
+included), what a chat only shows on screen, and spoken Wi-Fi details (a
+password with a word missing is wrong).
 
 - A whole phrase is its words, in order, each a whole word: any capitals and
   any punctuation or spacing between them ("Hey, JARVIS!", "hey-jarvis",

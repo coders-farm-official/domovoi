@@ -760,8 +760,9 @@ def known_wake_phrases() -> list[str]:
     return sorted(_LAST_IN_USE or (_builtin_wake_phrases() | _LAST_TRAINED), key=len, reverse=True)
 
 
-def _slug_phrase(slug: str, trained: dict[str, str]) -> str:
-    """What is said to wake on the model named ``slug``."""
+def _slug_phrase(slug: str, trained: dict[str, str]) -> str | None:
+    """What is said to wake on the model named ``slug``, None when nothing
+    here knows that model (a deleted word, a file of a device's own)."""
     from domovoi import wake_default
 
     if (m := _VERSIONED_RE.match(slug)) and m.group("base") in wake_default.STOCK_SLUGS:
@@ -772,15 +773,18 @@ def _slug_phrase(slug: str, trained: dict[str, str]) -> str:
         return wake_default.PUBLISHED[slug].phrase
     if slug in wake_default.BUILTIN_WORDS:
         return wake_default.BUILTIN_WORDS[slug][1]
-    return " ".join(re.findall(r"[^\W_]+", slug))
+    if slug in wake_default.STOCK_SLUGS:
+        return slug.replace("_", " ")
+    return None
 
 
-def _device_words() -> tuple[set[str], list[set[str]]]:
-    """The words connected devices report listening for, and the ids of
-    each device that reports none (its word is then unknown here)."""
+def _device_words() -> tuple[set[str], bool]:
+    """The words connected devices report listening for, and whether one of
+    them (with a microphone) reports none: its word is then unknown here,
+    whatever its room was given."""
     state = getattr(_APP_REF[0], "state", None) if _APP_REF else None
     slugs: set[str] = set()
-    unsaid: list[set[str]] = []
+    unsaid = False
     slugs.update((getattr(state, "satellite_wake_word", None) or {}).values())
     for words in (getattr(state, "satellite_wake_words", None) or {}).values():
         slugs.update(words or ())
@@ -794,18 +798,17 @@ def _device_words() -> tuple[set[str], list[set[str]]]:
         if word := getattr(sess, "wake_word_reported", None):
             own.append(word)
         slugs.update(own)
-        ids = {str(i) for i in (getattr(sess, "satellite_id", None),
-                                getattr(sess, "room_id", None)) if i}
-        if not own and not any(mic.get(i) is False for i in ids):
-            unsaid.append(ids)
+        if not own and mic.get(getattr(sess, "satellite_id", None)) is not False:
+            unsaid = True
     return slugs, unsaid
 
 
 async def _words_in_use() -> set[str]:
     """The wake phrases some device in this house listens for now: each
     room's given words (``room_wake_words``; a waiting room also boots on
-    Hey Jarvis) and what devices report. A device whose word nothing says,
-    or a house with no word at all, gets every word known (never none)."""
+    Hey Jarvis) and what devices report. A device that says no word, a word
+    nothing here knows, or a house with none at all means every word known
+    (never none)."""
     global _LAST_TRAINED
     from domovoi import wake_default
     from domovoi.config import settings
@@ -817,15 +820,12 @@ async def _words_in_use() -> set[str]:
     trained = {str(slug): str(phrase).lower() for slug, phrase in rows if slug and phrase}
     _LAST_TRAINED = set(trained.values())
     slugs, unsaid = _device_words()
-    given: set[str] = set()
-    for room_id, state, slug, listed in rooms:
-        own = {w for w in (slug, *(listed or ())) if w}
-        if own:
-            given.add(str(room_id))
+    for _room_id, state, slug, listed in rooms:
+        slugs |= {w for w in (slug, *(listed or ())) if w}
         if state == "pending":
-            own.add(wake_default.BOOT_WORD)
-        slugs |= own
-    phrases = {p for p in (_slug_phrase(str(w), trained).lower() for w in slugs if w) if p}
+            slugs.add(wake_default.BOOT_WORD)
+    found = [_slug_phrase(str(w), trained) for w in slugs if w]
+    phrases = {p.lower() for p in found if p}
     phrases |= {_BARE_NAMES[p] for p in phrases & set(_BARE_NAMES)}
     # The assistant's name as written, when it is a word a device wakes on.
     written = unicodedata.normalize("NFC", (settings.bot_name or "").lower())
@@ -834,7 +834,7 @@ async def _words_in_use() -> set[str]:
     if (len(name) >= 3 and all(c.isalnum() or c in " .'\u2019-_" for c in written)
             and any(re.sub(r"[^a-z]", "", p) == letters and letters for p in phrases)):
         phrases.add(name)
-    if not phrases or any(not ids & given for ids in unsaid):
+    if unsaid or None in found or not phrases:
         phrases |= _builtin_wake_phrases() | _LAST_TRAINED
     return phrases
 
@@ -974,6 +974,15 @@ def unheard(text_: str, phrases: list[str]) -> str:
     """``text_`` exactly as written when nothing of it would be heard as a
     wake phrase, else :func:`speakable` of it."""
     return speakable(text_, phrases) if holds_wake_phrase(text_, phrases) else text_
+
+
+def without_assistant_name(phrases: list[str]) -> list[str]:
+    """``phrases`` less the assistant's own name, for replies whose fixed
+    lines say it ("say 'Good morning Domovoi'")."""
+    from domovoi.config import settings
+
+    names = {"domovoi", re.sub(r"[^a-z]", "", (settings.bot_name or "").lower())} - {""}
+    return [p for p in phrases if re.sub(r"[^a-z]", "", p) not in names]
 
 
 async def say_saved(text_: str) -> str:

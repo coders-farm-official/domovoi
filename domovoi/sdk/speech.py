@@ -219,6 +219,10 @@ class SpeechAPI:
         the ``AnnounceNotStarted`` reasons, ``interrupted`` or ``error``)."""
         missed: set[str] = set()
         text = await self._said(text)
+        if (text or "").strip():
+            from domovoi.friend_houses import messages as wake_words
+
+            text = wake_words.unheard(text, await wake_words.wake_phrases())
         if not (text or "").strip():
             return [], missed
         if _active_sessions_provider is None:

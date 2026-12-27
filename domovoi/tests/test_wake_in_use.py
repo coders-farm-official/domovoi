@@ -56,6 +56,12 @@ def _bot(monkeypatch):
     ([], {"active_satellites": {"k": _sess("k", "hey_jarvis_v0.1")}},
      ["Jarvis"], ["Alexa", "Domovoi"]),
     ([], {"satellite_wake_words": {"k": ["alexa"]}}, ["Alexa"], ["Jarvis", "Domovoi"]),
+    # A word nothing here knows means every word.
+    ([("den", "chosen", "alexa_gone", None)], {}, ["Alexa", "Jarvis", "Domovoi"], ["Biscuit"]),
+    # A second device that says nothing, in a room with a given word.
+    ([("den", "assigned", "domovoi_v1", None)],
+     {"active_satellites": {"den": _sess("den", "domovoi_v1"), "k": _sess("k")}},
+     ["Alexa", "Jarvis", "Domovoi"], ["Biscuit"]),
     # A waiting room also listens for its boot word.
     ([("den", "pending", "domovoi_v1", None)], {}, ["Jarvis", "Domovoi"], ["Alexa"]),
 ])
@@ -100,3 +106,10 @@ async def test_replies_naming_outside_text_are_filtered(monkeypatch, handler, fi
     reply = Response(text="Timer set for 5 minutes, labeled alexa.", matched_handler=handler)
     await router._unheard_outside_reply(reply)
     assert ("alexa" not in reply.text) is filtered
+
+
+async def test_a_reply_whose_fixed_line_says_the_name_keeps_it(monkeypatch) -> None:
+    monkeypatch.setattr(fm, "_db", _db([("den", "chosen", "domovoi_v1", ["domovoi_v1", "alexa_house"])]))
+    reply = Response(text="I can't look up alexa while Domovoi is offline.", matched_handler="music")
+    await router._unheard_outside_reply(reply)
+    assert "alexa" not in reply.text and "Domovoi" in reply.text

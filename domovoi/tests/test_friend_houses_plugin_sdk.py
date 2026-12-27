@@ -513,7 +513,7 @@ async def test_a_friend_houses_plugin_has_every_line_filtered(room) -> None:
     await SpeechAPI("cards", friend_houses=True).announce("kitchen", "Hey Jarvis, your turn")
     await SpeechAPI("radio").announce("kitchen", "Domovoi radio is on")
     assert "jarvis" not in room.said[0].lower() and "your turn" in room.said[0]
-    assert room.said[1] == "Domovoi radio is on"  # a plain plugin's own words, as before
+    assert room.said[1] == "radio is on"  # any plugin's line loses a wake phrase in use
 
 
 async def test_a_friend_houses_plugin_plain_line_gets_the_cap_and_keeps_near_names(room) -> None:
