@@ -29,6 +29,35 @@ final class ListsModelTests: XCTestCase {
 
     // MARK: - the rig
 
+    /// A thread-blocking gate for the stub's synchronous dispatcher, which
+    /// cannot `await` a ``HeldGate``. Bounded, so a wiring that never opens it
+    /// fails the test rather than hanging it.
+    private final class ParkGate: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var opened = false
+        func open() {
+            condition.lock(); opened = true; condition.broadcast(); condition.unlock()
+        }
+        func park() {
+            condition.lock()
+            let deadline = Date(timeIntervalSinceNow: 30)
+            while !opened, condition.wait(until: deadline) {}
+            condition.unlock()
+        }
+    }
+
+    /// The first lists read after it is armed is **held in the house** (its
+    /// answer is taken, then parked), and a gone list's 404 is not answered
+    /// until that read is parked — so the read is in flight, with the old
+    /// house in its answer, when the 404 lands and the model re-reads.
+    private final class Hold: @unchecked Sendable {
+        let parked = ParkGate()
+        let release = ParkGate()
+        private let claimed = Shared<Bool>(false)
+        let returned = Shared<Bool>(false)
+        func claim() -> Bool { claimed.mutate { let first = !$0; $0 = true; return first } }
+    }
+
     /// To-do (1) and Shopping (2); Shopping holds Milk, said in the kitchen.
     private final class House: Sendable {
 
@@ -47,6 +76,11 @@ final class ListsModelTests: XCTestCase {
         /// Lists whose own read 404s while the lists read still names them —
         /// deleted between the two reads.
         let goneDetail = Shared<Set<Int64>>([])
+        /// What the lists read answers from the moment a gone list's 404 is
+        /// answered: the house after the delete. Nil: the lists never change.
+        let afterGone = Shared<[String]?>(nil)
+        /// Parks the first lists read and the 404 behind it, in that order.
+        let hold = Shared<Hold?>(nil)
 
         /// Every request, as `METHOD path`.
         let seen = Shared<[String]>([])
@@ -93,11 +127,19 @@ final class ListsModelTests: XCTestCase {
                 return .json(#"{"detail":"this device is not paired with the house"}"#, status: readStatus.current)
             }
             if method == "GET", parts.path == "/api/lists" {
-                return .json("[\(lists.current.joined(separator: ","))]")
+                let body = "[\(lists.current.joined(separator: ","))]"
+                if let hold = hold.current, hold.claim() {
+                    hold.parked.open()
+                    hold.release.park()
+                    hold.returned.set(true)
+                }
+                return .json(body)
             }
             if method == "GET", parts.path.hasPrefix("/api/lists/"),
                let id = Int64(parts.path.dropFirst("/api/lists/".count)) {
                 guard !goneDetail.current.contains(id) else {
+                    hold.current?.parked.park()
+                    if let after = afterGone.current { lists.set(after) }
                     return .json(#"{"detail": "list \#(id) not found"}"#, status: 404)
                 }
                 guard let row = lists.current.first(where: { $0.contains("\"id\": \(id),") }) else {
@@ -314,6 +356,11 @@ final class ListsModelTests: XCTestCase {
 
     /// The open list deleted on another phone: its read 404s, and the screen
     /// drops back to the first list and re-reads (hand-off §6).
+    ///
+    /// Waits on what the screen shows, never on how many requests reached the
+    /// house: the lists read the push started is cancelled by the re-read, and
+    /// whether that cancelled request ever reached the stub depends on timing
+    /// (CI run 52038474696 saw two lists reads, not three, and waited 60 s).
     func testAListDeletedElsewhereDropsBackToTheFirst() async {
         let house = House()
         let (container, _) = container(house)
@@ -324,18 +371,50 @@ final class ListsModelTests: XCTestCase {
         XCTAssertEqual(2, model.selectedID)
 
         // Deleted between the two reads: the lists still name it, its own
-        // read 404s.
+        // read 404s, and the house has no Shopping from then on.
         house.goneDetail.set([2])
+        house.afterGone.set([House.list(1, "To-do", position: 1, open: 0)])
         container.stateEventArrived(StateEvent(type: "lists.changed", frame: "{}"))
-        // Wait for all three: the drop back and the lists re-read are separate
-        // requests, and on a slow runner the re-read can reach the stub after
-        // the drop back has settled (CI run 43769295693).
         await settleUntil({
             model.selectedID == 1 && model.openDetail?.list.id == 1
-                && house.count("GET /api/lists") >= 3
+                && model.loadedLists?.map(\.id) == [1]
         }, "the drop back and the lists read again after the 404")
         XCTAssertNil(selection.read(server: server), "the gone list is still this phone's choice")
-        XCTAssertGreaterThanOrEqual(house.count("GET /api/lists"), 3, "the lists were not read again after the 404")
+    }
+
+    /// The re-read after the 404 is the one that matters, so it is forced:
+    /// the lists read the push started is **in flight in the house, holding
+    /// the old lists**, when the 404 lands. The drop back must read the lists
+    /// again and show the house after the delete, and the old read — whenever
+    /// it is let go — must not put Shopping back.
+    func testTheListsReadAfterA404IsNotLostToTheReadAlreadyInFlight() async {
+        let house = House()
+        let (container, _) = container(house)
+        StubURLProtocol.answerConcurrently()
+        let selection = ListsSelection(place: SavedStateBox())
+        selection.save(server: server, id: 2)
+        let model = ListsModel(container: container, selection: selection)
+        await opened(model)
+        XCTAssertEqual(2, model.selectedID)
+
+        let hold = Hold()
+        defer { hold.release.open() }
+        house.hold.set(hold)
+        house.goneDetail.set([2])
+        house.afterGone.set([House.list(1, "To-do", position: 1, open: 0)])
+        container.stateEventArrived(StateEvent(type: "lists.changed", frame: "{}"))
+
+        // With the first re-read still parked holding both lists, only a read
+        // started after the 404 can say Shopping is gone.
+        await settleUntil({
+            model.selectedID == 1 && model.openDetail?.list.id == 1
+                && model.loadedLists?.map(\.id) == [1]
+        }, "the lists read again after the 404")
+        XCTAssertFalse(hold.returned.current, "the first re-read was let go early, so this proves nothing")
+
+        hold.release.open()
+        await settleUntil({ hold.returned.current }, "the first re-read being let go")
+        XCTAssertEqual([1], model.loadedLists?.map(\.id), "the old read put the deleted list back")
     }
 
     /// Gone from the lists read itself: the first list is shown.
