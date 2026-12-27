@@ -606,8 +606,9 @@ Wait for the greeting or chime after the wake word, then speak. Words said
 over the greeting aren't heard.
 
 So that one room doesn't set off another, Domovoi leaves a whole wake word
-out when it says things aloud: an answer, a reminder, a calendar event, a
-saved note or a friend's message. Names that only sound close, such as
+out when it says an answer, a reminder, a calendar event, a saved note or a
+friend's message (not announcements, greetings, headlines or your own
+lists). Names that only sound close, such as
 "Alex", are kept, so a word that merely sounds like a wake word can still be
 said. A name that is exactly a wake word, such as a dog called Jarvis, is
 left out.

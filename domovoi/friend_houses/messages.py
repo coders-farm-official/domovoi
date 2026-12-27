@@ -61,6 +61,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from domovoi.config import settings
 from domovoi.friend_houses import connect as fc
 from domovoi.friend_houses import envelope as fe
 from domovoi.friend_houses import identity as fid
@@ -723,6 +724,11 @@ def _builtin_wake_phrases() -> set[str]:
         phrases.update(n for n in phone_voice._wake_names() if n)
     except Exception:  # noqa: BLE001
         pass
+    # The assistant's name as written too: the list above keeps a to z only,
+    # which runs "Mister Biscuit" together and spoils "Zo\u00eb".
+    name = " ".join(re.findall(r"[^\W_]+", (settings.bot_name or "").lower()))
+    if len(name) >= 3:
+        phrases.add(name)
     return phrases
 
 
@@ -763,25 +769,47 @@ def safe_name(name: str, phrases: list[str]) -> str:
 #   * a shorter form only when it is a phrase of its own ("jarvis" and
 #     "domovoi" are; a trained "hey biscuit" leaves "biscuit" alone).
 # Full-width and other compatibility letters are the same letters, and
-# invisible format characters are not a break in a word.
+# invisible characters neither break a word nor glue two together.
 
 # How many clean-then-filter passes a text may take to settle. One that
 # hasn't settled by then is cut down to plain words (see speakable).
 _SETTLE_PASSES = 32
 
 
+#: Characters nothing is seen or heard of, as they may sit inside a word:
+#: the zero-width space every format character and filler is turned into,
+#: combining marks and variation selectors.
+_UNSEEN = "[\u200b\u0300-\u036f\ufe00-\ufe0f\U000e0100-\U000e01ef]*"
+#: Letters by Unicode's reckoning that show as nothing (Hangul fillers).
+_FILLERS = frozenset("\u115f\u1160\u3164\uffa0")
+
+
+def _plain(ch: str) -> str:
+    """One character as the matcher reads it."""
+    if ch in _FILLERS or unicodedata.category(ch) == "Cf":
+        return "\u200b"
+    folded = unicodedata.normalize("NFKC", ch)
+    category = unicodedata.category(ch)
+    # Full-width, styled and circled letters and digits. Not "TM" out of
+    # the trade mark sign, which would join the word before it.
+    if category[0] == "L" or category == "Nd" or (len(folded) == 1 and folded.isalpha()):
+        return folded
+    return " " if category[0] == "N" else ch         # "Alexa\u00b2" ends at the a
+
+
 def _cut(said: str, phrases: list[str]) -> str:
     """``said`` with each whole wake phrase replaced by a space, else
     ``said`` itself, untouched."""
-    flat = "".join(c for c in unicodedata.normalize("NFKC", said) if unicodedata.category(c) != "Cf")
+    flat = "".join(map(_plain, said))
     out = flat
     for phrase in phrases:
-        words = [re.escape(w) for w in re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", phrase))]
+        words = re.findall(r"[^\W_]+", "".join(map(_plain, phrase)).replace("\u200b", ""))
         if not words:
             continue
         # Between the words: anything that isn't a letter or digit
         # (spaces, ; / _ and the like are read as a pause at most).
-        pattern = r"(?<![^\W_])" + r"[\W_]*".join(words) + r"(?![^\W_])"
+        pattern = r"(?<![^\W_])" + r"[\W_]*".join(
+            _UNSEEN.join(map(re.escape, word)) for word in words) + r"(?![^\W_])"
         out = re.sub(pattern, " ", out, flags=re.IGNORECASE)
     return said if out == flat else out
 

@@ -4965,10 +4965,15 @@ to the chat model.
 ### Wake phrases in what is said aloud
 
 A speaker in one room can hear what another room says. So before Domovoi says
-words that came from a model, a friend, a plugin with the `friend_houses`
-permission, a calendar, or what the household saved, it leaves out every
-**whole** wake phrase the house's speakers answer to: the built-in and
-published words, the assistant's name, and the household's trained words.
+words from a model's answer or a document read aloud, a friend, a plugin with
+the `friend_houses` permission, the calendar, reminders, saved notes and
+remembered facts, or "say that again", it leaves out every **whole** wake
+phrase the house's speakers answer to: the built-in and published words, the
+assistant's name, and the household's trained words.
+
+Some speech is **not** filtered: greetings, announcements made from a room,
+the dashboard or a routine, list items the household added, news headlines,
+song and file names, and lines from plugins without that permission.
 
 - A whole phrase is its words, in order, each a whole word: any capitals and
   any punctuation or spacing between them ("Hey, JARVIS!", "hey-jarvis",
@@ -4977,9 +4982,13 @@ published words, the assistant's name, and the household's trained words.
 - A shorter form counts only when it is a phrase of its own. "Jarvis",
   "Domovoi", "Domo", "Alexa", "Mycroft" and "Rhasspy" are; a trained "Hey
   Biscuit" leaves "Biscuit" alone.
+- A trained word is matched as its phrase is written in Settings. If you
+  respelled it for the training voices ("hey ko lin"), the usual spelling
+  ("Hey Colin") is said.
 - A saved name that is exactly one of these is left out too: a dog called
   Jarvis is not named aloud.
-- **Near spellings and sound-alikes are said** ("Alex", "jarvice", "a lexa"),
+- **Near spellings, sound-alikes and look-alike letters from other alphabets
+  are said** ("Alex", "jarvice", "a lexa"),
   so that real names are never dropped. This is therefore not proof against a
   model, a calendar feed or a friend who tries to get a wake word said: it
   helps against slips. A speaker might still wake on a near spelling.

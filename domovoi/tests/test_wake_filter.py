@@ -40,6 +40,10 @@ def test_names_near_a_wake_word_are_kept(said: str) -> None:
     ("Hey Biscuit, sit", ", sit"),                      # a trained word, whole
     ("ｈｅｙ ｊａｒｖｉｓ now", "now"),                    # fullwidth: the same letters
     ("Ale\u200bxa now", "now"),
+    ("Ale\u034fxa now", "now"),                       # a mark nothing is heard of
+    ("Ale\u3164xa now", "now"),                       # a filler
+    ("Alexa\u2122 now", "\u2122 now"),
+    ("Jarvis\u00b2 now", "now"),
 ])
 def test_a_whole_wake_phrase_is_left_out(said: str, want: str) -> None:
     assert fm.says_wake_phrase(said, PHRASES) is True
@@ -59,3 +63,12 @@ async def test_saved_words_and_friend_words_follow_the_same_rule(monkeypatch) ->
     want = "Alex says hey jarvice, not ."
     assert await fm.say_saved(text) == want
     assert fm.safe_to_say(text, PHRASES) == want
+
+
+def test_the_assistants_name_is_matched_as_written(monkeypatch) -> None:
+    from domovoi.config import settings
+
+    monkeypatch.setattr(settings, "bot_name", "Mister Biscuit")
+    assert "mister biscuit" in fm.known_wake_phrases()
+    said = fm.unheard("I am Mister Biscuit, sir.", fm.known_wake_phrases())
+    assert "Biscuit" not in said and "sir." in said

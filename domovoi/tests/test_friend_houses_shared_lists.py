@@ -541,5 +541,8 @@ async def test_an_accepted_name_taken_here_never_ends_on_the_wake_phrase(house) 
     # And the " 2" form: the composed name is taken too.
     space2, _ = await _offer_named(house, _CUT_ON_PHRASE)
     made2 = await sl.accept(space2.hex())
-    assert made2["name"] == made["name"] + " 2" and not _speaks_the_phrase(made2["name"])
+    # Two characters shorter for the " 2", so its cut ends "hey jarv": kept.
+    second = sl.accepted_name(_CUT_ON_PHRASE, "The Smiths", 2)
+    assert made2["name"] == await sl._safe_name(second, await fm.wake_phrases())
+    assert made2["name"].endswith(") 2") and not _speaks_the_phrase(made2["name"])
     assert all(not _speaks_the_phrase(x) for x in await _names() if x != _CUT_ON_PHRASE)
