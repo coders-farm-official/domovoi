@@ -150,6 +150,24 @@ const healthGuardCheck = (guard) => {
 /* Every check, in Health's order. `order` is where Home always listed the
  * problem (it ranks err → warn, then by it). `fix` is the page that fixes
  * it; `items` the rooms or plugins a row is about. */
+/* The open health answer with what only the signed-in house check says (GET
+ * /api/house-check `speech`: when a request timed out, how long a stall has
+ * lasted). Whether a worker is stuck right now stays the open answer's, which
+ * is read six times as often. */
+const healthWithSignedIn = (open, house) => {
+  const more = house && house.speech;
+  if (!open || !more) return open;
+  const out = Object.assign({}, open);
+  if (open.speech) {
+    const state = open.speech.state === 'stalled' ? 'stalled' : (more.state === 'slow' ? 'slow' : 'ok');
+    out.speech = Object.assign({}, more, open.speech, { state });
+  }
+  if (open.stt_engine && more.engine_last) {
+    out.stt_engine = Object.assign({}, open.stt_engine, more.engine_last);
+  }
+  return out;
+};
+
 const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, pluginErrors, acq,
                         approvals, pending, version, hardware, config, internet, guard, memory, phoneApp }) => {
   const v = viewer || {};
@@ -1409,12 +1427,8 @@ const HealthPanel = ({ marks = [] }) => {
   }, [admin]);
 
   const house = (viewer.paired || admin) ? houseCheck.data : null;
-  // When a request timed out is in the signed-in house check, not the open
-  // health answer (GET /api/house-check `speech`).
-  const seenHealth = health.data && house && house.speech
-    ? Object.assign({}, health.data, { speech: house.speech }) : health.data;
   const checks = healthChecks({
-    viewer, health: seenHealth, rooms: sats.data, roomNames: roomsDoc.data && roomsDoc.data.rooms,
+    viewer, health: healthWithSignedIn(health.data, house), rooms: sats.data, roomNames: roomsDoc.data && roomsDoc.data.rooms,
     plugins: plugins.data,
     pluginErrors: (window.DomovoiPluginErrors && window.DomovoiPluginErrors._bySlug) || {},
     acq: acq.data, approvals: approvals.data, pending: pending.data,
@@ -1521,5 +1535,5 @@ const HealthPanel = ({ marks = [] }) => {
 window.DomovoiSettingsSections = window.DomovoiSettingsSections || {};
 window.DomovoiSettingsSections.health = { Panel: HealthPanel };
 
-Object.assign(window, { healthHouseRows, healthAttentionCount, HealthFreezes, HealthHouseCheck, healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
+Object.assign(window, { healthWithSignedIn, healthHouseRows, healthAttentionCount, HealthFreezes, HealthHouseCheck, healthChecks, healthProblems, healthAudience, healthViewer, healthSize, healthTrimWords,
   healthLimitsWords, healthProblemsText, HealthRecentProblems, HealthPanel });

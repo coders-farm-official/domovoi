@@ -2107,11 +2107,10 @@ async def health(
         # Never when the latest turn was heard (``last_at``): this answer is
         # open, and that says whether anybody is home.
         doc["stt_engine"] = {k: _engine.get(k) for k in (
+            # Not who heard the latest turn, or why: that moves only when
+            # someone speaks (the signed-in house check has it).
             "active", "host_state", "local_standby", "use_host", "down_since",
-            # Who heard the latest turn and why (a Mac whose speech service
-            # shares the graphics chip hears a turn on the processor while
-            # the language model is busy: gpu_shared_llm_busy).
-            "shares_gpu", "last_engine", "last_reason")}
+            "shares_gpu")}
     if PAIRING_PROOF_VERSION:
         # 1.4.0: this server can PROVE an approval to a room device — the
         # exchange in satellite/pairing_proof.py. A device that asks every

@@ -23,7 +23,8 @@ session; on reads also the dashboard cookie, the media cookie and
 ``?device_token=``. Never the pre-setup grace, never a cookie for a write.
 Each route's own check still runs afterwards.
 
-A loopback caller that names nobody is also outside when a browser says a
+A caller on the server itself (loopback, one of its own addresses, a Docker
+network of its own) that names nobody is also outside when a browser says a
 public page sent it (``Origin`` or ``Referer``).
 
 Limits, stated in docs/SECURITY_PRIVACY.md: a forwarder that passes on no
@@ -155,9 +156,9 @@ def is_outside(conn: Any) -> bool:
     # Relayed for somebody it doesn't name.
     if any(conn.headers.get(h) is not None for h in _RELAY_HEADERS):
         return True
-    # From this machine, naming nobody, on behalf of a page out on the
-    # internet: a proxy on the server that adds no header.
-    return local_peer._loopback(peer or "") and local_peer.from_a_public_page(conn.headers)
+    # From this machine or one of its containers, naming nobody, on behalf of
+    # a page out on the internet: a proxy on the server that adds no header.
+    return local_peer.from_a_public_page(conn.headers) and onlink.is_this_server(peer)
 
 
 def origin_address(conn: Any) -> str | None:

@@ -92,10 +92,15 @@ room listening and setting up chat from away are unchanged: they still treat
 any global IPv6 address as outside.
 
 **A proxy on the server that adds no header.** A request from the server
-itself that names nobody is still treated as outside, and never as "this PC",
+itself (loopback, one of its own addresses, or a Docker network of its own)
+that names nobody is still treated as outside, and never as "this PC",
 when the browser says a public page sent it (`Origin` or `Referer`). So a
 visitor's browser can't do anything that sends one of those: every change made
 from the dashboard does, and so do its sockets.
+
+Calls, kids' room listening and setting up chat from away keep their own "at
+home" check, which doesn't look at `Origin`: there the household token is what
+protects them behind such a proxy.
 
 **Limits.** What is left: page loads and reads that carry no `Origin` or
 public `Referer` (the dashboard asks browsers to send no `Referer`), and any

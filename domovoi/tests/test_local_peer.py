@@ -159,3 +159,38 @@ def test_the_open_health_answer_says_nothing_about_when_anyone_spoke() -> None:
     source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
     assert '"speech": turn_watchdog.open_speech_health(),' in source
     assert '"bot_name": "Domovoi",' in source
+
+
+def test_a_proxy_on_the_server_may_connect_from_more_than_loopback(monkeypatch) -> None:
+    """The server's own LAN address and a Docker network of its own are this
+    server too; the household's LAN, and a household's own bridge, are not."""
+    import socket
+
+    import psutil
+    from starlette.requests import HTTPConnection
+
+    from domovoi import onlink, outside_gate
+
+    def addr(a: str, mask: str) -> SimpleNamespace:
+        return SimpleNamespace(family=socket.AF_INET, address=a, netmask=mask)
+
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {
+        "lo": [addr("127.0.0.1", "255.0.0.0")],
+        "eth0": [addr("192.168.1.10", "255.255.255.0")],
+        "br0": [addr("192.168.7.1", "255.255.255.0")],
+        "docker0": [addr("172.17.0.1", "255.255.0.0")],
+        "br-0123456789ab": [addr("172.20.0.1", "255.255.0.0")],
+    })
+    onlink.reset()
+    try:
+        for peer, here in (("192.168.1.10", True), ("172.17.0.4", True), ("172.20.3.3", True),
+                           ("127.0.0.1", True), ("192.168.1.30", False), ("192.168.7.30", False)):
+            assert onlink.is_this_server(peer) is here, peer
+            conn = HTTPConnection({
+                "type": "http", "client": (peer, 1),
+                "headers": [(b"origin", b"https://house.example.com")]})
+            assert outside_gate.is_outside(conn) is here, peer
+            plain = HTTPConnection({"type": "http", "client": (peer, 1), "headers": []})
+            assert outside_gate.is_outside(plain) is False, peer
+    finally:
+        onlink.reset()
