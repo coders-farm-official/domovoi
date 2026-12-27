@@ -78,7 +78,8 @@ so a satellite outside the home cannot update itself while it is
 disconnected, nor when its forwarding headers name two different outside
 addresses (two proxies in a row, say). Anyone else on
 that satellite's public address can fetch those downloads while it is
-connected. The tray's "this PC only" routes are unchanged.
+connected. The tray's "this PC only" routes answer only a loopback `Host` with no
+forwarding header.
 
 **IPv6.** Both servers listen on IPv4 only, so an ordinary install never sees
 an IPv6 visitor. A global IPv6 address appears only if you set `WEB_HOST`
@@ -102,6 +103,15 @@ keep their own, narrower "at home" check, which behind a proxy on another
 machine sees the proxy: there the household token is what protects them. From
 outside, a paired or signed-in browser's media cookie counts on any read, not
 only for pictures and sound.
+
+**"This PC" behind a proxy on the server.** The tray's and the helper's
+routes answer a request from the server itself, on a loopback `Host`, with no
+forwarding header. A proxy on that computer that adds nothing and passes on a
+loopback `Host` (a bare nginx `proxy_pass http://127.0.0.1:6370;` does, and so
+does any plain TCP forwarder: `netsh portproxy`, `socat`, `ssh -R`) is
+indistinguishable from the computer itself. Add the `X-Forwarded-For` line
+above to an HTTP proxy. A plain TCP forwarder can't add one, so don't put one in
+front of Domovoi.
 
 **What this does not cover.** The rule is for the dashboard (`6369`) and the
 core (`6370`). Other ports never reach it:
@@ -7892,6 +7902,13 @@ is honored — a warning is logged, an
 `{"type":"error","reason":"pairing_rejected"}` frame is sent, and the socket
 is closed. **No audio is ever relayed to it and it can never join a drop-in**,
 so it cannot listen in or speak into the room.
+
+**A database outage suspends the key check when pairing is lenient.** While
+the database can't answer, a satellite that isn't connected (off, restarting,
+just after a core restart) can be stood in for by any LAN device, with any key
+or none, until the real one reconnects after the database is back. It never
+replaces a connected one. With strict pairing (the default) the check fails
+closed.
 
 **What lenient leaves open, said plainly.** With strict pairing off, a room
 name nobody has paired still accepts a connection with no token at all, so

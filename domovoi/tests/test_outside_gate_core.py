@@ -213,15 +213,6 @@ def test_live_audio_sockets_still_refuse_in_their_own_words(monkeypatch, path) -
     assert codes and codes[0] in ("unauthorized", "not_home_network"), codes
 
 
-@pytest.mark.parametrize("header", ["Via", "X-Forwarded-Proto", "CF-Connecting-IP",
-                                    "True-Client-IP"])
-def test_a_this_pc_route_behind_a_proxy_it_cannot_see_is_the_gates(header) -> None:
-    scope = {"type": "http", "method": "POST", "path": "/v1/host/media-changed",
-             "headers": [(header.lower().encode(), b"x")]}
-    assert core_outside_policy.is_open(scope) is False
-    assert core_outside_policy.is_open({**scope, "headers": []}) is True
-
-
 # ─── room devices ─────────────────────────────────────────────────────────
 
 
@@ -298,12 +289,16 @@ async def test_a_room_from_outside_must_already_be_paired(
     async def send(_msg):
         return None
 
+    async def read_names():
+        return None
+
     monkeypatch.setattr(streaming, "SatellitePairingRepository", Repo)
     monkeypatch.setattr(streaming, "session_scope", scope)
     monkeypatch.setattr(streaming.settings, "satellite_pairing_strict", False)
     me = SimpleNamespace(
         ws=SimpleNamespace(scope={outside_gate.SCOPE_KEY: True}), satellite_id="attic",
-        token_authenticated=False, _safe_send_text=send)
+        token_authenticated=False, _safe_send_text=send,
+        _read_names=read_names, _named=lambda: "attic")
     ctrl = {"approval_code": "123456", "approval_pake": {}}
     if presented:
         ctrl["pairing_token"] = presented

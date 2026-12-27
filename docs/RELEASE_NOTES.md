@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Buttons for the Domovoi PC now work only on that PC itself.** <!-- manual: none (a fix; the page says what to do) -->
+  Opening a media folder, and the other "this PC" actions, need Domovoi
+  opened at `http://localhost:6369` (or `127.0.0.1`) on that computer, not
+  through a proxy, a tunnel or another address. The Domovoi icon and the Mac
+  app already do that.
+* **A device that hasn't paired can't put its own words into Recent problems.** <!-- manual: none (a fix; nothing to do) -->
+  Warnings about a connection that was turned away no longer repeat what it
+  sent (this doesn't cover a house that turned strict satellite pairing off),
+  and the open health answer no longer says when the last spoken request was
+  heard.
 * **A room's music stream is no longer reachable over IPv6.** <!-- manual: none (a fix; nothing to do) -->
   Each room's player streamed on every address of the server with no sign-in;
   it now listens on IPv4 only. Nothing to do: the players are set up again by

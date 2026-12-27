@@ -56,6 +56,7 @@ from domovoi import turn_watchdog  # noqa: E402
 from domovoi import join_problems, server_identity  # noqa: E402
 from domovoi import web_hop  # noqa: E402
 from domovoi import core_outside_policy, outside_gate  # noqa: E402
+from domovoi.untrusted_text import address, shown  # noqa: E402
 from domovoi import room_ids  # noqa: E402
 from domovoi.room_devices import require_id_paths  # noqa: E402
 from domovoi import crypto_backend  # noqa: E402
@@ -2102,12 +2103,14 @@ async def health(
 
     _engine = engine_status()
     if _engine is not None:
+        # Never when the latest turn was heard (``last_at``): this answer is
+        # open, and that says whether anybody is home.
         doc["stt_engine"] = {k: _engine.get(k) for k in (
             "active", "host_state", "local_standby", "use_host", "down_since",
             # Who heard the latest turn and why (a Mac whose speech service
             # shares the graphics chip hears a turn on the processor while
             # the language model is busy: gpu_shared_llm_busy).
-            "shares_gpu", "last_engine", "last_reason", "last_at")}
+            "shares_gpu", "last_engine", "last_reason")}
     if PAIRING_PROOF_VERSION:
         # 1.4.0: this server can PROVE an approval to a room device — the
         # exchange in satellite/pairing_proof.py. A device that asks every
@@ -2163,16 +2166,19 @@ async def health(
             # Nothing is logged or shown on Rooms for a caller from outside
             # the home: they would choose what it says.
             if request is None or not _from_outside(request):
+                # One fixed line, however many addresses are asked for: the
+                # asker hasn't shown who they are.
                 log.warning(
-                    "refused to sign the identity proof for %s: it is not an "
-                    "address of this server. Only if someone set a satellite up "
-                    "with that address (a name, a NAT or a port-forward that "
-                    "reaches this server) does it belong in TRUSTED_HOSTS; "
-                    "otherwise something between a satellite and this server may "
-                    "be relaying its questions, and it must not be listed.", addr,
+                    "refused to sign an identity proof for an address that is not "
+                    "this server's. Only if someone set a satellite up with it (a "
+                    "name, a NAT or a port-forward that reaches this server) does it "
+                    "belong in TRUSTED_HOSTS; otherwise something between a satellite "
+                    "and this server may be relaying its questions, and it must not "
+                    "be listed. Settings, Rooms has more."
                 )
+                log.info("the address asked for: %s", shown(addr))
                 # And where an admin looks: Settings → Rooms says it too.
-                join_problems.addr_refused(addr)
+                join_problems.addr_refused(address(addr))
             block: dict[str, Any] = identity.public_document()
             block["challenge"] = challenge
             block["addr_refused"] = addr
@@ -12484,8 +12490,12 @@ async def _refuse_ws(ws: WebSocket, code: str, detail: str) -> None:
         await ws.close(code=1008)
     except Exception:  # noqa: BLE001
         pass
-    # %r: the detail carries the decoded path, which the caller chose.
-    log.warning("ws upgrade refused (%s): %r", code, detail)
+    # The detail carries the path and Origin the caller chose, and this is
+    # refused before anything proved who asked: the warning names the socket's
+    # kind only (domovoi/untrusted_text.py).
+    kind = "/".join(ws.scope.get("path", "").split("/")[:3])
+    log.warning("ws upgrade refused (%s) on %s", code, shown(kind, 32))
+    log.info("ws upgrade refused (%s): %s", code, shown(detail, 160))
 
 
 @app.websocket("/v1/stream/{room_id}")
