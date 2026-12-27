@@ -158,6 +158,11 @@ def is_outside(conn: Any) -> bool:
         return True
     # From this machine or one of its containers, naming nobody, on behalf of
     # a page out on the internet: a proxy on the server that adds no header.
+    # A browser saying it is ANOTHER site's page asking is not that: it is a
+    # page driving a browser here, refused as cross-site by the checks that
+    # come after, which say so.
+    if (conn.headers.get("sec-fetch-site") or "").lower() in ("cross-site", "same-site"):
+        return False
     return local_peer.from_a_public_page(conn.headers) and onlink.is_this_server(peer)
 
 

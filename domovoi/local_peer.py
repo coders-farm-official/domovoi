@@ -56,10 +56,11 @@ def from_a_public_page(headers: Any) -> bool:
     ``TRUSTED_HOSTS`` is not enough, since a published proxy's name has to be
     listed there. ``null`` says nothing; anything unreadable is public.
 
-    A page load with no ``Origin`` is left alone: its ``Referer`` is the page
+    A page load from elsewhere with no ``Origin`` is left alone: its ``Referer`` is the page
     the link was on, so a link to Domovoi from anywhere else would be
     refused. Reads and changes the loaded page makes are still judged."""
-    navigating = (headers.get("sec-fetch-mode") or "").lower() == "navigate"
+    navigating = ((headers.get("sec-fetch-mode") or "").lower() == "navigate"
+                  and (headers.get("sec-fetch-site") or "").lower() != "same-origin")
     for name in ("origin",) if navigating else ("origin", "referer"):
         value = (headers.get(name) or "").strip()
         if not value or value.lower() == "null":

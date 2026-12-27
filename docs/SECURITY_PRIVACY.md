@@ -96,7 +96,10 @@ itself (loopback, one of its own addresses, or a Docker network with its
 default name) that names nobody is still treated as outside, and never as
 "this PC", when the browser says a public page sent it (`Origin` or
 `Referer`). The dashboard has browsers send this server both, so a visitor's
-browser is asked to sign in for what the page reads and changes. Because of
+browser is asked to sign in for what the page reads and changes. A page on another
+site driving a browser here is not a visitor: a browser that says so
+(`Sec-Fetch-Site`) gets the usual cross-site refusal, and is never "this PC".
+Because of
 this, a browser on the server itself has to open Domovoi as `localhost`, by
 address, or by a `.local`, `.lan` or one-word name: another name of its own
 (`server.fritz.box`, say) reads as a public page there, at first-run setup

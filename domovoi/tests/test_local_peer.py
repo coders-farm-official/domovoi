@@ -214,6 +214,9 @@ def test_the_dashboard_lets_a_browser_name_its_page_to_this_server_only() -> Non
     ({"Referer": "https://mail.example.com/", "Sec-Fetch-Mode": "navigate"}, False),
     ({"Origin": "https://mail.example.com", "Sec-Fetch-Mode": "navigate"}, True),
     ({"Referer": "https://house.example.com/", "Sec-Fetch-Mode": "cors"}, True),
+    # A link inside the dashboard the proxy serves is still that page's.
+    ({"Referer": "https://house.example.com/", "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "same-origin"}, True),
 ])
 def test_a_dashboard_read_through_a_hiding_proxy(headers, outside) -> None:
     from starlette.requests import HTTPConnection
@@ -225,3 +228,29 @@ def test_a_dashboard_read_through_a_hiding_proxy(headers, outside) -> None:
         "headers": [(k.lower().encode(), v.encode()) for k, v in
                     {"Host": "127.0.0.1:6369", **headers}.items()]})
     assert outside_gate.is_outside(conn) is outside
+
+
+@pytest.mark.parametrize(("peer", "headers", "outside", "this_pc"), [
+    # A home browser, a foreign page driving it: not a visitor.
+    ("192.168.1.30", {"Origin": "https://evil.example"}, False, False),
+    # The server's own browser, the same: not a visitor, and never "this PC".
+    ("127.0.0.1", {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}, False, False),
+    ("127.0.0.1", {"Referer": "https://evil.example/", "Sec-Fetch-Site": "same-site"}, False, False),
+    # A visitor behind a proxy that hides them, over https and over http.
+    ("127.0.0.1", {"Origin": "https://house.example.com", "Sec-Fetch-Site": "same-origin"}, True, False),
+    ("127.0.0.1", {"Origin": "http://house.example.com"}, True, False),
+    # The tray and the Mac helper; the dashboard's relay to the core.
+    ("127.0.0.1", {}, False, True),
+    ("127.0.0.1", {"X-Requested-With": "XMLHttpRequest"}, False, True),
+])
+def test_who_a_public_origin_marks(peer, headers, outside, this_pc) -> None:
+    from starlette.requests import HTTPConnection
+
+    from domovoi import outside_gate
+
+    sent = {"Host": "127.0.0.1:6369", **headers}
+    conn = HTTPConnection({
+        "type": "http", "client": (peer, 1),
+        "headers": [(k.lower().encode(), v.encode()) for k, v in sent.items()]})
+    assert outside_gate.is_outside(conn) is outside
+    assert local_peer.from_this_pc(_request(peer, sent)) is this_pc
