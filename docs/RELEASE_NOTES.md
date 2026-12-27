@@ -21,7 +21,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   its microphone into the call. After unmuting, it can likewise take up to a
   minute before a drop-in is accepted again. A hardware mute button can't be
   known at all. The phone apps don't all say why: a call ended by a mute may
-  just say it ended.
+  just say it ended. A call to a device that has just connected, and says its
+  Mute at once, waits for that word, at most two seconds.
 * **Buttons for the Domovoi PC now work only on that PC itself.** <!-- manual: none (a fix; the page says what to do) -->
   Opening a media folder, and the other "this PC" actions, need Domovoi
   opened at `http://localhost:6369` (or `127.0.0.1`) on that computer, not
@@ -44,7 +45,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   front of Domovoi. If you didn't, and your home network uses ordinary private
   addresses (most do), nothing changes. A home network or VPN that uses
   public-range addresses (Hamachi, or some building and campus networks) now
-  counts as outside: pair or sign in once on each device there. Before, such a
+  counts as outside: pair or sign in once on each device there, and pair a new
+  room satellite over an ordinary private address. Before, such a
   visitor got everything a guest on your Wi-Fi gets. Now the dashboard (and
   the core, port 6370, if you publish that too) answers: "You're connecting from outside your home network. Sign in or pair
   this browser to continue." Phones and browsers that are already paired or
@@ -187,7 +189,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   saved note or an earlier answer; names that only sound close, such as
   "Alex", are kept. **Upgrade satellite** for one room is now refused while
   Domovoi is being updated or restarted, as **Upgrade all satellites** is, and
-  says to try again in a few minutes.
+  says why.
 * **Upgrading all satellites has a Stop button, and copes with trouble better.** <!-- manual: updates -->
   **Stop** lets the satellite being upgraded finish and starts no more. A
   satellite that failed last time is tried last, so it can't hold up the
@@ -197,7 +199,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   going on. One limit: a Setup started from the Domovoi icon on a Windows PC
   is only noticed once it is installing, so let it finish before you press
   **Upgrade all satellites**. While a satellite is being upgraded, **Restart
-  Domovoi** and updating are refused and say so; try again in a few minutes.
+  Domovoi** and updating from the dashboard are refused and say so; try again
+  in a few minutes.
 * **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
   card on Home and on Music has a **Listen along** button, the same as in the
   phone apps: this browser plays what the room plays, while the room keeps

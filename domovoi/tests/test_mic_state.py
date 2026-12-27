@@ -310,3 +310,68 @@ async def test_the_asking_room_s_refusal_names_it() -> None:
     assert mic_state.refusal(app, KITCHEN, name="Kitchen") == "The Kitchen's microphone is muted."
     assert mic_state.in_room(mic_state.ONLY, "Kitchen") == (
         "The only microphone in the Kitchen that can take a call is muted.")
+
+
+def _declared(session: Any) -> Any:
+    from domovoi.satellite_abilities import Abilities
+
+    session.abilities = Abilities(declared=True, names=frozenset({"mic_state", "wake_claim"}))
+    return session
+
+
+async def test_a_call_waits_for_a_just_connected_device_to_say() -> None:
+    """Nothing opens on the strength of not having heard yet."""
+    _, kitchen, office = _pair_of_sessions()
+    _declared(office)
+    mic_state.expect_report(office)
+    call = asyncio.ensure_future(kitchen._begin_dropin(office))
+    await asyncio.sleep(0.05)
+    assert not call.done() and kitchen.dropin_peer is None
+    await office._on_control({"type": "mic_state", "muted": True})
+    assert await call == mic_state.CODE and kitchen.dropin_peer is None
+
+
+async def test_one_that_never_says_is_taken_as_last_known(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(mic_state, "REPORT_WAIT_SEC", 0.05)
+    _, kitchen, office = _pair_of_sessions()
+    mic_state.expect_report(_declared(office))
+    await mic_state.settled(kitchen, office)
+    assert not mic_state.is_muted(office) and "hasn't said" in caplog.text
+    caplog.clear()
+    await mic_state.settled(office)                 # no second wait
+    assert caplog.text == ""
+    # A device that doesn't declare it is never waited for.
+    mic_state.expect_report(kitchen)
+    assert getattr(kitchen, "_mic_report", None) is None
+
+
+async def test_a_late_muted_cancel_does_not_re_mute_a_device_that_says_it() -> None:
+    _, kitchen, _ = _pair_of_sessions()
+    _declared(kitchen)
+    await kitchen._on_control({"type": "mic_state", "muted": True})
+    await kitchen._on_control({"type": "mic_state", "muted": False})
+    await kitchen._on_control({"type": "capture_cancel", "claim": 1, "reason": "muted"})
+    await kitchen._on_control({"type": "quiet_end", "claim": 1, "reason": "muted"})
+    assert not mic_state.is_muted(kitchen)
+
+
+async def test_the_dashboard_s_refusal_names_the_asking_room(monkeypatch) -> None:
+    import json
+
+    from domovoi import calls_store, main
+
+    async def label(_room: str) -> str:
+        return "Kitchen"
+
+    monkeypatch.setattr(calls_store, "room_label_now", label)
+    monkeypatch.setattr(main.mic_state, "refusal", lambda *_a, **_kw: mic_state.ONE)
+    asking = await main._muted_refusal(KITCHEN, asking=True)
+    called = await main._muted_refusal(OFFICE)
+    assert json.loads(asking.body)["message"] == "The Kitchen's microphone is muted."
+    assert json.loads(called.body)["message"] == mic_state.ONE
+
+
+def test_the_server_keeps_a_health_sample_s_muted() -> None:
+    from domovoi import satellite_health
+
+    assert satellite_health.validate_sample({"muted": True, "uptime_s": 1})["muted"] is True

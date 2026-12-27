@@ -2770,6 +2770,8 @@ class StreamSession:
             # that this session is the room's, and said here so the device
             # mirrors that voice's greeting clips (None: the server's own).
             ready["room_voice"] = await self._restore_room_voice()
+        # A device that says its Mute says it next: calls wait for that.
+        mic_state.expect_report(self)
         await self._safe_send_text(ready)
         self._connected_at = time.monotonic()
         self._ready_sent = True
@@ -5075,6 +5077,7 @@ class StreamSession:
         if t == "mic_state":
             if self.abilities.allows(mic_state.ABILITY) and isinstance(ctrl.get("muted"), bool):
                 await mic_state.heard(self, ctrl["muted"])
+                mic_state.reported(self)
             return
         if t == "quiet_end":
             self._call_swallow_until = 0.0
@@ -11103,7 +11106,10 @@ class StreamSession:
         is told to stop, and nothing it streams without a new wake word is
         used. A parked question stays (answering it takes a wake word)."""
         self._mute_heard = True
-        await mic_state.heard(self, True)
+        # A device that sends mic_state says it itself: this frame may be a
+        # late one, sent after it was already unmuted again.
+        if not mic_state.declares(self):
+            await mic_state.heard(self, True)
         self._chat_muted_out = True
         self._followup_hold_until = 0.0
         if self.wake_recording is not None:
@@ -11341,6 +11347,8 @@ class StreamSession:
         def muted() -> bool:
             return mic_state.is_muted(self) or mic_state.is_muted(peer)
 
+        # A device just connected may not have said yet.
+        await mic_state.settled(self, peer)
         if muted():
             log.info("drop-in: begin refused — %s with %s: a muted microphone",
                      self.room_id, peer.room_id)

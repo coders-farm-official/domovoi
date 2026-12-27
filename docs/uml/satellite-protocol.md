@@ -427,7 +427,10 @@ decoded its start in memory).
 **A muted microphone is never opened.** A device whose `supports` lists
 `mic_state` is told so in `ready.features` and sends
 `{"type": "mic_state", "muted": true|false}` after every `ready` and at every
-change. The server also takes `capture_cancel` / `quiet_end` with reason
+change. Until the first one after `ready`, the server holds a drop-in or a
+call to that device for up to 2 s; `capture_cancel`, `quiet_end`, health
+samples and wake words don't change what it knows of such a device. For the
+others it takes `capture_cancel` / `quiet_end` with reason
 `muted`, the health sample's `mic_expected` (older devices, up to a minute
 late: its `muted` field, else `mic_expected`), and, for a device without
 `mic_state`, a wake word as proof the microphone is open. The last known state is
