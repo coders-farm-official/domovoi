@@ -91,7 +91,16 @@ devices are asked to pair or sign in once. "At home" checks for calls, kids'
 room listening and setting up chat from away are unchanged: they still treat
 any global IPv6 address as outside.
 
-**Limits.** A forwarder that passes on no address and no forwarding header at
+**A proxy on the server that adds no header.** A request from the server
+itself that names nobody is still treated as outside, and never as "this PC",
+when the browser says a public page sent it (`Origin` or `Referer`). So a
+visitor's browser can't do anything that sends one of those: every change made
+from the dashboard does, and so do its sockets.
+
+**Limits.** What is left: page loads and reads that carry no `Origin` or
+public `Referer` (the dashboard asks browsers to send no `Referer`), and any
+program that isn't a browser. For those, a forwarder that passes on no address
+and no forwarding header at
 all (a plain TCP tunnel, a router that rewrites the source address) looks
 like home; a public name in `Host` alone isn't taken as evidence, because a
 household may use its own domain at home. The same goes for a proxy that adds
@@ -109,7 +118,9 @@ routes answer a request from the server itself, on a loopback `Host`, with no
 forwarding header. A proxy on that computer that adds nothing and passes on a
 loopback `Host` (a bare nginx `proxy_pass http://127.0.0.1:6370;` does, and so
 does any plain TCP forwarder: `netsh portproxy`, `socat`, `ssh -R`) is
-indistinguishable from the computer itself. Add the `X-Forwarded-For` line
+indistinguishable from the computer itself to a program, or to a browser's
+plain page load (see "A proxy on the server that adds no header" above). Add
+the `X-Forwarded-For` line
 above to an HTTP proxy. A plain TCP forwarder can't add one, so don't put one in
 front of Domovoi.
 

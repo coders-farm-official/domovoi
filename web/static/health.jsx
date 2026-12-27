@@ -207,9 +207,10 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
     if (!health) add(unread(c));
     else if (waits) add(wait(c));
     else if (speech && speech.state === 'stalled') {
-      const mins = Math.max(1, Math.round((speech.stuck_for_s || 0) / 60));
+      // How long comes with the signed-in house check only.
+      const mins = speech.stuck_for_s ? Math.max(1, Math.round(speech.stuck_for_s / 60)) : null;
       add({ ...c, tone: 'err', fix: '#settings/about', fixLabel: 'restart',
-            text: `speech recognition is stuck (for ${mins} min) · the rooms can't understand anyone until Domovoi restarts` });
+            text: `speech recognition is stuck${mins ? ` (for ${mins} min)` : ''} · the rooms can't understand anyone until Domovoi restarts` });
     } else if (eng && eng.active === 'host' && eng.use_host !== false) {
       // Which one heard the latest request: on a Mac whose language models
       // share the graphics chip, a request that comes while they are
@@ -1407,8 +1408,13 @@ const HealthPanel = ({ marks = [] }) => {
     };
   }, [admin]);
 
+  const house = (viewer.paired || admin) ? houseCheck.data : null;
+  // When a request timed out is in the signed-in house check, not the open
+  // health answer (GET /api/house-check `speech`).
+  const seenHealth = health.data && house && house.speech
+    ? Object.assign({}, health.data, { speech: house.speech }) : health.data;
   const checks = healthChecks({
-    viewer, health: health.data, rooms: sats.data, roomNames: roomsDoc.data && roomsDoc.data.rooms,
+    viewer, health: seenHealth, rooms: sats.data, roomNames: roomsDoc.data && roomsDoc.data.rooms,
     plugins: plugins.data,
     pluginErrors: (window.DomovoiPluginErrors && window.DomovoiPluginErrors._bySlug) || {},
     acq: acq.data, approvals: approvals.data, pending: pending.data,
@@ -1419,7 +1425,6 @@ const HealthPanel = ({ marks = [] }) => {
   const audience = (!admin && !cfg.data && !cfg.error) ? 'none' : healthAudience({ viewer, visibility, shared });
   const own = checks.filter((c) => audience === 'all' || c.scope !== 'admin');
   const problems = own.filter((c) => c.tone === 'err' || c.tone === 'warn');
-  const house = (viewer.paired || admin) ? houseCheck.data : null;
   const attention = healthAttentionCount(problems, house);
   const houseErr = !!(house && (house.checks || []).some((c) => c && c.tone === 'err'));
 

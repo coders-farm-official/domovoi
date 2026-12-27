@@ -35,12 +35,48 @@ from __future__ import annotations
 
 import ipaddress
 from typing import Any
+from urllib.parse import urlsplit
+
+from domovoi import home_address, onlink
 
 #: Headers a proxy adds to say who it relays for, or that it relays at all.
 FORWARDING_HEADERS = (
     "x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host",
     "x-forwarded-proto", "via", "cf-connecting-ip", "true-client-ip",
 )
+
+
+def from_a_public_page(headers: Any) -> bool:
+    """Whether a browser says the request comes from a page that isn't at
+    home: an ``Origin`` or ``Referer`` naming a public name or address. A
+    proxy on the server that adds nothing still passes these on, and the
+    page it serves has its own public name in them. Home is a private,
+    loopback or on-link address, a single-label name or a home suffix
+    (``.local``, ``.lan``, ...); a name the household listed in
+    ``TRUSTED_HOSTS`` is not enough, since a published proxy's name has to be
+    listed there. ``null`` says nothing; anything unreadable is public."""
+    for name in ("origin", "referer"):
+        value = (headers.get(name) or "").strip()
+        if not value or value.lower() == "null":
+            continue
+        try:
+            host = urlsplit(value).hostname
+        except ValueError:
+            return True
+        if not host or not _home_name(host):
+            return True
+    return False
+
+
+def _home_name(host: str) -> bool:
+    if home_address.plain_http_permitted(host):
+        return True
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        # One label (``domovoi``, a browser extension's id) can't be bought.
+        return "." not in host
+    return ip.version == 6 and onlink.is_on_link(ip)
 
 
 def loopback_host_header(request: Any) -> bool:
@@ -56,8 +92,11 @@ def loopback_host_header(request: Any) -> bool:
 
 def from_this_pc(request: Any) -> bool:
     """True when the TCP peer is this machine's loopback, the request was made
-    to a loopback ``Host`` and nothing in it says it was relayed."""
+    to a loopback ``Host``, nothing in it says it was relayed and no public
+    page sent it."""
     if any(request.headers.get(h) is not None for h in FORWARDING_HEADERS):
+        return False
+    if from_a_public_page(request.headers):
         return False
     if not loopback_host_header(request):
         return False
@@ -93,7 +132,7 @@ def relayed_from_this_pc(request: Any) -> bool:
     if any(request.headers.get(h) is not None
            for h in FORWARDING_HEADERS if h != "x-forwarded-for"):
         return False
-    if not loopback_host_header(request):
+    if not loopback_host_header(request) or from_a_public_page(request.headers):
         return False
     host = request.client.host if request.client else ""
     if not _loopback(host):

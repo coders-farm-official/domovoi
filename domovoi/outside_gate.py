@@ -23,8 +23,13 @@ session; on reads also the dashboard cookie, the media cookie and
 ``?device_token=``. Never the pre-setup grace, never a cookie for a write.
 Each route's own check still runs afterwards.
 
+A loopback caller that names nobody is also outside when a browser says a
+public page sent it (``Origin`` or ``Referer``).
+
 Limits, stated in docs/SECURITY_PRIVACY.md: a forwarder that passes on no
-address and no forwarding header at all looks like home, and so does one that
+address and no forwarding header at all looks like home to anything that
+sends neither of those (most page loads, and any program that isn't a
+browser), and so does one that
 passes a visitor's own ``X-Forwarded-For`` through without adding theirs.
 
 Importable by both processes (stdlib, starlette and :mod:`domovoi.admin_auth`).
@@ -40,7 +45,7 @@ from typing import Any, Awaitable, Callable
 from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, JSONResponse
 
-from domovoi import admin_auth, net_safety, onlink, web_hop
+from domovoi import admin_auth, local_peer, net_safety, onlink, web_hop
 
 log = logging.getLogger(__name__)
 
@@ -139,7 +144,8 @@ def peer_address(conn: Any) -> str | None:
 def is_outside(conn: Any) -> bool:
     """Whether ``conn`` (a request or a socket) comes from outside the
     home. What can't be told is outside."""
-    if not _is_home(peer_address(conn)):
+    peer = peer_address(conn)
+    if not _is_home(peer):
         return True
     named = named_addresses(conn)
     if len(named) > MAX_NAMED:
@@ -147,7 +153,11 @@ def is_outside(conn: Any) -> bool:
     if named:
         return not all(_is_home(a) for a in named)
     # Relayed for somebody it doesn't name.
-    return any(conn.headers.get(h) is not None for h in _RELAY_HEADERS)
+    if any(conn.headers.get(h) is not None for h in _RELAY_HEADERS):
+        return True
+    # From this machine, naming nobody, on behalf of a page out on the
+    # internet: a proxy on the server that adds no header.
+    return local_peer._loopback(peer or "") and local_peer.from_a_public_page(conn.headers)
 
 
 def origin_address(conn: Any) -> str | None:

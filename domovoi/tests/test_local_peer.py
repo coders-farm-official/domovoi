@@ -4,6 +4,7 @@ has shown nothing chose reaches a warning (domovoi/untrusted_text.py)."""
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -96,3 +97,65 @@ async def test_an_oversized_body_is_one_line_that_names_nothing(caplog) -> None:
              "headers": [(b"content-length", b"999999999999")]}, never, send)
     said = {r.getMessage() for r in caplog.records}
     assert len(said) == 1 and "555" not in said.pop()
+
+
+# ─── a proxy on the server that adds no header ────────────────────────────
+
+
+@pytest.mark.parametrize(("headers", "public"), [
+    ({}, False),                                            # tray, Mac helper, the web's hop
+    ({"Origin": "http://localhost:6369"}, False),
+    ({"Origin": "http://127.0.0.1:6369"}, False),
+    ({"Origin": "http://[::1]:6369"}, False),
+    ({"Origin": "http://domovoi.local:6369"}, False),
+    ({"Origin": "http://domovoi:6369"}, False),             # one label
+    ({"Origin": "http://192.168.1.20:6369"}, False),
+    ({"Referer": "http://house.lan/x"}, False),
+    ({"Origin": "null"}, False),                            # says nothing
+    ({"Origin": "moz-extension://abc123"}, False),
+    ({"Origin": "https://house.example.com"}, True),
+    ({"Referer": "https://house.example.com/#music"}, True),
+    ({"Origin": "http://203.0.113.9:6369"}, True),
+    ({"Origin": "http://localhost.example.com"}, True),
+    ({"Origin": "http://["}, True),
+    ({"Referer": "no scheme at all"}, True),
+    ({"Origin": "http://localhost:6369", "Referer": "https://house.example.com/"}, True),
+])
+def test_a_public_page_is_never_this_pc_and_is_outside(headers, public) -> None:
+    from starlette.requests import HTTPConnection
+
+    from domovoi import outside_gate
+
+    sent = {"Host": "127.0.0.1:6369", **headers}
+    assert local_peer.from_this_pc(_request("127.0.0.1", sent)) is (not public)
+    assert local_peer.relayed_from_this_pc(_request("127.0.0.1", sent)) is (not public)
+    conn = HTTPConnection({
+        "type": "http", "client": ("127.0.0.1", 1),
+        "headers": [(k.lower().encode(), v.encode()) for k, v in sent.items()]})
+    assert outside_gate.is_outside(conn) is public
+
+
+@pytest.mark.parametrize(("peer", "headers"), [
+    # A home device's own page, whatever name it used, is judged by its address.
+    ("192.168.1.30", {"Origin": "https://house.example.com"}),
+    # A proxy that names a home caller is believed about who it is.
+    ("127.0.0.1", {"Origin": "https://house.example.com", "X-Forwarded-For": "192.168.1.30"}),
+])
+def test_the_public_page_rule_is_for_an_unnamed_caller_on_this_machine(peer, headers) -> None:
+    from starlette.requests import HTTPConnection
+
+    from domovoi import outside_gate
+
+    conn = HTTPConnection({
+        "type": "http", "client": (peer, 1),
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()]})
+    assert outside_gate.is_outside(conn) is False
+
+
+def test_the_open_health_answer_says_nothing_about_when_anyone_spoke() -> None:
+    from domovoi import turn_watchdog
+
+    assert set(turn_watchdog.open_speech_health()) == {"state", "workers", "stuck_workers"}
+    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert '"speech": turn_watchdog.open_speech_health(),' in source
+    assert '"bot_name": "Domovoi",' in source

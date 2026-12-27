@@ -589,6 +589,8 @@ async def gather(app: Any, *, admin: bool = False, visibility: str | None = None
     ``problems`` and ``notes`` empty: ``summary`` keeps the count
     (``attention``), ``none`` not even that (``ok`` is null). Never
     raises."""
+    from domovoi import turn_watchdog
+
     who = audience(admin=admin, visibility=visibility)
     found = await gather_checks(app, admin=admin)
     lead, problems, notes = summary_for(found, who)
@@ -600,6 +602,9 @@ async def gather(app: Any, *, admin: bool = False, visibility: str | None = None
         "notes": notes,
         "attention": None if who == "none" else count,
         "checks": [c.public() for c in found] if who in ("all", "open") else [],
+        # The turn watchdog's whole answer, with when a request last timed
+        # out: here because this read needs a sign-in; /v1/health doesn't.
+        "speech": turn_watchdog.speech_health() if who in ("all", "open") else None,
         "admin": bool(admin),
         "audience": who,
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
