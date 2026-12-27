@@ -79,7 +79,7 @@ async def test_a_reconnect_keeps_what_was_last_known(monkeypatch) -> None:
     assert mic_state.is_muted(again)
 
 
-@pytest.mark.parametrize("expected", [False, True, None])
+@pytest.mark.parametrize("expected", [False, True, None, "muted", "unmuted"])
 async def test_after_a_restart_the_last_health_sample_is_read(monkeypatch, expected) -> None:
     from contextlib import asynccontextmanager
 
@@ -90,6 +90,8 @@ async def test_after_a_restart_the_last_health_sample_is_read(monkeypatch, expec
             pass
 
         async def latest(self, _sid: str) -> dict:
+            if isinstance(expected, str):
+                return {"sample": {"mic_expected": False, "muted": expected == "muted"}}
             return {"sample": {} if expected is None else {"mic_expected": expected}}
 
     @asynccontextmanager
@@ -100,7 +102,7 @@ async def test_after_a_restart_the_last_health_sample_is_read(monkeypatch, expec
     monkeypatch.setattr(session, "session_scope", scope)
     sat = _Sat(_app(), "k1", KITCHEN)
     await mic_state.recall(sat)
-    assert mic_state.is_muted(sat) is (expected is False)
+    assert mic_state.is_muted(sat) is (expected is False or expected == "muted")
 
 
 async def test_every_way_in_refuses_a_muted_room() -> None:
@@ -328,7 +330,8 @@ async def test_a_call_waits_for_a_just_connected_device_to_say() -> None:
     await asyncio.sleep(0.05)
     assert not call.done() and kitchen.dropin_peer is None
     await office._on_control({"type": "mic_state", "muted": True})
-    assert await call == mic_state.CODE and kitchen.dropin_peer is None
+    # At once, not when the wait runs out: the frame itself ends it.
+    assert await asyncio.wait_for(call, 0.5) == mic_state.CODE and kitchen.dropin_peer is None
 
 
 async def test_one_that_never_says_is_taken_as_last_known(monkeypatch, caplog) -> None:
@@ -375,3 +378,25 @@ def test_the_server_keeps_a_health_sample_s_muted() -> None:
     from domovoi import satellite_health
 
     assert satellite_health.validate_sample({"muted": True, "uptime_s": 1})["muted"] is True
+
+
+async def test_the_wait_starts_again_at_ready() -> None:
+    _, _, office = _pair_of_sessions()
+    mic_state.expect_report(_declared(office))
+    first = office._mic_report
+    office._mic_report_by = 0.0
+    mic_state.expect_report(office)
+    assert office._mic_report is first and office._mic_report_by > 0.0
+
+
+def test_the_wait_is_set_before_the_session_can_be_found_and_at_ready() -> None:
+    import inspect
+
+    from domovoi import main, streaming
+
+    run = inspect.getsource(streaming.StreamSession.run)
+    first = run.index("mic_state.expect_report(self)")
+    assert first < run.index(".register(self)")
+    assert run.index("mic_state.expect_report(self)", first + 1) < run.index("_safe_send_text(ready)")
+    # The dashboard says which room at both of its refusals.
+    assert inspect.getsource(main).count("asking=asking)") == 2

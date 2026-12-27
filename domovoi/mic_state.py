@@ -169,10 +169,13 @@ def declares(session: Any) -> bool:
 
 
 def expect_report(session: Any) -> None:
-    """``ready`` is about to go to a device that will say its Mute: until it
-    has, the house doesn't know it."""
+    """A device that will say its Mute is about to be registered, or sent
+    ``ready``: until it has said, the house doesn't know it. The second call
+    starts the wait afresh, from ``ready``."""
     if declares(session):
-        session._mic_report = asyncio.Event()
+        event = getattr(session, "_mic_report", None)
+        if event is None or event.is_set():
+            session._mic_report = asyncio.Event()
         session._mic_report_by = time.monotonic() + REPORT_WAIT_SEC
 
 
@@ -191,13 +194,14 @@ async def settled(*sessions: Any) -> None:
         event = getattr(session, "_mic_report", None)
         if event is None or event.is_set():
             continue
-        left = session._mic_report_by - time.monotonic()
-        if left > 0:
+        # The deadline moves once, when ``ready`` goes: read each time.
+        while not event.is_set() and (left := session._mic_report_by - time.monotonic()) > 0:
             try:
                 await asyncio.wait_for(event.wait(), left)
-                continue
             except asyncio.TimeoutError:
                 pass
+        if event.is_set():
+            continue
         event.set()  # said once; later calls don't wait
         log.warning("mic state: %s declared mic_state and hasn't said; going on what was last known",
                     session.satellite_id)
