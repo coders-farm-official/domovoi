@@ -4987,6 +4987,8 @@ song and file names, and lines from plugins without that permission.
   with vowel signs or other combining marks (most Hindi or Thai names, say),
   or shorter than three characters, is **not** filtered. A name holding other
   symbols is matched only by its a to z letters run together (three or more).
+  Whatever the name, its a to z letters run together (three or more) are left
+  out too, so an assistant called "Renée" also removes "Rene".
 - A word broken by two or more invisible joiners in a row may be read as two.
 - A trained word is matched as its phrase is written in Settings. If you
   respelled it for the training voices ("hey ko lin"), the usual spelling
