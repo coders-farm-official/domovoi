@@ -680,6 +680,13 @@ const _pairAgain = async (refusedDeviceToken) => {
 const _noteOutsideHome = () => {
   try { if (typeof Auth !== 'undefined' && Auth.noteOutsideHome) Auth.noteOutsideHome(); } catch {}
 };
+// Routes anyone may ask, from anywhere (web/backend/outside_policy.py): what
+// they answer says nothing about where this browser is.
+const _isOpenPath = (path) => /^(https?:\/\/[^/]+)?\/api\/(health(\?|$)|house(\?|$)|auth\/)/.test(String(path || ''));
+const _noteHomeAnswer = (path) => {
+  if (_isOpenPath(path)) return;
+  try { if (typeof Auth !== 'undefined' && Auth.noteHomeAnswer) Auth.noteHomeAnswer(); } catch {}
+};
 
 const _maybeRequestPairing = () => {
   try { if (typeof Auth !== 'undefined' && Auth.requestPairing) Auth.requestPairing(); } catch {}
@@ -773,7 +780,7 @@ const _noteDeviceAnswer = (status, text, r, sentDevice) => {
 //     The hooks below re-read it under the new credential instead.
 //   * a READ while a restart this dashboard asked for is under way
 //     (ServerRestart, above).
-const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, keepalive } = {}) => {
+const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, keepalive, path } = {}) => {
   const quietRead = (!!quiet && !_isMutation(method)) || !!noPrompt;
   // Which house is this? Asked (again) before anything goes out, always
   // before a change or an admin's read; no answer fails like an unreachable
@@ -817,6 +824,7 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
     // Said once a page, on a read nobody pressed too: otherwise a visitor
     // from outside gets empty panels and no reason.
     if (_isOutsideRefusal(r.status, text)) _noteOutsideHome();
+    else if (r.status === 401 || r.status === 403) _noteHomeAnswer(path);
     // Only a mutation can be the block — reads are never blocked — and
     // probing on every refused GET would cost a request per empty panel.
     if (!deviceRefusal && _isMutation(method) && !noPrompt && _isAuthStatus(r.status)) {
@@ -842,6 +850,7 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
     else signInDismissed = true;
   }
   _noteAdminWrite(method, _authToken(), r.ok);
+  if (r.ok) _noteHomeAnswer(path);
 
   if (!r.ok) {
     if (text === null) text = await r.text().catch(() => '');
@@ -856,8 +865,11 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
     // with its own "pair again": a READ refused for it opens no modal, so
     // every panel of the page does not each ask.
     const noticeSays = _isDeviceTokenRefusal(r.status, text) && !!_deviceTrouble();
+    // Refused for being outside: the pair prompt opened once by itself
+    // (noteOutsideHome). A read doesn't open it again; a button still does.
+    const outsideRead = !_isMutation(method) && _isOutsideRefusal(r.status, text);
     const prompts = !promptedHere && !deviceBlock && !quietRead && !staleRefusal && !restartQuiet
-      && !noticeSays;
+      && !noticeSays && !outsideRead;
     if (prompts) {
       if (_isDeviceTokenRefusal(r.status, text)) _maybeRequestPairing();
       else _maybeRequestLogin(r.status);
@@ -917,7 +929,7 @@ const apiFetch = (path, opts = {}) => {
       ...(init.headers || {}),
     },
   });
-  return _sendWithAuthRetry(send, { method: init.method, body: init.body, quiet, noPrompt,
+  return _sendWithAuthRetry(send, { method: init.method, body: init.body, quiet, noPrompt, path,
                                     keepalive: !!init.keepalive })
     .catch((e) => {
       if (path === '/api/health' && !init.method && e && e.held) return _bareHealth(url, e);

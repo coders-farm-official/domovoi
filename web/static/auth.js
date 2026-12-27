@@ -655,7 +655,9 @@ const Auth = (() => {
   let pairModalOpen = false;
   // The server said this browser is outside the home network and not yet
   // signed in or paired: the pair prompt says so, and opens once by itself.
+  // Cleared by an answer that shows otherwise; the opening is not repeated.
   let outsideHome = false;
+  let outsideAsked = false;
   // Why the login modal is up, when it is not the usual "an admin action
   // needs you": 'sign-out' (logout, below). The modal says so.
   let loginReason = null;
@@ -1219,9 +1221,17 @@ const Auth = (() => {
     get pairModalOpen() { return pairModalOpen; },
     get outsideHome() { return outsideHome; },
     noteOutsideHome() {
-      if (outsideHome) return;
-      outsideHome = true;
+      if (!outsideHome) { outsideHome = true; notify(); }
+      if (outsideAsked) return;
+      outsideAsked = true;
       this.requestPairing();
+    },
+    // A route that asks for a credential answered without the outside
+    // refusal: this browser is home again, or signed in or paired.
+    noteHomeAnswer() {
+      if (!outsideHome) return;
+      outsideHome = false;
+      notify();
     },
     get status() { return status; },
     get credentialVersion() { return credentialVersion; },
