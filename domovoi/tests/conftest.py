@@ -17,6 +17,8 @@ _home_isolation.isolate()
 # the real /run or account home; on Linux the latter isn't read from $HOME.
 os.environ["DOMOVOI_HELD_OFF_HOME"] = os.path.expanduser("~")
 os.environ["DOMOVOI_HELD_OFF_RUN"] = os.path.join(os.path.expanduser("~"), "no-run-dir")
+# Nor does the remembered copy of the settings (domovoi/remembered_settings.py).
+os.environ["DOMOVOI_REMEMBERED_DIR"] = os.path.join(os.path.expanduser("~"), "remembered")
 
 # Force stub clients for the entire test run — BEFORE any domovoi import.
 # Real clients would try to load Whisper models, connect to Ollama, etc., which
@@ -447,12 +449,15 @@ def _reset_friend_houses_state():
 
 
 @pytest.fixture(autouse=True)
-def _no_remembered_settings():
+def _no_remembered_settings(monkeypatch, tmp_path_factory):
     """The last values read from a settings file (domovoi/settings_file.py)
-    are process-wide."""
-    from domovoi import settings_file
+    and the copy a house keeps (domovoi/remembered_settings.py) are one
+    test's own."""
+    from domovoi import remembered_settings, settings_file
 
     settings_file.forget()
+    remembered_settings.forget()
+    monkeypatch.setenv("DOMOVOI_REMEMBERED_DIR", str(tmp_path_factory.mktemp("remembered")))
 
 
 @pytest.fixture(autouse=True)
