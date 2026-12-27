@@ -962,12 +962,14 @@ class NewsHandler(Handler):
 
         parts: list[str] = [_as_sentence(title) if title else ""]
         ask = False
+        own_lines: list[str] = []    # fixed lines among them, kept as said
         if read_article:
             article, problem = await self._article_summary(item, ctx)
             if article:
                 parts.append(article)
             else:
                 parts += [said_summary, problem or ""]
+                own_lines.append(problem or "")
             if source:
                 parts.append(f"That's from {source}.")
         else:
@@ -979,6 +981,7 @@ class NewsHandler(Handler):
                 if can and settings.lookup_always_allow:
                     article, problem = await self._article_summary(item, ctx)
                     parts = [parts[0], article] if article else [*parts, problem or ""]
+                    own_lines.append(problem or "")
                     if article and source:
                         parts.append(f"That's from {source}.")
                 elif can:
@@ -988,6 +991,7 @@ class NewsHandler(Handler):
                     ))
                 elif why:
                     parts.append(why)
+                    own_lines.append(why)
                 elif not summary:
                     parts.append("That's all I have on it: just the headline.")
                 else:
@@ -1005,6 +1009,7 @@ class NewsHandler(Handler):
         await self._remember_expanded(ctx, session, {**entry, "id": item.get("id")}, text_)
         return Response(
             text=text_,
+            own_lines=[line for line in own_lines if line],
             session_id=ctx.session_id,
             matched_handler=self.name,
             expect_followup=ask,

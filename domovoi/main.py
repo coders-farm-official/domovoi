@@ -1002,6 +1002,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.friend_houses import messages as _wake_words
 
     _wake_words.attach(app)
+    await _wake_words.load_trained()      # the trained words, for the first turn (bounded)
     # The satellite upgrades this core asked for and how each ended
     # (domovoi/satellite_upgrades.py): room → record, from the request until
     # the satellite says hello again, then kept a while. NOT cleared on

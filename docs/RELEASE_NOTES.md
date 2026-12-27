@@ -222,13 +222,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   a guarantee.
 * **Only the wake words your rooms use are left out of what is said.** A name <!-- manual: talk -->
   like Alexa or Jarvis is said unless a satellite or phone in room mode wakes
-  on that word. Announcements, song and book titles, headlines and lists are
+  on that word, or Domovoi can't tell what a device listens for (then every
+  wake word it knows is left out). Just after you change a wake word, one
+  line may still say the new one. Announcements, song and book titles, headlines and lists are
   now checked too.
 * **Domovoi no longer drops names that sound like a wake word.** Only a whole <!-- manual: talk -->
   wake word is left out of what it says aloud, friends' messages included, so
   "Alex" is no longer taken for "Alexa". The other side of this: a word that
   only sounds like a wake word is now said, and might wake a speaker. A name
-  that is exactly a wake word, such as a dog called Jarvis, is still left out.
+  that is exactly a wake word one of your rooms uses, such as a dog called
+  Jarvis where a room wakes on "Hey Jarvis", is still left out.
   A wake word you respelled for the training voices is matched as you
   respelled it, so its usual spelling is now said.
 * **Reminders and calendar titles don't say the wake word either.** A whole <!-- manual: talk, updates -->
