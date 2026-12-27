@@ -99,7 +99,8 @@ default name) that names nobody is still treated as outside, and never as
 browser is asked to sign in for what the page reads and changes. Because of
 this, a browser on the server itself has to open Domovoi as `localhost`, by
 address, or by a `.local`, `.lan` or one-word name: another name of its own
-(`server.fritz.box`, say) reads as a public page there.
+(`server.fritz.box`, say) reads as a public page there, at first-run setup
+too: the "sign in or pair" answer then means open it as `localhost`.
 
 Calls, kids' room listening and setting up chat from away keep their own "at
 home" check, which doesn't look at `Origin`: there the household token is what
@@ -107,7 +108,8 @@ protects them behind such a proxy.
 
 **Limits.** What is left: a page load typed or followed from elsewhere, a
 proxy on a container network with a name of its own or on another virtual
-machine, and any program that isn't a browser. For those, a forwarder that
+machine, a proxy that makes browsers send no referrer
+(`Referrer-Policy: no-referrer` of its own), and any program that isn't a browser. For those, a forwarder that
 passes on no address and no forwarding header at all (a plain TCP tunnel, a
 router that rewrites the source address) looks like home; a public name in
 `Host` alone isn't taken as evidence, because a household may use its own
