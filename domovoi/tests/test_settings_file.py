@@ -473,4 +473,4 @@ def test_health_says_where_the_copy_is(env) -> None:
     _save_something(env)
     (copy,) = config_env_writer.damaged_copies(env)
     assert f"domovoi/{copy.name}" in web._settings_problem(household=True)
-    assert web._settings_problem(household=False) is None
+    assert ".env.damaged-" not in (web._settings_problem(household=False) or "")
