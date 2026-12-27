@@ -197,7 +197,8 @@ def _core_start(env: Path, set_up: bool | None):
     """As the core starts: settings from the file, then the set-up question."""
     built = Settings(_env_file=str(env))
     remembered_settings.apply(built, env)
-    remembered_settings.resolve(built, set_up=set_up)
+    asked = remembered_settings.needs_database()
+    remembered_settings.resolve(built, set_up=set_up if asked else None)
     return built
 
 

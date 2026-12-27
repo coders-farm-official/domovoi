@@ -336,7 +336,9 @@ def resolve(settings: Any, *, set_up: bool | None, keep: bool = True) -> None:
                 del _running[name]
     if keep:  # the core's to write
         remember(settings)
-        if set_up is True:
+        # None: the database wasn't asked (or didn't answer), which counts as
+        # set up for a house that has had the file.
+        if set_up is True or (set_up is None and _had_file):
             _keep_unreadable_switches()
 
 

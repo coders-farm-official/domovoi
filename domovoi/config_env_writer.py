@@ -254,7 +254,8 @@ def _without_zeros(path: Path, text: str) -> str:
         from domovoi import remembered_settings
 
         remembered_settings.damaged(path)
-    return text.replace("\0", "")
+    # A line break, not nothing: zeros may stand where one was.
+    return re.sub("\0+", "\n", text)
 
 
 def _written(path: Path, names: Iterable[str]) -> None:
