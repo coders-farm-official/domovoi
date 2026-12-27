@@ -1157,7 +1157,16 @@ async def _answer_loud(
     return response
 
 
-async def _unheard_reply(response: Response) -> None:
+async def _turn_wake_phrases() -> list[str]:
+    from domovoi.friend_houses import messages
+
+    try:
+        return await messages.wake_phrases()
+    except Exception:  # noqa: BLE001 — the last read
+        return messages.known_wake_phrases()
+
+
+def _unheard_reply(response: Response, phrases: list[str]) -> None:
     """Every reply that is said loses the wake phrases in use in the house,
     whoever made it, unless its handler or the reply itself says it is the
     house's own fixed words (:attr:`Handler.own_words`,
@@ -1168,7 +1177,6 @@ async def _unheard_reply(response: Response) -> None:
     from domovoi.friend_houses import messages
 
     try:
-        phrases = await messages.wake_phrases()
         if getattr(handler, "says_own_name", False) is True:
             phrases = messages.without_assistant_name(phrases)
         response.text = messages.unheard(response.text, phrases) or "Okay."
@@ -1196,9 +1204,13 @@ async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response
         ctx.fast_paths_only = True
     try:
         with stream_watchdog.turn(ctx):
+            # Read before the handler runs: nothing is awaited between what
+            # it does and its reply going back (a letter's quiet-room timer
+            # is already running by then). A typed reply is shown, not said.
+            phrases = None if ctx.trigger == "typed" else await _turn_wake_phrases()
             response = await _route_turn(intent, ctx, session)
-            if ctx.trigger != "typed":          # shown, not said
-                await _unheard_reply(response)
+            if phrases is not None:
+                _unheard_reply(response, phrases)
             return response
     except Exception:
         log.exception("turn %r failed while routing; saying so", said(intent.transcript))

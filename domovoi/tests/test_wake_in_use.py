@@ -105,14 +105,14 @@ async def test_a_failed_read_keeps_the_last_answer(monkeypatch) -> None:
 async def test_replies_naming_outside_text_are_filtered(monkeypatch, handler, filtered) -> None:
     monkeypatch.setattr(fm, "_db", _db([("den", "chosen", "alexa_house", None)]))
     reply = Response(text="Timer set for 5 minutes, labeled alexa.", matched_handler=handler)
-    await router._unheard_reply(reply)
+    router._unheard_reply(reply, await fm.wake_phrases())
     assert ("alexa" not in reply.text) is filtered
 
 
 async def test_a_reply_whose_fixed_line_says_the_name_keeps_it(monkeypatch) -> None:
     monkeypatch.setattr(fm, "_db", _db([("den", "chosen", "domovoi_v1", ["domovoi_v1", "alexa_house"])]))
     reply = Response(text="I can't look up alexa while Domovoi is offline.", matched_handler="music")
-    await router._unheard_reply(reply)
+    router._unheard_reply(reply, await fm.wake_phrases())
     assert "alexa" not in reply.text and "Domovoi" in reply.text
 
 
