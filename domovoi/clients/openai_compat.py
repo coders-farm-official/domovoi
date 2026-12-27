@@ -124,6 +124,9 @@ class _Call:
         self.transport = transport
 
     async def __aenter__(self) -> "_Call":
+        from domovoi import model_place
+
+        model_place.refuse_ai_off()
         try:
             target = await asyncio.to_thread(
                 llm_endpoint.check, self.dial, plain_http_ok=self.endpoint.plain_http_ok,

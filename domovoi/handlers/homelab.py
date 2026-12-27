@@ -31,7 +31,7 @@ from dataclasses import dataclass
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domovoi import llm_endpoint
+from domovoi import ai_features, llm_endpoint, model_place
 from domovoi.config import settings
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.models import Context, Intent, Response
@@ -171,9 +171,11 @@ async def _query_loaded_models() -> list[str]:
     no models are loaded — all surface as "no models loaded" in the
     spoken summary, which is the right user-facing answer either way.
     """
+    if ai_features.turned_off():
+        return []  # AI off: the model server isn't asked
     url = f"{settings.ollama_url.rstrip('/')}/api/ps"
     try:
-        async with httpx.AsyncClient(timeout=2.0) as c:
+        async with httpx.AsyncClient(timeout=2.0, **model_place.route(url)) as c:
             resp = await c.get(url)
             resp.raise_for_status()
             payload = resp.json()

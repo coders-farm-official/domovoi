@@ -13,6 +13,8 @@ One question, ``AI_FEATURES`` (Settings → Chat & AI → Models, both installer
   speaker recognition stay, because voice control needs them. A question
   gets :data:`OFF_LINE`. Chat is hidden. A plugin's request to Ollama
   through the SDK's HTTP clients is refused with :class:`AITurnedOff`.
+  Domovoi asks the model server nothing either, not even what is installed
+  (``model_place.refuse_ai_off``).
 
 "AI chat is optional" is the honest claim: speech recognition is local
 machine learning too, and it never leaves the box.
@@ -543,8 +545,9 @@ def is_model_request(url: str) -> bool:
 
 
 def require_for_url(url: str) -> None:
-    """Raise :class:`AITurnedOff` for a model request while AI is off."""
-    if turned_off() and is_model_request(url):
+    """Raise :class:`AITurnedOff` for any request to the model server while AI
+    is off, a listing included."""
+    if turned_off() and is_ollama(url):
         raise AITurnedOff("a request to the language model")
 
 
@@ -585,7 +588,8 @@ async def async_request_hook(request: Any) -> None:
     ``http()``): refuses a model request to Ollama while AI is off, with
     ``AITurnedOffConnectError``."""
     url = str(request.url)
-    if turned_off() and is_model_request(url):
+    # AI off: nothing at all goes to the model server, listings included.
+    if turned_off() and is_ollama(url):
         raise _connect_error_class()("a request to the language model", request=request)
     if is_model_request(url):
         # A plugin's request to the house's model server: the same consent
@@ -621,10 +625,10 @@ def client_class(base: Any = None) -> Any:
             each redirect: what is sent is what was judged, and a model
             request follows no redirect."""
             url = str(request.url)
+            if turned_off() and is_ollama(url):
+                raise _connect_error_class()("a request to the language model", request=request)
             if not is_model_request(url):
                 return await super()._send_single_request(request)
-            if turned_off():
-                raise _connect_error_class()("a request to the language model", request=request)
             content = await request.aread()
             if request.extensions.get("domovoi_judged") != model_place.judged_mark(request, content):
                 await model_place.judge_request(request, model_server_of(url))

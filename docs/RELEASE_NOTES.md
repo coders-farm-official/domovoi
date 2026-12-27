@@ -9,6 +9,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **With AI off, Domovoi doesn't contact the AI server at all.** <!-- manual: none (nothing to do) -->
+  Not even to list its models, so turning AI on again can't say in advance
+  what is already downloaded. Add-ons' requests to it are refused too.
 * **A muted room can't be dropped in on or listened to.** You hear or see <!-- manual: talk -->
   "That room's microphone is muted." (in a room with several devices, one that
   isn't muted is used). Muting during a drop-in or a listen-in ends it; a call

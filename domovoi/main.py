@@ -11683,6 +11683,10 @@ async def get_llm_endpoint() -> dict[str, Any]:
 async def test_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
     """List the models at an address, with the key it would be saved with.
     Sends nothing about the household."""
+    from domovoi import ai_features
+
+    if ai_features.turned_off():  # it would ask the server
+        raise ai_features.http_exception("model server test")
     try:
         endpoint = await asyncio.to_thread(llm_endpoint.plan_test, body.model_dump())
     except llm_endpoint.Refused as e:

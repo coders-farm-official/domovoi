@@ -186,9 +186,25 @@ def ca() -> ssl.SSLContext | bool:
         return True
 
 
+def refuse_ai_off(request: object = None) -> None:
+    """Raise (``ai_features.AITurnedOffConnectError``, an ``httpx``
+    ``ConnectError``) while AI is off: then nothing at all is asked of a model
+    server, a model's name or a listing included. Every way there calls this."""
+    from domovoi import ai_features
+
+    if ai_features.turned_off():
+        raise ai_features.AITurnedOffConnectError("a request to the language model", request=request)
+
+
+async def _refuse_ai_off_hook(request: object) -> None:
+    refuse_ai_off(request)
+
+
 def route(url: object) -> dict[str, object]:
-    """The httpx arguments for a client of the model server at ``url``."""
-    return {"trust_env": proxied(url), "verify": ca()}
+    """The httpx arguments for a client of the model server at ``url``. Its
+    requests are refused while AI is off."""
+    return {"trust_env": proxied(url), "verify": ca(),
+            "event_hooks": {"request": [_refuse_ai_off_hook]}}
 
 
 def _says_no_such_model(status: int, payload: object, model: str) -> bool:
@@ -397,6 +413,10 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
 
 
 def _ask(url: str, model: str, deadline: float) -> bool | str | None:
+    from domovoi import ai_features
+
+    if ai_features.turned_off():
+        return None
 
     base = url if "://" in url else dialled(url)
     key = (url, model)
