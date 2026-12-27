@@ -516,21 +516,18 @@ async def test_a_friend_houses_plugin_has_every_line_filtered(room) -> None:
     assert room.said[1] == "Domovoi radio is on"  # a plain plugin's own words, as before
 
 
-async def test_a_friend_houses_plugin_plain_line_gets_the_cap_and_the_name_pass(room, monkeypatch) -> None:
+async def test_a_friend_houses_plugin_plain_line_gets_the_cap_and_keeps_near_names(room) -> None:
     """M5: a plain str from a plugin holding the permission gets the whole
     friend-text filter, the 400-character cap included (a plugin's line
-    ends "…", not the inbox pointer)."""
-    from domovoi import phone_voice
+    ends "…", not the inbox pointer). A name only near a wake word stays."""
     from domovoi.sdk.speech import SpeechAPI
 
-    monkeypatch.setattr(phone_voice, "_sounds_like_the_name",
-                        lambda w, greeted=False: w in ("domovoy", "domovoi"))
     api = SpeechAPI("cards", friend_houses=True)
-    await api.announce("kitchen", "Domovoy, " + "deal the cards again " * 40)
+    await api.announce("kitchen", "Domovoi, Domovoy and Alex, " + "deal the cards again " * 40)
     said = room.said[0]
     assert len(said) <= sfh.SPOKEN_MAX and said.endswith("…")
-    assert "domovoy" not in said.lower() and "Friend Houses inbox" not in said
-    assert said.startswith("deal the cards")
+    assert "domovoi" not in said.lower() and "Friend Houses inbox" not in said
+    assert said.startswith("Domovoy and Alex")
 
 
 async def test_a_friend_line_of_only_a_wake_phrase_says_nothing(room) -> None:

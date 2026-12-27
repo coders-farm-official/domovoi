@@ -510,13 +510,13 @@ def test_the_from_name_keeps_to_the_length_limit() -> None:
 
 
 # R8-MAIN151-4: the title passed the wake filter whole; the "(from ...)"
-# name cuts it, and the cut can end on the phrase ("hey jarviso" here, a
+# name cuts it, and the cut can end on the phrase ("hey jarvis" here, a
 # piece of "hey jarvisographer"). The stored name is filtered after the cut.
-_CUT_ON_PHRASE = ("a" * 30 + " hey jarvisographer and more words here")[:60]
+_CUT_ON_PHRASE = ("a" * 31 + " hey jarvisographer andmorewordshere")[:60]
 
 
 def _speaks_the_phrase(name: str) -> bool:
-    return "jarvi" in name.lower()
+    return fm.says_wake_phrase(name, ["hey jarvis"])
 
 
 async def test_a_composed_name_is_filtered_after_the_cut(house) -> None:

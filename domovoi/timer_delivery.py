@@ -1842,7 +1842,7 @@ class TimerDelivery:
         """``line`` without a whole wake phrase; an alarm that can't be
         filtered still says that something went off."""
         try:
-            said = wake_words.unheard_whole(
+            said = wake_words.unheard(
                 line, self._wake_phrases or wake_words.known_wake_phrases())
         except Exception as e:  # noqa: BLE001 — never said unfiltered
             log.warning("timer fires: couldn't filter a line: %s", type(e).__name__)
