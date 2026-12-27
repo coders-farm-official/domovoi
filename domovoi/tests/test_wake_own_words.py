@@ -32,10 +32,10 @@ def test_which_calls_opt_out() -> None:
             elif isinstance(node, ast.Dict):
                 pairs = [(getattr(k, "value", None), v) for k, v in zip(node.keys, node.values)]
             for name, value in pairs:
-                if name == "own_words" and not (
+                if name in ("own_words", "own_lines") and not (
                         isinstance(value, ast.Constant) and value.value is False):
                     found.append(path.relative_to(PACKAGE).as_posix())
     assert Counter(found) == {
-        "handlers/chat_mode.py": 1, "handlers/documents.py": 1, "handlers/double_check.py": 1,
+        "handlers/base.py": 1, "handlers/chat_mode.py": 1, "handlers/documents.py": 1, "handlers/double_check.py": 1,
         "handlers/house_facts.py": 1, "handlers/intercom.py": 1, "held_announcements.py": 1,
-        "room_voice.py": 2, "router.py": 2}
+        "handlers/news.py": 1, "room_voice.py": 2, "router.py": 2}

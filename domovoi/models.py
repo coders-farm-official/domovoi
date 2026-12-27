@@ -314,6 +314,9 @@ class Response(BaseModel):
     # A fixed line of the house's own that has to say a wake word (nothing
     # outside, stored or model-written left unfiltered in it): not filtered.
     own_words: bool = False
+    # Parts of ``text`` that are fixed lines of the house's own and may name
+    # it; everything around them is still filtered.
+    own_lines: list[str] = Field(default_factory=list)
     session_id: UUID | None = None
     matched_handler: str | None = None
     # OPEN enum (design §6.4): core stamps fast / fast_offline / llm /

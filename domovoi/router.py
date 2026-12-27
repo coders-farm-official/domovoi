@@ -1157,13 +1157,42 @@ async def _answer_loud(
     return response
 
 
-async def _turn_wake_phrases() -> list[str]:
+#: Reads of the wake words still going (held so they aren't dropped).
+_WAKE_READS: set[asyncio.Task] = set()
+
+
+def _start_wake_read() -> asyncio.Task:
+    """Start reading the wake words beside the turn. Nothing waits for it:
+    "stop" is never held up by the database."""
     from domovoi.friend_houses import messages
 
-    try:
-        return await messages.wake_phrases()
-    except Exception:  # noqa: BLE001 — the last read
-        return messages.known_wake_phrases()
+    task = asyncio.create_task(messages.wake_phrases(), name="turn-wake-words")
+    _WAKE_READS.add(task)
+    task.add_done_callback(_WAKE_READS.discard)
+    return task
+
+
+async def _turn_wake_phrases(reading: asyncio.Task) -> list[str]:
+    """What the read answered if it has, else the last answer (every word
+    when there never was one). One pass of the loop, never a wait."""
+    from domovoi.friend_houses import messages
+
+    await asyncio.sleep(0)
+    if reading.done() and not reading.cancelled() and reading.exception() is None:
+        return reading.result()
+    return messages.known_wake_phrases()
+
+
+def _unheard_around(text_: str, own_lines: list[str], phrases: list[str]) -> str:
+    """``text_`` filtered, but for the house's own fixed lines in it."""
+    from domovoi.friend_houses import messages
+
+    for line in own_lines:
+        before, found, after = text_.partition(line)
+        if line and found:
+            rest = [_unheard_around(p.strip(), own_lines, phrases) for p in (before, after)]
+            return " ".join(p for p in (rest[0], line, rest[1]) if p)
+    return messages.unheard(text_, phrases) if text_ else ""
 
 
 def _unheard_reply(response: Response, phrases: list[str]) -> None:
@@ -1179,7 +1208,7 @@ def _unheard_reply(response: Response, phrases: list[str]) -> None:
     try:
         if getattr(handler, "says_own_name", False) is True:
             phrases = messages.without_assistant_name(phrases)
-        response.text = messages.unheard(response.text, phrases) or "Okay."
+        response.text = _unheard_around(response.text, response.own_lines, phrases) or "Okay."
     except Exception as e:  # noqa: BLE001 — never said unfiltered
         log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
         response.text = "Okay."
@@ -1204,13 +1233,13 @@ async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response
         ctx.fast_paths_only = True
     try:
         with stream_watchdog.turn(ctx):
-            # Read before the handler runs: nothing is awaited between what
-            # it does and its reply going back (a letter's quiet-room timer
-            # is already running by then). A typed reply is shown, not said.
-            phrases = None if ctx.trigger == "typed" else await _turn_wake_phrases()
+            # Read beside the handler: nothing waits on it, before (a "stop")
+            # or after (a letter's quiet-room timer is already running). A
+            # typed reply is shown, not said.
+            reading = None if ctx.trigger == "typed" else _start_wake_read()
             response = await _route_turn(intent, ctx, session)
-            if phrases is not None:
-                _unheard_reply(response, phrases)
+            if reading is not None:
+                _unheard_reply(response, await _turn_wake_phrases(reading))
             return response
     except Exception:
         log.exception("turn %r failed while routing; saying so", said(intent.transcript))

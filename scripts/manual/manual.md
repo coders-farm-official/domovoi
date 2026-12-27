@@ -611,7 +611,9 @@ headline, an announcement or a message. A word nothing listens for is said, so
 someone called Alexa is named unless a room wakes on "Alexa". Names that only
 sound close, such as "Alex", are kept. A name that is exactly a wake word in
 use, such as a dog called Jarvis where a room wakes on "Hey Jarvis", is left
-out.
+out. If Domovoi can't tell what a device listens for, it leaves out every wake
+word it knows. Just after you change a wake word, one line may still say the
+new one.
 
 **If something's wrong**
 
