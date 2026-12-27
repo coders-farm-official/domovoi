@@ -546,18 +546,16 @@ const scenarios = {
     const get = async (opts) => { await p.run('apiGet')('/api/y', opts).catch(() => {}); await settle(); };
     await get({ quiet: true });
     const first = { prompt: p.Auth.pairModalOpen, outside: p.Auth.outsideHome, card: !!p.card() };
-    // Fires only if the refusal were taken for a house not heard from.
-    let resent = 0;
-    p.run('House').onBack(() => { resent += 1; });
     p.Auth.closePairModal();
     await get({ quiet: true });
     await get();
     const again = p.Auth.pairModalOpen;
-    const sends = () => p.calls.filter((c) => c.url === '/api/x').length;
+    const sends = (path) => p.calls.filter((c) => c.url === path).length;
+    const reads = sends('/api/y');
     await p.post();
     await p.beat();
     await p.beat();
-    const writes = sends();
+    const writes = sends('/api/x');
     // A read that succeeds proves nothing (from outside a cookie alone
     // reads); a change that succeeds does.
     p.Auth.closePairModal();
@@ -573,7 +571,7 @@ const scenarios = {
     await get({ quiet: true });
     net.outside = false;
     await p.post();
-    return { first, again, writes, resent, card: !!p.card(), reloads: p.reloads(), afterRead, home,
+    return { first, again, writes, reads, card: !!p.card(), reloads: p.reloads(), afterRead, home,
              refusedAtHome: p.Auth.outsideHome };
   },
   // A change is asked about even right after the last answer.
@@ -844,7 +842,7 @@ def test_outside_home_is_the_house_answering_and_asks_once(results) -> None:
     r = results["outside_home"]
     assert r["first"] == {"prompt": True, "outside": True, "card": False}
     assert r["again"] is False, "a read never opens the prompt a second time"
-    assert r["writes"] == 1 and r["resent"] == 0, "nothing is sent again by itself"
+    assert r["writes"] == 1 and r["reads"] == 3, "nothing is sent again by itself"
     assert r["card"] is False and r["reloads"] == 0
     assert r["afterRead"] is True and r["home"] is False and r["refusedAtHome"] is False
 
