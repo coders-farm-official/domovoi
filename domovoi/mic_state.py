@@ -7,7 +7,8 @@ or answered stays up but is told (owner decision 2026-12-27).
 What tells the house, in order of speed: the ``mic_state`` frame (a device
 that declared ``mic_state``), a ``capture_cancel`` / ``quiet_end`` with
 reason ``"muted"``, and the health sample's ``mic_expected`` (1.6.x devices,
-up to a minute late). A wake word heard from a device says it is open. A
+up to a minute late; not read from a device that sends ``mic_state``). A
+wake word heard from a device says it is open. A
 hardware mute button can't be known. The last known state is kept per device
 (across reconnects, and read back from the health table after a restart):
 unknown is the only thing treated as open.
@@ -15,7 +16,9 @@ unknown is the only thing treated as open.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -28,6 +31,18 @@ CODE = "target_muted"
 ONE = "That room's microphone is muted."
 ALL = "The microphones in that room are muted."
 ONLY = "The only microphone in that room that can take a call is muted."
+
+#: What a health sample repeats unchanged when a room phone resends its last
+#: one for a battery change (released apps): all else moves every minute.
+_REPLAY_CHANGES = ("seq", "ts", "battery", "soc_temp_c")
+#: Call audio frames: 20 ms at 16 kHz. Said at speaking speed, or a link that
+#: keeps only the newest (calls from away) loses all but the end.
+_FRAME_BYTES = 640
+_FRAME_SEC = 0.02
+#: A person on a call is told aloud at most this often.
+_SAID_EVERY_SEC = 5.0
+#: The telling in flight (kept so none is collected).
+_TELLING: set[asyncio.Task] = set()
 
 
 def _states(app: Any) -> dict[str, bool]:
@@ -60,7 +75,8 @@ def _open_device(app: Any, room_id: str) -> Any | None:
     from domovoi.dropin_common import side_cancels_echo
 
     for sess in _devices(app, room_id):
-        if not is_muted(sess) and side_cancels_echo(app.state, sess):
+        if (getattr(sess, "mic_enabled", True) and not is_muted(sess)
+                and side_cancels_echo(app.state, sess)):
             return sess
     return None
 
@@ -106,6 +122,22 @@ async def recall(session: Any) -> None:
         states.setdefault(sid, True)
 
 
+async def from_health(session: Any, sample: dict[str, Any]) -> None:
+    """The health sample's ``mic_expected``, for a device that has no quicker
+    word. A resent copy of the last one (a phone's battery report) says
+    nothing new, and may be older than what is already known."""
+    expected = sample.get("mic_expected")
+    abilities = getattr(session, "abilities", None)
+    if (not isinstance(expected, bool) or not getattr(session, "mic_enabled", True)
+            or (abilities is not None and abilities.allows(ABILITY))):
+        return
+    rest = {k: v for k, v in sample.items() if k not in _REPLAY_CHANGES}
+    seen = getattr(session, "_mic_health_seen", None)
+    session._mic_health_seen = rest
+    if rest != seen:
+        await heard(session, not expected)
+
+
 async def heard(session: Any, muted: bool) -> None:
     """What a device (or its wake word) says its microphone is now."""
     states = _states(session.ws.app)
@@ -120,7 +152,8 @@ async def heard(session: Any, muted: bool) -> None:
 
 
 async def _in_call(session: Any, muted: bool) -> None:
-    """A device in a call was muted or unmuted."""
+    """A device in a call was muted or unmuted. Telling anyone runs apart,
+    so the device's own frames (its unmute, "hang up") are not held up."""
     peer = session.dropin_peer
     if getattr(peer, "person_call", False) is True:
         # A call a person placed or answered: it goes on, and they are told.
@@ -138,10 +171,19 @@ async def _in_call(session: Any, muted: bool) -> None:
     say = getattr(peer, "say_call_line", None)
     if say is not None:
         label = str(room or "other room").replace("_", " ")
+        _later(say(f"The {label}'s microphone was muted, so the call ended."))
+
+
+def _later(coro: Any) -> None:
+    async def run() -> None:
         try:
-            await say(f"The {label}'s microphone was muted, so the call ended.")
-        except Exception as e:  # noqa: BLE001 — a line the room didn't hear
-            log.debug("mic state: the other room wasn't told (%s)", type(e).__name__)
+            await coro
+        except Exception as e:  # noqa: BLE001 — a line somebody didn't hear
+            log.debug("mic state: nobody was told aloud (%s)", type(e).__name__)
+
+    task = asyncio.create_task(run())
+    _TELLING.add(task)
+    task.add_done_callback(_TELLING.discard)
 
 
 async def _tell_phone(session: Any, phone: Any, muted: bool) -> None:
@@ -150,13 +192,19 @@ async def _tell_phone(session: Any, phone: Any, muted: bool) -> None:
     label = str(session.room_id or "room").replace("_", " ")
     text = f"The {label} muted its microphone." if muted else ""
     await phone._safe_send_text({"type": "peer_mic", "muted": muted, "detail": text})
-    if not muted:
+    now = time.monotonic()
+    if not muted or now - getattr(phone, "_mute_said_at", -_SAID_EVERY_SEC) < _SAID_EVERY_SEC:
         return
-    try:
-        from domovoi.streaming import spoken_call_audio
+    phone._mute_said_at = now
+    _later(_say_into_call(session, phone, text))
 
-        audio = await spoken_call_audio(session, text)
-        if audio and session.dropin_peer is phone:
-            await phone.ws.send_bytes(audio)
-    except Exception as e:  # noqa: BLE001 — the frame went
-        log.debug("mic state: the phone wasn't told aloud (%s)", type(e).__name__)
+
+async def _say_into_call(session: Any, phone: Any, text: str) -> None:
+    from domovoi.streaming import spoken_call_audio
+
+    audio = await spoken_call_audio(session, text)
+    for i in range(0, len(audio), _FRAME_BYTES):
+        if session.dropin_peer is not phone:
+            return
+        await phone.ws.send_bytes(audio[i:i + _FRAME_BYTES].ljust(_FRAME_BYTES, b"\0"))
+        await asyncio.sleep(_FRAME_SEC)

@@ -2426,8 +2426,9 @@ and why it last dropped off.
   Muting a moment after the wake word works; later on, only one spare is
   kept, so muting that one too ends the turn with no answer.
 - A muted microphone is never opened by someone else: a drop-in or a
-  listen-in to it is refused, and one already on ends. A call you answered or
-  placed stays up. A hardware mute button can't be seen by the house.
+  listen-in to it is refused, and one already on ends. A call a room made to a
+  person stays up once answered. Phones and tablets used as rooms can take up
+  to a minute to tell the house. A hardware mute button can't be seen.
 - Mute also ends a chat, a question waiting for your answer and a
   wake-word recording; after unmuting, say the wake word. A satellite needs
   **Upgrade satellite** for this.

@@ -2,6 +2,7 @@
 refused in words, ended when muted mid-call, a person's call told."""
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 
@@ -128,6 +129,7 @@ async def test_a_mute_ends_a_drop_in_and_says_why(who) -> None:
         assert peer.frames == [{"type": "listen_stopped", "code": mic_state.CODE,
                                 "detail": mic_state.ONE}]
     if who == "room":
+        await asyncio.gather(*mic_state._TELLING)
         assert peer.lines == ["The kitchen's microphone was muted, so the call ended."]
 
 
@@ -143,7 +145,98 @@ async def test_a_call_a_person_answered_stays_up_and_is_told(monkeypatch) -> Non
     phone = _Phone(person_call=True)
     kitchen.dropin_peer = phone
     await mic_state.heard(kitchen, True)
+    await asyncio.gather(*mic_state._TELLING)
     await mic_state.heard(kitchen, False)
     assert kitchen.ended == [] and kitchen.dropin_peer is phone
     assert [(f["type"], f["muted"]) for f in phone.frames] == [("peer_mic", True), ("peer_mic", False)]
-    assert phone.audio == [b"\x01\x00" * 160]
+    assert phone.audio == [(b"\x01\x00" * 160).ljust(640, b"\0")]
+
+
+# ─── the real session: frames in, calls out ───────────────────────────────
+
+
+def _pair_of_sessions() -> tuple[Any, Any, Any]:
+    from domovoi.tests.test_wake_claims import _app, _session
+
+    app = _app()
+    app.state.satellite_full_duplex = {"k_sat": True, "o_sat": True}
+    app.state.active_dropins = {}
+    a, b = _session(app, "k_sat", KITCHEN), _session(app, "o_sat", OFFICE)
+    app.state.active_sessions.update({KITCHEN: a, OFFICE: b})
+    app.state.active_satellites = {"k_sat": a, "o_sat": b}
+    return app, a, b
+
+
+@pytest.mark.parametrize("frame", [
+    {"type": "capture_cancel", "reason": "muted"},
+    {"type": "quiet_end", "claim": 1, "reason": "muted"},
+], ids=["capture_cancel", "quiet_end"])
+async def test_a_muted_frame_marks_the_device_and_a_wake_clears_it(frame) -> None:
+    _, kitchen, _ = _pair_of_sessions()
+    await kitchen._on_control(frame)
+    assert mic_state.is_muted(kitchen)
+    await kitchen._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    assert not mic_state.is_muted(kitchen)
+
+
+async def test_the_mic_state_frame_is_taken_only_from_a_device_that_declared_it() -> None:
+    from domovoi.satellite_abilities import Abilities
+
+    _, kitchen, _ = _pair_of_sessions()
+    await kitchen._on_control({"type": "mic_state", "muted": True})
+    assert not mic_state.is_muted(kitchen)
+    kitchen.abilities = Abilities(declared=True, names=frozenset({"mic_state"}))
+    await kitchen._on_control({"type": "mic_state", "muted": True})
+    assert mic_state.is_muted(kitchen)
+    # Its health samples no longer decide anything about its mute.
+    await mic_state.from_health(kitchen, {"mic_expected": True, "uptime_s": 2})
+    assert mic_state.is_muted(kitchen)
+
+
+async def test_a_resent_health_sample_changes_nothing() -> None:
+    """A room phone resends its last sample when the battery moves."""
+    _, kitchen, _ = _pair_of_sessions()
+    listening = {"mic_expected": True, "uptime_s": 60, "seq": 1, "battery": {"percent": 80}}
+    await mic_state.from_health(kitchen, listening)
+    await mic_state.heard(kitchen, True)            # muted since (a cancel)
+    await mic_state.from_health(kitchen, {**listening, "seq": 2, "battery": {"percent": 79}})
+    assert mic_state.is_muted(kitchen)
+    await mic_state.from_health(kitchen, {**listening, "seq": 3, "uptime_s": 120})
+    assert not mic_state.is_muted(kitchen)
+
+
+async def test_the_pairing_itself_refuses_a_muted_side_and_relays_nothing_muted() -> None:
+    _, kitchen, office = _pair_of_sessions()
+    await mic_state.heard(office, True)
+    assert await kitchen._begin_dropin(office) == mic_state.CODE
+    assert kitchen.dropin_peer is None
+    heard: list[bytes] = []
+
+    async def send_bytes(data: bytes) -> None:
+        heard.append(data)
+
+    office.ws.send_bytes = send_bytes
+    kitchen.dropin_peer = office
+    await mic_state.heard(office, False)
+    await mic_state.heard(kitchen, False)
+    await kitchen._on_audio(b"\x00\x20" * 480)
+    assert len(heard) == 1
+    kitchen.ws.app.state.mic_muted["k_sat"] = True
+    await kitchen._on_audio(b"\x00\x20" * 480)
+    assert len(heard) == 1
+
+
+def test_an_answered_person_call_is_marked_so_a_mute_leaves_it_up() -> None:
+    import inspect
+
+    from domovoi import calls
+
+    assert "peer.person_call = True" in inspect.getsource(calls)
+
+
+async def test_a_device_with_no_microphone_is_never_the_stand_in() -> None:
+    app = _app()
+    speaker, screen = _Sat(app, "k1", KITCHEN), _Sat(app, "k2", KITCHEN)
+    screen.mic_enabled = False
+    await mic_state.heard(speaker, True)
+    assert mic_state.refusal(app, KITCHEN) == mic_state.ONLY

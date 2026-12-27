@@ -4947,6 +4947,8 @@ class StreamSession:
             # Cache whether this room's board has on-chip AEC (full duplex),
             # so drop-in / open-mic gating can refuse a no-AEC board rather
             # than let it howl. Cleared on disconnect.
+            # Its Mute first: from the next line on a call may pick it.
+            await mic_state.recall(self)
             self.ws.app.state.satellite_full_duplex[self.satellite_id] = (
                 self.abilities.allows("full_duplex")
             )
@@ -5006,7 +5008,6 @@ class StreamSession:
             self.ws.app.state.satellite_mic_enabled[self.satellite_id] = bool(
                 ctrl.get("mic_enabled", True)
             )
-            await mic_state.recall(self)
             # Optional, absent on older clients: this satellite reports its
             # own pauses and last voiced frame, and honours `end_capture`
             # (see the module docstring).
@@ -5085,10 +5086,12 @@ class StreamSession:
             # Every form, whatever it turns out to end: audio behind it is
             # from before the cancel.
             self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
+            # Read before the mute ends the call.
+            in_call = self.dropin_peer is not None
             if ctrl.get("reason") == "muted":
                 await self._on_device_muted()
             if self.abilities.allows(wake_claims.ABILITY):
-                await self._on_capture_cancel(ctrl)
+                await self._on_capture_cancel(ctrl, in_call=in_call)
             return
         if t == "utterance_start":
             self._wake_ack_over()  # its wake sound is over
@@ -5720,8 +5723,7 @@ class StreamSession:
         self._health_samples += 1
         # The only word an older device sends of its Mute. One built without a
         # microphone never expects one: that is not Mute.
-        if isinstance(sample.get("mic_expected"), bool) and self.mic_enabled:
-            await mic_state.heard(self, not sample["mic_expected"])
+        await mic_state.from_health(self, sample)
         if self._health_samples % satellite_health.LOG_EVERY_SAMPLES == 1:
             log.info("%s", satellite_health.format_health_line(self.satellite_id, sample))
         # A phone room's battery (domovoi/room_battery.py): its last report
@@ -8401,7 +8403,10 @@ class StreamSession:
                 if refusal == mic_state.CODE:
                     # This room just spoke, so the asker's was muted: both
                     # ends hear why.
-                    words = mic_state.refusal(self.ws.app, initiator_room) or mic_state.ONE
+                    words = (mic_state.refusal(self.ws.app, initiator_room)
+                             or mic_state.refusal(self.ws.app, answered_in) or mic_state.ONE)
+                    if ask.get("outcome") == dropin_common.ASK_ACCEPTED and asker_id is None:
+                        ask["outcome"] = dropin_common.ASK_DECLINED
                     self._say_after_this_turn(words)
                     await self._dropin_yes_came_to_nothing(initiator, line=words)
                 elif refusal == dropin_common.LOG_UNAVAILABLE:
@@ -11108,7 +11113,7 @@ class StreamSession:
             await self._clear_chat_mode()
             await self.send_chat_end(reason="muted")
 
-    async def _on_capture_cancel(self, ctrl: dict[str, Any]) -> None:
+    async def _on_capture_cancel(self, ctrl: dict[str, Any], *, in_call: bool = False) -> None:
         """`capture_cancel`: the device stopped a capture it owns (muted, or
         something else took its microphone) and sends no `utterance_end`.
         `utt` names the capture it had started, `claim` the turn it owns;
@@ -11123,7 +11128,7 @@ class StreamSession:
         # other streams go.
         live = utt is not None and self.utterance_active and utt == self._utt_id
         if (
-            ctrl.get("reason") == "muted" and self.dropin_peer is None
+            ctrl.get("reason") == "muted" and self.dropin_peer is None and not in_call
             and not self._dup_capture
             and (live and self._utterance_trigger in ("wake_word", "barge_in")
                  or utt is None and claim is not None)
@@ -11428,6 +11433,8 @@ class StreamSession:
         await _uncancellable(
             self._open_paired_call(peer, token, call_id, stale_followups, stops),
             name=f"dropin-open-{self.room_id}")
+        if self.dropin_peer is not peer and muted():
+            return mic_state.CODE  # ended while it opened, not "busy"
 
     async def _open_paired_call(
         self, peer: Any, token: object, call_id: int, stale_followups: list[Any],

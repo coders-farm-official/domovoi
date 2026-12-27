@@ -3712,7 +3712,8 @@ def _room_media_snapshot() -> dict[str, Any]:
 def _listen_signs() -> dict[str, str]:
     from domovoi.kids_listen import listen_sign
 
-    return {room: listen_sign(sess) for room, sess in app.state.active_sessions.items()}
+    # The device a listen-in would open (a muted speaker's stand-in).
+    return {room: listen_sign(mic_state.target_for(app, room)) for room in app.state.active_sessions}
 
 
 @app.get("/v1/admin/snapshot", dependencies=[Depends(require_device_read)])

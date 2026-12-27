@@ -566,6 +566,13 @@ async def _start(app: Any, conn: int, req: int, device_id: str, member: tuple[in
     if room_id in state.active_dropins or reg.room_ringing(room_id) is not None:
         await _err(conn, req, "room_busy")
         return
+    # Refused here, where the app shows the sentence.
+    from domovoi import mic_state
+
+    muted = mic_state.refusal(app, room_id)
+    if muted is not None:
+        await _err(conn, req, mic_state.CODE, muted)
+        return
     _expire(away)
     from domovoi import calls_away_media
 
