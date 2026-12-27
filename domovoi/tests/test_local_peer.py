@@ -210,6 +210,10 @@ def test_the_dashboard_lets_a_browser_name_its_page_to_this_server_only() -> Non
     ({"Referer": "https://house.example.com/", "Sec-Fetch-Site": "same-origin"}, True),
     ({"Referer": "http://localhost:6369/", "Sec-Fetch-Site": "same-origin"}, False),
     ({"Referer": "http://192.168.1.20:6369/#music"}, False),
+    # A link followed from somewhere else is a page load, not that page's read.
+    ({"Referer": "https://mail.example.com/", "Sec-Fetch-Mode": "navigate"}, False),
+    ({"Origin": "https://mail.example.com", "Sec-Fetch-Mode": "navigate"}, True),
+    ({"Referer": "https://house.example.com/", "Sec-Fetch-Mode": "cors"}, True),
 ])
 def test_a_dashboard_read_through_a_hiding_proxy(headers, outside) -> None:
     from starlette.requests import HTTPConnection
