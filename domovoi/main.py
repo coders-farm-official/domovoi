@@ -4025,6 +4025,11 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
         if not phone_voice.announce_pace_allowed(await phone_voice.announce_source(request)):
             raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
+    # announce() leaves out the wake words as last read: read them now, a
+    # word may have changed since anyone spoke.
+    from domovoi.friend_houses.messages import wake_phrases
+
+    await wake_phrases()
     announced: list[str] = []
     after_call: list[str] = []
     refs: dict[str, str] = {}
