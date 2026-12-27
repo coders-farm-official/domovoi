@@ -1007,4 +1007,22 @@ final class FilesModelTests: XCTestCase {
         XCTAssertNil(model.busy)
         XCTAssertEqual(.idle, model.saves.state)
     }
+
+    func testTheSaveHandedToTheNextModelIsTheSameOne() {
+        let house = House()
+        house.install()
+        let store = InMemoryShellStore(serverURL: server, token: "household-abc")
+        store.trustServer(server, identity: TestIdentity.real.pin)
+        let container = AppContainer(
+            store: store,
+            vault: TokenVault(items: InMemoryKeychain()),
+            lock: HouseholdLock(),
+            clock: { 0 },
+            configuration: StubURLProtocol.session(timeout: 1)
+        )
+        let kept = FileSaveModel(in: container)
+        let fresh = FilesModel(in: container, deviceID: "ios-2", saves: kept)
+        XCTAssertTrue(fresh.saves === kept)
+        _ = house
+    }
 }

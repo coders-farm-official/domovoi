@@ -28,6 +28,13 @@ struct PhotosView: View {
     /// its own that is never started (it saves no position, and its close is
     /// Photos').
     @State private var feedVideos: VideosModel?
+    /// The old feed's save, handed to the next (a fresh start must not lose one in flight).
+    @State private var keptSaves: SaveToDeviceModel?
+    /// The house the models were built at: a save carried to a rebuilt model is dropped if it moved.
+    @State private var serverBuiltFor: String?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
     @State private var posters: VideoPosterStore?
     @State private var visible = false
 
@@ -45,9 +52,27 @@ struct PhotosView: View {
         Group {
             if let photos { content(photos) } else { ProgressView() }
         }
-        .task {
+        .task(id: model.watchedDeviceID) {
+            // A house switch made while this screen was covered never reached
+            // the visible-only watcher below: the models are told now.
+            if DeviceIDWatch.houseMoved(builtAt: serverBuiltFor, now: model.inputs.serverURL) {
+                photos?.serverChanged()
+                feedVideos?.saves.serverChanged()
+                posters?.serverChanged()
+                serverBuiltFor = model.inputs.serverURL
+            }
+
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
+                keptSaves = feedVideos?.saves
+                if serverBuiltFor != model.inputs.serverURL { keptSaves?.serverChanged() }
+                feedVideos?.stop()
+                feedVideos = nil
+                devicesBuiltFor = model.deviceID
+                serverBuiltFor = model.inputs.serverURL
+            }
+            if serverBuiltFor == nil { serverBuiltFor = model.inputs.serverURL }
             if photos == nil { photos = PhotosModel(container: model.container) }
-            if feedVideos == nil { feedVideos = VideosModel(in: model.container, deviceID: model.deviceID) }
+            if feedVideos == nil { feedVideos = VideosModel(in: model.container, deviceID: model.deviceID, saves: keptSaves) }
             if posters == nil { posters = VideoPosterStore(in: model.container) }
             photos?.setSharedScreen(shared)
             photos?.start()
@@ -76,7 +101,9 @@ struct PhotosView: View {
         .onChange(of: shared) { _, now in photos?.setSharedScreen(now) }
         .onChange(of: model.inputs.serverURL) { _, _ in
             guard visible else { return }
+            serverBuiltFor = model.inputs.serverURL
             photos?.serverChanged()
+            feedVideos?.saves.serverChanged()
             posters?.serverChanged()
         }
         .sheet(item: Binding(
@@ -401,6 +428,7 @@ struct PhotoFolderPage: View {
     let model: ShellModel
 
     @State private var album: PhotoFolderModel?
+    @State private var albumBuiltFor: String?
 
     var body: some View {
         Group {
@@ -410,7 +438,13 @@ struct PhotoFolderPage: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .task {
+        .task(id: model.watchedDeviceID) {
+            if DeviceIDWatch.moved(builtFor: albumBuiltFor, to: model.deviceID) {
+                // Built under the old id: stopped and built again.
+                album?.stop()
+                album = nil
+                albumBuiltFor = model.deviceID
+            }
             if album == nil { album = PhotoFolderModel(path: path, deviceID: model.deviceID, in: model.container) }
             album?.start()
         }

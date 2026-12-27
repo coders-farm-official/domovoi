@@ -313,6 +313,82 @@ final class PlayerPositionsTests: XCTestCase {
         let blankRead = await h.model.fetchPosition(PlayerSeed.episode)
         XCTAssertEqual(blankRead, .start)
         XCTAssertEqual(readQueries("/api/podcasts/positions/9").count, reads, "no read for a blank id")
+        // And no save: it leaves nothing in flight, so the next one, under a
+        // real id, goes out at once, and no body ever carried the blank one.
+        h.engine.currentTimeSec = 500
+        h.model.tickForTests()
+        h.model.noteEnteredBackground()
+        id.current = "phone-third"
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").contains {
+                    ($0["device_id"] as? String) == "phone-third"
+                }
+            },
+            "the save under a real id again"
+        )
+        XCTAssertFalse(
+            PlayerHouse.bodies(for: "/api/podcasts/positions/9").contains {
+                ServerCredentials.isBlank($0["device_id"] as? String ?? "")
+            },
+            "a blank id was saved as a row of nobody's"
+        )
+    }
+
+    /// The store flips house and the shell has not refreshed yet: an item
+    /// path of the old house is neither read nor saved through the new one.
+    func testNothingIsReadOrSavedBetweenAStoreFlipAndTheRefresh() async {
+        let other = "http://10.0.0.43:6369"
+        let h = PlayerHarness()
+        h.store.trustServer(other, identity: TestIdentity.real.pin)
+        h.model.serverChanged(to: PlayerServerScope(address: PlayerHarness.serverAddress, fingerprint: "AA"))
+        h.model.play([PlayerSeed.episode])
+        h.engine.currentTimeSec = 300
+        h.model.tickForTests()
+        // Controls, at the house it is at: a read and a save both go out.
+        _ = await h.model.fetchPosition(PlayerSeed.episode)
+        XCTAssertEqual(readQueries("/api/podcasts/positions/9").count, 1)
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").count >= 1
+            },
+            "the save at the house it belongs to"
+        )
+        // Let that save's answer free the throttle before the flip.
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").count >= 2
+            },
+            "the throttle being free"
+        )
+        await h.settle(until: { !h.model.isSavingForTests }, "the last save being answered")
+        XCTAssertTrue(h.store.setServerURL(other))
+        let reads = readQueries("/api/podcasts/positions/9").count
+        let posts = PlayerHouse.bodies(for: "/api/podcasts/positions/9").count
+        let read = await h.model.fetchPosition(PlayerSeed.episode)
+        XCTAssertEqual(read, .start)
+        h.model.noteEnteredBackground()
+        // The guard sits before `saving = true`: no save was even started,
+        // which is the early return itself and not the save task's own
+        // check.
+        XCTAssertFalse(h.model.isSavingForTests, "a save was started for the old house's path")
+        XCTAssertEqual(PlayerHouse.bodies(for: "/api/podcasts/positions/9").count, posts)
+        XCTAssertEqual(readQueries("/api/podcasts/positions/9").count, reads, "a read went to the other house")
+        // The control: back at the house it belongs to, once the shell says
+        // so, the same save goes out.
+        h.store.trustServer(PlayerHarness.serverAddress, identity: TestIdentity.real.pin)
+        XCTAssertTrue(h.store.setServerURL(PlayerHarness.serverAddress))
+        h.model.serverChanged(to: PlayerServerScope(address: PlayerHarness.serverAddress, fingerprint: "AA"))
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").count > posts
+            },
+            "the save at the house it belongs to"
+        )
     }
 
     // MARK: - the save

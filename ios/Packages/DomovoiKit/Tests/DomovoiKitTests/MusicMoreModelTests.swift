@@ -1206,6 +1206,22 @@ final class MusicMoreModelTests: XCTestCase {
         XCTAssertFalse(model.tapped(0))
     }
 
+    /// The id is per house and a fresh start changes it: a model the screen
+    /// keeps is given the new one, and the next cast is made as it.
+    func testACastIsMadeAsTheIdTheScreenGaveLast() throws {
+        let model = MusicLocalQueueModel(deviceID: phone)
+        model.use(deviceID: "phone-fresh")
+        let plan = MusicCastPlan(
+            trackIDs: [4], startIndex: 0, startSec: 0, phoneOnly: 0, notInLibrary: 0
+        )
+        let fields = try XCTUnwrap(
+            try JSONSerialization.jsonObject(
+                with: model.castBody(plan, room: "office", paused: false)
+            ) as? [String: Any]
+        )
+        XCTAssertEqual("phone-fresh", fields["device_id"] as? String)
+    }
+
     /// The body a cast would send, stated here because the engine itself is a
     /// Simulator-only thing whose own tests cannot run on `swift test`.
     func testTheCastBodyACastWouldSend() throws {

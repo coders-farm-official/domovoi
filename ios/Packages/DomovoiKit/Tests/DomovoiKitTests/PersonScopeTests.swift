@@ -577,6 +577,43 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertNil(chat.threads.data)
     }
 
+    func testTheWatchedDeviceIDFollowsASwitchToAHouseWithAnotherID() async {
+        let (shell, _, store, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let there = shell.container.deviceKeys.startOver(at: otherServer)
+        XCTAssertEqual(deviceID, shell.watchedDeviceID)
+        let before = shell.ownerRevision
+        XCTAssertTrue(store.setServerURL(otherServer))
+        shell.refresh()
+        XCTAssertEqual(there, shell.watchedDeviceID, "the id of the house it was at")
+        XCTAssertGreaterThan(shell.ownerRevision, before, "a screen watching the id was not told")
+    }
+
+    func testTheSameIDAgainDoesNotMoveTheRevision() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        shell.ownersChanged()
+        let seen = shell.ownerRevision
+        shell.ownersChanged()
+        shell.ownersChanged()
+        XCTAssertEqual(seen, shell.ownerRevision)
+    }
+
+    func testAHouseSwitchUnderACoveredScreenIsSeenWhenItReappears() {
+        XCTAssertFalse(DeviceIDWatch.houseMoved(builtAt: nil, now: server), "nothing built yet")
+        XCTAssertFalse(DeviceIDWatch.houseMoved(builtAt: server, now: server))
+        XCTAssertFalse(DeviceIDWatch.houseMoved(builtAt: server, now: server + "/"), "the same address, written another way")
+        XCTAssertTrue(DeviceIDWatch.houseMoved(builtAt: server, now: otherServer))
+    }
+
+    func testTheScreensRebuildDecisionNilNilNilIDIDIDAndIDOther() {
+        XCTAssertFalse(DeviceIDWatch.moved(builtFor: nil, to: nil))
+        XCTAssertTrue(DeviceIDWatch.moved(builtFor: nil, to: "a"))
+        XCTAssertFalse(DeviceIDWatch.moved(builtFor: "a", to: "a"))
+        XCTAssertTrue(DeviceIDWatch.moved(builtFor: "a", to: "b"))
+        XCTAssertTrue(DeviceIDWatch.moved(builtFor: "a", to: nil))
+    }
+
     func testForgettingTheActiveServerEmptiesTheChatListAtOnce() async {
         let (shell, chat, _, house) = await claimedChat()
         defer { shell.stop(); house.release(16) }
@@ -1298,12 +1335,16 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertTrue(PeopleThisPhoneModel(shell: shell).needsAdminToReconnect)
         XCTAssertEqual("device-key-AAAAAAAAAAAA", keys.deviceKey(for: server), "the key went with the state")
         XCTAssertEqual(deviceID, shell.deviceID)
+        XCTAssertEqual(deviceID, shell.watchedDeviceID)
+        let revisionBefore = shell.ownerRevision
 
         shell.startFreshOnThisPhone()
         XCTAssertFalse(shell.needsAdminToReconnect)
         XCTAssertNil(keys.deviceKey(for: server))
         XCTAssertNotNil(keys.startedOverID(for: server))
         XCTAssertNotEqual(deviceID, shell.deviceID, "started fresh under the same id")
+        XCTAssertEqual(shell.deviceID, shell.watchedDeviceID)
+        XCTAssertGreaterThan(shell.ownerRevision, revisionBefore, "a screen watching the id was not told it moved")
         XCTAssertTrue(chat.rows.isEmpty, "the old id's chats are drawn under the new one")
         let registered = await awayEventually { house.seen.contains("POST /api/devices/register") }
         XCTAssertTrue(registered, "no registration for a new key")

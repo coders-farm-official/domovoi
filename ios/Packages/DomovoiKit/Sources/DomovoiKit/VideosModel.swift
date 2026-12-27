@@ -121,6 +121,10 @@ public final class VideosModel {
     public init(
         in container: AppContainer,
         deviceID: String?,
+        // A save in flight is the screen's, not the model's: a model built
+        // again under a new device id is handed the one it had, so the file
+        // being fetched, its spool file and the share sheet are not lost.
+        saves: SaveToDeviceModel? = nil,
         wait: @Sendable @escaping (Int64) async throws -> Void = {
             try await Task.sleep(for: .milliseconds($0))
         }
@@ -129,7 +133,7 @@ public final class VideosModel {
         self.deviceID = deviceID
         self.wait = wait
         self.list = Self.pager(filter: "", in: container, totals: totalsBox)
-        self.saves = SaveToDeviceModel(in: container)
+        self.saves = saves ?? SaveToDeviceModel(in: container)
 
         let client = container.client
         let who = deviceID

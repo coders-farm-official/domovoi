@@ -52,7 +52,7 @@ struct MiniPlayerDock: View {
             guard text != nil, let said = model.listenAlong?.takeToast() else { return }
             model.showToast(said)
         }
-        .task(id: model.playerReady) { adopt() }
+        .task(id: MiniPlayerKey(ready: model.playerReady, deviceID: model.watchedDeviceID)) { adopt() }
         .onChange(of: queue?.toast) { _, text in
             guard text != nil, let said = queue?.takeToast() else { return }
             model.showToast(said)
@@ -85,10 +85,15 @@ struct MiniPlayerDock: View {
         )
     }
 
+    private struct MiniPlayerKey: Hashable { let ready: Bool; let deviceID: String? }
+
     /// Builds the bar's model over the player, once there is one.
     private func adopt() {
-        guard model.playerReady, queue == nil, let deviceID = model.deviceID,
-              let player = model.player else { return }
+        guard model.playerReady, let deviceID = model.deviceID else { return }
+        // A fresh start gave the phone another id: a cast from the sheet is
+        // made as it, and the queue keeps its place.
+        if let queue { queue.use(deviceID: deviceID); return }
+        guard let player = model.player else { return }
         let made = MusicLocalQueueModel(deviceID: deviceID)
         made.use(PlayerModelMusicEngine(player))
         queue = made
