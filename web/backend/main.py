@@ -889,8 +889,9 @@ def _settings_problem() -> str | None:
     # And what runs on a remembered value: the core's word, else this process's.
     from web.backend.domovoi_client import get_cached_snapshot
 
-    remembered = (get_cached_snapshot() or {}).get("settings_problem") or remembered_settings.problem(
-        config_env_writer._ENV_FILE)
+    snapshot = get_cached_snapshot() or {}
+    remembered = (snapshot["settings_problem"] if "settings_problem" in snapshot
+                  else remembered_settings.problem(config_env_writer._ENV_FILE))
     return " ".join(line for line in (settings_file.problem(), remembered) if line) or None
 
 

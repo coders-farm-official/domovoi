@@ -81,6 +81,9 @@ _read_ok: set[str] = set()
 #: No file, or an empty one, and nothing remembered: new house, or lost file?
 _unsure: set[str] = set()
 _had_file = False
+#: Careful values on a house known to be set up: kept like a choice, so that
+#: a save of one setting doesn't reopen the others at the next start.
+_stick: set[str] = set()
 #: Names that have a line of their own in the file, at this start.
 _lines: set[str] = set()
 _env_file: Path | None = None
@@ -94,6 +97,7 @@ def forget() -> None:
     _read_ok.clear()
     _unsure.clear()
     _lines.clear()
+    _stick.clear()
     _had_file = False
     _env_file = None
 
@@ -267,6 +271,9 @@ def resolve(settings: Any, *, set_up: bool | None, keep: bool = True) -> None:
         else:
             _read_ok.add(name)
     _unsure.clear()
+    # Only a database that said so makes a careful value stick.
+    if set_up is True:
+        _stick.update(name for name, how in _running.items() if how == CAREFUL_ONE)
     if set_up is False:
         # A new house has made no choice to keep.
         for name, how in list(_running.items()):
@@ -278,14 +285,18 @@ def resolve(settings: Any, *, set_up: bool | None, keep: bool = True) -> None:
 
 
 def remember(settings: Any) -> None:
-    """Keep the values that were really read. A careful value is never kept."""
-    if not _read_ok:
+    """Keep the values that were really read, and a set-up house's careful
+    ones."""
+    if not _read_ok and not _stick:
         return
     with _writing:
         memory = _load()
         values = dict(memory["settings"]) if memory else {}
         values.update({name: getattr(settings, name) for name in _read_ok if _valid(name, getattr(settings, name))})
         lines = (memory["lines"] - _read_ok if memory else set()) | _lines
+        for name in _stick & set(_running):
+            values.setdefault(name, CAREFUL[name])
+            lines.add(name)
         _save(values, _had_file, lines)
 
 

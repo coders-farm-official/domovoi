@@ -106,13 +106,24 @@ def test_a_new_house_takes_the_defaults(house, name, break_it) -> None:
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_a_careful_value_is_never_remembered(house, name) -> None:
+def test_a_careful_value_sticks_on_a_house_known_to_be_set_up(house, monkeypatch, name) -> None:
     env, start = house
-    _broken(env, name)
-    start()
-    assert f'"{name}"' not in remembered_settings.path().read_text(encoding="utf-8")
-    env.write_text("BOT_NAME=x\n", encoding="utf-8")  # readable again, no line: the default
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", env)
+    _missing(env, name)
+    start(set_up=True)
+    # Saving one other thing makes the file again: the rest stay careful.
+    config_env_writer.write_env_values({"bot_name": "Jeeves"})
+    assert getattr(start(), name) == remembered_settings.CAREFUL[name]
+    config_env_writer.write_env_values({name: _default(name)})  # until it is said
     assert getattr(start(), name) == _default(name)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_careful_value_does_not_stick_while_the_database_is_silent(house, name) -> None:
+    env, start = house
+    _missing(env, name)
+    start(set_up=None)
+    assert getattr(start(set_up=False), name) == _default(name)
 
 
 @pytest.mark.parametrize("name", NAMES)

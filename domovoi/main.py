@@ -450,10 +450,12 @@ def _follow_held_never(saved_answer: str) -> None:
 
 def _apply_held(names: list[str], saved_answer: str) -> None:
     """The database answered after the start: what it held takes effect."""
-    from domovoi import reapply
+    from domovoi import off_switches, reapply
 
     if "internet_access" in names:
         _follow_held_never(saved_answer)
+    for name in names:
+        remembered_settings.held(name, off_switches.held(name))
     reapply.run_for(names)
 
 
