@@ -297,12 +297,19 @@ def remember(settings: Any) -> None:
         for name in _stick & set(_running):
             values.setdefault(name, CAREFUL[name])
             lines.add(name)
-        _save(values, _had_file, lines)
+        # Kept careful values count as a file: else the next start without one
+        # reads them as a house that never had it.
+        _save(values, _had_file or bool(_stick), lines)
 
 
 def written(changes: Mapping[str, Any]) -> None:
-    """``.env`` just took ``changes``: they are the house's choice now."""
+    """``.env`` just took ``changes``: they are the house's choice now. The
+    save may have made the file again, so what still runs careful is kept too,
+    or the next start would open it."""
     ours = {name: value for name, value in changes.items() if _valid(name, value)}
+    careful = {name for name, how in _running.items() if how == CAREFUL_ONE and name not in changes}
+    if careful:
+        _update({name: CAREFUL[name] for name in careful}, lines=careful)
     for name in changes:
         _running.pop(name, None)
         _unsure.discard(name)
@@ -341,7 +348,8 @@ def problem(env_file: Path) -> str | None:
     if not parts:
         return None
     return (f"Domovoi couldn't read some of its settings from domovoi/.env, or their lines are gone, so it is "
-            f"using {' and '.join(parts)}. Save them in Settings, or fix the file and restart Domovoi.")
+            f"using {' and '.join(parts)}. Save them in Settings, or add their lines to domovoi/.env and "
+            "restart Domovoi.")
 
 
 __all__ = ["CAREFUL", "CAREFUL_ONE", "LABELS", "REMEMBERED", "apply", "forget", "held", "needs_database",

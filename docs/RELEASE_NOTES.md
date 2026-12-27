@@ -13,7 +13,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   Drop-in, calls from away, USB room adoption, guests changing the music, who
   sees problems, the memory extractor and the update check keep what you chose
   (Domovoi remembers it), and Health says so. On a house already set up with
-  nothing remembered, they stay off (drop-in asks first) until the file reads.
+  nothing remembered, they stay off (drop-in asks first) until you set them again.
   Deleting a line from `.env` no longer turns one of these back on: set it in
   Settings, or write the line.
 * **A settings file that can't be read no longer turns anything on.** <!-- manual: none (a fix; Health says it) -->

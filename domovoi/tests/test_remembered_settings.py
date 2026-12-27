@@ -126,6 +126,26 @@ def test_a_careful_value_does_not_stick_while_the_database_is_silent(house, name
     assert getattr(start(set_up=False), name) == _default(name)
 
 
+@pytest.mark.parametrize("break_it", [_missing, _empty])
+@pytest.mark.parametrize("name", NAMES)
+def test_restarting_again_and_again_stays_careful(house, name, break_it) -> None:
+    env, start = house
+    break_it(env, name)
+    for _ in range(3):  # nothing written in between
+        assert getattr(start(set_up=True), name) == remembered_settings.CAREFUL[name]
+
+
+@pytest.mark.parametrize("set_up", [True, None])
+def test_a_save_while_careful_keeps_the_others_careful(house, monkeypatch, set_up) -> None:
+    env, start = house
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", env)
+    start(set_up=set_up)  # no file, nothing remembered
+    config_env_writer.write_env_values({"guest_queue_editing": True})
+    after = start()
+    assert after.guest_queue_editing is True
+    assert after.dropin_enabled is False and after.satellite_adoption_enabled is False
+
+
 @pytest.mark.parametrize("name", NAMES)
 def test_a_save_is_the_new_choice(house, monkeypatch, name) -> None:
     env, start = house
