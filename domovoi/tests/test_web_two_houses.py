@@ -126,6 +126,10 @@ const load = async (storage, net, opts = {}) => {
     }
     if (net.status) return reply(net.status, { detail: 'broken' });
     const tok = h['X-Device-Token'];
+    // From outside the home everything but the open routes wants a credential.
+    if (net.outside && tok !== house.token) {
+      return reply(401, { detail: 'You are connecting from outside your home network.', code: 'outside_home' });
+    }
     if (tok !== house.token && !net.unclaimed) {
       return reply(401, { detail: 'X-Device-Token or admin session required' });
     }
@@ -534,6 +538,42 @@ const scenarios = {
     await settle();
     return { got, reads: p.calls.filter((c) => c.url === '/api/health').length };
   },
+  // An outside_home refusal is the house answering: no card, one prompt by
+  // itself, nothing sent again, and the words go once the browser is home.
+  async outside_home() {
+    const net = { house: 'A', outside: true };
+    const p = await load(makeStorage({}), net);
+    const get = async (opts) => { await p.run('apiGet')('/api/y', opts).catch(() => {}); await settle(); };
+    await get({ quiet: true });
+    const first = { prompt: p.Auth.pairModalOpen, outside: p.Auth.outsideHome, card: !!p.card() };
+    p.Auth.closePairModal();
+    await get({ quiet: true });
+    await get();
+    const again = p.Auth.pairModalOpen;
+    const sends = (path) => p.calls.filter((c) => c.url === path).length;
+    const reads = sends('/api/y');
+    await p.post();
+    await p.beat();
+    await p.beat();
+    const writes = sends('/api/x');
+    // A read that succeeds proves nothing (from outside a cookie alone
+    // reads); a change that succeeds does.
+    p.Auth.closePairModal();
+    net.outside = false;
+    net.unclaimed = true;
+    await get({ quiet: true });
+    const afterRead = p.Auth.outsideHome;
+    await p.post();
+    const home = p.Auth.outsideHome;
+    // And so does the ordinary refusal of an unpaired browser at home.
+    net.outside = true;
+    net.unclaimed = false;
+    await get({ quiet: true });
+    net.outside = false;
+    await p.post();
+    return { first, again, writes, reads, card: !!p.card(), reloads: p.reloads(), afterRead, home,
+             refusedAtHome: p.Auth.outsideHome };
+  },
   // A change is asked about even right after the last answer.
   async write_asks_first() {
     const net = { house: 'A' };
@@ -639,7 +679,7 @@ const scenarios = {
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
-         "no_answer_at_pairing,database_down,fresh_id,answerers,write_asks_first,heard_again,health_fails,other_tab_switched,"
+         "no_answer_at_pairing,database_down,fresh_id,answerers,write_asks_first,outside_home,heard_again,health_fails,other_tab_switched,"
          "sockets_held,beat_and_events,open_whats_here,cache_tag")
 
 
@@ -796,6 +836,15 @@ def test_an_unsent_sheet_is_sent_when_the_house_is_back() -> None:
 def test_failed_reads_are_made_again_when_the_house_is_back() -> None:
     src = (STATIC / "data.js").read_text(encoding="utf-8")
     assert src.count("useRetryWhenBack(error, reread);") == 2
+
+
+def test_outside_home_is_the_house_answering_and_asks_once(results) -> None:
+    r = results["outside_home"]
+    assert r["first"] == {"prompt": True, "outside": True, "card": False}
+    assert r["again"] is False, "a read never opens the prompt a second time"
+    assert r["writes"] == 1 and r["reads"] == 3, "nothing is sent again by itself"
+    assert r["card"] is False and r["reloads"] == 0
+    assert r["afterRead"] is True and r["home"] is False and r["refusedAtHome"] is False
 
 
 def test_a_change_is_asked_about_first(results) -> None:
