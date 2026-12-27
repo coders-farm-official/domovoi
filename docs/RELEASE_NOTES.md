@@ -9,6 +9,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: music, podcasts and audiobooks keep playing behind your own <!-- manual: phone-music -->
+  proxy or tunnel** (next iPhone app release). A paired phone now sends your
+  house's pairing key with the audio address for a song, an episode or a
+  book, so a house that asks for sign-in from outside the home no longer
+  stops playback. Nothing changes on a plain home network, and a phone that
+  isn't paired sends nothing.
+
 * **iPhone: away chat and calls now say clearly where the connection stands** <!-- manual: chat, talk -->
   (next iPhone app release). Instead of one small grey line there is a moving
   picture of the cat, a badge, a headline and what happens next: connecting,

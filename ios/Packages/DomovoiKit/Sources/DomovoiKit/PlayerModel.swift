@@ -966,7 +966,11 @@ public final class PlayerModel {
     /// The one call that stands in for `AVQueuePlayer`'s missing move, jump and
     /// previous (MAP §4.2). A folder book hands it the book's **parts** from
     /// ``partIndex`` on instead, so the engine never knows a book is one thing.
-    private func rebuildEngine(offsetSec: Double, keepPlaying: Bool = true) {
+    private func rebuildEngine(
+        offsetSec: Double,
+        keepPlaying: Bool = true,
+        playsOnlyIfModelIsPlaying: Bool = false
+    ) {
         guard let item = current else {
             engine.removeAll()
             return
@@ -978,7 +982,11 @@ public final class PlayerModel {
         // Read before the sources are replaced: a song still loading is not
         // `isPlaying` yet, but it is wanted, and a skip in a skip must not
         // turn that into a pause.
-        let wantsPlay = isPlaying || engine.wantsToPlay
+        // `playsOnlyIfModelIsPlaying` is the proof task's rule: the engine's
+        // own word is not asked, because a real `AVQueuePlayer` can keep a
+        // non-zero rate after `removeAllItems` and would read as wanting to
+        // play on a restore the person left paused.
+        let wantsPlay = playsOnlyIfModelIsPlaying ? isPlaying : (isPlaying || engine.wantsToPlay)
         let urls: [URL]
         if item.parts.count > 1 {
             urls = item.parts[min(partIndex, item.parts.count - 1)...]
@@ -992,6 +1000,7 @@ public final class PlayerModel {
         if keepPlaying && wantsPlay { engine.play() }
         updatePosition()
         syncShowsPause()
+        proofThenRebuild(offsetSec: offsetSec)
     }
 
     private func syncShowsPause() {
@@ -1008,11 +1017,13 @@ public final class PlayerModel {
     /// A server-relative path resolves against the active server; a phone
     /// song's own URL passes through (`PlayerController.kt:266`).
     ///
-    /// **No token in it.** Every audio route this reads is open on the server,
-    /// so `VideoStream.swift`'s query-string token is not repeated — see
-    /// ``AVQueueAudioEngine``.
+    /// **A token only where the gate asks for one.** The three audio routes
+    /// carry `?device_token=` when the phone has a token for the active server
+    /// and none otherwise (``AudioStream``, which says why this repeats
+    /// `VideoStream.swift`'s query-string token after all). Every other path
+    /// is the bare address.
     private func resolve(_ pathOrURI: String) -> URL? {
-        pathOrURI.hasPrefix("/") ? URL(string: client.absolute(pathOrURI)) : URL(string: pathOrURI)
+        AudioStream.url(for: pathOrURI, client: client)
     }
 
     /// Recover from a stopped engine with a queue still loaded
@@ -1037,6 +1048,64 @@ public final class PlayerModel {
         isPlaying = true
         refreshNowPlaying()
     }
+
+    /// A cold identity gate (nothing proved on this network yet, or the
+    /// proof ran out) leaves an audio address with **no token**
+    /// (``AudioStream``), which a house behind its own proxy answers with a
+    /// 401 and the player with silence. Every move that hands the engine its
+    /// sources ends in ``rebuildEngine(offsetSec:keepPlaying:)``, and that
+    /// calls this once, so a play, a skip, a part advance and a seek all take
+    /// the proof the same way.
+    ///
+    /// It acts only when the phone is paired, the current item has a gated
+    /// address and the gate says "not proved" (a warm gate costs nothing).
+    /// It takes the proof (``DomovoiClient/prepareIdentity(forAddress:wsUpgrade:)``
+    /// has its own time bound), and then hands the engine the same sources
+    /// again **only if the bare item is not doing fine**: failed, or still
+    /// not ready. A house that is not behind a proxy plays the bare address,
+    /// and a rebuild would re-buffer it; the next natural rebuild picks the
+    /// token up.
+    ///
+    /// The rebuild is at `offsetSec`, the place the caller meant, not at the
+    /// engine's clock: an item that failed or has not loaded reports 0, and
+    /// a resumed book or podcast must not start over (nor save 0). Whether it
+    /// plays is the **live** `isPlaying` after the wait (alone: see
+    /// `playsOnlyIfModelIsPlaying`; `playNow` and `resumeLocal` set it before
+    /// this fires), not what the caller passed: a
+    /// `resumeLocal` rebuilds with `keepPlaying: false` and plays afterwards,
+    /// and a pause in the meantime stays a pause. A rebuild by anyone else
+    /// cancels this one.
+    private func proofThenRebuild(offsetSec: Double) {
+        proofRebuild?.cancel()
+        proofRebuild = nil
+        guard let item = current, client.deviceToken != nil else { return }
+        let paths = item.parts.count > 1 ? item.parts.map(\.src) : [item.src]
+        guard paths.contains(where: { AudioStream.needsProof($0, client: client) }) else { return }
+        let stamp = (item.uid, index, partIndex, playHereGen)
+        let address = client.baseURL
+        let house = self.client
+        // Weak across the await: the wait must not keep a model (and what it
+        // holds) alive past the screen that owns it.
+        proofRebuild = Task { [weak self] in
+            await house.prepareIdentity(forAddress: address, wsUpgrade: false)
+            guard let self, !Task.isCancelled,
+                  let now = self.current,
+                  (now.uid, self.index, self.partIndex, self.playHereGen) == stamp,
+                  paths.contains(where: { AudioStream.hasToken($0, client: self.client) })
+            else { return }
+            switch self.engine.status {
+            case .idle, .failed: break
+            case .readyToPlay, .playing: return
+            }
+            self.rebuildEngine(offsetSec: offsetSec, keepPlaying: true, playsOnlyIfModelIsPlaying: true)
+        }
+    }
+
+    /// The proof-then-rebuild task, for a case that has to wait for it.
+    func settleProofForTests() async { await proofRebuild?.value }
+
+    /// The task that takes the server's proof after a rebuild that found none.
+    private var proofRebuild: Task<Void, Never>?
 
     private func advanceItem() {
         guard index < queue.count - 1 else { return }
@@ -1481,6 +1550,15 @@ public final class PlayerModel {
             // for the plugin rule — anything but a station): it plays on.
             queue = plan.kept
             index = plan.keptIndex
+            // The engine still holds the removed entries behind it, with the
+            // old house's `device_token` in their addresses (``AudioStream``):
+            // they would play when this one ends. Hand it what is left. A
+            // rebuild, not a trim of the queued items: the protocol has no
+            // removal, and the model's `engineBase` / the engine's own
+            // `currentIndex` are worked out from the sources the engine was
+            // last handed, so removing some behind its back would leave the
+            // two out of step. The cost is one re-buffer of the playing item.
+            rebuildEngine(offsetSec: engine.currentTimeSec, keepPlaying: true)
         }
         refreshNowPlaying()
     }

@@ -346,6 +346,11 @@ final class PlayerHouse: Sendable {
         StubURLProtocol.recorded.compactMap { $0.url?.path }
     }
 
+    /// ``paths`` without the identity proof (`/api/health`): a play on a gate
+    /// that has proved nothing yet takes one (``AudioStream``), which is not
+    /// a save or a read of the player's.
+    static var pathsButHealth: [String] { paths.filter { $0 != "/api/health" } }
+
     static func methods(for path: String) -> [String] {
         StubURLProtocol.recorded
             .filter { $0.url?.path == path }
