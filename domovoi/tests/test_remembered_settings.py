@@ -188,7 +188,7 @@ def test_going_back_to_the_open_setting_is_said_in_the_file(house) -> None:
     assert start().dropin_enabled is True
 
 
-@pytest.mark.parametrize("content", [b"\x00" * 64, b"DROPIN_ENABLED\n", b"DROPIN_ENABLED=false\x00\n"])
+@pytest.mark.parametrize("content", [b"\x00" * 64, b"DROPIN_ENABLED\n", b"BOT_NAME=x\n\x00\x00\n"])
 def test_a_damaged_file_is_not_read_as_no_choice(house, content) -> None:
     env, start = house
     env.write_text("DROPIN_ENABLED=false\n", encoding="utf-8")
