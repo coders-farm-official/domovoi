@@ -374,7 +374,7 @@ extension RoomEngine {
     /// core lists it. Sent once: every caller returns straight after.
     func tellStopped(claim: Int?, utt: Int?, reason: String) {
         let revoked = claim != nil && claims.revoked(claim)
-        if let frame = WakeClaim.stoppedFrame(claim: claim, revoked: revoked, utt: utt, reason: reason) { send(frame) }
+        if let frame = WakeClaim.stoppedFrame(claim: claim, revoked: revoked, utt: utt, reason: reason) { sendThenMicState(frame) }
     }
 
     func onError(reason: String?, code: String?) {

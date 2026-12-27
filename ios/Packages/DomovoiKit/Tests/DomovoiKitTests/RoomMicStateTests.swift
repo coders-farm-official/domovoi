@@ -208,4 +208,66 @@ final class RoomMicStateTests: XCTestCase {
         sayReady(r, third, Self.withMic)
         XCTAssertEqual([false], states(third))
     }
+
+    // MARK: - the house's last word
+
+    /// Mute, then a quick unmute, then a late `capture_cancel` with reason
+    /// `muted` (the turn that began before the first tap): the house must
+    /// end up with `mic_state {muted: false}` as its last word.
+    func testAMuteQuickUnmuteAndALateMutedCancelEndsWithTheCurrentState() throws {
+        let r = rig()
+        XCTAssertTrue(r.engine.start())
+        let s = try socket(r, 0)
+        sayReady(r, s, Self.withMic + ["capture_cancel", "wake_claim"])
+        r.engine.setMuted(true)
+        r.engine.setMuted(false)
+        r.engine.tellStopped(claim: nil, utt: 7, reason: WakeClaim.muted)
+        XCTAssertNotNil(s.first("capture_cancel"))
+        XCTAssertEqual([false, true, false, false], states(s))
+        XCTAssertEqual("mic_state", s.types().last)
+        // And a late `quiet_end` the same way.
+        r.engine.sendThenMicState(WakeClaim.stoppedFrame(claim: 3, revoked: true, utt: nil, reason: WakeClaim.muted) ?? [:])
+        XCTAssertNotNil(s.first("quiet_end"))
+        XCTAssertEqual("mic_state", s.types().last)
+        XCTAssertEqual(false, states(s).last ?? nil)
+    }
+
+    /// A `ready.features` that is not a list of names lists nothing: no
+    /// `mic_state`, and no crash.
+    func testAMalformedFeaturesListSendsNothingAndDoesNotCrash() throws {
+        for features in [#""mic_state""#, #"{"mic_state":true}"#, "[1,null,true]", "null", "42"] {
+            let r = rig()
+            XCTAssertTrue(r.engine.start())
+            let s = try socket(r, 0)
+            let before = s.all("volume_status").count
+            s.say(#"{"type":"ready","protocol_version":"0.1","room_id":"kitchen","features":\#(features)}"#)
+            waitFor("ready handled") { r.engine.ready && s.all("volume_status").count > before }
+            r.engine.setMuted(true)
+            r.engine.setMuted(false)
+            XCTAssertNil(s.first("mic_state"), features)
+            r.engine.stop()
+        }
+    }
+
+
+    /// A battery report between the minutes replays the minute's facts, but
+    /// its `mic_expected` is the Mute at send time, not the cached one.
+    func testABatteryReportCarriesTheMuteAtSendTimeNotTheCachedOne() throws {
+        let r = rig()
+        XCTAssertTrue(r.engine.start())
+        let s = try socket(r, 0)
+        sayReady(r, s, Self.withMic + ["health"])
+        let run = r.engine.shared.withLock { $0.run }
+        r.engine.healthTick(run: run)          // caches the minute's facts: open
+        XCTAssertEqual(.bool(true), s.all("health").last?["mic_expected"])
+        let before = s.all("health").count
+        r.engine.setMuted(true)
+        r.engine.sendBattery(r.engine.parts.device.battery(), now: 0)
+        XCTAssertEqual(before + 1, s.all("health").count)
+        XCTAssertEqual(.bool(false), s.all("health").last?["mic_expected"])
+        r.engine.setMuted(false)
+        r.engine.sendBattery(r.engine.parts.device.battery(), now: 0)
+        XCTAssertEqual(.bool(true), s.all("health").last?["mic_expected"])
+    }
 }
+

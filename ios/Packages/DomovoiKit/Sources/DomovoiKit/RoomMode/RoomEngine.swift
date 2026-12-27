@@ -163,6 +163,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         var afterWake: (@Sendable () -> Void)?
         /// After the greeting's mute check, before the capture loop.
         var afterGreeting: (@Sendable () -> Void)?
+        /// After the turn's Mute count was taken and just before the
+        /// `wake_claim` goes out: a test lands a Mute in that window.
+        var beforeClaim: (@Sendable () -> Void)?
+        /// Just before the trigger `utterance_start` goes out.
+        var beforeUtteranceStart: (@Sendable () -> Void)?
     }
     let seams = RoomLock(Seams())
 
@@ -512,12 +517,15 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         // it sends (``RoomEngine/quietListen(_:_:claim:decision:)``,
         // ``RoomEngine/callFrame(_:_:)``, ``RoomEngine/capture(_:_:trigger:ack:wakeMS:preSpeech:wakeScore:wakeWord:claim:inCallCommand:)``),
         // so no audio frame follows the cancel that tells the house of it.
-        store.setMuted(on)
         sendLock.lock()
         shared.withLock { s in
             s.muted = on
             if on { s.muteCount += 1 }
         }
+        // Saved under the same lock, so two taps never leave the saved
+        // state and the engine's disagreeing. (Lock order: sendLock, then
+        // shared; the store takes neither.)
+        store.setMuted(on)
         if on { muteQuietStream() }
         // Still under the send lock: the frame says the Mute as it is now,
         // and a `ready` landing at the same time says it after this one.
@@ -534,9 +542,44 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     /// moment of sending, never carried from an earlier one. The caller holds
     /// ``sendLock``, so two of these never cross.
     func sendMicState() {
-        let (muted, ready, features): (Bool, Bool, Set<String>) = shared.withLock { ($0.muted, $0.ready, $0.features) }
-        guard ready, features.contains(RoomProtocol.micStateAbility) else { return }
-        send(RoomProtocol.micState(muted: muted))
+        // The socket is read in the same block as `ready` and `features`, so
+        // a reconnect between the reads can't send to a socket the house has
+        // not accepted.
+        let (muted, socket): (Bool, (any RoomSocket)?) = shared.withLock { s in
+            (s.muted, s.ready && s.features.contains(RoomProtocol.micStateAbility) ? s.socket : nil)
+        }
+        guard let socket else { return }
+        _ = socket.sendText(RoomProtocol.text(RoomProtocol.micState(muted: muted)))
+    }
+
+    enum GuardedSend { case sent, failed, muted }
+
+    /// A frame that tells the house this phone's microphone is open (a
+    /// `wake_claim`, a trigger `utterance_start`): sent under ``sendLock``
+    /// only if the phone is not muted now and no Mute was tapped since
+    /// `mutes` (the turn's count). Then the Mute is said again, so the
+    /// house's last word is always the current one (it takes these frames as
+    /// proof of an open microphone).
+    func sendUnlessMuted(_ frame: RoomProtocol.Frame, mutes: Int) -> GuardedSend {
+        sendLock.lock()
+        defer { sendLock.unlock() }
+        let muted = shared.withLock { $0.muted || $0.muteCount != mutes }
+        if muted { return .muted }
+        let ok = send(frame)
+        if ok { sendMicState() }
+        return ok ? .sent : .failed
+    }
+
+    /// `frame`, then the Mute as it is now: for what says the microphone
+    /// stopped (`capture_cancel`, `quiet_end`), which a late `muted` one
+    /// would otherwise leave the house believing after an unmute.
+    @discardableResult
+    func sendThenMicState(_ frame: RoomProtocol.Frame) -> Bool {
+        sendLock.lock()
+        defer { sendLock.unlock() }
+        let ok = send(frame)
+        if ok { sendMicState() }
+        return ok
     }
 
     /// A mute after a quiet stream already over, whose turn may still be
