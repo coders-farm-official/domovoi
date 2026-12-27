@@ -1945,7 +1945,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     if refused_model is not None:
         response = Response(
             text=refused_model, session_id=session_id, matched_handler=None, matched_path="qa",
-            online=ctx.online, expect_followup=False,
+            online=ctx.online, expect_followup=False, own_words=True,
         )
         await _persist_turn(
             session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,

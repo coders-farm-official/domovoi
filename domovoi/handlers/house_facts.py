@@ -45,7 +45,7 @@ from domovoi.models import Context, Intent, Response
 
 
 class HouseFactsHandler(Handler):
-    own_words = True            # explains the wake word and the assistant
+    says_own_name = True        # its fixed lines say the name
     name = "house_facts"
     # band rationale: identity cluster, right after help (105) and help_desk
     #   (106). Every pattern is a whole closed question about the assistant
@@ -171,7 +171,9 @@ class HouseFactsHandler(Handler):
         house's own settings, never the model or the internet."""
         kind = house_facts.self_question(m.group(0))
         if kind == "wake":
-            text = await house_facts.wake_answer(ctx.app, ctx.room_id, None)
+            # Saying the wake word is the point of this answer.
+            return Response(text=await house_facts.wake_answer(ctx.app, ctx.room_id, None),
+                            session_id=ctx.session_id, matched_handler=self.name, own_words=True)
         elif kind == "name":
             text = house_facts.name_answer()
         elif kind == "version":

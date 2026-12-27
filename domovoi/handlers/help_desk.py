@@ -173,7 +173,7 @@ async def _index(session: AsyncSession):
 
 
 class HelpDeskHandler(Handler):
-    own_words = True            # explains the wake word and the assistant
+    says_own_name = True        # its fixed lines say the name
     name = "help_desk"
     # band rationale: right after help (105), with the identity cluster.
     #   Every pattern starts "how do I / how to / where do I / is there a

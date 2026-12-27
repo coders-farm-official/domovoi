@@ -4,6 +4,7 @@ for fixed words of the house's own, and a new one is added here on purpose."""
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from pathlib import Path
 
 from domovoi.handlers import HANDLERS
@@ -12,10 +13,10 @@ PACKAGE = Path(__file__).resolve().parent.parent
 
 
 def test_which_handlers_opt_out() -> None:
-    assert sorted(h.name for h in HANDLERS if h.own_words) == [
-        "guest_wifi", "help", "help_desk", "house_facts", "wifi"]
+    assert sorted(h.name for h in HANDLERS if h.own_words) == ["guest_wifi", "wifi"]
     assert sorted(h.name for h in HANDLERS if h.says_own_name) == [
-        "homelab", "media_search", "music", "printing", "voice", "voice_profile"]
+        "help", "help_desk", "homelab", "house_facts", "media_search", "music", "printing",
+        "voice", "voice_profile"]
 
 
 def test_which_calls_opt_out() -> None:
@@ -34,6 +35,7 @@ def test_which_calls_opt_out() -> None:
                 if name == "own_words" and not (
                         isinstance(value, ast.Constant) and value.value is False):
                     found.append(path.relative_to(PACKAGE).as_posix())
-    assert sorted(found) == [
-        "handlers/chat_mode.py", "handlers/documents.py", "handlers/double_check.py",
-        "handlers/intercom.py", "held_announcements.py", "router.py"]
+    assert Counter(found) == {
+        "handlers/chat_mode.py": 1, "handlers/documents.py": 1, "handlers/double_check.py": 1,
+        "handlers/house_facts.py": 1, "handlers/intercom.py": 1, "held_announcements.py": 1,
+        "room_voice.py": 2, "router.py": 2}

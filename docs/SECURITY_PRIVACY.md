@@ -4986,8 +4986,8 @@ left out; if the list can't be read, the last one read is used.
 
 The filter is on by default: every spoken reply and announcement goes through
 it unless the code says the line is the house's own. Not filtered: the
-greetings an admin types for the house to say on waking; the help, help-desk
-and about-this-house answers, which explain the wake word; spoken Wi-Fi details
+greetings an admin types for the house to say on waking; the answer to "what's
+your wake word"; spoken Wi-Fi details
 (a password with a word missing is wrong); and what a chat only shows on screen.
 The music, printing, home-server, media-search, and voice replies
 keep the assistant's name, a song title holding it included.
