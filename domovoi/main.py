@@ -4066,12 +4066,16 @@ class _AdminDropInEndBody(BaseModel):
     room_id: str
 
 
-def _muted_refusal(room_id: str) -> JSONResponse:
-    """A drop-in refused for a muted microphone: the code, and the words."""
-    return JSONResponse(status_code=409, content={
-        "detail": mic_state.CODE,
-        "message": mic_state.refusal(app, room_id) or mic_state.ONE,
-    })
+async def _muted_refusal(room_id: str, *, asking: bool = False) -> JSONResponse:
+    """A drop-in refused for a muted microphone: the code, and the words.
+    ``asking``: the muted room is the one the call was to start from, so it
+    is named ("that room" would read as the one called)."""
+    words = mic_state.refusal(app, room_id) or mic_state.ONE
+    if asking:
+        from domovoi import calls_store
+
+        words = mic_state.in_room(words, await calls_store.room_label_now(room_id))
+    return JSONResponse(status_code=409, content={"detail": mic_state.CODE, "message": words})
 
 
 @app.post(
@@ -4134,8 +4138,9 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
             "target_offline": 404,
         }.get(code, 409)
         if code in (mic_state.CODE, "initiator_muted"):
-            return _muted_refusal(
-                body.initiator_room if code == "initiator_muted" else body.target_room)
+            asking = code == "initiator_muted"
+            return await _muted_refusal(
+                body.initiator_room if asking else body.target_room, asking=asking)
         raise HTTPException(status_code=status, detail=code)
 
     initiator = mic_state.target_for(app, body.initiator_room)
@@ -4166,8 +4171,9 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
 
     refusal = await initiator._begin_dropin(target, rooms=checked, still_wanted=still_wanted)
     if refusal == mic_state.CODE:
-        return _muted_refusal(
-            body.initiator_room if mic_state.is_muted(initiator) else body.target_room)
+        asking = mic_state.is_muted(initiator)
+        return await _muted_refusal(
+            body.initiator_room if asking else body.target_room, asking=asking)
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
     # _begin_dropin refuses under the lock (already paired) or tears down if

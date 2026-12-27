@@ -4,14 +4,15 @@ A muted microphone is never opened for someone else: a drop-in or a
 listen-in to it is refused, one already on ends, and a call a person placed
 or answered stays up but is told (owner decision 2026-12-27).
 
-What tells the house, in order of speed: the ``mic_state`` frame (a device
-that declared ``mic_state``), a ``capture_cancel`` / ``quiet_end`` with
-reason ``"muted"``, and the health sample's ``mic_expected`` (1.6.x devices,
-up to a minute late; not read from a device that sends ``mic_state``). A
-wake word heard from a device says it is open. A
-hardware mute button can't be known. The last known state is kept per device
-(across reconnects, and read back from the health table after a restart):
-unknown is the only thing treated as open.
+What tells the house: a device that declared ``mic_state`` says so itself,
+with that frame, and nothing else changes what is known of it; before the
+first one after ``ready`` a call to it waits a moment (:func:`settled`).
+For the others, in order of speed: a ``capture_cancel`` / ``quiet_end`` with
+reason ``"muted"``, and the health sample (``muted``, else ``mic_expected``;
+up to a minute late), with a wake word heard from the device saying it is
+open. A hardware mute button can't be known. The last known state is kept per
+device (across reconnects, and read back from the health table after a
+restart): unknown is the only thing treated as open.
 """
 
 from __future__ import annotations
@@ -39,6 +40,9 @@ _REPLAY_CHANGES = ("seq", "ts", "battery", "soc_temp_c")
 #: keeps only the newest (calls from away) loses all but the end.
 _FRAME_BYTES = 640
 _FRAME_SEC = 0.02
+#: How long after ``ready`` a call waits for a ``mic_state`` device's first
+#: word of its Mute. It sends it at once; this bounds one that doesn't.
+REPORT_WAIT_SEC = 2.0
 #: A person on a call is told aloud at most this often.
 _SAID_EVERY_SEC = 5.0
 #: The telling in flight (kept so none is collected).
@@ -90,16 +94,32 @@ def target_for(app: Any, room_id: str | None) -> Any | None:
     return _open_device(app, room_id or "") or speaker
 
 
-def refusal(app: Any, room_id: str | None) -> str | None:
+def refusal(app: Any, room_id: str | None, *, name: str | None = None) -> str | None:
     """Why no microphone of ``room_id`` may be opened, in words; None when
-    one may (or the reason isn't mute)."""
+    one may (or the reason isn't mute). ``name``: the room's name, where
+    "that room" would be read as another one (the asking room's refusal)."""
     devices = _devices(app, room_id or "")
     muted = [s for s in devices if is_muted(s)]
     if not muted or _open_device(app, room_id or "") is not None:
         return None
-    if len(devices) == 1:
-        return ONE
-    return ALL if len(muted) == len(devices) else ONLY
+    words = ONE if len(devices) == 1 else ALL if len(muted) == len(devices) else ONLY
+    return words if name is None else in_room(words, name)
+
+
+def in_room(words: str, name: str) -> str:
+    """``words`` naming the room."""
+    return words.replace("That room's", f"The {name}'s").replace("that room", f"the {name}")
+
+
+def _says_muted(sample: dict[str, Any]) -> bool | None:
+    """What a health sample says of Mute, None when nothing. ``muted`` where
+    the device sends it: a microphone that isn't capturing yet isn't muted.
+    Older software and the room apps send only ``mic_expected``."""
+    muted = sample.get("muted")
+    if isinstance(muted, bool):
+        return muted
+    expected = sample.get("mic_expected")
+    return not expected if isinstance(expected, bool) else None
 
 
 async def recall(session: Any) -> None:
@@ -118,17 +138,17 @@ async def recall(session: Any) -> None:
     except Exception as e:  # noqa: BLE001 — unknown, then
         log.debug("mic state: %s's last health sample unreadable (%s)", sid, type(e).__name__)
         return
-    if row is not None and (row.get("sample") or {}).get("mic_expected") is False:
+    if row is not None and _says_muted(row.get("sample") or {}) is True:
         states.setdefault(sid, True)
 
 
 async def from_health(session: Any, sample: dict[str, Any]) -> None:
-    """The health sample's ``mic_expected``, for a device that has no quicker
-    word. A resent copy of the last one (a phone's battery report) says
+    """The health sample's word on Mute, for a device that has no quicker
+    one. A resent copy of the last one (a phone's battery report) says
     nothing new, and may be older than what is already known."""
-    expected = sample.get("mic_expected")
+    muted = _says_muted(sample)
     abilities = getattr(session, "abilities", None)
-    if (not isinstance(expected, bool) or not getattr(session, "mic_enabled", True)
+    if (muted is None or not getattr(session, "mic_enabled", True)
             or (abilities is not None and abilities.allows(ABILITY))):
         return
     rest = {k: v for k, v in sample.items() if k not in _REPLAY_CHANGES}
@@ -140,7 +160,60 @@ async def from_health(session: Any, sample: dict[str, Any]) -> None:
     seen = all_seen.get(session.satellite_id)
     all_seen[session.satellite_id] = rest
     if rest != seen:
-        await heard(session, not expected)
+        await heard(session, muted)
+
+
+def declares(session: Any) -> bool:
+    abilities = getattr(session, "abilities", None)
+    return abilities is not None and abilities.allows(ABILITY)
+
+
+def expect_report(session: Any) -> None:
+    """A device that will say its Mute is about to be registered, or sent
+    ``ready``: until it has said, the house doesn't know it. The second call
+    starts the wait afresh, from ``ready``."""
+    if declares(session):
+        event = getattr(session, "_mic_report", None)
+        if event is None or event.is_set():
+            session._mic_report = asyncio.Event()
+        session._mic_report_by = time.monotonic() + REPORT_WAIT_SEC
+
+
+def reported(session: Any) -> None:
+    """Its ``mic_state`` came."""
+    event = getattr(session, "_mic_report", None)
+    if event is not None:
+        event.set()
+
+
+async def settled(*sessions: Any) -> None:
+    """Before a microphone is opened: wait out, briefly, a device that has
+    just connected and not yet said whether it is muted. One that never says
+    is then taken as last known, and the log says so."""
+    for session in sessions:
+        event = getattr(session, "_mic_report", None)
+        if event is None or event.is_set():
+            continue
+        # The deadline moves once, when ``ready`` goes: read each time.
+        while not event.is_set() and (left := session._mic_report_by - time.monotonic()) > 0:
+            try:
+                await asyncio.wait_for(event.wait(), left)
+            except asyncio.TimeoutError:
+                pass
+        if event.is_set():
+            continue
+        event.set()  # said once; later calls don't wait
+        log.warning("mic state: %s declared mic_state and hasn't said; going on what was last known",
+                    session.satellite_id)
+
+
+async def woke(session: Any) -> None:
+    """A wake word or a button press from the device: its microphone is
+    open. Not from one that sends ``mic_state``: such a frame may have been
+    on its way when Mute was pressed, and the device says so itself."""
+    abilities = getattr(session, "abilities", None)
+    if abilities is None or not abilities.allows(ABILITY):
+        await heard(session, False)
 
 
 async def heard(session: Any, muted: bool) -> None:
