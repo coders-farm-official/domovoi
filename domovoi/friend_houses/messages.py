@@ -873,6 +873,13 @@ async def wake_phrases() -> list[str]:
     return known_wake_phrases()
 
 
+async def load_trained() -> None:
+    """At start: read the trained words, but keep no in-use list. No device
+    has said its word yet, so until one is read every word is left out."""
+    await wake_phrases()
+    _LAST_IN_USE.clear()
+
+
 def safe_name(name: str, phrases: list[str]) -> str:
     """A friend house's name as the rooms may say it: the same filter as
     its messages (a house can call itself "Hey Jarvis"; R6 FH-7)."""
