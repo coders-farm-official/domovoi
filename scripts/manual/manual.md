@@ -3291,8 +3291,10 @@ off](#node:ai-off).
 - **"This isn't the house this page was opened on"**: something else is
   answering at the address, usually because the computer changed Wi-Fi. The
   page has stopped sending and keeps what you typed; it carries on by itself
-  when your house answers again. Some hotel sign-in pages leave the page just
-  unable to reach the house, with no message. If your house was set up again
+  when your house answers again. A hotel or proxy sign-in page may instead bring
+  up **This page can't tell which house this is**, or leave the page unable to
+  reach the house with no message. For your own proxy, let `/api/house` through
+  without its sign-in. If your house was set up again
   from scratch, or put back to 1.6.1 or earlier, the message stays: if so, and you're on
   your home network, open what's here. If you meant to use the other house, press
   **Open what's here**, then **Yes, open it**, and only on a Wi-Fi you trust.
