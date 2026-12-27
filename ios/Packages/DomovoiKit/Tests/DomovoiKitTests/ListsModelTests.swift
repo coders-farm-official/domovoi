@@ -398,7 +398,7 @@ final class ListsModelTests: XCTestCase {
         XCTAssertEqual(2, model.selectedID)
 
         let hold = Hold()
-        defer { hold.release.open() }
+        defer { hold.parked.open(); hold.release.open() }
         house.hold.set(hold)
         house.goneDetail.set([2])
         house.afterGone.set([House.list(1, "To-do", position: 1, open: 0)])
@@ -414,6 +414,11 @@ final class ListsModelTests: XCTestCase {
 
         hold.release.open()
         await settleUntil({ hold.returned.current }, "the first re-read being let go")
+        // The stub has returned; the answer still has to cross the session and
+        // reach the read's own task on the main actor before it can (wrongly)
+        // be filed. There is no counter for a dropped answer to wait on, so
+        // the main actor is given its turns.
+        await everythingLands()
         XCTAssertEqual([1], model.loadedLists?.map(\.id), "the old read put the deleted list back")
     }
 
