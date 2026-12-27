@@ -955,6 +955,59 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertEqual(m.call?.phase, .ended("It stopped ringing before it was answered."))
     }
 
+    /// PINNED, not endorsed: standing down while a room is ringing (the app
+    /// goes home, or off the screen) ends the ring as `failed`, which the
+    /// system's call screen shows as a failed call, and says nothing missed:
+    /// no notification. Whether a ring the phone stood down on should be
+    /// "missed" is a product question (asked of Core); this test is the
+    /// current answer, so a change to it is a decision rather than a drift.
+    private func ringingRoom(_ m: AwayCallsModel) async {
+        await listening(m)
+        link.event("call.listen", ["type": "ring", "call_id": callID,
+                                   "from": ["kind": "room", "room_id": "kitchen", "label": "Kitchen"]])
+        await waitFor("it rang") { m.call?.phase == .ringing && self.ringer.rung.count == 1 }
+    }
+
+    private func standDown(away: Bool, active: Bool) async {
+        let m = model()
+        await ringingRoom(m)
+        m.update(away: away, active: active)
+        XCTAssertEqual(m.call?.phase, .ended(CallsStrings.connectionLost))
+        XCTAssertEqual(ringer.stopped, [.failed])
+        XCTAssertTrue(ringer.missedCalls.isEmpty, "stood down: not a missed call")
+    }
+
+    func testGoingHomeWhileRingingEndsTheRingWithoutAMissedCall() async {
+        await standDown(away: false, active: true)
+    }
+
+    func testLeavingTheScreenWhileRingingEndsTheRingWithoutAMissedCall() async {
+        await standDown(away: true, active: false)
+    }
+
+    func testGoingHomeAndOffScreenWhileRingingEndsTheRingWithoutAMissedCall() async {
+        await standDown(away: false, active: false)
+    }
+
+    /// And the house's later word on that ring, a timeout, changes nothing:
+    /// the call is already over, so no "missed" comes afterwards either.
+    func testATimeoutAfterStandingDownSaysNothing() async {
+        let m = model()
+        await ringingRoom(m)
+        m.update(away: false, active: true)
+        XCTAssertEqual(ringer.stopped, [.failed])
+        let phase = m.call?.phase
+        // The ring_cancel as the house would send it, on a link that is
+        // still open (the stand-down stops the listen, so nothing reads it;
+        // if that ever changes, the call's state guard must still hold).
+        link.event("call.listen", ["type": "ring_cancel", "call_id": callID, "reason": "timeout"])
+        // Listening again would read it; the guard is what must hold then.
+        m.update(away: true, active: true)
+        XCTAssertEqual(m.call?.phase, phase)
+        XCTAssertEqual(ringer.stopped, [.failed], "no second stop")
+        XCTAssertTrue(ringer.missedCalls.isEmpty)
+    }
+
     /// Each failure carries the action it offers: a message, where the room
     /// couldn't be reached. A real hang-up offers none.
     func testAFailedCallOffersAMessageAndAHangUpOffersNothing() async {
