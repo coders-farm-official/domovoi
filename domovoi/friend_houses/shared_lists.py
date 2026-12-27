@@ -81,9 +81,8 @@ async def _safe_text(value: str, phrases: list[str] | None = None, *,
 
     phrases = phrases if phrases is not None else await messages.wake_phrases()
     value = " ".join(str(value).split())[:cap]
-    # In a worker thread: the sound match asks the speech model for each
-    # word, and a friend's text must never hold the core's event loop
-    # (R8M-FRIEND-3).
+    # In a worker thread: a friend's text, however long, must never hold
+    # the core's event loop (R8M-FRIEND-3).
     cleaned = await asyncio.to_thread(messages.safe_to_say, value, phrases, limit=10_000)
     return " ".join(cleaned.split())[:cap].strip()
 

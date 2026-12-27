@@ -159,6 +159,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Answers are checked so they don't say the wake word aloud.** A wake word <!-- manual: talk -->
   in something a model wrote is left out. This helps against slips; it is not
   a guarantee.
+* **Domovoi no longer drops names that sound like a wake word.** Only a whole <!-- manual: talk -->
+  wake word is left out of what it says aloud, friends' messages included, so
+  "Alex" is no longer taken for "Alexa". The other side of this: a word that
+  only sounds like a wake word is now said, and might wake a speaker. A name
+  that is exactly a wake word, such as a dog called Jarvis, is still left out.
+  A wake word you respelled for the training voices is matched as you
+  respelled it, so its usual spelling is now said.
 * **Reminders and calendar titles don't say the wake word either.** A whole <!-- manual: talk, updates -->
   wake word is left out when Domovoi says a reminder, a calendar event, a
   saved note or an earlier answer; names that only sound close, such as

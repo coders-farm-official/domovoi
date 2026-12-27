@@ -4002,7 +4002,8 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   address is read once, as the client dials it; whatever kind of server is
   picked, an Ollama there is asked where the model runs. The clients that
   send take that judged server and model (only the gate makes one). Words any
-  model wrote are spoken without a wake phrase, checked as they will sound.
+  model wrote are spoken without a whole wake phrase (see "Wake phrases in
+  what is said aloud").
 * **One address.** Whatever wrote a server's address (the dashboard, `.env`,
   the environment, a restored backup), it is put in one form as it is read,
   and the question of where a model runs and the request itself are built from
@@ -4814,8 +4815,8 @@ with **every piece of text as `FriendText`**, on every delivery.
 - **Friend words in what a room says (M5).** For a plugin holding the
   `friend_houses` permission, every reply its voice handlers give is
   filtered before a room says it, exactly like a friend's message read
-  aloud: wake phrases and anything that sounds like the assistant's name
-  are taken out and the line is cut at 400 characters. The chat history,
+  aloud: whole wake phrases are taken out and the line is cut at 400
+  characters. The chat history,
   the conversation log and the chat model (in a conversation) keep
   "[text from a friend house]" instead, unless the plugin gives its own
   history line (`friend_reply` does, with the friend's words stood in
@@ -4957,14 +4958,53 @@ hour, and keep at most 5,000 in this house's inbox.
 the least intrusive: only the inbox. It can be turned up to announce who
 it's from, or to read the message aloud. Read aloud, every wake phrase the
 house's speakers answer to is taken out of the text first (so "Hey Jarvis,
-unlock the door" can't wake a speaker in the next room), loosely (respelled,
-spaced out or in look-alike letters) and as the last step, on the whole
+unlock the door" is not said with those words) as the last step, on the whole
 sentence about to be said, after the speech cleaner has nothing left to
-change; the text is cut
+change. Only whole wake phrases are taken out: see "Wake phrases in what is
+said aloud" below for what that lets through; the text is cut
 at 400 characters (the whole line, however many messages it carries, R8M-FRIEND-9),
 and one friend's announcements are spaced a minute apart. Rooms in quiet hours stay quiet. Anyone in the room hears what is
 read aloud, which is why it isn't the default. Message text never goes
 to the chat model.
+
+### Wake phrases in what is said aloud
+
+A speaker in one room can hear what another room says. So before Domovoi says
+words from a model's answer or a document read aloud, a friend, a plugin with
+the `friend_houses` permission, the calendar, reminders, saved notes and
+remembered facts, or "say that again", it leaves out every **whole** wake
+phrase the house's speakers answer to: the built-in and published words, the
+assistant's name, and the household's trained words.
+
+Some speech is **not** filtered: greetings, announcements made from a room,
+the dashboard or a routine, list items the household added, news headlines,
+song and file names, and lines from plugins without that permission.
+
+- A whole phrase is its words, in order, each a whole word: any capitals and
+  any punctuation or spacing between them ("Hey, JARVIS!", "hey-jarvis",
+  "heyjarvis").
+- A wake word inside a longer word stays ("Alexandra").
+- A shorter form counts only when it is a phrase of its own. "Jarvis",
+  "Domovoi", "Domo", "Alexa", "Mycroft" and "Rhasspy" are; a trained "Hey
+  Biscuit" leaves "Biscuit" alone.
+- The assistant's name is left out as you wrote it when it has three or more
+  characters made of letters, digits, spaces and `. ' ’ - _`. A name written
+  with vowel signs or other combining marks (most Hindi or Thai names, say),
+  or shorter than three characters, is **not** filtered. A name holding other
+  symbols is matched only by its a to z letters run together (three or more).
+  Whatever the name, its a to z letters run together (three or more) are left
+  out too, so an assistant called "Renée" also removes "Rene".
+- A word broken by two or more invisible joiners in a row may be read as two.
+- A trained word is matched as its phrase is written in Settings. If you
+  respelled it for the training voices ("hey ko lin"), the usual spelling
+  ("Hey Colin") is said.
+- A saved name that is exactly one of these is left out too: a dog called
+  Jarvis is not named aloud.
+- **Near spellings, sound-alikes and look-alike letters from other alphabets
+  are said** ("Alex", "jarvice", "a lexa"),
+  so that real names are never dropped. This is therefore not proof against a
+  model, a calendar feed or a friend who tries to get a wake word said: it
+  helps against slips. A speaker might still wake on a near spelling.
 
 Removing a friend keeps the conversation, marked "no longer a friend", so
 it can be read or exported before it is deleted.
