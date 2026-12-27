@@ -3025,7 +3025,9 @@ class StreamSession:
             gate = float(getattr(settings, "dropin_relay_gate_dbfs", -120.0))
             if gate > -120.0 and _pcm_dbfs(data) < gate:
                 return
-            if mic_state.is_muted(self):
+            # A device that says when it is unmuted again. An older one stops
+            # sending by itself, and its audio coming back is the unmute.
+            if mic_state.is_muted(self) and self.abilities.allows(mic_state.ABILITY):
                 return  # muted: a call it stays in gets none of it
             self._dropin_last_audio = asyncio.get_running_loop().time()
             if now < max(self._call_mic_muted_until, self._timer_mic_muted_until):

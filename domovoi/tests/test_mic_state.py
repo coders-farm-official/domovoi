@@ -221,6 +221,9 @@ async def test_the_pairing_itself_refuses_a_muted_side_and_relays_nothing_muted(
     await mic_state.heard(kitchen, False)
     await kitchen._on_audio(b"\x00\x20" * 480)
     assert len(heard) == 1
+    from domovoi.satellite_abilities import Abilities
+
+    kitchen.abilities = Abilities(declared=True, names=frozenset({"mic_state"}))
     kitchen.ws.app.state.mic_muted["k_sat"] = True
     await kitchen._on_audio(b"\x00\x20" * 480)
     assert len(heard) == 1

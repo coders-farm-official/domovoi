@@ -916,6 +916,8 @@ def test_a_mute_undone_while_a_recording_is_set_up_still_leaves_it_off():
 
 def test_a_mute_says_so_to_a_house_that_asks():
     sat, said = _mutable_pc()
+    sat._leds = types.SimpleNamespace(set_state=lambda state: None,
+                                      set_state_if=lambda *a, **k: None)
     sat._core_features = frozenset({"mic_state"})
     sat._set_muted(True)
     sat._input_stream = Stream()
