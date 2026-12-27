@@ -4967,6 +4967,7 @@ class StreamSession:
             # after a disconnect, unlike the live caches around it: it is
             # the room's last known word, and an offline room still has one.
             wake = _clean_wake_slug(ctrl.get("wake_word"))
+            self.wake_word_reported = wake
             if wake is not None:
                 words = getattr(self.ws.app.state, "satellite_wake_word", None)
                 if words is None:
@@ -6438,10 +6439,14 @@ class StreamSession:
 
         can_push = self.abilities.allows("wake_models")
 
+        from domovoi.friend_houses import messages as wake_words
+
         async def both() -> None:
             await wake_default.on_hello(self.room_id, reported, can_push, push,
                                         wake_max=getattr(self, "wake_max", None),
                                         record_max=True)
+            # What the house must not say aloud may have changed with it.
+            await wake_words.wake_phrases()
             # "Tune Domovoi": a room with the word the household moved away
             # from (offline when it moved) is given the other one now, in
             # that word's place in its list (V063).
@@ -9669,6 +9674,9 @@ class StreamSession:
     ) -> bool | None:
         """Inject a TTS-synthesized announcement into this Pi's stream.
 
+        A wake phrase in use in the house is never said (no database read
+        here: the last answer, so nothing waits).
+
         A satellite that is itself on a call doesn't say it then: it is held
         and said once the room's call is over (``_hold_announcement``), and
         this returns True. ``during_call`` says it at once all the same, for
@@ -9767,6 +9775,10 @@ class StreamSession:
         ``announced_to`` list. The dead session is also removed from
         ``active_sessions`` so the next broadcast doesn't try again.
         """
+        from domovoi.friend_houses import messages as wake_words
+
+        if text:
+            text = wake_words.unheard(text, wake_words.known_wake_phrases()) or "."
         # A device whose hello declared `supports` without
         # "announce_after_session_end" never said it plays out-of-turn
         # speech: nothing is sent, and `reason='unsupported'` tells the

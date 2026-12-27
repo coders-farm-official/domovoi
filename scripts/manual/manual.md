@@ -605,13 +605,13 @@ one thing to say for each; this page has them all.
 Wait for the greeting or chime after the wake word, then speak. Words said
 over the greeting aren't heard.
 
-So that one room doesn't set off another, Domovoi leaves a whole wake word
-out when it says an answer, a reminder, a calendar event, a saved note or a
-friend's message (not announcements, greetings, headlines or your own
-lists). Names that only sound close, such as
-"Alex", are kept, so a word that merely sounds like a wake word can still be
-said. A name that is exactly a wake word, such as a dog called Jarvis, is
-left out.
+So that one room doesn't set off another, Domovoi leaves out any whole wake
+word your satellites listen for when it says an answer, a reminder, a title, a
+headline, an announcement or a message. A word nothing listens for is said, so
+someone called Alexa is named unless a room wakes on "Alexa". Names that only
+sound close, such as "Alex", are kept. A name that is exactly a wake word in
+use, such as a dog called Jarvis where a room wakes on "Hey Jarvis", is left
+out.
 
 **If something's wrong**
 

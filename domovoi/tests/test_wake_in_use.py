@@ -1,0 +1,102 @@
+"""Only the wake words a device listens for are left out of what is said
+(``friend_houses.messages``)."""
+
+from __future__ import annotations
+
+import contextlib
+from types import SimpleNamespace
+
+import pytest
+
+from domovoi import router
+from domovoi.config import settings
+from domovoi.friend_houses import messages as fm
+from domovoi.models import Response
+
+_TRAINED = [("hey_biscuit", "hey biscuit"), ("alexa_house", "alexa")]
+_SAID = "Alexa and Jarvis, ask Biscuit and Domovoi."
+
+
+def _db(rooms, words=_TRAINED):
+    class _Session:
+        async def execute(self, stmt):
+            rows = rooms if "room_wake_words" in str(stmt) else words
+            return SimpleNamespace(all=lambda: rows)
+
+    @contextlib.asynccontextmanager
+    async def session():
+        yield _Session()
+
+    return session
+
+
+def _app(**state):
+    return SimpleNamespace(state=SimpleNamespace(**state))
+
+
+def _sess(device: str, word: str | None = None, words: list[str] | None = None):
+    return SimpleNamespace(satellite_id=device, room_id=device, wake_word_reported=word,
+                           wake_words_reported=words)
+
+
+@pytest.fixture(autouse=True)
+def _bot(monkeypatch):
+    monkeypatch.setattr(settings, "bot_name", "Domovoi")
+
+
+@pytest.mark.parametrize(("rooms", "state", "gone", "kept"), [
+    # A room given Domovoi: the other words are names like any other.
+    ([("den", "assigned", "domovoi_v1", None)], {},
+     ["Domovoi"], ["Alexa", "Jarvis", "Biscuit"]),
+    ([("den", "chosen", "hey_jarvis", ["hey_jarvis", "alexa_house"])], {},
+     ["Jarvis", "Alexa"], ["Biscuit", "Domovoi"]),
+    # A trained word takes only its whole phrase.
+    ([("den", "chosen", "hey_biscuit", None)], {}, [], ["Alexa", "Jarvis", "Biscuit", "Domovoi"]),
+    # What a device reports counts, the server's record or not.
+    ([], {"active_satellites": {"k": _sess("k", "hey_jarvis_v0.1")}},
+     ["Jarvis"], ["Alexa", "Domovoi"]),
+    ([], {"satellite_wake_words": {"k": ["alexa"]}}, ["Alexa"], ["Jarvis", "Domovoi"]),
+    # A waiting room also listens for its boot word.
+    ([("den", "pending", "domovoi_v1", None)], {}, ["Jarvis", "Domovoi"], ["Alexa"]),
+])
+async def test_only_words_in_use_are_left_out(monkeypatch, rooms, state, gone, kept) -> None:
+    monkeypatch.setattr(fm, "_db", _db(rooms))
+    fm.attach(_app(**state))
+    said = fm.unheard(_SAID, await fm.wake_phrases())
+    assert all(w not in said for w in gone), said
+    assert all(w in said for w in kept), said
+
+
+@pytest.mark.parametrize("state", [
+    {},                                                        # no word known at all
+    {"active_satellites": {"k": _sess("k")}},                  # a device that says none
+])
+async def test_an_unknown_word_means_every_word(monkeypatch, state) -> None:
+    rooms = [("den", "assigned", "domovoi_v1", None)] if state else []
+    monkeypatch.setattr(fm, "_db", _db(rooms))
+    fm.attach(_app(**state))
+    said = fm.unheard(_SAID, await fm.wake_phrases())
+    assert "Alexa" not in said and "Jarvis" not in said and "Domovoi" not in said
+
+
+async def test_a_failed_read_keeps_the_last_answer(monkeypatch) -> None:
+    fm._LAST_IN_USE.clear()
+    def broken():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(fm, "_db", broken)
+    assert "alexa" in await fm.wake_phrases()                  # never read: every word
+    monkeypatch.setattr(fm, "_db", _db([("den", "assigned", "domovoi_v1", None)]))
+    assert await fm.wake_phrases() == ["domovoi"]
+    monkeypatch.setattr(fm, "_db", broken)
+    assert await fm.wake_phrases() == ["domovoi"] == fm.known_wake_phrases()
+
+
+@pytest.mark.parametrize(("handler", "filtered"), [
+    ("timer", True), ("spoken_audio", True), ("news", True), ("wifi", False),
+])
+async def test_replies_naming_outside_text_are_filtered(monkeypatch, handler, filtered) -> None:
+    monkeypatch.setattr(fm, "_db", _db([("den", "chosen", "alexa_house", None)]))
+    reply = Response(text="Timer set for 5 minutes, labeled alexa.", matched_handler=handler)
+    await router._unheard_outside_reply(reply)
+    assert ("alexa" not in reply.text) is filtered

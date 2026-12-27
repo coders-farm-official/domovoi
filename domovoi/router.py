@@ -1157,6 +1157,29 @@ async def _answer_loud(
     return response
 
 
+#: Handlers whose replies carry names and titles from outside or from what
+#: the household stored. (Reminders, notes, memories, the calendar, documents
+#: and "say that again" filter their own.) Wi-Fi replies are left exact: a
+#: password said with a word missing is wrong.
+_OUTSIDE_TEXT_HANDLERS = frozenset({
+    "dropin", "homelab", "intercom", "library", "lists", "media_search", "music",
+    "music_alias", "music_queue_voice", "music_rooms", "news", "playlist",
+    "printing", "routines", "spoken_audio", "spoken_audio_rooms", "timer",
+    "voice_profile",
+})
+
+
+async def _unheard_outside_reply(response: Response) -> None:
+    """A reply naming a timer's label, a title, a headline or anything a
+    plugin says carries no wake phrase in use."""
+    name = response.matched_handler
+    if not response.text or name is None:
+        return
+    handler = HANDLER_BY_NAME.get(name)
+    if name in _OUTSIDE_TEXT_HANDLERS or getattr(handler, "plugin_slug", None) is not None:
+        response.text = await say_saved(response.text) or "Okay."
+
+
 async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response:
     """Route one turn and record it (`_route_turn`). A turn that raises —
     a handler's or a plugin's bug, the database gone mid-turn — is
@@ -1176,7 +1199,9 @@ async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response
         ctx.fast_paths_only = True
     try:
         with stream_watchdog.turn(ctx):
-            return await _route_turn(intent, ctx, session)
+            response = await _route_turn(intent, ctx, session)
+            await _unheard_outside_reply(response)
+            return response
     except Exception:
         log.exception("turn %r failed while routing; saying so", said(intent.transcript))
         return await _record_failed_turn(

@@ -1389,7 +1389,7 @@ def _qa_think_value(value: Any) -> bool | None:
     return None if choice == "default" else choice == "true"
 
 
-#: The house's wake phrases for :func:`_sayable`, read at most once a minute
+#: The house's wake phrases for :func:`_sayable`, read at most every 5 s
 #: (an answer is filtered a sentence at a time).
 _WAKE_PHRASES: tuple[float, Any, list[str]] | None = None
 
@@ -1399,7 +1399,7 @@ async def _wake_phrases() -> list[str]:
     from domovoi.friend_houses import messages
 
     kept = _WAKE_PHRASES
-    if kept is not None and kept[1] is messages.wake_phrases and time.monotonic() - kept[0] < 60.0:
+    if kept is not None and kept[1] is messages.wake_phrases and time.monotonic() - kept[0] < 5.0:
         return kept[2]
     phrases = await messages.wake_phrases()
     _WAKE_PHRASES = (time.monotonic(), messages.wake_phrases, phrases)

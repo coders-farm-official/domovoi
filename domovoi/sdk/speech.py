@@ -122,6 +122,10 @@ class SpeechAPI:
         length cap. Raises ``ValueError`` for empty text; an engine
         failure raises like the TTS client does. The core process only."""
         text = await self._said(text)
+        if (text or "").strip():
+            from domovoi.friend_houses import messages as wake_words
+
+            text = wake_words.unheard(text, await wake_words.wake_phrases())
         if not (text or "").strip():
             raise ValueError("speech.render: nothing to say")
         import io
