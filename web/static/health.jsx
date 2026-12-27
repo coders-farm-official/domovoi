@@ -186,6 +186,11 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
               : "the Domovoi server isn't answering · rooms show the last known state" });
     } else add({ ...c, tone: 'ok', text: 'answering' });
   }
+  // Only when the server couldn't read its own settings file.
+  if (health && health.settings_problem) {
+    add({ key: 'settings-file', part: 'server', label: 'settings', scope: 'open', order: 2.5,
+          tone: 'err', text: health.settings_problem });
+  }
   {
     const c = { key: 'db', part: 'server', label: 'database', scope: 'open', order: 2 };
     if (!health) add(unread(c));

@@ -17,9 +17,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from domovoi import config_env_writer, off_switches
+from domovoi import config_env_writer, off_switches, settings_file
 
 _cache: dict[str, tuple[tuple[object, ...], str | None]] = {}
+#: The settings file couldn't be read and never was: no flag is on.
+_UNREADABLE = "unreadable"
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off", ""})
 
@@ -47,15 +49,12 @@ def raw(name: str) -> str | None:
     if hit is not None and hit[0] == key:
         return hit[1]
     value = env
-    if value is None and stamp is not None:
-        try:
-            from dotenv import dotenv_values
-
-            for k, v in dotenv_values(Path(path)).items():
-                if k.upper() == name.upper() and v is not None:
-                    value = v
-        except (OSError, ValueError, UnicodeDecodeError):
-            value = None
+    if value is None:
+        state, value = settings_file.value(Path(path), name)
+        if state == settings_file.NEVER:
+            return _UNREADABLE  # asked again next time
+        if state == settings_file.LAST:
+            return value
     _cache[name] = (key, value)
     return value
 
@@ -66,6 +65,8 @@ def flag(name: str, default: bool) -> bool:
     if isinstance(unsaved, bool):  # switched off, .env not written yet
         return unsaved
     v = raw(name)
+    if v == _UNREADABLE:
+        return False  # every flag read here is a permission
     if v is None:
         return default
     t = v.strip().lower()

@@ -9,6 +9,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A settings file that can't be read no longer turns anything on.** <!-- manual: none (a fix; Health says it) -->
+  Domovoi keeps the last answer it read. If it never read one, AI, internet
+  access and "always allow" lookups are off until it can, and Health says so.
 * **With AI off, Domovoi's server doesn't contact the AI server at all.** <!-- manual: none (nothing to do) -->
   Not even to list its models, so turning AI on again can't say in advance
   what is already downloaded. Add-ons' requests to it are refused too.

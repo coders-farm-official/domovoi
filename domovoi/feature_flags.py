@@ -116,6 +116,8 @@ FLAGS: tuple[Flag, ...] = (
          routes=("GET /api/satellites/{satellite_id}/problems",)),
     Flag("house_id", "Which house this is, asked openly before anything is sent.",
          routes=("GET /api/house",)),
+    Flag("settings_problem", "Health says when the settings file couldn't be read.",
+         code=(("web/backend/schemas.py", "settings_problem"),)),
     Flag("build_info", "The build's commit and channel.",
          routes=("GET /api/capabilities/build",)),
     # ── Models ──────────────────────────────────────────────────────

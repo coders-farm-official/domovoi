@@ -26,7 +26,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from domovoi import (
-    admin_auth, chat_access, host_kind, house_id, outside_gate, server_identity, web_hop,
+    admin_auth, ai_features, chat_access, egress, host_kind, house_id, outside_gate, server_identity, settings_file,
+    web_hop,
 )
 from domovoi.build_info import build_info
 from domovoi.config import settings
@@ -862,7 +863,15 @@ async def health(challenge: str | None = None) -> HealthResponse:
         speech=speech,
         identity=identity,
         core_alive=core_alive,
+        settings_problem=_settings_problem(),
     )
+
+
+def _settings_problem() -> str | None:
+    """Reads the household's switches, then says whether that failed."""
+    ai_features.enabled()
+    egress.policy()
+    return settings_file.problem()
 
 
 async def _knows_browser_id(s: Any, request: Request) -> bool:

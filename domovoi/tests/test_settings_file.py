@@ -1,0 +1,103 @@
+"""A settings file that can't be read never turns anything on
+(domovoi/settings_file.py): the last value read stands, and a process that
+never read one takes the careful answer. A file that was never there is a
+new house, and takes the defaults."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from domovoi import ai_features, config_env_writer, egress, live_env, model_place, settings_file
+
+SWITCHES = ("AI_FEATURES", "INTERNET_ACCESS", "LOOKUP_ALWAYS_ALLOW")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch) -> Path:
+    path = tmp_path / ".env"
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", path)
+    monkeypatch.setattr(ai_features, "_cache", None)
+    monkeypatch.setattr(egress, "_cache", None)
+    monkeypatch.setattr(live_env, "_cache", {})
+    monkeypatch.setattr(egress, "_overrides", [])
+    for name in SWITCHES:
+        monkeypatch.delenv(name, raising=False)
+    return path
+
+
+def _answers() -> tuple[bool, str, bool]:
+    return ai_features.enabled(), egress.policy(), live_env.flag("lookup_always_allow", True)
+
+
+def test_a_new_house_has_no_file_and_takes_the_defaults(env) -> None:
+    assert _answers() == (True, "", True)
+    assert settings_file.problem() is None
+
+
+def _unreadable(path: Path) -> None:
+    path.write_bytes(b"\xff\xfe not text \xff\n")
+
+
+def _a_folder(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    path.mkdir()
+
+
+def _broken_lines(path: Path) -> None:
+    path.write_text("".join(f'{name}="x" and more\n' for name in SWITCHES), encoding="utf-8")
+
+
+@pytest.mark.parametrize("break_it", [_unreadable, _a_folder, _broken_lines])
+def test_never_read_means_off(env, break_it) -> None:
+    break_it(env)
+    assert _answers() == (False, "never", False)
+    assert settings_file.problem() == settings_file.NEVER_LINE
+
+
+def _emptied(path: Path) -> None:
+    path.write_text("", encoding="utf-8")
+
+
+def _gone(path: Path) -> None:
+    path.unlink()
+
+
+@pytest.mark.parametrize("break_it", [_unreadable, _a_folder, _broken_lines, _emptied, _gone])
+@pytest.mark.parametrize(("text", "expected"), [
+    ("AI_FEATURES=false\nINTERNET_ACCESS=never\nLOOKUP_ALWAYS_ALLOW=false\n", (False, "never", False)),
+    ("AI_FEATURES=true\nINTERNET_ACCESS=always\nLOOKUP_ALWAYS_ALLOW=true\n", (True, "always", True)),
+])
+def test_a_failed_read_keeps_what_was_last_read(env, break_it, text, expected) -> None:
+    env.write_text(text, encoding="utf-8")
+    assert _answers() == expected
+    break_it(env)
+    assert _answers() == expected
+    assert settings_file.problem() == settings_file.LAST_LINE
+
+
+def test_a_file_that_reads_again_is_believed(env) -> None:
+    _unreadable(env)
+    assert not ai_features.enabled()
+    env.write_text("AI_FEATURES=true\n", encoding="utf-8")
+    assert ai_features.enabled() and settings_file.problem() is None
+
+
+def test_a_broken_line_about_something_else_is_no_matter(env) -> None:
+    env.write_text('BOT_NAME="half\nAI_FEATURES=false\n', encoding="utf-8")
+    state, found = settings_file.value(env, "INTERNET_ACCESS")
+    assert state == settings_file.READ and found is None
+
+
+def test_the_environment_needs_no_file(env, monkeypatch) -> None:
+    _unreadable(env)
+    monkeypatch.setenv("AI_FEATURES", "true")
+    assert ai_features.enabled()
+
+
+def test_an_agreement_that_cannot_be_read_is_no_agreement(env) -> None:
+    model_place.remember_keys(["m@http://x:11434"])
+    assert model_place.agreed("m", "http://x:11434")
+    _unreadable(env)
+    assert not model_place.agreed("m", "http://x:11434")
