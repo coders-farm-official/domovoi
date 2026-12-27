@@ -115,4 +115,18 @@ class PhoneVoiceTest {
         assertEquals(true, state.error!!.startsWith("Bob:"))
         assertEquals(listOf("hˈeɪ dˈəʊməʊvˌɔɪ!"), p.phonemize("Hey Domovoi!"))
     }
+
+    @Test fun nothingNativeLoadsForAVoiceThatIsNotDownloaded() = runBlocking {
+        val loaded = mutableListOf<String>()
+        warmVoice(installed = { false }, converter = { loaded += "converter" }, model = { loaded += "voice" })
+        assertEquals(emptyList<String>(), loaded)
+        warmVoice(installed = { true }, converter = { loaded += "converter" }, model = { loaded += "voice" })
+        assertEquals(listOf("converter", "voice"), loaded)
+    }
+
+    @Test fun theListIsNamedBeforeTheConverterLoads() {
+        assertEquals(PronunciationState("default", 0, null), unloadedPronunciations(null))
+        val info = VoiceInfo(pronunciations = listOf(SayItLike("Domovoi", "DOM-uh-voy")))
+        assertEquals(PronunciationState("server", 1, null), unloadedPronunciations(info))
+    }
 }

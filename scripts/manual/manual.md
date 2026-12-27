@@ -516,7 +516,13 @@ Nobody can call into a kids' room; a child there can call out, and then only
 the phones confirmed for that room ring. Calls are never recorded; a room's
 recent calls show under **drop in** on its Overview, and each person sees
 their own on their page. Calls start from a room: typed chat can't call.
-A phone that's away from home can call rooms and be rung by them too. The
+A phone that's away from home can call rooms and be rung by them too. The call
+screen says where the call stands (ringing, connecting, in a call, or why it
+didn't go through, with **Try again** or **Send a message** where they help),
+and by the **Call** button away from home a mark shows whether the house can be
+reached (**Home reachable**, **Can't reach**, **Checking**, or **Not heard
+lately** when nothing has come from the house for a minute or two; a
+narrow screen shows only the mark, and a tap on it says the words). The
 ringing goes over the house's private away link; the sound goes directly
 between the phone and the house, so it needs **fast transfer** on in
 [Settings → Household → Friend Houses](#settings/friend-houses), and works best when your router has UPnP on or a
@@ -1063,15 +1069,25 @@ see [Chat on the phone](#node:phone-chat).
 
 **If something's wrong**
 
+- **App, from away: what the picture and words mean.** While the app is away
+  it says where the connection stands, with a moving cat, a badge and one line
+  about what happens next: **Connecting to your house**, **Your house is
+  getting ready**, **Waiting for your house** (your message stays on the phone
+  and is tried for 5 minutes), **Your house is restarting or shutting down**,
+  **Can't reach your house** (with **Try now** and **What can I do?**), or
+  **Your house isn't answering**. **Your house wasn't ready yet** means a try
+  has ended and nothing is retrying: tap **Try now**. "Connected to your house" shows once, after
+  a wait. The iPhone app, and older Android apps, show a single line of text
+  instead.
 - **App, from away: "Your house is getting ready"**: the house is starting
-  chat from away, for example after a restart. The app keeps trying; it says
-  this for at most 10 minutes after the house last said it was starting.
-- **App, from away: "Your house is reconnecting. This can take a few minutes
-  after it restarts."**: nothing to do; it goes on by itself.
-- **App, from away: "Your house isn't answering. Away chat may be off — check
-  at home."**: the house hasn't answered for a while. Back on the home
-  network the app checks, and says "Chat from away is turned off on your
-  house." when that's why.
+  chat from away, for example after a restart. The app says this for at most
+  10 minutes after the house last said it was starting.
+- **App, from away: "Waiting for your house"** or **"Your house is
+  reconnecting"**: nothing to do; it goes on by itself.
+- **App, from away: "Your house isn't answering"** (chat from away may be
+  off; check at home): the house hasn't answered for a while. Back on the home
+  network the app checks, and says that chat from away is turned off when
+  that's why.
 - **App: "Chat from away is turned off on your house."**: an admin turned it
   off in [Settings → System → Chat from away](#settings/away-chat); turning it
   on again there brings it back. Turning it off takes effect within about a
@@ -2120,6 +2136,10 @@ the 32-bit app from the same page. [More detail](docs/ANDROID_COMPATIBILITY.md)
   Books stay inside the app, play with their chapters with no server, and
   keep one place in step with the server. A save that stops when you leave
   home finishes by itself when the server is in reach again.
+- To hear a room on your phone, press **Listen along** on its card while it
+  plays. The bar's **Lyrics** button shows the words of the room's song,
+  timed to what your phone is playing; its **timing** buttons nudge them if
+  they run early or late.
 - Music, Videos, Audiobooks and Files switch between the server and **your
   device**. From your device you can upload to the server. In Files,
   **add folder** shows a folder of the phone's own.
@@ -2419,7 +2439,8 @@ and why it last dropped off.
 - Mute that satellite while you're still talking and another one that
   heard you takes over. Mute is per device: the others keep listening.
   Muting a moment after the wake word works; later on, only one spare is
-  kept, so muting that one too ends the turn with no answer.
+  kept, so muting that one too ends the turn with no answer. The satellite
+  you mute needs **Upgrade satellite** for this.
 - Mute also ends a chat, a question waiting for your answer and a
   wake-word recording; after unmuting, say the wake word. A satellite needs
   **Upgrade satellite** for this.

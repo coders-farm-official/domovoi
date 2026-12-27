@@ -281,6 +281,9 @@ object RoomProtocol {
             val roomVoice: String? = null,
             val satelliteId: String? = null,
             val room: RoomPlace? = null,
+            /** The server sends `reply_beat` while a reply is open
+             *  (`ready.reply_beat_sec`; [ReplyWatch]). */
+            val replyBeats: Boolean = false,
         ) : ServerFrame()
         /** 1.5.0: an admin moved this phone to another room, or the room's
          *  `claim` changed (same room). The phone carries on, connected,
@@ -289,6 +292,8 @@ object RoomProtocol {
         data class Error(val reason: String?, val message: String?, val code: String?) : ServerFrame()
         data object Pong : ServerFrame()
         data class Transcript(val text: String) : ServerFrame()
+        /** The server is still on the open reply ([ReplyWatch]). */
+        data object ReplyBeat : ServerFrame()
         data class ResponseStart(val text: String?, val sampleRate: Int) : ServerFrame()
         /** [ignored]: the core took the capture for background talk (the
          *  next wake waits out the cooldown, [WakeGate]). */
@@ -358,10 +363,12 @@ object RoomProtocol {
                 roomVoice = s("room_voice")?.takeIf { it.isNotBlank() },
                 satelliteId = s("satellite_id")?.takeIf { it.isNotBlank() },
                 room = place(o["room"]),
+                replyBeats = (i("reply_beat_sec") ?: 0) > 0,
             )
             "room" -> ServerFrame.Room(place(o["room"]))
             "error" -> ServerFrame.Error(s("reason"), s("message"), s("code"))
             "pong" -> ServerFrame.Pong
+            "reply_beat" -> ServerFrame.ReplyBeat
             "transcript" -> ServerFrame.Transcript(s("text").orEmpty())
             "response_start" -> ServerFrame.ResponseStart(s("text"), (i("audio_sample_rate") ?: SAMPLE_RATE).coerceIn(8_000, 48_000))
             "response_end" -> ServerFrame.ResponseEnd(b("interrupted"), b("expect_followup"), b("ignored"))

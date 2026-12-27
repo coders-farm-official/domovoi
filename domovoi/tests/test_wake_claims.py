@@ -1392,6 +1392,59 @@ async def test_session_a_late_start_after_an_early_commit_is_dropped(turns) -> N
     assert [who for who, _, _ in turns] == ["k_sat"]
 
 
+async def test_taking_back_one_turn_leaves_another_s_answer_counted() -> None:
+    clock, arb, d = _clocked()
+    await _short_command(arb, clock, d["k_pi"])          # answered
+    first = d["k_pi"].ended_mark
+    d["k_pi"]._response_task.cancel()
+    clock[0] = 103.0
+    assert await arb.on_capture_start(d["k_pi"], _start(100))
+    assert arb.capture_over(d["k_pi"], answered=True)
+    second = d["k_pi"].ended_mark
+    assert second != first
+    arb.unanswered(second)                               # the TV
+    assert [e[3] for e in arb.ended] == [first] and arb.turns == []
+    clock[0] = 104.5                                     # the first wake, said late
+    assert await arb.on_capture_start(d["k_tab"], _start(4200)) is False
+
+
+async def test_session_an_early_commit_hands_its_turn_on_to_be_taken_back(monkeypatch) -> None:
+    seen: list[dict] = []
+
+    async def turn(self: StreamSession, pcm: bytes, **kw: Any) -> None:
+        seen.append(kw)
+
+    monkeypatch.setattr(StreamSession, "_process_utterance", turn)
+    app = _app()
+    old = Abilities(declared=True, names=frozenset({"capture_control"}))
+    pi, _tab = _session(app, "k_sat", "kitchen", old), _session(app, "k_tab", "kitchen", old)
+    await pi._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    pi._commit_early(None, tier="t", hold_ms=0, silence_ms=300)
+    await _settle(pi)
+    [kw] = seen
+    assert kw["arbiter_turn"] is not None
+    pi._turn_discarded(kw["arbiter_turn"])
+    assert wake_claims.arbiter(app).ended == []
+
+
+async def test_session_an_answer_from_another_device_s_audio_counts_as_answered(monkeypatch) -> None:
+    """The owner heard nothing, the picked stream is answered: a late old
+    device must not do it a second time."""
+    _, owner, phone, seen, false_wakes = await _picked_phone(monkeypatch)
+    arb = wake_claims.arbiter(owner.ws.app)
+    await phone._on_control(TURNS["quiet_end"])
+    await owner._on_control({"type": "utterance_end", "utt": 1,
+                             "exit_reason": "no_speech_after_wake"})
+    await _settle(owner)
+    assert len(seen) == 1 and false_wakes == []
+    assert [e[3] for e in arb.ended] == [seen[0][1]["arbiter_turn"]]
+    old = _session(owner.ws.app, "k_old", "kitchen",
+                   Abilities(declared=True, names=frozenset({"capture_control"})))
+    await old._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 9,
+                           "wake_ms": 4000})
+    assert old._dup_capture
+
+
 # ─── muted or cancelled audio stays out of the other room of a call ───────
 # A command said during a drop-in is buffered for a turn, not relayed. Once
 # the device cancels or mutes it, frames it had already queued can still
@@ -1718,3 +1771,181 @@ async def test_a_mute_while_the_pick_is_being_sent_keeps_the_new_stream() -> Non
     await _ticks()
     assert taken[0] is not None and taken[0].satellite_id == "k_phone"
     assert not taken[0].stream.dropped and d["k_phone"].quiet_stream is taken[0].stream
+
+
+@pytest.mark.parametrize("heard_it_whole", [True, False])
+async def test_a_passed_on_turn_that_is_discarded_no_longer_counts_as_answered(
+    monkeypatch, heard_it_whole,
+) -> None:
+    """A late start for the same wake is a duplicate only while an answer is
+    on its way, also for a turn passed on from a muted owner."""
+    app, owner, phone, tab, seen, _ = await _three(monkeypatch)
+    _pick_owner(app)
+    await _hear(phone, 20, NEAR)
+    await _hear(owner, 50)
+    await owner._on_control(TURNS["capture_cancel"])
+    arb = wake_claims.arbiter(app)
+    assert len(arb.ended) == 1
+    await phone._on_control(_end() if heard_it_whole else _end("limit"))
+    await _settle(owner)
+    assert len(arb.ended) == (1 if heard_it_whole else 0)
+
+
+# ─── a passed-on turn that comes to nothing, and dropped streams ──────────
+
+
+class _Passed:
+    """A Handover as `_pass_turn` gets it, its audio ready or never coming."""
+
+    handed, usable, satellite_id, room_id = True, True, "k_phone", "kitchen"
+
+    def __init__(self, *, arrives: bool) -> None:
+        self.turn = SimpleNamespace(id="t9")
+        self.stream = SimpleNamespace(reason="vad_silence_after_speech")
+        self.arrives, self.closed = arrives, False
+
+    async def pcm(self, timeout: float = 0.0) -> bytes:
+        if not self.arrives:
+            await asyncio.Event().wait()
+        return VOICE * 10
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _answered(app: Any) -> list[str]:
+    return [e[3] for e in wake_claims.arbiter(app).ended]
+
+
+def _noted(app: Any) -> None:
+    arb = wake_claims.arbiter(app)
+    arb.ended.append((frozenset({"kitchen"}), arb.clock(), "k_sat", "t9"))
+
+
+async def test_a_cancelled_passed_on_turn_stops_counting_as_answered() -> None:
+    app = _app()
+    owner = _session(app, "k_sat", "kitchen")
+    _noted(app)
+    passed = _Passed(arrives=False)
+    owner._pass_turn(passed, "wake_word")  # type: ignore[arg-type]
+    await _ticks()
+    assert _answered(app) == ["t9"]
+    owner._drop_for_call()                          # a call takes the device
+    await asyncio.gather(owner._response_task, return_exceptions=True)
+    await _ticks()
+    assert passed.closed and _answered(app) == []
+
+
+@pytest.mark.parametrize("did", ["nothing", "said", "routed"])
+async def test_a_passed_on_turn_cancelled_in_the_turn_itself(monkeypatch, did) -> None:
+    """The turn catches its own cancel; only one that did and said nothing is
+    taken back."""
+    async def turn(self: StreamSession, pcm: bytes, **kw: Any) -> None:
+        if did == "said":
+            self._note_audio_sent(32_000, 16_000)
+        elif did == "routed":
+            self._turn_acted = True
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            return
+
+    monkeypatch.setattr(StreamSession, "_process_utterance_turn", turn)
+    app = _app()
+    owner = _session(app, "k_sat", "kitchen")
+    _noted(app)
+    owner._pass_turn(_Passed(arrives=True), "wake_word")  # type: ignore[arg-type]
+    for _ in range(10):
+        await asyncio.sleep(0)
+    owner._response_task.cancel()
+    await asyncio.gather(owner._response_task, return_exceptions=True)
+    await _ticks()
+    assert _answered(app) == ([] if did == "nothing" else ["t9"])
+
+
+@pytest.mark.parametrize("how", ["blank", "background_talk"])
+async def test_a_passed_on_turn_discarded_as_nothing_stops_counting(monkeypatch, how) -> None:
+    from domovoi import overheard
+
+    class _Whisper:
+        async def transcribe(self, pcm: bytes) -> str:
+            return "" if how == "blank" else "and then he said to her"
+
+        async def transcribe_wav_bytes(self, wav: bytes) -> str:
+            return await self.transcribe(wav)
+
+    async def ignored(self: StreamSession, transcript: str, **kw: Any) -> Any:
+        return SimpleNamespace(action=overheard.IGNORE, long=True, capped=True,
+                               text=transcript, why="test")
+
+    async def nothing(self: StreamSession, *a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(streaming, "get_whisper_client", lambda: _Whisper())
+    monkeypatch.setattr(StreamSession, "_resume_music_after_failed_turn", nothing)
+    if how == "background_talk":
+        monkeypatch.setattr(StreamSession, "_screen_overheard", ignored)
+        monkeypatch.setattr(StreamSession, "_ignore_overheard", nothing)
+    app = _app()
+    owner = _session(app, "k_sat", "kitchen")
+    _noted(app)
+    # A barge-in's blank is dropped silently (a wake word's says so aloud).
+    owner._pass_turn(_Passed(arrives=True), "barge_in")  # type: ignore[arg-type]
+    await asyncio.wait_for(owner._response_task, 10)
+    assert _answered(app) == []
+
+
+async def test_a_discarded_turn_s_dropped_stream_never_reaches_a_call(turns) -> None:
+    app = _app()
+    owner, phone = await _shared_turn(app)
+    arb = wake_claims.arbiter(app)
+    t = arb.turns[0]
+    t.winner = "k_sat"
+    stream = phone.quiet_stream
+    stream.dropped = True                           # not picked; no quiet_end yet
+    arb.unanswered(t.id)
+    assert phone.quiet_stream is None
+    peer = _session(app, "k_hall", "hall")
+    heard: list[bytes] = []
+
+    async def send_bytes(data: bytes) -> None:
+        heard.append(data)
+
+    peer.ws.send_bytes = send_bytes
+    phone.dropin_peer = peer                        # joined a call just after
+    await phone._on_audio(VOICE)
+    assert heard == []
+    await phone._on_control({**TURNS["quiet_end"], "reason": "stopped"})
+    await phone._on_audio(VOICE)
+    assert heard == [VOICE]                         # the call's own audio again
+
+
+async def test_the_frame_that_finds_its_turn_gone_is_not_relayed(turns) -> None:
+    app = _app()
+    owner, phone = await _shared_turn(app)
+    arb = wake_claims.arbiter(app)
+    arb.turns[0].capturing = False                  # over: the next frame prunes it
+    peer = _session(app, "k_hall", "hall")
+    heard: list[bytes] = []
+
+    async def send_bytes(data: bytes) -> None:
+        heard.append(data)
+
+    peer.ws.send_bytes = send_bytes
+    phone.dropin_peer = peer
+    await phone._on_audio(VOICE)
+    await phone._on_audio(VOICE)
+    assert heard == [] and phone.quiet_stream is None
+
+
+@pytest.mark.parametrize("frame", [
+    {**TURNS["claim_late"], "claim": 9},
+    {"type": "utterance_start", "trigger": "followup", "utt": 5},
+], ids=["wake_claim", "utterance_start"])
+async def test_a_new_wake_or_capture_ends_the_wait_for_an_old_stream(turns, frame) -> None:
+    app = _app()
+    phone = _session(app, "k_phone", "kitchen")
+    phone.swallow_stream_tail()
+    assert phone._call_swallow_until > 0
+    await phone._on_control(frame)
+    assert phone._call_swallow_until == 0.0

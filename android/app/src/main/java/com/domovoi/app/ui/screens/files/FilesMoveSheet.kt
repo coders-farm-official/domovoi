@@ -7,12 +7,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -115,79 +116,104 @@ internal fun FilesMoveSheet(
 
     val segments = path.split('/').filter { it.isNotBlank() }
 
+    val listState = rememberLazyListState()
+    // A new folder or library is read from its top.
+    LaunchedEffect(libId, path) { listState.scrollToItem(0) }
+
     CallSheet(onDismissRequest = onDismiss, containerColor = Domovoi.colors.raised) {
+        // One height whatever the folder holds, so walking into one never
+        // moves the sheet, and the action below the list stays on screen.
         Column(
-            Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp),
+            Modifier.fillMaxHeight(MOVE_SHEET_HEIGHT).padding(horizontal = 20.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleMedium,
-                color = Domovoi.colors.fg,
-            )
-
-            if (targets.isEmpty()) {
-                Text(
-                    "no editable libraries — nothing writable to $verb into.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Domovoi.colors.fgMuted,
-                )
-                return@Column
-            }
-
-            SectionLabel("library")
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            LazyColumn(
+                Modifier.fillMaxWidth().weight(1f),
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                targets.forEach { lib ->
-                    FilterChip(
-                        selected = libId == lib.id,
-                        onClick = { libId = lib.id },
-                        label = { Text(lib.label, style = MaterialTheme.typography.labelMedium) },
+                item(key = "move-title") {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Domovoi.colors.fg,
                     )
                 }
-            }
 
-            // Current destination + a way back up.
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (segments.isNotEmpty()) {
-                    OutlinedButton(onClick = { path = segments.dropLast(1).joinToString("/") }) {
-                        Icon(
-                            Icons.Filled.ArrowUpward, contentDescription = "up one level",
-                            modifier = Modifier.size(14.dp),
+                if (targets.isEmpty()) {
+                    item(key = "move-none") {
+                        Text(
+                            "no editable libraries — nothing writable to $verb into.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Domovoi.colors.fgMuted,
                         )
                     }
+                    return@LazyColumn
                 }
-                Text(
-                    (targets.firstOrNull { it.id == libId }?.label ?: "—") +
-                        if (segments.isEmpty()) "" else " / " + segments.joinToString(" / "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Domovoi.colors.fgMuted,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
 
-            HorizontalDivider(color = Domovoi.colors.borderSoft)
+                item(key = "move-libraries") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SectionLabel("library")
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            targets.forEach { lib ->
+                                FilterChip(
+                                    selected = libId == lib.id,
+                                    onClick = { libId = lib.id },
+                                    label = { Text(lib.label, style = MaterialTheme.typography.labelMedium) },
+                                )
+                            }
+                        }
+                    }
+                }
 
-            when {
-                loading && entries.isEmpty() -> LoadingState()
-                error != null -> Text(
-                    error!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Domovoi.colors.err,
-                )
-                entries.isEmpty() -> EmptyState(
-                    "no subfolders here",
-                    "$verb into this folder, or pick another library",
-                )
-                else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
-                    items(entries, key = { it.rel }) { dir ->
+                // Current destination + a way back up.
+                item(key = "move-where") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (segments.isNotEmpty()) {
+                                OutlinedButton(onClick = { path = segments.dropLast(1).joinToString("/") }) {
+                                    Icon(
+                                        Icons.Filled.ArrowUpward, contentDescription = "up one level",
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                (targets.firstOrNull { it.id == libId }?.label ?: "—") +
+                                    if (segments.isEmpty()) "" else " / " + segments.joinToString(" / "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Domovoi.colors.fgMuted,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        HorizontalDivider(color = Domovoi.colors.borderSoft)
+                    }
+                }
+
+                when {
+                    loading && entries.isEmpty() -> item(key = "move-loading") { LoadingState() }
+                    error != null -> item(key = "move-error") {
+                        Text(
+                            error!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Domovoi.colors.err,
+                        )
+                    }
+                    entries.isEmpty() -> item(key = "move-empty") {
+                        EmptyState(
+                            "no subfolders here",
+                            "$verb into this folder, or pick another library",
+                        )
+                    }
+                    else -> items(entries, key = { "dir:" + it.rel }) { dir ->
                         // The folder being moved is not a place to move it to.
                         val isSelf = sameLibrary && entry.isDir && dir.rel == entry.rel
                         Row(
@@ -211,34 +237,40 @@ internal fun FilesMoveSheet(
                         }
                     }
                 }
-            }
-            moreFolders?.let { n ->
-                Text(
-                    "showing the first ${entries.size} of $n folders here",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Domovoi.colors.fgMuted,
-                )
+                moreFolders?.let { n ->
+                    item(key = "move-more") {
+                        Text(
+                            "showing the first ${entries.size} of $n folders here",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Domovoi.colors.fgMuted,
+                        )
+                    }
+                }
             }
 
-            Spacer(Modifier.size(2.dp))
-            Button(
-                onClick = { libId?.let { onMove(it, path) } },
-                enabled = canMoveHere,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.size(6.dp))
-                Text(
-                    when {
-                        alreadyHere -> "already in this folder"
-                        intoItself -> "can't move a folder into itself"
-                        else -> actionLabel
-                    },
-                )
+            if (targets.isNotEmpty()) {
+                Button(
+                    onClick = { libId?.let { onMove(it, path) } },
+                    enabled = canMoveHere,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text(
+                        when {
+                            alreadyHere -> "already in this folder"
+                            intoItself -> "can't move a folder into itself"
+                            else -> actionLabel
+                        },
+                    )
+                }
             }
         }
     }
 }
+
+/** How much of the room below the status bar the sheet takes. */
+private const val MOVE_SHEET_HEIGHT = 0.9f

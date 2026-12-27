@@ -59,6 +59,10 @@ class CallsController(
     /** The house's signed away status, read at home without changing
      *  anything: null when it couldn't be checked. */
     private val readHouseCalls: suspend (server: String) -> HouseCallsRead? = { null },
+    /** Whether this build can carry a call from away (its native library). */
+    private val carriesAudio: () -> Boolean = { DirectCallMedia.available },
+    /** Where rings are shown (the tests record them). */
+    private val notices: (Context) -> RingNotices = { CallNotifier(it) },
 ) {
     private val calls = CallsApi(api)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -83,7 +87,7 @@ class CallsController(
     /** What happened to the last ring or answer ("Answered on another phone"). */
     val notice: StateFlow<String?> = _notice
 
-    private val notifier by lazy { CallNotifier(context) }
+    private val notifier by lazy { notices(context) }
 
     @Volatile private var lineJob: Job? = null
     @Volatile private var line: RingLineClient? = null
@@ -92,12 +96,54 @@ class CallsController(
     /** The ring being answered, its server's pin and seed: for the audio proof. */
     private class Answering(val ring: Ring, val server: String, val seed: ByteArray, val fingerprint: String)
 
+    private val _answeringId = MutableStateFlow<String?>(null)
+    /** The call id of a home ring whose Answer is waiting for the house. */
+    val answeringId: StateFlow<String?> = _answeringId
+
     @Volatile private var answering: Answering? = null
+        set(value) {
+            field = value
+            _answeringId.value = value?.ring?.callId
+        }
+
+    /** A home ring kept for [RING_HOLD_MS] while the line reconnects. */
+    @Volatile private var heldRing: String? = null
+    @Volatile private var holdJob: Job? = null
+    @Volatile private var declineWhenBack: Ring? = null
+
+    /** A ring the home line took up without the house having sent it there. */
+    @Volatile private var adoptedRing: Ring? = null
+
+    /** The call id of the ring the home line raised last. */
+    @Volatile private var homeRing: String? = null
+
+    /** The house the ring from away came from. */
+    @Volatile private var awayRingHouse: String? = null
+
+    /** The house's ring time as its away listen last said it. */
+    @Volatile private var awayRingSec = 0
+
+    /** When the ring from away came, and since when the home line listens. */
+    @Volatile private var awayRingAt = 0L
+    @Volatile private var homeSince = 0L
+
+    private val missed = MissedOnce()
 
     // Before init: refreshSetting() sets it.
     private val _ringWhenAway = MutableStateFlow(false)
     /** "Ring this phone when I'm away" (Android only, opt-in, C2b). */
     val ringWhenAway: StateFlow<Boolean> = _ringWhenAway
+
+    /** What a listen may say on screen: only of the house the app is on. */
+    private val forHouse = ForHouse { norm(serverKey()) }
+
+    /** Held while the ring-only link says anything, and while it is stopped:
+     *  nothing it said gets in after [stopAwayLink] cleaned up. */
+    private val ringLock = Any()
+
+    /** The ring-only link whose answer set the Call buttons, or null when the
+     *  app's own listen answered since. */
+    @Volatile private var readyFrom: AwayRingLink? = null
 
     init {
         refreshSetting()
@@ -110,11 +156,21 @@ class CallsController(
                 last = now
                 if (before != null && before != now) {
                     stopLine()
-                    // The ring-only link was the old house's; the new house's own switch decides.
-                    stopAwayLink()
+                    synchronized(ringLock) {
+                        silenceAwayRing()
+                        // The ring-only link was the old house's; the new house's own switch decides.
+                        stopAwayLink()
+                    }
                     // A call left running has no screen holding it now: it ends with the house it was in.
                     endLiveCall()
-                    _awayHouse.value = AwayHouse()
+                    forHouse.reset {
+                        // A ring the old house got in while this ran goes too.
+                        silenceAwayRing()
+                    }
+                    // What is known of the house (reach, the Call buttons) is
+                    // reset by [watchLoop] alone, before it starts the new
+                    // house's listen. A second reset here could land after
+                    // that listen had spoken and leave "still reaching".
                     _status.value = null
                     ensureRunning()
                 }
@@ -251,7 +307,7 @@ class CallsController(
      * every listen ([AwayCallGate]).
      */
     val awayCallingShown: Boolean
-        get() = DirectCallMedia.available && houseCalls(serverKey()) == 1 && prefs.holdsAway(norm(serverKey()))
+        get() = carriesAudio() && houseCalls(serverKey()) == 1 && prefs.holdsAway(norm(serverKey()))
 
     /** The call from away on this phone ([AwayCallEngine]). */
     val away = AwayCallEngine(
@@ -303,9 +359,6 @@ class CallsController(
 
     /** A listen's answer on an away link: whether to keep it ([AwayCallGate]). */
     private fun keepListen(server: String, answer: ListenAnswer): Boolean {
-        // What the screen shows is the house the app is on now, only.
-        val current = norm(server) == norm(serverKey())
-        if (current) _awayHouse.value = AwayHouse(AwayReach.Reachable, audio = answer.audio)
         // The house itself, over the away link, saying it carries calls now:
         // newer than what was read at home.
         if (answer.calls == 1 && answer.audio) {
@@ -313,26 +366,38 @@ class CallsController(
         }
         answer.rooms?.let { settings.edit().putString(KEY_ROOMS + norm(server), CallRoom.encode(it)).apply() }
         return AwayCallGate.shown(answer, houseCalls(server), DirectCallMedia.available).also { shown ->
-            if (current) _awayCallsReady.value = shown
-            // Its STUN list, for the next call's own lookup (the house the
-            // app is on now only).
-            if (current) away.listened(answer)
+            // What the screen shows is the house the app is on now, only.
+            forHouse.write(norm(server)) {
+                _awayHouse.value = AwayHouse(AwayReach.Reachable, audio = answer.audio)
+                _awayCallsReady.value = shown
+                awayRingSec = answer.ringTimeoutSec
+                // Its STUN list, for the next call's own lookup.
+                away.listened(answer)
+            }
         }
     }
 
     /** How an away listen ended, for the header: the house refused it (its
      *  own sentence), or the link to it dropped. */
     private fun noteListenEnd(server: String, end: StreamEnd) {
-        if (norm(server) != norm(serverKey())) return
-        when (end) {
-            is StreamEnd.Refused -> _awayHouse.value = AwayHouse(AwayReach.Reachable, refused = end.line)
-            is StreamEnd.Dropped -> _awayHouse.value = AwayHouse(AwayReach.Unreachable)
-            is StreamEnd.Ended -> Unit
+        forHouse.write(norm(server)) {
+            when (end) {
+                is StreamEnd.Refused -> _awayHouse.value = AwayHouse(AwayReach.Reachable, refused = end.line)
+                is StreamEnd.Dropped -> _awayHouse.value = AwayHouse(AwayReach.Unreachable)
+                is StreamEnd.Ended -> Unit
+            }
         }
     }
 
-    /** What the house said on an away `call.listen` ([link]: where it came). */
-    private fun onAwayEvent(ev: AwayCallEvent, link: CallLink?) {
+    /** What [server]'s house said on an away `call.listen` ([link]: where it
+     *  came). One the app has left rings nothing and is never "missed". */
+    private fun onAwayEvent(ev: AwayCallEvent, link: CallLink?, server: String) {
+        if (!forHouse.write(norm(server)) { heardFromHouse(ev, link, norm(server)) } && ev is AwayCallEvent.Cancelled) {
+            notifier.cancelRing(ev.callId)
+        }
+    }
+
+    private fun heardFromHouse(ev: AwayCallEvent, link: CallLink?, house: String) {
         when (ev) {
             is AwayCallEvent.Rang -> {
                 if (link == null) return
@@ -341,14 +406,20 @@ class CallsController(
                     scope.launch { runCatching { AwayCallClient { link }.decline(ev.ring.callId, busy = true) } }
                     return
                 }
+                makeWayFor(ev.ring.callId)
                 awayRing = ev.ring.callId to link
+                awayRingHouse = house
+                awayRingAt = System.nanoTime() / 1_000_000
                 _incoming.value = ev.ring
                 _notice.value = null
-                notifier.ring(ev.ring)
+                val wait = ringWait()
+                notifier.ring(ev.ring, wait)
                 // However its cancel gets lost, a ring doesn't outlast itself.
                 scope.launch {
-                    delay(CallNotifier.RING_TIMEOUT_MS)
+                    delay(wait)
                     if (awayRing?.first == ev.ring.callId) dropAwayRing()
+                    // Handed to the home line: its cancel may have gone by before.
+                    endUnheard(ev.ring)
                 }
             }
             is AwayCallEvent.Cancelled -> {
@@ -359,21 +430,105 @@ class CallsController(
                     _notice.value = CallsText.cancelled(ev.reason)
                     _incoming.value = null
                 }
-                if (ev.reason != "answered_elsewhere") notifier.missed(ev.callId, ring?.from?.label)
+                sayMissed(ev.callId, ring?.from?.label, ev.reason)
             }
             else -> Unit
         }
     }
 
+    /** The house, the pairing or room mode takes the away ring with it: no
+     *  "missed call" from a house this phone has left. */
+    private fun silenceAwayRing() {
+        val (callId, _) = awayRing ?: return
+        awayRing = null
+        notifier.cancelRing(callId)
+        if (_incoming.value?.callId == callId) _incoming.value = null
+    }
+
     /** An away ring whose listen is over: nothing can answer it now. */
-    private fun dropAwayRing(link: CallLink? = null) {
+    private fun dropAwayRing(link: CallLink? = null, handOver: Boolean = false) {
         val (callId, on) = awayRing ?: return
         if (link != null && on !== link) return
         awayRing = null
+        val ring = _incoming.value?.takeIf { it.callId == callId }
+        // A house this phone has left, or a room phone: quietly.
+        val left = awayRingHouse != norm(serverKey()) || HouseholdLock.roomModeActive
+        // Replaced by this phone's own ring-only link: the ring goes on there.
+        val next = awayLink?.link
+        if (ring != null && !left && handOver && next != null && next !== on) {
+            awayRing = callId to next
+            return
+        }
+        // The home line can still answer it: it stays up, and isn't missed.
+        if (ring != null && !left && handToHomeLine(ring, mayHandOver(handOver, homeSince, awayRingAt))) return
         notifier.cancelRing(callId)
-        val ring = _incoming.value?.takeIf { it.callId == callId } ?: return
+        if (ring == null) return
         _incoming.value = null
-        notifier.missed(callId, ring.from.label)
+        if (left) return
+        // The home line may already have heard how it ended.
+        val gone = line?.goneReason(callId)
+        if (gone != null) _notice.value = CallsText.cancelled(gone)
+        sayMissed(callId, ring.from.label, gone)
+    }
+
+    /** False unless the home line is listening and now holds [ring]: it was
+     *  sent it, or [mayAdopt] and it takes it over. */
+    private fun handToHomeLine(ring: Ring, mayAdopt: Boolean): Boolean {
+        if (!_listening.value) return false
+        if (ring.callId != homeRing) {
+            if (!mayAdopt || line?.adopt(ring) != true) return false
+            homeRing = ring.callId
+            adoptedRing = ring
+        }
+        return true
+    }
+
+    /** A ring of the home line's (its own, or one handed to it) that rang its
+     *  whole time with no word of its end: the line may be left behind with
+     *  the home Wi-Fi. A ring also held from away has its own timer. */
+    private fun endUnheard(ring: Ring, graceOver: Boolean = false) {
+        if (homeRing != ring.callId || _incoming.value?.callId != ring.callId) return
+        if (awayRing?.first == ring.callId) return
+        // A press of Answer at the last moment: the house gets time to reply.
+        if (answering?.ring?.callId == ring.callId && !graceOver) {
+            scope.launch {
+                delay(ANSWER_GRACE_MS)
+                endUnheard(ring, graceOver = true)
+            }
+            return
+        }
+        notifier.cancelRing(ring.callId)
+        _incoming.value = null
+        if (!answerFailed(ring.callId)) sayMissed(ring.callId, ring.from.label)
+    }
+
+    /** True: the person had pressed Answer for [callId] and no reply came. Said
+     *  as a call that didn't open, never as one they missed. */
+    private fun answerFailed(callId: String): Boolean {
+        if (answering?.ring?.callId != callId) return false
+        answering = null
+        _notice.value = CallsText.AUDIO_FAILED
+        missed.first(callId)
+        return true
+    }
+
+    private fun ringWait(): Long =
+        ringWaitMs(maxOf(line?.ringTimeoutSec ?: 0, awayRingSec), CallNotifier.RING_TIMEOUT_MS)
+
+    private fun sayMissed(callId: String, label: String?, reason: String? = null) {
+        // Named even when not said, so a later word doesn't say it either.
+        if (missed.first(callId) && reason != "answered_elsewhere") notifier.missed(callId, label)
+    }
+
+    /** A second call while one rings: the newer one shows. The older one's
+     *  notification goes (it could no longer be answered from it) and it is
+     *  said as missed; the house still rings the person's other phones. */
+    private fun makeWayFor(callId: String) {
+        val old = _incoming.value ?: return
+        if (old.callId == callId) return
+        notifier.cancelRing(old.callId)
+        if (awayRing?.first == old.callId) awayRing = null
+        if (answering?.ring?.callId != old.callId) sayMissed(old.callId, old.from.label)
     }
 
     /** The chat's own connection as a [CallLink] to [house] only: requests
@@ -408,9 +563,16 @@ class CallsController(
             return AwayCallText.REASONS.getValue("busy")
         }
         // The service, for the microphone while the person leaves the app.
+        lastCalled = serverKey() to CallRoom(roomId, room)
         ensureRunning()
         return null
     }
+
+    @Volatile private var lastCalled: Pair<String, CallRoom>? = null
+
+    /** The room this phone last called from away on this house, for the call
+     *  screen's "Try again"; null on another house. */
+    fun lastCalledRoom(): CallRoom? = lastCalled?.takeIf { norm(it.first) == norm(serverKey()) }?.second
 
     /** How many screens want it (the header and Chat can both). */
     private val watchers = MutableStateFlow(0)
@@ -433,6 +595,7 @@ class CallsController(
     private suspend fun watchLoop() {
         var job: Job? = null
         var jobServer = ""
+        var seenServer: String? = null
         kotlinx.coroutines.flow.combine(watchers, _incoming, prefs.serverUrl) { n, ring, server ->
             Triple(n > 0, ring != null, server)
         }.collect { (wanted, ringing, server) ->
@@ -440,6 +603,13 @@ class CallsController(
                 job?.cancel()
                 job = null
             }
+            // Another house: nothing heard of the last one is said of it.
+            val house = norm(server)
+            forHouse.reset {
+                if (seenServer != null && seenServer != house) _awayCallsReady.value = false
+                _awayHouse.value = awayHouseFor(seenServer, house, _awayHouse.value)
+            }
+            seenServer = house
             val running = job?.isActive == true
             val keep = keepAwayListen(wanted, running, ringing)
             if (keep && !running) {
@@ -448,7 +618,7 @@ class CallsController(
             } else if (!keep && running) {
                 job?.cancel()
                 job = null
-                if (!_ringWhenAway.value) _awayHouse.value = AwayHouse()
+                if (!_ringWhenAway.value) forHouse.reset { _awayHouse.value = AwayHouse() }
             }
         }
     }
@@ -466,6 +636,7 @@ class CallsController(
         var refusals = 0
         var asked = false
         var link: CallLink? = null
+        val house = norm(server)
         try {
             while (kotlinx.coroutines.currentCoroutineContext().isActive && serverKey() == server) {
                 if (_ringWhenAway.value && awayJob?.isActive == true) {
@@ -475,30 +646,37 @@ class CallsController(
                 // The house said at home that it takes no calls: no Tor for
                 // that, until a person taps Call.
                 if (houseCalls(server) == 0 && !asked) {
-                    _awayHouse.value = AwayHouse(refused = CallWhy.OFF_AT_HOME)
+                    forHouse.write(house) { _awayHouse.value = AwayHouse(refused = CallWhy.OFF_AT_HOME) }
                     while (awayWake.tryReceive().isSuccess) Unit
                     awayWake.receive()
                     asked = true
-                    _awayHouse.value = AwayHouse()
+                    forHouse.write(house) { _awayHouse.value = AwayHouse() }
                     continue
                 }
-                if (_awayHouse.value.reach == AwayReach.Unknown) _awayHouse.value = AwayHouse(AwayReach.Checking)
+                forHouse.write(house) {
+                    if (_awayHouse.value.reach == AwayReach.Unknown) _awayHouse.value = AwayHouse(AwayReach.Checking)
+                }
                 val mine = chatLink(session, server)
                 link = mine
                 var kept = true
                 val end = try {
                     AwayCallClient { mine }.listen(
                         ringOnly = false,
-                        onAnswer = { keepListen(server, it).also { ok -> kept = ok } },
-                        onEvent = { onAwayEvent(it, mine) },
+                        onAnswer = {
+                            keepListen(server, it).also { ok ->
+                                kept = ok
+                                readyFrom = null
+                            }
+                        },
+                        onEvent = { onAwayEvent(it, mine, server) },
                     )
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     StreamEnd.Dropped(null)
                 }
-                _awayCallsReady.value = false
-                dropAwayRing(mine)
+                forHouse.write(house) { _awayCallsReady.value = false }
+                dropAwayRing(mine, handOver = end.replaced)
                 val wait = if (!kept) {
                     refusedRetryMs(refusals++)
                 } else {
@@ -520,7 +698,7 @@ class CallsController(
             }
         } finally {
             link?.let { dropAwayRing(it) }
-            if (!_ringWhenAway.value) _awayCallsReady.value = false
+            if (!_ringWhenAway.value) forHouse.write(house) { _awayCallsReady.value = false }
             session.release()
         }
     }
@@ -579,9 +757,21 @@ class CallsController(
     fun startAwayLink() {
         if (awayJob?.isActive == true || !_ringWhenAway.value || !awayCallingShown) return
         val server = serverKey()
-        val link = AwayRingLink(
+        lateinit var link: AwayRingLink
+        // Stopped or replaced, it may still be ending: it says nothing more.
+        fun live() = awayLink === link
+        link = AwayRingLink(
             open = {
-                if (_listening.value) throw java.io.IOException("the line at home is listening")
+                if (_listening.value) {
+                    // Nothing tried: nothing from before is said of the house.
+                    synchronized(ringLock) {
+                        if (live()) forHouse.write(norm(server)) { _awayHouse.value = AwayHouse() }
+                    }
+                    throw HomeLineStandDown()
+                }
+                forHouse.write(norm(server)) {
+                    if (_awayHouse.value.reach == AwayReach.Unknown) _awayHouse.value = AwayHouse(AwayReach.Checking)
+                }
                 val session = awaySession()
                 session.acquire()
                 val conn = try {
@@ -590,37 +780,56 @@ class CallsController(
                     session.release()
                     throw e
                 }
-                object : CallLink by AwayConnectionLink(conn) {
-                    override fun close() {
-                        conn.close()
-                        session.release()
+                OnceCloseLink(AwayConnectionLink(conn)) { session.release() }
+            },
+            keep = { synchronized(ringLock) { live() && keepListen(server, it).also { readyFrom = link } } },
+            onEvent = { ev -> synchronized(ringLock) { if (live()) onAwayEvent(ev, link.link, server) } },
+            inCall = ::inCall,
+            say = { synchronized(ringLock) { if (live()) _status.value = it } },
+            onEnd = {
+                synchronized(ringLock) {
+                    if (live()) {
+                        dropAwayRing(handOver = it.replaced)
+                        noteListenEnd(server, it)
                     }
                 }
-            },
-            keep = { keepListen(server, it) },
-            onEvent = { ev -> onAwayEvent(ev, awayLink?.link) },
-            inCall = ::inCall,
-            say = { _status.value = it },
-            onEnd = {
-                dropAwayRing()
-                noteListenEnd(server, it)
             },
         )
         awayLink = link
         awayJob = scope.launch {
             val line = link.run()
-            dropAwayRing()
-            _awayCallsReady.value = false
-            if (line.isNotEmpty()) _status.value = line
+            // Not after [stopAwayLink], which cleaned up then: a newer link's,
+            // or another house's, rings and buttons are not this one's.
+            synchronized(ringLock) {
+                if (live()) {
+                    dropAwayRing()
+                    _awayCallsReady.value = false
+                    if (line.isNotEmpty()) _status.value = line
+                }
+            }
             // A stop that waited for a call to end: the service goes now.
             if (!mayRunService()) CallRingService.stop(context)
         }
     }
 
     fun stopAwayLink() {
-        awayLink?.stop()
-        awayLink = null
-        awayJob = null
+        val old = synchronized(ringLock) {
+            val old = awayLink
+            awayLink = null
+            awayJob = null
+            if (old != null) {
+                // Its cleanup is here and now: its job may end only after a
+                // call. By its last link, so one that has just ended counts.
+                old.lastLink?.let { dropAwayRing(it, handOver = true) }
+                // Only the buttons it lit: the app's own listen keeps its own.
+                if (readyFrom === old) {
+                    readyFrom = null
+                    _awayCallsReady.value = false
+                }
+            }
+            old
+        }
+        old?.stop()
     }
 
     private fun inCall(): Boolean = away.busy || audio.state.value.let {
@@ -659,7 +868,10 @@ class CallsController(
         if (key.isBlank()) return
         if (key == norm(serverKey())) {
             stopLine()
-            stopAwayLink()
+            synchronized(ringLock) {
+                silenceAwayRing()
+                stopAwayLink()
+            }
             endLiveCall()
             _awayHouse.value = AwayHouse()
             _ringAtHome.value = false
@@ -674,7 +886,10 @@ class CallsController(
     fun roomModeChanged() {
         if (HouseholdLock.roomModeActive) {
             stopLine()
-            stopAwayLink()
+            synchronized(ringLock) {
+                silenceAwayRing()
+                stopAwayLink()
+            }
             endLiveCall()
             CallRingService.stop(context)
             _status.value = CallsText.ROOM_MODE
@@ -684,6 +899,11 @@ class CallsController(
     /** The network changed: a line waiting to retry tries now. */
     fun networkChanged() {
         wake.trySend(Unit)
+        // The line's socket is the old network's, and can sit "listening" for
+        // minutes: closed, so that it looks again. Never under a ring or an
+        // answer on it.
+        if (_listening.value && _incoming.value == null) line?.close()
+        awayLink?.wake()
     }
 
     /** The service is up: run the line until [stopLine]. */
@@ -692,14 +912,76 @@ class CallsController(
         lineJob = scope.launch { lineLoop() }
     }
 
+    /** Android is taking the ring service down. A stop the person or the
+     *  app chose has already taken its ring ([stopLine]); one still up was
+     *  cut off. */
+    fun serviceDestroyed() {
+        dropHomeRing(lineEnded = true)
+        stopLine()
+    }
+
     fun stopLine() {
         lineJob?.cancel()
         lineJob = null
         line?.close()
         line = null
         _listening.value = false
-        _incoming.value?.let { notifier.cancelRing(it.callId) }
+        // Stopped on purpose (a switch, an unpair, turned off): quietly.
+        heldRing = null
+        declineWhenBack = null
+        answering = null
+        dropHomeRing(lineEnded = false)
+        awayLink?.wake()
+    }
+
+    /** The home line's ring ends with it. A ring from away is not its to take. */
+    private fun dropHomeRing(lineEnded: Boolean) {
+        // The line that raised it is gone: it can't answer it any more.
+        val raised = homeRing
+        homeRing = null
+        val ring = _incoming.value ?: return
+        if (!homeLineClears(ring.callId, raised, awayRing?.first)) return
+        notifier.cancelRing(ring.callId)
         _incoming.value = null
+        // Lost with the line (the phone left home, another listen took its
+        // place, Android took the service): said, never dropped in silence.
+        if (lineEnded && !answerFailed(ring.callId)) sayMissed(ring.callId, ring.from.label)
+    }
+
+    /** True: the ring stays up while the line reconnects. If the line isn't
+     *  back holding it in [RING_HOLD_MS], it is lost and said as missed. */
+    private fun holdHomeRing(): Boolean {
+        val ring = _incoming.value ?: return false
+        if (homeRing != ring.callId || awayRing?.first == ring.callId) return false
+        if (answering?.ring?.callId == ring.callId) return false
+        // A second drop doesn't start the time over.
+        if (heldRing == ring.callId) return true
+        heldRing = ring.callId
+        holdJob?.cancel()
+        holdJob = scope.launch {
+            delay(RING_HOLD_MS)
+            if (heldRing == ring.callId && _incoming.value?.callId == ring.callId) {
+                heldRing = null
+                dropHomeRing(lineEnded = true)
+            }
+        }
+        return true
+    }
+
+    /** The line is back: it takes its held ring up again. */
+    private fun resumeHeldRing() {
+        declineWhenBack?.let { said ->
+            if (line?.adopt(said) == true) {
+                line?.decline(said.callId)
+                declineWhenBack = null
+            }
+        }
+        val held = heldRing ?: return
+        val ring = _incoming.value?.takeIf { it.callId == held } ?: return
+        if (line?.adopt(ring) != true) return
+        adoptedRing = ring
+        heldRing = null
+        holdJob?.cancel()
     }
 
     private suspend fun lineLoop() {
@@ -717,8 +999,11 @@ class CallsController(
             val server = serverKey()
             val end = runLineOnce(server)
             _listening.value = false
-            _incoming.value?.let { notifier.cancelRing(it.callId) }
-            _incoming.value = null
+            // The home line lost the house: the away link looks now. Not on
+            // each failed try after, which would undo its back-off.
+            if (wasListening) awayLink?.wake()
+            // A short drop keeps the ring a moment (L6); anything else ends it.
+            if (!(end is LineEnd.Dropped && end.code == null && holdHomeRing())) dropHomeRing(lineEnded = true)
             if (end is LineEnd.Dropped && wasListening) attempt = 0
             when (val next = RingLinePolicy.after(end, attempt, reregistered)) {
                 is LineNext.Retry -> {
@@ -799,8 +1084,10 @@ class CallsController(
             is LineEvent.Send, is LineEvent.Refused -> Unit
             LineEvent.Listening -> {
                 wasListening = true
+                homeSince = System.nanoTime() / 1_000_000
                 _listening.value = true
                 _status.value = CallsText.LISTENING
+                resumeHeldRing()
             }
             is LineEvent.Rang -> {
                 // Already in a call (Domovoi's or the phone network's): busy,
@@ -809,23 +1096,42 @@ class CallsController(
                     line?.decline(ev.ring.callId, busy = true)
                     return
                 }
+                makeWayFor(ev.ring.callId)
+                homeRing = ev.ring.callId
                 _incoming.value = ev.ring
                 _notice.value = null
-                notifier.ring(ev.ring)
+                val wait = ringWait()
+                notifier.ring(ev.ring, wait)
+                scope.launch {
+                    delay(wait)
+                    endUnheard(ev.ring)
+                }
             }
             is LineEvent.Cancelled -> {
                 notifier.cancelRing(ev.callId)
+                // Over for every line: the away side has nothing left to drop.
+                if (awayRing?.first == ev.callId) awayRing = null
                 val ring = _incoming.value?.takeIf { it.callId == ev.callId }
+                if (answering?.ring?.callId == ev.callId) {
+                    // Answer was pressed: a call that didn't open, not a missed one.
+                    if (ev.reason != "answered_elsewhere") {
+                        answerFailed(ev.callId)
+                        if (ring != null) _incoming.value = null
+                        return
+                    }
+                    answering = null
+                }
                 if (ring != null) {
                     _notice.value = CallsText.cancelled(ev.reason)
                     _incoming.value = null
                 }
-                if (ev.reason != "answered_elsewhere") notifier.missed(ev.callId, ring?.from?.label)
+                sayMissed(ev.callId, ring?.from?.label, ev.reason)
             }
             is LineEvent.Answered -> {
                 val a = answering?.takeIf { it.ring.callId == ev.callId } ?: return
                 answering = null
-                _incoming.value = null
+                missed.first(ev.callId)
+                if (_incoming.value?.callId == ev.callId) _incoming.value = null
                 notifier.cancelRing(ev.callId)
                 val url = coreSocketUrl(server, ev.audioPath, port)
                 if (url == null) {
@@ -839,9 +1145,13 @@ class CallsController(
             is LineEvent.AnswerLost -> {
                 ev.callId?.let(notifier::cancelRing)
                 if (ev.callId == null || _incoming.value?.callId == ev.callId || answering?.ring?.callId == ev.callId) {
-                    _incoming.value = null
+                    // With no call named, only the home line's own ring.
+                    if (ev.callId == null) dropHomeRing(lineEnded = false)
+                    else if (_incoming.value?.callId == ev.callId) _incoming.value = null
                     answering = null
                     _notice.value = CallsText.answerLost(ev.code)
+                    val taken = adoptedRing?.takeIf { it.callId == ev.callId }
+                    if (taken != null && ev.code == "not_ringing") sayMissed(taken.callId, taken.from.label)
                 }
             }
         }
@@ -850,38 +1160,60 @@ class CallsController(
     /** A person pressed Answer on [callId]. The only way a call is answered. */
     fun answer(callId: String): Boolean {
         val ring = _incoming.value?.takeIf { it.callId == callId } ?: return false
+        // One call at a time: the ring stays, to be answered once that ends.
+        val dropin = audio.state.value
+        if (away.busy || dropin is DropinCallClient.CallState.Connecting || dropin is DropinCallClient.CallState.Live) {
+            _notice.value = CallWhy.BUSY
+            return false
+        }
         // A ring from away is answered on the link it came over.
         awayRing?.takeIf { it.first == callId }?.let { (_, link) ->
-            awayRing = null
             val session = awaySession()
             session.acquire()
             val started = away.answer(link, ring) {
                 session.release()
                 ensureRunning()
             }
-            _incoming.value = null
-            notifier.cancelRing(callId)
             if (!started) {
                 session.release()
+                _notice.value = CallWhy.BUSY
                 return false
             }
+            awayRing = null
+            _incoming.value = null
+            notifier.cancelRing(callId)
+            // Answered here: the house's later cancel isn't a missed call.
+            missed.first(callId)
             return true
         }
-        val l = line ?: return false
+        // Every way an Answer can't go says why.
+        fun refused(): Boolean {
+            _notice.value = CallsText.AUDIO_FAILED
+            return false
+        }
+        val l = line ?: return refused()
         val server = serverKey()
-        val seed = CallProof.unb64url(prefs.ringKeyFor(server), 32) ?: return false
-        val pin = prefs.pinForServer(server)?.fingerprint ?: return false
+        val seed = CallProof.unb64url(prefs.ringKeyFor(server), 32) ?: return refused()
+        val pin = prefs.pinForServer(server)?.fingerprint ?: return refused()
         // Held before the frame goes: the house's "answered" may come at once.
         answering = Answering(ring, server, seed, pin)
         if (!l.answer(callId)) {
             answering = null
-            return false
+            return refused()
         }
         return true
     }
 
     /** A person pressed Decline: the ring ends at once. */
     fun decline(callId: String) {
+        // The house still sends its cancel to a phone that said no.
+        missed.first(callId)
+        if (answering?.ring?.callId == callId) answering = null
+        // Declined while the line reconnects: told once it is back.
+        if (heldRing == callId) {
+            declineWhenBack = _incoming.value?.takeIf { it.callId == callId }
+            heldRing = null
+        }
         val viaAway = awayRing?.takeIf { it.first == callId }
         if (viaAway != null) {
             awayRing = null
@@ -987,7 +1319,10 @@ class CallsController(
                     paired = false
                     endLiveCall()
                     stopLine()
-                    stopAwayLink()
+                    synchronized(ringLock) {
+                        silenceAwayRing()
+                        stopAwayLink()
+                    }
                     CallRingService.stop(context)
                 }
             }
@@ -1024,6 +1359,8 @@ class CallsController(
         private const val HOME_AGAIN_MS = 30_000L
         private const val IN_APP_RETRY_MS = 60_000L
         private const val UNSEEN_GRACE_MS = 1_500L
+        private const val ANSWER_GRACE_MS = 15_000L
+        private const val RING_HOLD_MS = 10_000L
 
         /** The core's port when the house names none. */
         const val CORE_PORT = 6370

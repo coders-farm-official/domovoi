@@ -1,5 +1,6 @@
 package com.domovoi.app.listenalong
 
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +42,8 @@ sealed interface ListenState {
         val elapsedSec: Double? = null,
         val durationSec: Double? = null,
         val reconnecting: Boolean = false,
+        /** Where the room's song is as the phone hears it, for the lyrics. */
+        val heard: HeardReading? = null,
     ) : ListenState {
         val playing: Boolean get() = state == "play"
     }
@@ -54,6 +57,7 @@ object ListenText {
     fun joinLabel(room: String) = "Listen along with $room"
     const val LEAVE = "Leave"
     const val RECONNECTING = "Reconnecting…"
+    const val LYRICS = "Lyrics"
 }
 
 /** What plays the stream (an ExoPlayer in the app, [ExoListenEngine]). */
@@ -109,6 +113,8 @@ class ListenAlong(
     private val nowPlayingMs: Long = NOW_PLAYING_MS,
     private val reconnectMs: List<Long> = RECONNECT_MS,
     private val log: (String) -> Unit = { runCatching { Log.i(TAG, it) } },
+    /** The clock the lyrics run on ([SystemClock.elapsedRealtime]). */
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     /** The phone's own player, as listening along needs it. */
     interface Host {
@@ -130,6 +136,7 @@ class ListenAlong(
     private var heartbeat: Job? = null
     private var poll: Job? = null
     private var reconnect: Job? = null
+    private val lag = HeardLag()
 
     /** A silent re-join after `not_listening` was tried in this session. */
     private var rejoined = false
@@ -248,6 +255,7 @@ class ListenAlong(
             return
         }
         host.handOver()
+        lag.reset()
         _state.value = ListenState.On(
             room = room,
             hostRoom = hostRoom,
@@ -305,17 +313,21 @@ class ListenAlong(
                 return
             }
             update {
+                val host = answer.hostRoom ?: it.hostRoom
                 it.copy(
-                    hostRoom = answer.hostRoom ?: it.hostRoom,
+                    hostRoom = host,
                     streamUrl = url ?: it.streamUrl,
                     state = answer.state ?: it.state,
                     listeners = answer.listeners,
+                    // Another room's player now: its song isn't known yet.
+                    heard = it.heard.takeIf { _ -> host == it.hostRoom && !moved },
                 )
             }
             // The music moved to another room's player (a hand-off): play
             // that one's stream.
             if (moved) {
                 log("hand-off to another room's stream")
+                lag.reset()
                 engine.play(url!!)
             }
             return
@@ -337,14 +349,19 @@ class ListenAlong(
                 if (again != null && againUrl != null) {
                     val before = _state.value as? ListenState.On ?: return
                     update {
+                        val host = again.hostRoom ?: it.hostRoom
                         it.copy(
-                            hostRoom = again.hostRoom ?: it.hostRoom,
+                            hostRoom = host,
                             streamUrl = againUrl,
                             state = again.state ?: it.state,
                             listeners = again.listeners,
+                            heard = it.heard.takeIf { _ -> host == it.hostRoom && againUrl == it.streamUrl },
                         )
                     }
-                    if (againUrl != before.streamUrl) engine.play(againUrl)
+                    if (againUrl != before.streamUrl) {
+                        lag.reset()
+                        engine.play(againUrl)
+                    }
                     return
                 }
             }
@@ -371,11 +388,21 @@ class ListenAlong(
             while (isActive && gen == generation) {
                 val on = _state.value as? ListenState.On ?: return@launch
                 api.nowPlaying(on.hostRoom)?.let { np ->
+                    // How far behind the phone is, read as the answer comes.
+                    val behind = lag.add(engine.aheadMs())
+                    val at = clock()
                     if (gen == generation) update {
+                        // A hand-off while this was being read: it is about
+                        // the room left, and none of it is kept.
+                        if (it.hostRoom != on.hostRoom) return@update it
                         // The state shown is the house's (a paused stream
                         // goes quiet but stays open).
+                        val state = np.state?.takeIf { s -> s == "play" || s == "pause" } ?: it.state
                         it.copy(
-                            state = np.state?.takeIf { s -> s == "play" || s == "pause" } ?: it.state,
+                            state = state,
+                            heard = nextHeard(
+                                it.heard, np.trackId, np.state ?: state, np.elapsedSec, np.durationSec, behind, at,
+                            ),
                             title = np.title, artist = np.artist,
                             elapsedSec = np.elapsedSec, durationSec = np.durationSec,
                             listeners = np.listeners.ifEmpty { it.listeners },

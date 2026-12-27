@@ -114,6 +114,8 @@ data class ListenNowPlaying(
     val elapsedSec: Double?,
     val durationSec: Double?,
     val listeners: List<ListenerRow> = emptyList(),
+    /** The library song playing; null for a stream or a file outside it. */
+    val trackId: Long? = null,
 )
 
 /**
@@ -198,7 +200,7 @@ class HttpListenAlongApi(private val api: ApiClient) : ListenAlongApi {
         val rows = api.get("/api/music/now-playing", onlyTo = server())
         DomovoiJson.decodeFromJsonElement(kotlinx.serialization.builtins.ListSerializer(NowPlayingRow.serializer()), rows)
             .firstOrNull { it.roomId == hostRoom }
-            ?.let { ListenNowPlaying(it.state, it.song?.title, it.song?.artist, it.elapsedSec, it.song?.durationSec, it.listeners) }
+            ?.let { ListenNowPlaying(it.state, it.song?.title, it.song?.artist, it.elapsedSec, it.song?.durationSec, it.listeners, it.trackId) }
     }.getOrNull()
 
     private fun JsonElement.decodeAnswer(): ListenAnswer = DomovoiJson.decodeFromJsonElement(ListenAnswer.serializer(), this)
@@ -217,6 +219,7 @@ class HttpListenAlongApi(private val api: ApiClient) : ListenAlongApi {
         @SerialName("room_id") val roomId: String = "",
         val state: String? = null,
         val song: Song? = null,
+        @SerialName("track_id") val trackId: Long? = null,
         @SerialName("elapsed_sec") val elapsedSec: Double? = null,
         val listeners: List<ListenerRow> = emptyList(),
     )

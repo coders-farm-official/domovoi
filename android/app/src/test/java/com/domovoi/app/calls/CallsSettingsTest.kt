@@ -9,7 +9,7 @@ import org.junit.Test
 
 /** R8-ANDROID-CALLS-3 (off stops the service) and -4 (forget deletes the opt-ins). */
 class CallsSettingsTest {
-    private class Fake : SharedPreferences {
+    internal class Fake : SharedPreferences {
         val map = LinkedHashMap<String, Any?>()
         override fun getAll(): MutableMap<String, *> = map
         override fun getString(k: String, d: String?) = map[k] as? String ?: d

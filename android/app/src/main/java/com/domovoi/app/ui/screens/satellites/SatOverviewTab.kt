@@ -367,6 +367,7 @@ private fun AnnounceSection(s: Satellite, roomName: String? = null) {
             // The server the refs belong to, read before the send.
             val url = app.prefs.serverUrl.value
             val house = app.activeServerScope()
+            val sender = app.prefs.personScope.key.personId
             runCatching {
                 app.api.post(
                     satPath(s.room_id, "/announce"),
@@ -374,7 +375,7 @@ private fun AnnounceSection(s: Satellite, roomName: String? = null) {
                     onlyTo = url,
                 ).decode<AnnounceResult>()
             }.onSuccess { res ->
-                app.heldAnnouncements.add(house, res.held.values)
+                app.heldAnnouncements.add(house, res.held.values, sender)
                 // 200 with an empty announced_to means the WS to this room is
                 // dead underneath the active-sessions map — say so honestly.
                 toast(announceRoomToast(s.room_id, res.announced_to, res.after_call))
