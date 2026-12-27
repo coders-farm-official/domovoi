@@ -141,3 +141,32 @@ def test_the_server_choice_survives_a_failed_read(env, then) -> None:
     assert llm_endpoint.active()
     then(env)
     assert llm_endpoint.active() and llm_endpoint.current().url == "http://192.168.1.20:8000"
+
+
+def test_a_server_choice_that_failed_to_read_is_read_again(env, monkeypatch) -> None:
+    from dotenv import dotenv_values
+
+    from domovoi import llm_endpoint
+
+    env.write_text("LLM_KIND=openai\nLLM_OPENAI_URL=http://192.168.1.20:8000\n", encoding="utf-8")
+    assert llm_endpoint.active()
+    env.write_text("LLM_KIND=ollama\n", encoding="utf-8")
+
+    def busy(*a, **k):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr("dotenv.dotenv_values", busy)
+    assert llm_endpoint.active()  # the last one, while it can't be read
+    monkeypatch.setattr("dotenv.dotenv_values", dotenv_values)
+    assert not llm_endpoint.active()
+
+
+def test_health_says_nothing_about_a_switch_the_environment_sets(env, monkeypatch) -> None:
+    from web.backend import main
+
+    _unreadable(env)
+    for name in SWITCHES:
+        monkeypatch.setenv(name, "true" if name != "INTERNET_ACCESS" else "always")
+    assert main._settings_problem() is None
+    monkeypatch.delenv("AI_FEATURES")
+    assert main._settings_problem() == settings_file.NEVER_LINE

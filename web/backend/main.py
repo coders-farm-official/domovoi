@@ -871,7 +871,8 @@ def _settings_problem() -> str | None:
     """Reads the household's switches, then says whether that failed. Asked of
     the file itself, so a switch nothing reads again can't keep the notice up."""
     for name in ("AI_FEATURES", "INTERNET_ACCESS", "LOOKUP_ALWAYS_ALLOW"):
-        settings_file.value(config_env_writer._ENV_FILE, name)
+        if not any(key.upper() == name for key in os.environ):  # the environment decides
+            settings_file.value(config_env_writer._ENV_FILE, name)
     return settings_file.problem()
 
 
