@@ -9,6 +9,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A muted room can't be dropped in on or listened to.** You hear or see <!-- manual: talk -->
+  "That room's microphone is muted." (in a room with several devices, one that
+  isn't muted is used). Muting during a drop-in or a listen-in ends it; a call
+  to a person that was answered stays up and they are told. Satellites not yet
+  upgraded, and **phones and tablets used as rooms even after this update**
+  (until their next app release), tell the house up to a minute late. A
+  hardware mute button can't be known at all. The phone apps don't all say why
+  yet: a call ended by a mute may just say it ended.
 * **Buttons for the Domovoi PC now work only on that PC itself.** <!-- manual: none (a fix; the page says what to do) -->
   Opening a media folder, and the other "this PC" actions, need Domovoi
   opened at `http://localhost:6369` (or `127.0.0.1`) on that computer, not

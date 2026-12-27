@@ -17,6 +17,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 # Bootstrap NVIDIA DLLs BEFORE any import that transitively loads ctranslate2 /
 # faster-whisper. Safe no-op on non-Windows / when USE_STUBS=true.
+from domovoi import mic_state  # noqa: E402
 from domovoi import model_place  # noqa: E402
 from domovoi import bootstrap  # noqa: E402
 
@@ -3711,7 +3712,8 @@ def _room_media_snapshot() -> dict[str, Any]:
 def _listen_signs() -> dict[str, str]:
     from domovoi.kids_listen import listen_sign
 
-    return {room: listen_sign(sess) for room, sess in app.state.active_sessions.items()}
+    # The device a listen-in would open (a muted speaker's stand-in).
+    return {room: listen_sign(mic_state.target_for(app, room)) for room in app.state.active_sessions}
 
 
 @app.get("/v1/admin/snapshot", dependencies=[Depends(require_device_read)])
@@ -4057,6 +4059,14 @@ class _AdminDropInEndBody(BaseModel):
     room_id: str
 
 
+def _muted_refusal(room_id: str) -> JSONResponse:
+    """A drop-in refused for a muted microphone: the code, and the words."""
+    return JSONResponse(status_code=409, content={
+        "detail": mic_state.CODE,
+        "message": mic_state.refusal(app, room_id) or mic_state.ONE,
+    })
+
+
 @app.post(
     "/v1/admin/dropin/start",
     # Admin tier: this opens a live two-way microphone bridge between two
@@ -4116,11 +4126,13 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
             "initiator_offline": 404,
             "target_offline": 404,
         }.get(code, 409)
+        if code in (mic_state.CODE, "initiator_muted"):
+            return _muted_refusal(
+                body.initiator_room if code == "initiator_muted" else body.target_room)
         raise HTTPException(status_code=status, detail=code)
 
-    sessions: dict[str, Any] = app.state.active_sessions
-    initiator = sessions.get(body.initiator_room)
-    target = sessions.get(body.target_room)
+    initiator = mic_state.target_for(app, body.initiator_room)
+    target = mic_state.target_for(app, body.target_room)
     if initiator is None or target is None:  # raced since feasibility check
         raise HTTPException(status_code=404, detail="room not connected")
 
@@ -4146,6 +4158,9 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
         }
 
     refusal = await initiator._begin_dropin(target, rooms=checked, still_wanted=still_wanted)
+    if refusal == mic_state.CODE:
+        return _muted_refusal(
+            body.initiator_room if mic_state.is_muted(initiator) else body.target_room)
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
     # _begin_dropin refuses under the lock (already paired) or tears down if

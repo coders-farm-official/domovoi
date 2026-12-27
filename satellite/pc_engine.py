@@ -55,6 +55,8 @@ MUTED_SIDECAR = CONFIG_DIR / "muted"
 #: A mute this soon after a quiet stream still reaches its turn (the longest
 #: a turn can go on capturing).
 QUIET_CLAIM_MUTABLE_SEC = 60.0
+#: The ability, the ready feature and the frame that say whether it is muted.
+MIC_STATE = "mic_state"
 #: The web dashboard's port on the core's host ("Open dashboard").
 DASHBOARD_PORT = 6369
 BOARD = "linux_pc"
@@ -348,8 +350,16 @@ class SpareDeviceEngine:
                         log.error("unmute: the microphone would not open: %s", e)
         write_muted(muted)
         if muted != already:
+            self._say_mic_state()
+        if muted != already:
             log.info("microphone %s from this device", "muted" if muted else "unmuted")
         self._control_notify()
+
+    def _say_mic_state(self) -> None:
+        """Tell a server that asked whether the microphone is muted: after
+        every `ready` and at every change."""
+        if MIC_STATE in getattr(self, "_core_features", frozenset()):
+            self._emit_text({"type": MIC_STATE, "muted": bool(getattr(self, "_muted", False))})
 
     def _close_listening_for_mute(self) -> None:
         """Mute ends anything that would go on listening with no wake word:

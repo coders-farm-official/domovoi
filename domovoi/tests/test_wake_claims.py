@@ -1401,6 +1401,19 @@ LATE = b"\x00\x20\x00\xe0" * 240  # the command's last frame, 30 ms
 WINDOW = streaming.CANCELLED_TAIL_BYTES // len(VOICE)  # frames dropped
 
 
+@pytest.fixture
+def stays_up(monkeypatch):
+    """These are about a call a mute does not end (a person's, to a phone):
+    what of the muted command may still be on the way. A drop-in ends on
+    mute (domovoi/tests/test_mic_state.py)."""
+    from domovoi import mic_state
+
+    async def goes_on(session: Any, muted: bool) -> None:
+        return None
+
+    monkeypatch.setattr(mic_state, "_in_call", goes_on)
+
+
 def _paired() -> tuple[Any, Any, Any]:
     app = _app()
     mine, peer = _session(app, "k_sat", "kitchen"), _session(app, "k_hall", "hall")
@@ -1425,6 +1438,7 @@ CANCELS = {
 }
 
 
+@pytest.mark.usefixtures("stays_up")
 @pytest.mark.parametrize("cancel", CANCELS.values(), ids=list(CANCELS))
 async def test_late_frames_of_a_cancelled_command_are_not_relayed(turns, monkeypatch, cancel) -> None:
     async def apology(self) -> None:
@@ -1444,6 +1458,7 @@ async def test_late_frames_of_a_cancelled_command_are_not_relayed(turns, monkeyp
     assert peer.ws.bytes == [VOICE] and turns == []
 
 
+@pytest.mark.usefixtures("stays_up")
 @pytest.mark.parametrize("cancel", [
     {"type": "capture_cancel", "reason": "muted"},
     {"type": "capture_cancel", "claim": 1, "reason": "muted"},
@@ -1455,6 +1470,7 @@ async def test_a_mute_before_any_capture_drops_what_was_still_on_the_way(turns, 
     assert peer.ws.bytes == []
 
 
+@pytest.mark.usefixtures("stays_up")
 async def test_a_mute_after_the_server_ended_the_command(turns) -> None:
     _, mine, peer = _paired()
     await _command(mine)
@@ -1465,6 +1481,7 @@ async def test_a_mute_after_the_server_ended_the_command(turns) -> None:
     assert peer.ws.bytes == []
 
 
+@pytest.mark.usefixtures("stays_up")
 async def test_a_cancelled_duplicate_capture(turns) -> None:
     app, mine, peer = _paired()
     owner = _session(app, "k_tab", "kitchen")
@@ -1477,6 +1494,7 @@ async def test_a_cancelled_duplicate_capture(turns) -> None:
     assert peer.ws.bytes == []
 
 
+@pytest.mark.usefixtures("stays_up")
 @pytest.mark.parametrize("how", ["quiet_end_muted", "quiet_end_call", "cancel_after_quiet_end"])
 async def test_late_frames_of_a_muted_quiet_stream(monkeypatch, how) -> None:
     app, _, phone, _, _ = await _picked_phone(monkeypatch)
@@ -1510,6 +1528,7 @@ async def _command_after_audio(mine: Any) -> None:
     await mine._on_audio(VOICE)
 
 
+@pytest.mark.usefixtures("stays_up")
 async def test_a_new_command_ends_the_window_and_the_peer_is_never_held(turns) -> None:
     _, mine, peer = _paired()
     await mine._on_control({"type": "capture_cancel", "reason": "muted"})
