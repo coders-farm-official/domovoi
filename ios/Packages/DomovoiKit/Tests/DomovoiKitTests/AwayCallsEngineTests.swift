@@ -110,6 +110,8 @@ final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
         case resp([String: Any])
         case err(String, String)
         case open([String: Any])
+        /// Open, with no answer yet (the house hasn't replied).
+        case openSilent
         case errAfter(String, String, Int)
     }
 
@@ -136,6 +138,8 @@ final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
             continuation.finish(throwing: AwayErr(code: code, detail: detail))
         case .errAfter(let code, let detail, let after):
             continuation.finish(throwing: AwayErr(code: code, detail: detail, retryAfter: after))
+        case .openSilent:
+            lock.withLock { open[request.op] = continuation }
         case .open(let body):
             continuation.yield(.resp(try JSONSerialization.data(withJSONObject: body)))
             lock.withLock { open[request.op] = continuation }
@@ -951,6 +955,59 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertEqual(m.call?.phase, .ended("It stopped ringing before it was answered."))
     }
 
+    /// PINNED, not endorsed: standing down while a room is ringing (the app
+    /// goes home, or off the screen) ends the ring as `failed`, which the
+    /// system's call screen shows as a failed call, and says nothing missed:
+    /// no notification. Whether a ring the phone stood down on should be
+    /// "missed" is a product question (asked of Core); this test is the
+    /// current answer, so a change to it is a decision rather than a drift.
+    private func ringingRoom(_ m: AwayCallsModel) async {
+        await listening(m)
+        link.event("call.listen", ["type": "ring", "call_id": callID,
+                                   "from": ["kind": "room", "room_id": "kitchen", "label": "Kitchen"]])
+        await waitFor("it rang") { m.call?.phase == .ringing && self.ringer.rung.count == 1 }
+    }
+
+    private func standDown(away: Bool, active: Bool) async {
+        let m = model()
+        await ringingRoom(m)
+        m.update(away: away, active: active)
+        XCTAssertEqual(m.call?.phase, .ended(CallsStrings.connectionLost))
+        XCTAssertEqual(ringer.stopped, [.failed])
+        XCTAssertTrue(ringer.missedCalls.isEmpty, "stood down: not a missed call")
+    }
+
+    func testGoingHomeWhileRingingEndsTheRingWithoutAMissedCall() async {
+        await standDown(away: false, active: true)
+    }
+
+    func testLeavingTheScreenWhileRingingEndsTheRingWithoutAMissedCall() async {
+        await standDown(away: true, active: false)
+    }
+
+    func testGoingHomeAndOffScreenWhileRingingEndsTheRingWithoutAMissedCall() async {
+        await standDown(away: false, active: false)
+    }
+
+    /// And the house's later word on that ring, a timeout, changes nothing:
+    /// the call is already over, so no "missed" comes afterwards either.
+    func testATimeoutAfterStandingDownSaysNothing() async {
+        let m = model()
+        await ringingRoom(m)
+        m.update(away: false, active: true)
+        XCTAssertEqual(ringer.stopped, [.failed])
+        let phase = m.call?.phase
+        // The ring_cancel as the house would send it, on a link that is
+        // still open (the stand-down stops the listen, so nothing reads it;
+        // if that ever changes, the call's state guard must still hold).
+        link.event("call.listen", ["type": "ring_cancel", "call_id": callID, "reason": "timeout"])
+        // Listening again would read it; the guard is what must hold then.
+        m.update(away: true, active: true)
+        XCTAssertEqual(m.call?.phase, phase)
+        XCTAssertEqual(ringer.stopped, [.failed], "no second stop")
+        XCTAssertTrue(ringer.missedCalls.isEmpty)
+    }
+
     /// Each failure carries the action it offers: a message, where the room
     /// couldn't be reached. A real hang-up offers none.
     func testAFailedCallOffersAMessageAndAHangUpOffersNothing() async {
@@ -1369,6 +1426,80 @@ final class AwayCallsModelTests: XCTestCase {
         await waitFor("the wait was cancelled") { slept.cancelled }
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual(link.ops().filter { $0 == "call.listen" }.count, 1, "no listen followed")
+    }
+
+    private func listens(_ n: Int) -> Bool { link.ops().filter { $0 == "call.listen" }.count == n }
+
+    func testAReplacedListenListensAgainWhenThePhoneMovesHomeAndBackAway() async {
+        let slept = Slept()
+        let m = model(sleep: { ms in
+            slept.note(ms)
+            try await Task.sleep(for: .seconds(3600))
+        })
+        await listening(m)
+        let whyBefore = m.whyNotCall
+        link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
+        await waitFor("replaced, waiting five minutes") { slept.asked.contains(AwayCallsModel.replacedRelistenMs) }
+        XCTAssertNotNil(m.listenAudio, "what the house last said stays, as on Android")
+        XCTAssertNotEqual(m.effectiveReach, .unreachable, "replaced is not a dropped link")
+        XCTAssertEqual(m.whyNotCall, whyBefore, "no new words while replaced: the Call button stays as it was")
+        // Nothing changed: no new listen (no fight with the home line).
+        m.update(away: true, active: true)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(listens(1), "still replaced and nothing changed: no new listen")
+        // Home, then away again: a fresh start.
+        m.update(away: false, active: true)
+        m.update(away: true, active: true)
+        await waitFor("a new listen") { self.listens(2) }
+        await waitFor("answered") { m.listenAudio != nil }
+    }
+
+    func testAListenEndedForAnyOtherReasonBacksOffNormally() async {
+        for reason in ["something_else", nil] as [String?] {
+            setUpFresh()
+            let slept = Slept()
+            let m = model(sleep: { ms in
+                slept.note(ms)
+                try await Task.sleep(for: .seconds(3600))
+            })
+            await listening(m)
+            link.event("call.listen", reason.map { ["type": "listen_ended", "reason": $0] } ?? ["type": "listen_ended"])
+            await waitFor("waited") { !slept.asked.isEmpty }
+            XCTAssertEqual(slept.asked.first, AwayCallsModel.relistenMs, "\(reason ?? "no reason"): the normal wait, not 300 s")
+        }
+    }
+
+    func testAnEarlierDropIsntShownAsCantReachOnceTheHouseSaysReplaced() async {
+        let gate = Slept()
+        let m = model(sleep: { ms in
+            gate.note(ms)
+            while !gate.open { try await Task.sleep(for: .milliseconds(2)) }
+        })
+        link.replies["call.listen"] = .open(["calls": true, "audio": true])
+        await listening(m)
+        link.drop("call.listen")
+        await waitFor("dropped") { m.effectiveReach == .unreachable }
+        // The next listen is open but unanswered, then replaced.
+        link.replies["call.listen"] = .openSilent
+        gate.open = true
+        await waitFor("listening again") { self.listens(2) }
+        link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
+        await waitFor("no longer can't-reach") { m.effectiveReach != .unreachable }
+        XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
+    }
+
+    func testAReplacedListenListensAgainAfterTheSlowWait() async {
+        let gate = Slept()
+        let m = model(sleep: { ms in
+            gate.note(ms)
+            while !gate.open { try await Task.sleep(for: .milliseconds(2)) }
+        })
+        await listening(m)
+        link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
+        await waitFor("waiting") { gate.asked.contains(300_000) }
+        XCTAssertTrue(listens(1))
+        gate.open = true
+        await waitFor("the slow retry listens") { self.listens(2) }
     }
 
     func testADiscardedModelIsFreedWhileItWaitsToListenAgain() async {

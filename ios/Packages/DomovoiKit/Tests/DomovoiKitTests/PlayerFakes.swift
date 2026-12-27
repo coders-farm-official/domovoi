@@ -204,7 +204,8 @@ final class PlayerHarness {
     init(
         deviceID: String = "phone-1",
         address: String = PlayerHarness.serverAddress,
-        timeout: TimeInterval = 1
+        timeout: TimeInterval = 1,
+        liveDeviceID: (@MainActor () -> String)? = nil
     ) {
         let engine = FakePlayerEngine()
         let session = RecordingPlayerAudioSession()
@@ -223,9 +224,18 @@ final class PlayerHarness {
         self.session = session
         self.nowPlaying = publisher
         self.clock = clock
+        // Not `liveDeviceID ?? { deviceID }`: Swift 6.2 infers the literal
+        // as `@Sendable` and then refuses the non-Sendable optional.
+        let fixedID = deviceID
+        let readID: @MainActor () -> String
+        if let liveDeviceID {
+            readID = liveDeviceID
+        } else {
+            readID = { fixedID }
+        }
         self.model = PlayerModel(
             client: container.client,
-            deviceID: deviceID,
+            deviceID: readID,
             engine: engine,
             session: session,
             nowPlaying: publisher,
@@ -335,6 +345,11 @@ final class PlayerHouse: Sendable {
     static var paths: [String] {
         StubURLProtocol.recorded.compactMap { $0.url?.path }
     }
+
+    /// ``paths`` without the identity proof (`/api/health`): a play on a gate
+    /// that has proved nothing yet takes one (``AudioStream``), which is not
+    /// a save or a read of the player's.
+    static var pathsButHealth: [String] { paths.filter { $0 != "/api/health" } }
 
     static func methods(for path: String) -> [String] {
         StubURLProtocol.recorded

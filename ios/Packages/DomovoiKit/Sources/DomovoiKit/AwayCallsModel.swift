@@ -415,6 +415,9 @@ public final class AwayCallsModel {
     /// A refusal that rests on the house's state is looked at again after
     /// this (Android's `SLOW_RETRY_MS`).
     public static let slowRelistenMs: Int64 = 600_000
+    /// How long after the house says a newer listen of this phone took over
+    /// (`listen_ended`) before this one looks again (Android's 300 s).
+    public static let replacedRelistenMs: Int64 = 300_000
 
     public init(deps: AwayCallsDeps, ringer: (any AwayCallsRinger)? = nil) {
         self.deps = deps
@@ -563,8 +566,12 @@ public final class AwayCallsModel {
 
     /// Away or home, on screen or not.
     public func update(away: Bool, active: Bool) {
+        let wasListening = listens
         self.away = away
         self.active = active
+        // Coming back to listening (away again, or the app in front again)
+        // is a fresh start: an earlier "replaced" was about then.
+        if !wasListening && listens { listenReplaced = false }
         if !listens {
             stopListening()
             if let c = call, c.phase == .ringing { endCall(c, CallsStrings.connectionLost, stop: .failed) }
@@ -637,11 +644,11 @@ public final class AwayCallsModel {
         relistenTask = nil
         let mine = listenToken
         listenTask = Task { @MainActor [weak self] in
-            var retry = true
             // The stream ended or failed in transit with NO answer from the
             // house (Android's `StreamEnd.Dropped`). An ERR is the house
             // answering, never this.
             var dropped = false
+            var replaced = false
             var wait = Self.relistenMs
             do {
                 let answers = try await link.callRequest(.callListen)
@@ -662,7 +669,15 @@ public final class AwayCallsModel {
                         }
                     case .event(let body):
                         guard let event = AwayCallListenEvent.parse(body) else { continue }
-                        if case .listenEnded = event { retry = false; self.listenReplaced = true }
+                        if case .listenEnded(let reason) = event {
+                            // Not a fight: look again later. Android waits 300 s
+                            // for "replaced" and backs off normally otherwise.
+                            replaced = true
+                            if reason == "replaced" { wait = Self.replacedRelistenMs }
+                            self.listenReplaced = true
+                            // The house answered; an earlier drop isn't true now.
+                            self.listenDropped = false
+                        }
                         self.listenSaid(event)
                     }
                 }
@@ -688,14 +703,13 @@ public final class AwayCallsModel {
             // The stream ended or failed with no answer from the house about
             // calls and not because a newer listen replaced it: it dropped.
             // What it said before is no longer true.
-            if retry && dropped {
+            if dropped && !replaced {
                 self.listenDropped = true
                 self.listenAudio = nil
                 // A refusal from before is replaced by "can't reach".
                 self.listenRefusal = nil
             }
             if let c = self.call, c.phase == .ringing { self.endCall(c, CallsStrings.connectionLost, stop: .failed) }
-            guard retry else { return }
             // Wait in a task of its own that holds the model weakly: this
             // one ends now (a stop can cancel the wait, and a discarded model
             // isn't kept alive by it).
@@ -704,6 +718,10 @@ public final class AwayCallsModel {
                 do { try await sleep(wait) } catch { return }
                 guard let self, mine == self.listenToken else { return }
                 self.relistenTask = nil
+                // The wait is the house's say-so that the ear may be tried
+                // again; a newer listen that still holds it replaces this one
+                // once more, and the wait starts over.
+                self.listenReplaced = false
                 self.relisten()
             }
         }
@@ -749,8 +767,9 @@ public final class AwayCallsModel {
             }
         case .listenEnded:
             // A newer listen of this phone (home or away) holds the house's
-            // ear; this one doesn't fight it.
-            listenAudio = nil
+            // ear; this one doesn't fight it. What the house last answered
+            // stays as it was (Android leaves its header alone here too).
+            break
         }
     }
 
