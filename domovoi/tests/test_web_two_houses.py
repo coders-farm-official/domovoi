@@ -92,7 +92,7 @@ const load = async (storage, net, opts = {}) => {
   const state = { reloads: 0 };
   const fetch = async (url, o = {}) => {
     const h = o.headers || {};
-    calls.push({ url, house: net.house, credentials: o.credentials || 'same-origin', headers: h });
+    calls.push({ url, house: net.house, credentials: o.credentials || 'same-origin', headers: h, redirect: o.redirect });
     if (net.house === 'down') throw new TypeError('Failed to fetch');
     const house = HOUSES[net.house];
     const path = url.replace(/^https?:\/\/[^/]+/, '').split('?')[0];
@@ -592,7 +592,11 @@ const scenarios = {
     const again = await answer('redirect');
     net.house = 'B';
     const other = await answer(undefined);
-    return { first, held, sent, back, again, other, reloads: p.reloads() };
+    // The token probes don't follow a redirect either.
+    const q = await load(makeStorage(OLD), { house: 'A' });
+    const probes = q.calls.filter((c) => c.credentials === 'omit' && c.url !== '/api/house');
+    return { first, held, sent, back, again, other, reloads: p.reloads(),
+             probes: probes.map((c) => [c.url, c.redirect]) };
   },
   // The reload after a person's things are cleared waits for this house.
   async claim_reload() {
@@ -605,9 +609,12 @@ const scenarios = {
     const go = async (house) => { net.house = house; await p.runTimers(); return p.reloads(); };
     const other = await go('B');
     const card = !!p.card();
+    const recent = p.key('domovoi-player-recent');
+    p.storage.setItem(recent, '[1]');      // written back while it waits
     const down = await go('down');
     await go('A');
-    return { other, card, down, home: await go('A') };
+    const home = await go('A');
+    return { other, card, down, home, recent: p.storage.getItem(recent) };
   },
   // A change is asked about even right after the last answer.
   async write_asks_first() {
@@ -880,10 +887,12 @@ def test_a_redirected_question_is_said_and_holds_everything(results) -> None:
     assert r["held"] == "unreachable" and r["sent"] == 0
     assert r["back"] is None and r["reloads"] == 0
     assert r["other"] == "This isn\u2019t the house this page was opened on"
+    assert ["/api/satellites", "manual"] in r["probes"]
+    assert {how for _, how in r["probes"]} == {"manual"}
 
 
 def test_the_reload_after_clearing_waits_for_this_house(results) -> None:
-    assert results["claim_reload"] == {"other": 0, "card": True, "down": 0, "home": 1}
+    assert results["claim_reload"] == {"other": 0, "card": True, "down": 0, "home": 1, "recent": None}
 
 
 def test_outside_home_is_the_house_answering_and_asks_once(results) -> None:

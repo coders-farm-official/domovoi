@@ -173,6 +173,8 @@ const claimClearPersonLocal = () => {
  * (House, auth.js), and again until it is this one. */
 const claimReload = async () => {
   if (typeof House !== 'undefined' && !(await House.check(true))) { setTimeout(claimReload, 2000); return; }
+  // The page ran on meanwhile and may have written some of it back.
+  claimClearPersonLocal();
   try { window.location.reload(); } catch { /* no window.location */ }
 };
 
