@@ -235,7 +235,8 @@ def test_a_dashboard_read_through_a_hiding_proxy(headers, outside) -> None:
     ("192.168.1.30", {"Origin": "https://evil.example"}, False, False),
     # The server's own browser, the same: not a visitor, and never "this PC".
     ("127.0.0.1", {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}, False, False),
-    ("127.0.0.1", {"Referer": "https://evil.example/", "Sec-Fetch-Site": "same-site"}, False, False),
+    # A sibling name of the proxy's own is not somebody else's page.
+    ("127.0.0.1", {"Referer": "https://example.com/", "Sec-Fetch-Site": "same-site"}, True, False),
     # A visitor behind a proxy that hides them, over https and over http.
     ("127.0.0.1", {"Origin": "https://house.example.com", "Sec-Fetch-Site": "same-origin"}, True, False),
     ("127.0.0.1", {"Origin": "http://house.example.com"}, True, False),
