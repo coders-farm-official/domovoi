@@ -1415,6 +1415,7 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         let r = rig(ready: Self.ready(features: Self.withMic, room: Self.claimRoom))
         let socket = try up(r, held: true)
         let fired = RoomLock(false)
+        let stopsBefore = r.music.stops.withLock { $0 }
         r.engine.seams.withLock { $0.beforeClaim = { [weak engine = r.engine] in
             engine?.setMuted(true)
             fired.withLock { $0 = true }
@@ -1424,6 +1425,8 @@ final class RoomWakeClaimEngineTests: XCTestCase {
         waitFor("the window") { fired.withLock { $0 } }
         waitFor("the turn is over") { !r.engine.shared.withLock { $0.inTurn } }
         XCTAssertTrue(claimFrames(socket).isEmpty, "a claim after the mute would say the microphone is open")
+        XCTAssertEqual(0, r.clips.chimes, "no chime or greeting for a muted turn")
+        XCTAssertEqual(0, r.music.stops.withLock { $0 } - stopsBefore, "the music is not stopped")
         XCTAssertNil(socket.first("utterance_start"))
         let word = lastWord(socket)
         XCTAssertEqual(true, word.muted)

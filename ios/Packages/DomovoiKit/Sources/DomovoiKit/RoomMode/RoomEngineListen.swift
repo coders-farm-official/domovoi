@@ -425,6 +425,15 @@ extension RoomEngine {
             ears.resetVoice()
             return
         }
+        // Muted since this turn began (the Mute tapped after the wake, even
+        // if unmuted again): no music stop, no greeting, no chime. A claim
+        // that went out is cancelled; none went if the Mute came first.
+        if muteHit(l) {
+            tellStopped(claim: claim, utt: nil, reason: WakeClaim.muted)
+            ears.resetWake()
+            setPhase(.listening)
+            return
+        }
         shared.withLock { $0.pendingMusic = nil }
         let musicWas = parts.music.playing
         parts.music.stop()

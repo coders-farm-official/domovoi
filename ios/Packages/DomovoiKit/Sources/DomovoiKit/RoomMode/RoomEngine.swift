@@ -518,14 +518,15 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         // ``RoomEngine/callFrame(_:_:)``, ``RoomEngine/capture(_:_:trigger:ack:wakeMS:preSpeech:wakeScore:wakeWord:claim:inCallCommand:)``),
         // so no audio frame follows the cancel that tells the house of it.
         sendLock.lock()
+        // Saved first, inside the lock: two taps never leave the saved state
+        // and the engine's disagreeing, and a `start()` in between reloads
+        // the new value, never a stale one over `s.muted`. (Lock order:
+        // sendLock, then shared; the store takes neither.)
+        store.setMuted(on)
         shared.withLock { s in
             s.muted = on
             if on { s.muteCount += 1 }
         }
-        // Saved under the same lock, so two taps never leave the saved
-        // state and the engine's disagreeing. (Lock order: sendLock, then
-        // shared; the store takes neither.)
-        store.setMuted(on)
         if on { muteQuietStream() }
         // Still under the send lock: the frame says the Mute as it is now,
         // and a `ready` landing at the same time says it after this one.
