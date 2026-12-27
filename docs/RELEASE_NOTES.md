@@ -148,7 +148,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   listening to the end of your command; its copy is dropped unless it's
   needed. A drop-in, call, chat or letter is never started for a command you muted
   out of.
-  No "Upgrade satellite" or app update needed.
+  Needs **Upgrade satellite** (and the next Android app release for a phone in
+  room mode); until then a muted device behaves as before.
 * **Voice ID no longer learns from another room's microphone.** When the <!-- manual: people, rooms -->
   best microphone for a command is in a linked room, Domovoi still tells who
   is speaking, but saves nothing to anyone's voice.
@@ -251,6 +252,74 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   **Upgrade all satellites**. While a satellite is being upgraded, **Restart
   Domovoi** and updating from the dashboard are refused and say so; try again
   in a few minutes.
+* **Android: "allow access" no longer does nothing once Android stops asking** <!-- manual: none (the button now says where to allow it) -->
+  (next Android app release). After permission to see photos, videos or music was
+  refused for good, the app now offers to open its page in the phone's settings. The phone backup screen
+  also no longer says only selected items are backed up when you have allowed
+  all videos, or all photos.
+
+* **Android: photos and videos no longer look empty after "allow all"** <!-- manual: none (nothing new to do; the question now appears where it should) -->
+  (next Android app release). On Android 14, allowing all videos could leave
+  your photos showing "empty folder", or the other way round, with no way to
+  allow them. The app now asks for both together, and offers **allow access**
+  when it isn't allowed to see what the screen would show.
+* **Android: the "move to…" list in Files stays put, with "move here" always on <!-- manual: none (moving a file works as the manual already says) -->
+  screen** (next Android app release). With the phone's animations turned off
+  it could vanish when you opened a folder and leave the screen unresponsive.
+  The video player also has no more light strips above and below, and opening
+  Settings no longer loads the voice before you have downloaded one.
+
+* **Android room mode: muting and unmuting during a reply no longer lets it <!-- manual: none (mute already means mute; nothing new to do) -->
+  listen again without the wake word** (next Android app release).
+
+* **Android: away chat and calls now say clearly where the connection stands** <!-- manual: chat, talk -->
+  (next Android app release). Instead of one small grey line there is a moving
+  picture of the cat, a badge, a headline and what happens next: connecting,
+  the house getting ready, waiting, restarting, can't reach (with **Try now**
+  and **What can I do?**), turned off, and for calls from away: ringing,
+  connecting, in a call, and why a call didn't go through (with **Try again** and **Send a
+  message** where they help). The header's green or red dot is now a mark with
+  its own shape and words. The picture holds still when the phone is set to
+  remove animations.
+
+* **Android: a long document's summary no longer risks being read twice at <!-- manual: none (a timing fix; nothing to do or see) -->
+  once when Chat opens** (next Android app release). Its progress card also
+  no longer says "paused" while a part is being read.
+* **Android room mode no longer says it was muted when it is only <!-- manual: none (nothing to do or see) -->
+  stopping** (next Android app release). Leaving room mode just after the wake
+  word could tell the house the phone had been muted, so another device in the
+  room could be asked to take over the command.
+* **Android: switching the phone's chat model between CPU and GPU while it <!-- manual: none (nothing new to do; the switch now works) -->
+  is still loading now loads it on the new one** (next Android app release).
+  It could stay unloaded until your next question, and "retry" after a failed
+  load could do nothing for a few seconds.
+* **Android room mode no longer drops its first answers to the house** <!-- manual: none (a timing fix; nothing to do or see) -->
+  (next Android app release). Rarely, just after connecting, the phone could
+  lose what it sends back, such as its volume or the first wake word's claim.
+
+* **Android: see the lyrics while listening along** (next Android app <!-- manual: phone-music -->
+  release). The "Listening along with…" bar has a **Lyrics** button that shows
+  the words of the room's song and follows it to the next one; where the
+  lyrics are timed, they move line by line with what your phone is playing.
+* **Mute in Android room mode now stops the very last bit of sound** (next <!-- manual: none (a timing fix; Mute works as before) -->
+  Android app release). Tapping Mute could still send about one thirtieth of
+  a second more from the microphone. Now nothing more is picked up and sent
+  once you have tapped.
+* **A phone or tablet in room mode can't get stuck "speaking"** <!-- manual: none (nothing to do or see; a fault no longer happens) -->
+  (next Android app release). If an answer or an announcement broke off
+  part-way, the room could stay on speaking and ignore its wake word. It now
+  goes back to listening when nothing more of the reply has come for 25
+  seconds, or 2 minutes with an older server.
+* **Casting from the Android app when the house changes address** (next app <!-- manual: phone-music -->
+  release): the controls follow to the new address. If the phone isn't paired
+  there, it now says "Reconnect to the house to control this room." instead
+  of doing nothing.
+
+* **A phone or tablet in room mode no longer waits for ever for the server** <!-- manual: rooms -->
+  (next Android app release). If the server takes the connection but has not
+  finished it after 120 s, the room screen says "The server didn't finish
+  connecting; trying again" and the phone connects again.
+
 * **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
   card on Home and on Music has a **Listen along** button, the same as in the
   phone apps: this browser plays what the room plays, while the room keeps
@@ -365,7 +434,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   cards with Undo (pairs nobody is named in; named ones stay on the
   dashboard); faces are the house's own small pictures, kept in memory only;
   "Preparing small pictures" with Pause and Resume for an admin; and the
-  server's note after forgetting a face or a person.
+  server's note after forgetting a face or a person. With a server still on
+  1.6.1, faces are cut on the phone as before, and the order control and
+  "same person?" don't show until the server is updated. "Forget person" there
+  now says what happens to their faces, hearts and albums, as the dashboard
+  does.
 * **Casting from the Android app shows the cover** of the song the room is <!-- manual: phone-music -->
   playing, in the player, the notification and the widget (next app
   release). Buttons answer sooner there and on the dashboard: the room is
@@ -484,9 +557,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   restart), the sender is told when it was sent from the dashboard, by voice
   or intercom, in chat, or by a routine: the dashboard shows a notice, a room
   or phone that asked by voice or chat hears or reads "Your message for the
-  kitchen wasn't said: …", and a routine's run log is updated. The Announce
-  button in the phone apps does not report back yet: it says "announced" for
-  a room that is on a call; that comes with the next app releases. Needs the
+  kitchen wasn't said: …", and a routine's run log is updated. The Android app
+  (next app release) reports back too: it says an announcement will be said
+  when the call ends, and shows the sender a notice if it never was. The iPhone app does not report back yet: it says "announced"
+  for a room that is on a call; that comes with a later release. Needs the
   V127 migration. The words of the announcement are not stored, so a restart
   drops it (you are told).
 * **A reverse proxy under a public name** that rewrites the `Host` header <!-- manual: none (only for people who run their own reverse proxy) -->

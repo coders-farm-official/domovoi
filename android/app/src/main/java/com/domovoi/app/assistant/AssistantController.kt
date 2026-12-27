@@ -53,6 +53,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
@@ -401,7 +402,10 @@ class AssistantController(
     /** One change to a conversation's name, archive mark or title state at
      *  a time, so archive and the title job can't undo each other. */
     private val changeLock = Mutex()
-    private var loadJob: Job? = null
+    @Volatile private var loadJob: Job? = null
+    /** Parent of every load and warm-up: [loadJob] names only the newest,
+     *  and [unload] stops them all. */
+    private val loads = SupervisorJob(scope.coroutineContext[Job])
     private var unloadTimer: Job? = null
     /** The photo encoder failed to load this run though it passed before
      *  (memory, a driver update): no photos until the app starts again. */
@@ -715,8 +719,12 @@ class AssistantController(
         readVision()
         scope.launch {
             stopReply()
-            closeEngine()
-            if (screensShowing > 0) prepare()
+            closeOtherBackend()
+            // Not prepare(): a load still finishing (the failed one, or the
+            // voice's warm-up after it) would make it do nothing, and the
+            // model would stay unloaded.
+            val ui = _state.value
+            if (screensShowing > 0 && ui.installed && ui.tier != DeviceTier.Unsupported) startLoad()
         }
         say("the model runs on the ${backend.name}")
     }
@@ -783,14 +791,20 @@ class AssistantController(
         val ui = _state.value
         if (!ui.installed || ui.tier == DeviceTier.Unsupported) return
         if (ui.engine is EngineState.Unloaded && loadJob?.isActive != true) {
-            loadJob = scope.launch {
-                ensureEngine()
-                // The voice's parts next, so the first spoken turn does not
-                // wait for them.
-                if (_state.value.voiceReady) warmVoice()
-            }
+            startLoad()
         } else if (ui.voiceReady && ui.voiceName == null) {
-            scope.launch { warmVoice() }
+            scope.launch(loads) { warmVoice() }
+        }
+    }
+
+    /** Loads on the chosen backend; [ensureEngine] waits its turn and keeps
+     *  an engine that already fits. */
+    private fun startLoad() {
+        loadJob = scope.launch(loads) {
+            ensureEngine()
+            // The voice's parts next, so the first spoken turn does not
+            // wait for them.
+            if (_state.value.voiceReady) warmVoice()
         }
     }
 
@@ -801,9 +815,11 @@ class AssistantController(
     }
 
     fun retryLoad() {
-        if (loadJob?.isActive == true) return
+        // Keyed on the state, not on [loadJob]: after a failed load that job
+        // is still warming the voice up, and "retry" must not do nothing.
+        if (_state.value.engine !is EngineState.Failed) return
         _state.update { it.copy(engine = EngineState.Unloaded) }
-        prepare()
+        if (_state.value.installed) startLoad()
     }
 
     private suspend fun ensureEngine(): LlmEngine? = engineLock.withLock {
@@ -947,10 +963,23 @@ class AssistantController(
         _state.update { if (it.engine is EngineState.Loading) it else it.copy(engine = EngineState.Unloaded) }
     }
 
+    /** After a backend switch: once any load under way has finished (the
+     *  lock), closes what isn't on the chosen backend and forgets a failure.
+     *  An engine already on it (a reply sent since the switch) stays. */
+    private suspend fun closeOtherBackend() {
+        engineLock.withLock {
+            if (engine != null && engineBackend == settings.backend) return@withLock
+            engine?.let { e -> withContext(io) { runCatching { e.close() } } }
+            engine = null
+            engineBackend = null
+            _state.update { it.copy(engine = EngineState.Unloaded) }
+        }
+    }
+
     /** Frees the model's memory now (it loads again on next use). */
     fun unload() {
         scope.launch {
-            loadJob?.cancel()
+            loads.cancelChildren()
             stopReply()
             closeEngine()
             voiceKit?.close()
@@ -3769,6 +3798,8 @@ class AssistantController(
     private fun resumeJobIfAny() {
         val ui = _state.value
         val job = ui.conversation.job ?: return
+        // Being read right now: its card is not to say "paused".
+        if (ui.replying && job.state == PhoneDocJob.STATE_RUNNING) return
         if (screensShowing == 0 || ui.replying || !ui.installed) {
             if (job.state == PhoneDocJob.STATE_PAUSED || job.state == PhoneDocJob.STATE_RUNNING) {
                 scope.launch { jobDocs(ui.conversation, job)?.let { showJob(ui.conversation, job, it.map { d -> d.name }, "paused") } }
@@ -3787,14 +3818,29 @@ class AssistantController(
         }
     }
 
+    /** Tests only: runs between [carryOnJob]'s check and its claim. */
+    internal var beforeJobClaim: () -> Unit = {}
+
     /** "carry on": a stopped (or paused) job reads the parts it hasn't. */
     fun carryOnJob() {
-        val ui = _state.value
-        val job = ui.conversation.job ?: return
-        if (ui.replying || voice?.active == true) return
-        val c = ui.conversation.copy(job = job.copy(state = PhoneDocJob.STATE_RUNNING, serverJob = null))
+        if (_state.value.conversation.job == null || _state.value.replying || voice?.active == true) return
+        beforeJobClaim()
+        // Before the claim: Chat leaving from here on still pauses the job.
         jobPause = false
-        _state.update { it.copy(conversation = c, replying = true, thinking = false) }
+        // Claimed in one step: the screen showing and the start-up read can
+        // both get here, on two threads, and the job runs once.
+        var claimed: StoredConversation? = null
+        _state.update { ui ->
+            val job = ui.conversation.job
+            val c = if (job == null || ui.replying) {
+                null
+            } else {
+                ui.conversation.copy(job = job.copy(state = PhoneDocJob.STATE_RUNNING, serverJob = null))
+            }
+            claimed = c
+            if (c == null) ui else ui.copy(conversation = c, replying = true, thinking = false)
+        }
+        val c = claimed ?: return
         replyJob = scope.launch { runDocJob(c) {} }
     }
 

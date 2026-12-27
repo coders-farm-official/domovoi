@@ -778,7 +778,7 @@ def health_challenge_ok(challenge: str) -> bool:
 
 
 @app.get("/api/health", response_model=HealthResponse)
-async def health(challenge: str | None = None) -> HealthResponse:
+async def health(challenge: str | None = None, request: Request = None) -> HealthResponse:
     """Cheap readiness probe — DB ping + domovoi ping. Returns
     'degraded' (HTTP 200, not 503) when the Domovoi server is down so
     the UI can show a partial-degradation banner instead of refusing
@@ -792,7 +792,8 @@ async def health(challenge: str | None = None) -> HealthResponse:
     core's signature over that nonce too — what lets the Android app tell
     the server it paired with from anything else answering at the saved
     address after a network change (security round 3, A6-03). Open, like
-    the rest of this answer: everything in it is public, and the client
+    the rest of this answer (one sentence of ``settings_problem`` is not:
+    see :func:`_of_the_household`): everything in it is public, and the client
     asking has no credential yet by design. Absent when the core did not
     answer (or predates identity)."""
     from sqlalchemy import text
@@ -876,13 +877,31 @@ async def health(challenge: str | None = None) -> HealthResponse:
         speech=speech,
         identity=identity,
         core_alive=core_alive,
-        settings_problem=_settings_problem(),
+        settings_problem=_settings_problem(
+            household=bool(config_env_writer.damaged_copies()) and await _of_the_household(request)),
     )
 
 
-def _settings_problem() -> str | None:
+async def _of_the_household(request: Request | None) -> bool:
+    """Whether this caller is paired or signed in: what GET /api/house-check
+    asks before it says when a request timed out (the outside gate, then the
+    device-tier read). Unsure reads as no, and so does no request at all."""
+    if request is None:
+        return False
+    try:
+        if outside_gate.is_outside(request) and await outside_gate.admit_request(request, "GET") != "yes":
+            return False
+        await admin_auth.require_device_read(request)
+    except Exception:  # noqa: BLE001 - refused, throttled or no database
+        return False
+    return True
+
+
+def _settings_problem(*, household: bool) -> str | None:
     """Reads the household's switches, then says whether that failed. Asked of
-    the file itself, so a switch nothing reads again can't keep the notice up."""
+    the file itself, so a switch nothing reads again can't keep the notice up.
+    The copy of a damaged file holds secrets, so only ``household`` callers are
+    told it is there."""
     for name in ("AI_FEATURES", "INTERNET_ACCESS", "LOOKUP_ALWAYS_ALLOW"):
         if not any(key.upper() == name for key in os.environ):  # the environment decides
             settings_file.value(config_env_writer._ENV_FILE, name)
@@ -892,7 +911,7 @@ def _settings_problem() -> str | None:
     snapshot = get_cached_snapshot() or {}
     remembered = (snapshot["settings_problem"] if "settings_problem" in snapshot
                   else remembered_settings.problem(config_env_writer._ENV_FILE))
-    copies = config_env_writer.damaged_copies()
+    copies = config_env_writer.damaged_copies() if household else []
     kept = (f"Domovoi found domovoi/.env damaged and kept it as it was in domovoi/{copies[-1].name}. "
             "Check your settings, then delete that copy.") if copies else None
     return " ".join(line for line in (settings_file.problem(), remembered, kept) if line) or None

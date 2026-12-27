@@ -29,6 +29,10 @@ data class HeldLine(
     val fingerprint: String? = null,
     val sentAt: Long,
     val notice: String? = null,
+    /** Whose phone this was when it was sent: only they are told. */
+    val owner: Long? = null,
+    /** Saved before lines had an owner: shown to whoever has the phone. */
+    val unowned: Boolean = false,
 ) {
     fun isFrom(server: ServerScope): Boolean = ServerScope(address, fingerprint).isSameServer(server)
 }
@@ -43,6 +47,9 @@ class HeldAnnouncements(
     private val load: () -> String?,
     private val save: (String) -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
+    /** True once, on the first start of an app that keeps owners: what is
+     *  saved was written by one that didn't. */
+    fromBeforeOwners: Boolean = false,
 ) {
     private val list = ListSerializer(HeldLine.serializer())
     private val _lines = MutableStateFlow(
@@ -57,14 +64,18 @@ class HeldAnnouncements(
         save(DomovoiJson.encodeToString(list, next))
     }
 
+    init {
+        if (fromBeforeOwners) set(_lines.value.map { if (it.owner == null) it.copy(unowned = true) else it })
+    }
+
     /** The refs an announce to [server] answered with (none from an older
      *  server). */
     @Synchronized
-    fun add(server: ServerScope, refs: Collection<String>) {
+    fun add(server: ServerScope, refs: Collection<String>, owner: Long? = null) {
         val at = now()
         val fresh = refs.filter { it.isNotBlank() && it.length <= MAX_REF_LENGTH }
             .distinct()
-            .map { HeldLine(it, server.address, server.fingerprint, at) }
+            .map { HeldLine(it, server.address, server.fingerprint, at, owner = owner) }
         if (fresh.isEmpty()) return
         set((_lines.value.filterNot { old -> fresh.any { it.ref == old.ref } } + fresh).takeLast(MAX_LINES))
     }
@@ -82,9 +93,9 @@ class HeldAnnouncements(
     fun keepAsking(server: ServerScope): Boolean =
         _lines.value.any { it.notice == null && it.isFrom(server) && now() - it.sentAt < ASK_FOR_MS }
 
-    /** The oldest of [server]'s notices not yet dismissed. */
-    fun notice(lines: List<HeldLine>, server: ServerScope): HeldLine? =
-        lines.firstOrNull { it.notice != null && it.isFrom(server) }
+    /** The oldest of [server]'s notices for [owner] not yet dismissed. */
+    fun notice(lines: List<HeldLine>, server: ServerScope, owner: Long? = null): HeldLine? =
+        lines.firstOrNull { it.notice != null && (it.owner == owner || it.unowned) && it.isFrom(server) }
 
     fun dismiss(ref: String) = synchronized(this) { set(_lines.value.filterNot { it.ref == ref }) }
 
@@ -130,10 +141,13 @@ class HeldAnnouncements(
 
         fun forApp(context: Context): HeldAnnouncements {
             val prefs = context.applicationContext.getSharedPreferences("held_announcements", Context.MODE_PRIVATE)
-            return HeldAnnouncements(
+            val held = HeldAnnouncements(
                 load = { prefs.getString("lines", null) },
                 save = { prefs.edit().putString("lines", it).apply() },
+                fromBeforeOwners = !prefs.getBoolean("owners_kept", false),
             )
+            prefs.edit().putBoolean("owners_kept", true).apply()
+            return held
         }
     }
 }

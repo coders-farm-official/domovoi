@@ -3,6 +3,7 @@ package com.domovoi.app.calls
 import com.domovoi.app.away.HouseReply
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -388,6 +389,78 @@ class AwayCallsTest {
         assertEquals(listOf("This house can't carry calls from away right now."), said)
         assertEquals(listOf(AwayRingLink.SLOW_RETRY_MS), slept)
         assertTrue(links.all { it.closed })
+    }
+
+    @Test fun aStopCutsAWaitBetweenTriesShort() = runBlocking {
+        val waiting = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val rl = AwayRingLink(
+            open = { FakeLink { listOf(HouseReply.Err("not_allowed", "No.", null)) } },
+            keep = { true }, onEvent = {}, inCall = { false },
+            sleep = { waiting.complete(Unit); kotlinx.coroutines.awaitCancellation() },
+        )
+        val run = async { rl.run() }
+        withTimeout(5_000) { waiting.await() }
+        rl.stop()
+        assertEquals("", withTimeout(5_000) { run.await() })
+    }
+
+    @Test fun aLinkStoppedWhileItDialledAsksTheHouseNothing() = runBlocking {
+        val link = FakeLink { emptyList() }
+        lateinit var rl: AwayRingLink
+        rl = AwayRingLink(open = { rl.stop(); link }, keep = { true }, onEvent = {}, inCall = { false })
+        withTimeout(5_000) { rl.run() }
+        assertTrue(link.asked.isEmpty())
+        assertTrue(link.closed)
+    }
+
+    @Test fun standingDownForTheHomeLineSaysNothingAndAWakeEndsTheWait() = runBlocking {
+        var homeListening = true
+        var opens = 0
+        val ends = mutableListOf<StreamEnd>()
+        val waits = mutableListOf<Long>()
+        val waiting = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        lateinit var rl: AwayRingLink
+        rl = AwayRingLink(
+            open = {
+                opens++
+                if (homeListening) throw HomeLineStandDown()
+                rl.stop()
+                FakeLink { emptyList() }
+            },
+            keep = { true }, onEvent = {}, inCall = { false },
+            sleep = { waits += it; waiting.send(Unit); kotlinx.coroutines.awaitCancellation() },
+            onEnd = { ends += it },
+        )
+        val run = async { rl.run() }
+        withTimeout(5_000) { waiting.receive() }
+        // A network change while the home line still looks alive: down again.
+        rl.wake()
+        withTimeout(5_000) { waiting.receive() }
+        homeListening = false
+        rl.wake()
+        withTimeout(5_000) { run.await() }
+        assertEquals(3, opens)
+        assertEquals("never a long back-off", listOf(AwayRingLink.STAND_DOWN_MS, AwayRingLink.STAND_DOWN_MS), waits)
+        assertTrue("the house is never said unreachable for it", ends.isEmpty())
+    }
+
+    @Test fun aLinkClosedTwiceGivesItsHoldBackOnce() = runBlocking {
+        var released = 0
+        val inner = FakeLink { emptyList() }
+        lateinit var rl: AwayRingLink
+        val held = OnceCloseLink(inner) { released++ }
+        rl = AwayRingLink(
+            // run() closes it when the listen ends; asked again below.
+            open = { held }, keep = { true }, onEvent = {}, inCall = { false },
+            sleep = { rl.stop() },
+        )
+        assertNull(rl.lastLink)
+        withTimeout(5_000) { rl.run() }
+        held.close()
+        assertEquals(1, released)
+        assertTrue(inner.closed)
+        assertNull("not listening now", rl.link)
+        assertEquals("but its ring is still its own", held, rl.lastLink)
     }
 
     @Test fun aStopDuringACallWaitsForTheCallToEnd() = runBlocking {

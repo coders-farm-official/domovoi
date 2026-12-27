@@ -55,7 +55,7 @@ class ListenAlongTest {
                     ListenAlongApi.LEAVE -> ok("""{"left":"kitchen"}""")
                     "/api/music/now-playing" -> ok(
                         """[{"room_id":"kitchen","state":"play","elapsed_sec":12.0,
-                            "song":{"title":"Roses","artist":"Outkast","duration_sec":200}}]""",
+                            "track_id":7,"song":{"title":"Roses","artist":"Outkast","duration_sec":200}}]""",
                     )
                     else -> ok("""{"ok":true}""")
                 }
@@ -137,6 +137,25 @@ class ListenAlongTest {
         val beats = requests.count { it == "POST ${ListenAlongApi.HEARTBEAT}" }
         Thread.sleep(300)
         assertEquals("heartbeats after leaving", beats, requests.count { it == "POST ${ListenAlongApi.HEARTBEAT}" })
+    }
+
+    @Test fun theLyricsReadingIsTheRoomsClockLessWhatThePhoneHasNotPlayed() = runBlocking {
+        engine.ahead = 2_000L
+        listen.join("kitchen")
+        until("a reading") { on().heard != null }
+        assertEquals(7L, on().heard!!.trackId)
+        assertEquals(10.0, on().heard!!.positionSec, 0.001)
+        assertTrue(on().heard!!.measured)
+    }
+
+    @Test fun aHandOffForgetsTheOtherRoomsReading() = runBlocking {
+        listen.join("kitchen")
+        until("a reading") { on().heard != null }
+        lastHeartbeat = """{"listening":true,"room_id":"kitchen","host_room":"den","stream_url":"$STREAM_B","state":"play","heartbeat_sec":15}"""
+        until("switched") { on().hostRoom == "den" }
+        // The stand-in house has no row for the den, so nothing replaces it.
+        Thread.sleep(200)
+        assertNull(on().heard)
     }
 
     @Test fun aNewStreamUrlOnAHeartbeatIsAHandOff() = runBlocking {
@@ -378,6 +397,8 @@ class ListenAlongTest {
         override var events: ListenEngine.Events? = null
         override fun play(url: String) { calls += "play $url" }
         override fun stop() { calls += "stop" }
+        @Volatile var ahead: Long? = null
+        override fun aheadMs(): Long? = ahead
     }
 
     private companion object {

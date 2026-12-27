@@ -61,25 +61,33 @@ enum class MediaAccess {
      *  videos"); MediaStore answers with just those. */
     SELECTED,
 
+    /** Every video, but not the photos (Android 14+: an older "allow all"
+     *  for videos alone). */
+    VIDEOS_ONLY,
+
+    /** Every photo, but not the videos. */
+    PHOTOS_ONLY,
+
     NONE,
 }
 
 /**
  * [MediaAccess] from what Android granted ([granted] answers per permission):
  * ALL with both READ_MEDIA_IMAGES and READ_MEDIA_VIDEO (READ_EXTERNAL_STORAGE
- * before Android 13); on Android 14+ SELECTED with only the selection
- * permission, or with one of the two (the other kind is then only what was
- * selected, or nothing). Pure, so the JVM tests cover every case.
+ * before Android 13); on Android 14+ one of the two is VIDEOS_ONLY or
+ * PHOTOS_ONLY (the other kind is then only what was selected, or nothing),
+ * and SELECTED is the selection permission alone. Pure, so the JVM tests
+ * cover every case.
  */
 fun mediaAccessOf(sdk: Int, granted: (String) -> Boolean): MediaAccess {
     if (sdk < 33) return if (granted(Manifest.permission.READ_EXTERNAL_STORAGE)) MediaAccess.ALL else MediaAccess.NONE
     val images = granted(Manifest.permission.READ_MEDIA_IMAGES)
     val videos = granted(Manifest.permission.READ_MEDIA_VIDEO)
     if (images && videos) return MediaAccess.ALL
-    val selected = sdk >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
     return when {
-        selected -> MediaAccess.SELECTED
-        sdk >= 34 && (images || videos) -> MediaAccess.SELECTED
+        sdk >= 34 && videos -> MediaAccess.VIDEOS_ONLY
+        sdk >= 34 && images -> MediaAccess.PHOTOS_ONLY
+        sdk >= 34 && granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> MediaAccess.SELECTED
         // Android 13 has no partial choice: one of the two alone is not enough
         // for the presets, which hold both photos and videos.
         else -> MediaAccess.NONE
@@ -89,6 +97,11 @@ fun mediaAccessOf(sdk: Int, granted: (String) -> Boolean): MediaAccess {
 fun mediaAccess(context: Context): MediaAccess = mediaAccessOf(Build.VERSION.SDK_INT) {
     ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
 }
+
+/** The photo and video permissions not held. */
+fun mediaStillOff(context: Context): List<String> = mediaReadPermissions()
+    .filter { it != Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED }
+    .filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
 
 /** Whether Camera and Screenshots can be read at all (every photo, or the selected ones). */
 fun hasMediaRead(context: Context): Boolean = mediaAccess(context) != MediaAccess.NONE

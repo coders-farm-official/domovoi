@@ -13,6 +13,13 @@ import androidx.compose.ui.unit.dp
 import com.domovoi.app.AppContainer
 import com.domovoi.app.LocalApp
 import com.domovoi.app.data.Prefs
+import com.domovoi.app.listenalong.HeardReading
+import com.domovoi.app.listenalong.ListenAlong
+import com.domovoi.app.listenalong.ListenAlongApi
+import com.domovoi.app.listenalong.ListenAnswer
+import com.domovoi.app.listenalong.ListenEngine
+import com.domovoi.app.listenalong.ListenNowPlaying
+import com.domovoi.app.listenalong.ListenState
 import com.domovoi.app.net.ApiClient
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.net.StateBus
@@ -38,6 +45,8 @@ import com.domovoi.app.testing.testPlayer
 import com.domovoi.app.testing.textButton
 import com.domovoi.app.testing.texts
 import com.domovoi.app.testing.withHeadlessWindow
+import com.domovoi.app.ui.shell.player.ListenAlongBar
+import com.domovoi.app.ui.shell.player.ListenLyrics
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -482,6 +491,118 @@ class LyricsPanelTest {
             "kitchen", "play", "Lantern Song", "The Example Band", 13.0, 205.0, trackId = 12, readAtMs = 0,
         )
         sectionTree(rig, follow = LyricsFollow.Room("kitchen")) { tree -> assertTrue(tree.texts().contains("timing")) }
+    }
+
+    // ── listening along (1.6.2) ─────────────────────────────────────────
+
+    private fun listening(
+        rig: Rig,
+        trackId: Long? = 12,
+        positionSec: Double = 13.0,
+        playing: Boolean = false,
+    ): ListenState.On {
+        val listen = ListenAlong(
+            api = object : ListenAlongApi {
+                override suspend fun join(roomId: String, deviceId: String): ListenAnswer = error("unused")
+                override suspend fun heartbeat(deviceId: String): ListenAnswer = error("unused")
+                override suspend fun leave(deviceId: String) = Unit
+                override suspend fun control(action: String, hostRoom: String) = Unit
+                override suspend fun nowPlaying(hostRoom: String): ListenNowPlaying? = null
+                override val pinned: String? = null
+            },
+            deviceId = { "phone-1" },
+            scope = CoroutineScope(SupervisorJob()),
+            engine = object : ListenEngine {
+                override var events: ListenEngine.Events? = null
+                override fun play(url: String) = Unit
+                override fun stop() = Unit
+            },
+            host = object : ListenAlong.Host { override fun handOver() = Unit },
+            log = {},
+        )
+        setField(rig.app, "listenAlong", listen)
+        val on = ListenState.On(
+            room = "kitchen", hostRoom = "kitchen", streamUrl = "http://192.0.2.9:8001",
+            state = if (playing) "play" else "pause", title = "Lantern Song",
+            heard = HeardReading(trackId, positionSec, 0L, playing, 205.0, measured = true),
+        )
+        writable(listen.state).value = on
+        return on
+    }
+
+    private fun listenTree(rig: Rig, content: @Composable () -> Unit, check: suspend JvmComposition.(NodeTree) -> Unit) {
+        val tree = NodeTree()
+        withHeadlessWindow {
+            composeTest(tree) {
+                setContent {
+                    HeadlessUi { CompositionLocalProvider(LocalApp provides rig.app) { content() } }
+                }
+                settle(untilQuiet = false, frames = 10)
+                check(tree)
+            }
+        }
+    }
+
+    @Test fun listeningAlongTheLyricsFollowWhatThePhoneHears() = composeTest {
+        val rig = Rig()
+        rig.prime(12, docJson(12))
+        val on = listening(rig, positionSec = 13.0)
+        var active = -9
+        setContent {
+            CompositionLocalProvider(LocalApp provides rig.app) {
+                LyricsProbe(12, LyricsFollow.Listening("kitchen", measured = true)) { active = it }
+            }
+        }
+        settle()
+        assertEquals(0, active)
+        val state = writable(rig.app.listenAlong.state)
+        state.value = on.copy(heard = on.heard!!.copy(positionSec = 17.0))
+        settle()
+        assertEquals(1, active)
+        // The nudge is listening along's own, not the room's cast nudge.
+        rig.nudges.value = mapOf("kitchen" to 1_000L)
+        settle()
+        assertEquals(1, active)
+        rig.nudges.value = mapOf("listening:kitchen" to 1_000L)
+        settle()
+        assertEquals(0, active)
+    }
+
+    @Test fun theListeningAnchorStandsStillUnlessTheMusicIsReallyComing() {
+        val rig = Rig()
+        val on = listening(rig, playing = true)
+        assertTrue(listeningAnchor(on, 12)!!.playing)
+        assertFalse(listeningAnchor(on.copy(reconnecting = true), 12)!!.playing)
+        assertFalse(listeningAnchor(on.copy(state = "pause"), 12)!!.playing)
+        assertNull("another song", listeningAnchor(on, 13))
+        assertNull("not listening", listeningAnchor(ListenState.Off, 12))
+    }
+
+    @Test fun theListeningBarOffersLyricsForALibrarySongAndSaysWhenThereAreNone() {
+        val rig = Rig()
+        kotlinx.coroutines.runBlocking { rig.prime(24, docJson(24, status = "none", label = null, text = null)) }
+        val on = listening(rig, trackId = 24)
+        listenTree(rig, { ListenAlongBar(on) }) { tree ->
+            assertTrue(tree.texts().toString(), tree.texts().contains("Lyrics"))
+        }
+        listenTree(rig, { ListenLyrics(on, PLAYER_LYRICS_HEIGHT) }) { tree ->
+            assertTrue(tree.texts().toString(), tree.texts().contains("no lyrics for this song"))
+        }
+    }
+
+    @Test fun theListeningBarHasNoLyricsButtonWhenItWouldDoNothing() {
+        val rig = Rig()
+        // A stream or a file outside the library.
+        val stream = listening(rig, trackId = null)
+        listenTree(rig, { ListenAlongBar(stream) }) { tree -> assertFalse(tree.texts().contains("Lyrics")) }
+        // A house that gives this phone no lyrics.
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"household device token required"}"""))
+        val refused = listening(rig, trackId = 12)
+        listenTree(rig, { ListenAlongBar(refused) }) { tree ->
+            settleUntil("the refusal is in") { server.requestCount == 1 }
+            settle(untilQuiet = false, frames = 10)
+            assertFalse(tree.texts().contains("Lyrics"))
+        }
     }
 
     // ── the room cards ──────────────────────────────────────────────────

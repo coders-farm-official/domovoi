@@ -72,6 +72,7 @@ import com.domovoi.app.backup.MediaAccess
 import com.domovoi.app.backup.hasMediaLocation
 import com.domovoi.app.backup.heifDecoderPresent
 import com.domovoi.app.backup.mediaAccess
+import com.domovoi.app.backup.mediaStillOff
 import com.domovoi.app.backup.mediaLocationMatters
 import com.domovoi.app.backup.mediaReadPermissions
 import com.domovoi.app.backup.pendingOf
@@ -81,6 +82,9 @@ import com.domovoi.app.net.LocalSharedScreen
 import com.domovoi.app.ui.components.DomovoiCard
 import com.domovoi.app.ui.components.FullScreenPage
 import com.domovoi.app.ui.components.LoadingState
+import com.domovoi.app.ui.components.PermissionOffDialog
+import com.domovoi.app.ui.components.permissionOffBody
+import com.domovoi.app.ui.components.pointToSettings
 import com.domovoi.app.ui.components.SectionLabel
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.CancellationException
@@ -281,14 +285,23 @@ internal fun FoldersCard(
     val ctx = LocalContext.current
     val toast = LocalToast.current
     var pendingPreset by remember { mutableStateOf<BackupFolder?>(null) }
+    /** What is still off after an ask Android may have answered by itself. */
+    var permissionOff by remember { mutableStateOf<List<String>>(emptyList()) }
+    // Allowed since (in Android's settings): nothing left to say.
+    LaunchedEffect(access) { if (access == MediaAccess.ALL) permissionOff = emptyList() }
     val askMedia = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
         onAccessAsked()
         val preset = pendingPreset
         pendingPreset = null
         // Every photo, or only the selected ones (Android 14+): either way
         // the folder can be backed up; the card says which.
-        if (preset != null && mediaAccess(ctx) != MediaAccess.NONE) onChange(folders + preset)
-        else if (preset != null) toast("allow photos and videos to back up ${preset.label}")
+        val now = mediaAccess(ctx)
+        // A selection is the person's own answer; anything less than that or
+        // everything may be Android refusing without asking.
+        val off = mediaStillOff(ctx)
+        permissionOff = if (now != MediaAccess.SELECTED && pointToSettings(ctx, off)) off else emptyList()
+        if (preset != null && now != MediaAccess.NONE) onChange(folders + preset)
+        else if (preset != null && permissionOff.isEmpty()) toast("allow photos and videos to back up ${preset.label}")
     }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree == null) return@rememberLauncherForActivityResult
@@ -345,6 +358,9 @@ internal fun FoldersCard(
             }
         }
         Spacer(Modifier.height(6.dp))
+        if (permissionOff.isNotEmpty()) {
+            PermissionOffDialog(permissionOffBody(Build.VERSION.SDK_INT, permissionOff)) { permissionOff = emptyList() }
+        }
         OutlinedButton(onClick = { pickFolder.launch(null) }) { Text("add a folder") }
         Spacer(Modifier.height(6.dp))
         Text(BackupWords.FOLDER_STOP_KEEPS, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgSubtle)

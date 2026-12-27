@@ -4,6 +4,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,6 +16,9 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+/** The last time [server]'s house was heard from (wall-clock ms). */
+data class HouseHeard(val server: String, val atMs: Long)
 
 /** Where the away link stands, for the chat's header and its one line. */
 sealed interface AwayLink {
@@ -75,6 +81,9 @@ class AwaySession(
     private val currentServer: () -> String = { "" },
     /** Wall-clock ms; the tests move it. */
     private val clock: () -> Long = System::currentTimeMillis,
+    /** How long the light check's request may take before the link is taken
+     *  for dead: nothing else bounds a request on an open connection. */
+    private val requestMs: Long = REQUEST_MS,
     /** The failure line the app kept for [server] (its saved note: "turned
      *  off", "not set up", ...), which the chat list shows while this session
      *  is idle. A dial treats it as the line shown. */
@@ -89,6 +98,33 @@ class AwaySession(
 
     private val _link = MutableStateFlow<AwayLink>(AwayLink.Idle)
     val link: StateFlow<AwayLink> = _link
+
+    private val _houseSaidGoodbye = MutableStateFlow(false)
+
+    /** The house closed with `shutting_down` (it is restarting or being shut
+     *  down) and nothing has connected since. Only what to say: nothing here
+     *  dials or waits differently. */
+    val houseSaidGoodbye: StateFlow<Boolean> = _houseSaidGoodbye
+
+    private val _heard = MutableStateFlow<HouseHeard?>(null)
+
+    /** The newest proof a house was there: a handshake or any frame from it,
+     *  on any of this session's connections. Null after a failed try, a
+     *  closed connection or a stop. */
+    val heard: StateFlow<HouseHeard?> = _heard
+
+    /** At most one change a second (a streamed reply is many frames). */
+    private fun heardFrom(server: String) {
+        val now = clock()
+        val last = _heard.value
+        if (last == null || last.server != server || now - last.atMs !in 0 until 1_000) {
+            _heard.value = HouseHeard(server, now)
+        }
+    }
+
+    private fun lostProof() {
+        _heard.value = null
+    }
 
     private val lock = Mutex()
     @Volatile private var current: AwayConnection? = null
@@ -110,6 +146,11 @@ class AwaySession(
      *  more): the next unreachable try counts as a first one again. */
     fun endUnreachableStretch() = synchronized(this) { silenceReported = false }
     private var stopJob: Job? = null
+
+    /** Stops so far, the grace period's included: what is timed about one
+     *  run of the away link starts over after one. */
+    @Volatile var runs = 0
+        private set
 
     /** A transport stop on its way (off the main thread): the next
      *  connection waits for it, so an old stop never ends a new Tor. */
@@ -184,6 +225,7 @@ class AwaySession(
         if (server.isBlank() || enrolment(server) == null) return
         runCatching { onAnswered(server) }
         if (currentServer() == server) {
+            _houseSaidGoodbye.value = false
             _readyAt.value = null
             clearStaleFailure()
             clearConnecting()
@@ -224,7 +266,21 @@ class AwaySession(
         val before = _link.value
         val via = AwayCarrier()
         return try {
-            client.list(archived = false, via = via)
+            val conn = connection()
+            val asked = conn.mark()
+            val busy = conn.openRequests > 0
+            // On its own job: a write stuck on a dead link can't be cancelled,
+            // only closed under.
+            val asking = CoroutineScope(SupervisorJob() + Dispatchers.IO).async { client.list(archived = false, via = via) }
+            val answered = try {
+                withTimeoutOrNull(requestMs) { asking.await() }
+            } finally {
+                asking.cancel()
+            }
+            if (answered == null) {
+                if (!stillHeard(conn, asked, busy)) dropDead(conn)
+                return false
+            }
             via.house?.let(::noteHouseAnswered)
             true
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -238,6 +294,20 @@ class AwaySession(
             keepWorseFailure(before)
             false
         }
+    }
+
+    /** Whether a link whose check ran out of time may well be alive: it was
+     *  heard from since it was asked, or it was [busy] with another request
+     *  (a picture going up can hold the check back) and was heard not long
+     *  ago. Its own frames only: another link's say nothing of this one. */
+    private fun stillHeard(conn: AwayConnection, asked: Long, busy: Boolean): Boolean =
+        conn.heardSince(asked) || (busy && conn.silentMs < BUSY_QUIET_MS)
+
+    /** A connection that stopped answering: gone, and said so. */
+    private fun dropDead(conn: AwayConnection) {
+        synchronized(this) { if (current === conn) current = null }
+        scope.launch(Dispatchers.IO) { runCatching { conn.close() } }
+        setFailed(AwayText.UNREACHABLE)
     }
 
     private fun keepWorseFailure(before: AwayLink) {
@@ -328,6 +398,7 @@ class AwaySession(
     private fun stopNow(unlessInUse: Boolean): Job {
         val conn: AwayConnection?
         synchronized(this) {
+            runs++
             if (!unlessInUse) hardStops++
             stopJob?.cancel()
             stopJob = null
@@ -335,6 +406,8 @@ class AwaySession(
             current = null
         }
         _link.value = AwayLink.Idle
+        lostProof()
+        _houseSaidGoodbye.value = false
         _hybrid.value = false
         _aiOff.value = false
         _aiOffNotice.value = null
@@ -379,6 +452,7 @@ class AwaySession(
         } catch (x: kotlinx.coroutines.CancellationException) {
             throw x
         } catch (x: Throwable) {
+            lostProof()
             throw AwayDropped(null)
         }
     }
@@ -494,6 +568,7 @@ class AwaySession(
                     current = conn
                     conn.house = server
                     silenceReported = false
+                    _houseSaidGoodbye.value = false
                     _link.value = AwayLink.Connected
                     _hybrid.value = conn.hybrid
                 }
@@ -510,7 +585,13 @@ class AwaySession(
         runCatching { onAnswered(server) }
         scope.launch {
             val c = conn.closed.first { it != null } ?: return@launch
-            synchronized(this@AwaySession) { if (current === conn) { current = null; _hybrid.value = false } }
+            synchronized(this@AwaySession) {
+                if (current === conn) {
+                    current = null
+                    _hybrid.value = false
+                    if (c.code == "shutting_down") _houseSaidGoodbye.value = true
+                }
+            }
             when (c.code) {
                 "revoked", "away_off" -> {
                     if (held(server)) onSilence(server, c.code)
@@ -527,6 +608,7 @@ class AwaySession(
     /** A failed try's line: never softer than the failure already shown
      *  ([awayKeepWorse]: turned off > not answering > can't reach). */
     private fun setFailed(line: String) {
+        lostProof()
         synchronized(this) { _link.value = awayKeepWorse(_link.value, AwayLink.Failed(line)) }
     }
 
@@ -553,6 +635,12 @@ class AwaySession(
             runCatching { conn.close() }
             throw AwayDropped(null)
         }
+        heardFrom(server)
+        conn.onHeard = { heardFrom(server) }
+        scope.launch {
+            conn.closed.first { it != null }
+            lostProof()
+        }
         if (conn.hybrid && !isPinned) runCatching { onHybrid(server) }
         runCatching { onConnected(server, conn.hybrid) }
         return conn
@@ -573,6 +661,12 @@ class AwaySession(
     companion object {
         /** "Shortly after the chat closes" (core-0070). */
         const val STOP_AFTER_MS = 20_000L
+
+        /** A chat list over a slow onion answers well within this. */
+        const val REQUEST_MS = 30_000L
+
+        /** The longest a busy link may be silent and still be kept. */
+        const val BUSY_QUIET_MS = 90_000L
 
         /** How long after a house was last known to be starting (or the
          *  phone's first failed try) "getting ready" may still be said. */
