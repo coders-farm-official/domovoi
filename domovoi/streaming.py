@@ -7719,17 +7719,16 @@ class StreamSession:
             and self._may_reach_other_rooms("intercom")
         ):
             sessions: dict[str, "StreamSession"] = self.ws.app.state.active_sessions
-            # Said in other rooms: without a wake word one of them listens for.
-            from domovoi.friend_houses.messages import say_saved
-
-            spoken = await say_saved(response.announce_text) or "."
             for target_room in response.announce_to_rooms:
                 target = sessions.get(target_room)
                 if target is None or target is self:
                     continue
                 try:
+                    # announce() leaves wake phrases out itself. Nothing is
+                    # awaited before it here: the speaker may hang up right
+                    # after its reply, and the message must still go.
                     await target.announce(
-                        spoken, kind="user",
+                        response.announce_text, kind="user",
                         origin=held_announcements.Origin("voice", ask_room=self.room_id))
                 except Exception as e:
                     log.warning(
