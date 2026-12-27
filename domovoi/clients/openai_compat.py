@@ -158,6 +158,11 @@ class _Call:
         await self.client.aclose()
 
     def stream(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        from domovoi import model_place
+
+        # Again at each send: AI may have been switched off since, during the
+        # address lookup or between a refusal and its retry.
+        model_place.refuse_ai_off()
         url = self.base.copy_with(path=self.base.path.rstrip("/") + path)
         return self.client.stream(
             method, url, json=body, headers=self.headers, extensions=self.extensions

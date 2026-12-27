@@ -842,7 +842,9 @@ const AiFeaturesCard = ({ ai, internetOff, onSet }) => {
           <AiDownloadList ai={ai}/>
           <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
             {internetOff
-              ? 'This box is set to stay off the internet, so they can’t be downloaded now. AI turns on, and a question says the model isn’t installed until it is.'
+              ? (unchecked
+                ? 'This box is set to stay off the internet, so any that aren’t here yet can’t be downloaded now. AI turns on, and a question says if its model is missing.'
+                : 'This box is set to stay off the internet, so they can’t be downloaded now. AI turns on, and a question says the model isn’t installed until it is.')
               : 'The download runs in the background (progress below), and you can leave this page. Questions work once it finishes.'}
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

@@ -527,7 +527,8 @@ def is_ollama(url: str) -> bool:
 
 
 def is_model_request(url: str) -> bool:
-    """Whether ``url`` is a request to this box's Ollama that AI-off refuses:
+    """Whether ``url`` is a request to this box's Ollama that runs or changes a
+    model (AI off refuses every request there, these and the listings):
     everything on it but the read-only listings (``/api/tags``, ``/api/ps``,
     ``/api/version``, ``/``). Denied by host and port, so the native API, the
     OpenAI-compatible ``/v1/...`` paths and any odd spelling of either are
@@ -632,6 +633,8 @@ def client_class(base: Any = None) -> Any:
             content = await request.aread()
             if request.extensions.get("domovoi_judged") != model_place.judged_mark(request, content):
                 await model_place.judge_request(request, model_server_of(url))
+            if turned_off():  # switched off while it was being judged
+                raise _connect_error_class()("a request to the language model", request=request)
             response = await super()._send_single_request(request)
             if 300 <= response.status_code < 400:
                 await response.aclose()

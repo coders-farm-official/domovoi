@@ -214,6 +214,8 @@ def _format_gpu_summary(gpus: list[_GpuSnapshot]) -> str:
 
 
 def _format_models_summary(model_names: list[str]) -> str:
+    if ai_features.turned_off():
+        return "AI is off"  # the model server isn't asked what is loaded
     if llm_endpoint.active():
         return "the AI runs on another model server"
     if not model_names:

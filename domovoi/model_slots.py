@@ -1175,9 +1175,13 @@ class Headroom:
     async def _wait_ollama(self, max_sec: float) -> bool:
         from domovoi.clients import ollama as ollama_client
 
+        from domovoi import ai_features
+
         deadline = time.monotonic() + max_sec
         await asyncio.sleep(1.0)
         while time.monotonic() < deadline:
+            if ai_features.turned_off():
+                return True  # not asked with AI off: nothing to report as broken
             v = await ollama_client.server_version(timeout=2.0)
             if v.get("version"):
                 return True

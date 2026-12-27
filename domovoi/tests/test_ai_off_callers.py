@@ -268,6 +268,38 @@ async def test_chat_voice_mode_asks_letta_nothing_with_ai_off(server, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_the_chat_tool_resync_is_skipped_with_ai_off(server, monkeypatch) -> None:
+    from domovoi.plugins_runtime.letta_resync import resync_tools
+
+    _url, dialled = server
+    monkeypatch.setattr(settings, "chat_mode_enabled", True)
+    with ai_features.override(False):
+        assert (await resync_tools())["skipped"] is True
+    assert dialled == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["judge", "other server send"])
+async def test_ai_switched_off_on_the_way_stops_the_send(server, monkeypatch, path) -> None:
+    url, dialled = server
+    on = [True]
+    monkeypatch.setattr(ai_features, "turned_off", lambda: not on[0])
+    if path == "judge":
+        async def switched_off_meanwhile(*_a):
+            on[0] = False
+
+        monkeypatch.setattr(model_place, "require", switched_off_meanwhile)
+        with pytest.raises(ai_features.AITurnedOff):
+            await model_place.judge("m", base=url)
+    else:
+        async with openai_compat._Call(_endpoint(url), 5, None) as call:
+            on[0] = False
+            with pytest.raises(ai_features.AITurnedOff):
+                call.stream("POST", "/v1/chat/completions", {})
+    assert dialled == []
+
+
+@pytest.mark.asyncio
 async def test_the_admins_model_buttons_are_refused_with_ai_off(server) -> None:
     from fastapi import HTTPException
 
@@ -297,6 +329,30 @@ COVERED = {
 
 def test_a_new_request_to_a_model_server_needs_a_row_here() -> None:
     assert {name: sum(calls.values()) for name, calls in SENDS.items()} == COVERED
+
+
+#: Reads (``.get``) on a client in a file that reaches a model server: each
+#: behind a client that refuses. A new one needs its row above.
+READS = {
+    "domovoi/clients/ollama.py": 5, "domovoi/handlers/homelab.py": 1,
+}
+
+
+def test_no_reading_request_or_sync_client_slips_past() -> None:
+    sources = _sources()
+    found: dict[str, int] = {}
+    for name in set(SENDS_WORDS) | set(NAMES_ONLY):
+        for node in ast.walk(ast.parse(sources[name])):
+            if not isinstance(node, ast.Call):
+                continue
+            called = ast.unparse(node.func)
+            assert called not in ("httpx.get", "httpx.post", "httpx.request", "httpx.stream", "httpx.delete"), (
+                name, node.lineno)
+            # Only where the probe is: it asks nothing with AI off.
+            assert called != "httpx.Client" or name == "domovoi/model_place.py", (name, node.lineno)
+            if called in ("c.get", "client.get", "inner.get"):
+                found[name] = found.get(name, 0) + 1
+    assert found == READS
 
 
 def test_every_client_for_a_model_server_carries_the_refusal() -> None:

@@ -9,7 +9,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
-* **With AI off, Domovoi doesn't contact the AI server at all.** <!-- manual: none (nothing to do) -->
+* **With AI off, Domovoi's server doesn't contact the AI server at all.** <!-- manual: none (nothing to do) -->
   Not even to list its models, so turning AI on again can't say in advance
   what is already downloaded. Add-ons' requests to it are refused too.
 * **A muted room can't be dropped in on or listened to.** You hear or see <!-- manual: talk -->

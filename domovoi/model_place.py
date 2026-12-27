@@ -201,8 +201,9 @@ async def _refuse_ai_off_hook(request: object) -> None:
 
 
 def route(url: object) -> dict[str, object]:
-    """The httpx arguments for a client of the model server at ``url``. Its
-    requests are refused while AI is off."""
+    """The httpx arguments for an ``httpx.AsyncClient`` of the model server at
+    ``url`` (its hook is a coroutine: not for a sync client). Its requests are
+    refused while AI is off."""
     return {"trust_env": proxied(url), "verify": ca(),
             "event_hooks": {"request": [_refuse_ai_off_hook]}}
 
@@ -1232,6 +1233,7 @@ async def judge(
     else:
         kind, base = OLLAMA_KIND, base or dialled(settings_url())
     await require(model, base)
+    refuse_ai_off()  # switched off while the question was out
     return JudgedTarget(kind, base, model, endpoint, mint=_MINT)
 
 
