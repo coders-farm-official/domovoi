@@ -2720,6 +2720,8 @@ class StreamSession:
         # unless another device of the room already does
         # (domovoi/room_devices.py).
         self._connected_at = time.monotonic()
+        # Before anything can find this session: a call waits for its Mute.
+        mic_state.expect_report(self)
         existing = room_devices.registry(self.ws.app).register(self)
         # CORE-43: the address of a room that passed pairing may fetch the
         # household's own wake models (domovoi/wake_model_access.py).
@@ -2770,6 +2772,8 @@ class StreamSession:
             # that this session is the room's, and said here so the device
             # mirrors that voice's greeting clips (None: the server's own).
             ready["room_voice"] = await self._restore_room_voice()
+        # A device that says its Mute says it next: the wait counts from here.
+        mic_state.expect_report(self)
         await self._safe_send_text(ready)
         self._connected_at = time.monotonic()
         self._ready_sent = True
@@ -5056,7 +5060,7 @@ class StreamSession:
             return
         if t == "wake_claim":
             self._mute_heard = False
-            await mic_state.heard(self, False)
+            await mic_state.woke(self)
             # One turn per wake word (1.5.0): answered at once. A device
             # that never declared the ability is ignored quietly (an
             # `error` would end its turn).
@@ -5075,6 +5079,7 @@ class StreamSession:
         if t == "mic_state":
             if self.abilities.allows(mic_state.ABILITY) and isinstance(ctrl.get("muted"), bool):
                 await mic_state.heard(self, ctrl["muted"])
+                mic_state.reported(self)
             return
         if t == "quiet_end":
             self._call_swallow_until = 0.0
@@ -5109,7 +5114,7 @@ class StreamSession:
             self._timer_mic_muted_until = 0.0
             if ctrl.get("trigger") in ("wake_word", "barge_in", "push_to_talk"):
                 self._mute_heard = False
-                await mic_state.heard(self, False)
+                await mic_state.woke(self)
             elif self._mute_heard and ctrl.get("trigger") in ("followup", "chat"):
                 # A satellite not yet upgraded may go on listening after its
                 # Mute: none of it is used until a wake word.
@@ -11103,7 +11108,10 @@ class StreamSession:
         is told to stop, and nothing it streams without a new wake word is
         used. A parked question stays (answering it takes a wake word)."""
         self._mute_heard = True
-        await mic_state.heard(self, True)
+        # A device that sends mic_state says it itself: this frame may be a
+        # late one, sent after it was already unmuted again.
+        if not mic_state.declares(self):
+            await mic_state.heard(self, True)
         self._chat_muted_out = True
         self._followup_hold_until = 0.0
         if self.wake_recording is not None:
@@ -11341,6 +11349,8 @@ class StreamSession:
         def muted() -> bool:
             return mic_state.is_muted(self) or mic_state.is_muted(peer)
 
+        # A device just connected may not have said yet.
+        await mic_state.settled(self, peer)
         if muted():
             log.info("drop-in: begin refused — %s with %s: a muted microphone",
                      self.room_id, peer.room_id)

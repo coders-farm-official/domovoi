@@ -9,14 +9,20 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
-* **A muted room can't be dropped in on or listened to.** You hear or see <!-- manual: talk -->
-  "That room's microphone is muted." (in a room with several devices, one that
-  isn't muted is used). Muting during a drop-in or a listen-in ends it; a call
-  to a person that was answered stays up and they are told. Satellites not yet
-  upgraded, and **phones and tablets used as rooms even after this update**
-  (until their next app release), tell the house up to a minute late. A
-  hardware mute button can't be known at all. The phone apps don't all say why
-  yet: a call ended by a mute may just say it ended.
+* **A room the house knows is muted can't be dropped in on or listened to.** <!-- manual: talk -->
+  A drop-in, a call to that room or a listen-in is refused with "That room's
+  microphone is muted." (in a room with several devices, one that isn't muted
+  is used). Muting during a drop-in or a listen-in ends it; a call to a person
+  that was answered stays up and they are told. A satellite you have upgraded
+  tells the house at once. **A satellite not yet upgraded, and a phone or
+  tablet used as a room whose app doesn't send its Mute at once, tell it up to
+  a minute late.** In that minute a drop-in is still accepted: the muted device
+  sends nothing, but the caller is heard in that room, and unmuting then opens
+  its microphone into the call. After unmuting, it can likewise take up to a
+  minute before a drop-in is accepted again. A hardware mute button can't be
+  known at all. The phone apps don't all say why: a call ended by a mute may
+  just say it ended. A call to a device that has just connected, and says its
+  Mute at once, waits for that word, at most two seconds.
 * **Buttons for the Domovoi PC now work only on that PC itself.** <!-- manual: none (a fix; the page says what to do) -->
   Opening a media folder, and the other "this PC" actions, need Domovoi
   opened at `http://localhost:6369` (or `127.0.0.1`) on that computer, not
@@ -35,8 +41,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   off for this. Anyone on your home Wi-Fi can still hear a room's stream.
   Listening along needs the server's IPv4 address.
 * **Visitors from outside your home network now have to sign in or pair.** <!-- manual: guests -->
-  This matters only if you put your own reverse proxy, tunnel or public
-  address in front of Domovoi. If you didn't, nothing changes. Before, such a
+  This matters if you put your own reverse proxy, tunnel or public address in
+  front of Domovoi. If you didn't, and your home network uses ordinary private
+  addresses (most do), nothing changes. A home network or VPN that uses
+  public-range addresses (Hamachi, or some building and campus networks) now
+  counts as outside: pair or sign in once on each device there, and pair a new
+  room satellite over an ordinary private address. Before, such a
   visitor got everything a guest on your Wi-Fi gets. Now the dashboard (and
   the core, port 6370, if you publish that too) answers: "You're connecting from outside your home network. Sign in or pair
   this browser to continue." Phones and browsers that are already paired or
@@ -177,8 +187,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Reminders and calendar titles don't say the wake word either.** A whole <!-- manual: talk, updates -->
   wake word is left out when Domovoi says a reminder, a calendar event, a
   saved note or an earlier answer; names that only sound close, such as
-  "Alex", are kept. **Upgrade satellite** for one room now waits, like
-  **Upgrade all satellites**, while Domovoi is being updated or restarted.
+  "Alex", are kept. **Upgrade satellite** for one room is now refused while
+  Domovoi is being updated or restarted, as **Upgrade all satellites** is, and
+  says why.
 * **Upgrading all satellites has a Stop button, and copes with trouble better.** <!-- manual: updates -->
   **Stop** lets the satellite being upgraded finish and starts no more. A
   satellite that failed last time is tried last, so it can't hold up the
@@ -187,8 +198,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   the update too, and a run waits while a channel switch or an offline kit is
   going on. One limit: a Setup started from the Domovoi icon on a Windows PC
   is only noticed once it is installing, so let it finish before you press
-  **Upgrade all satellites**. **Restart Domovoi** waits while a satellite is
-  being upgraded.
+  **Upgrade all satellites**. While a satellite is being upgraded, **Restart
+  Domovoi** and updating from the dashboard are refused and say so; try again
+  in a few minutes.
 * **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
   card on Home and on Music has a **Listen along** button, the same as in the
   phone apps: this browser plays what the room plays, while the room keeps

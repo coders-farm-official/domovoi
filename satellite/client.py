@@ -5601,6 +5601,9 @@ class Satellite(pc_engine.SpareDeviceEngine):
             **({"settings_ignored": list(self.cfg.settings_ignored)}
                if getattr(self.cfg, "settings_ignored", ()) else {}),
             "mic_expected": self._health_mic_expected(),
+            # Mute itself (a spare computer's; a Pi has none): the house
+            # must not take "not capturing yet" for it.
+            "muted": bool(getattr(self, "_muted", False)),
             "mic_fps": fps,
             "mic_q": self.raw_q.qsize(),
             "playback_q": self.playback_q.qsize(),
