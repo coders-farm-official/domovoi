@@ -280,3 +280,33 @@ async def test_a_mute_while_the_call_is_being_logged_opens_nothing(monkeypatch) 
     kitchen.ws.app.state.dropin_lock = asyncio.Lock()
     assert await kitchen._begin_dropin(office) == mic_state.CODE
     assert kitchen.dropin_peer is None and office.dropin_peer is None and finished == [7]
+
+
+async def test_a_microphone_not_capturing_yet_is_not_muted() -> None:
+    _, kitchen, _ = _pair_of_sessions()
+    await mic_state.from_health(kitchen, {"mic_expected": False, "muted": False, "uptime_s": 1})
+    assert not mic_state.is_muted(kitchen)
+    await mic_state.from_health(kitchen, {"mic_expected": False, "muted": True, "uptime_s": 2})
+    assert mic_state.is_muted(kitchen)
+
+
+async def test_a_wake_frame_does_not_clear_the_mute_of_a_device_that_says_it() -> None:
+    """It may have left the device before Mute was pressed."""
+    from domovoi.satellite_abilities import Abilities
+
+    _, kitchen, _ = _pair_of_sessions()
+    kitchen.abilities = Abilities(declared=True, names=frozenset({"mic_state", "wake_claim"}))
+    await kitchen._on_control({"type": "mic_state", "muted": True})
+    await kitchen._on_control({"type": "utterance_start", "trigger": "wake_word", "utt": 1})
+    await kitchen._on_control({"type": "wake_claim", "claim": 2, "word": "w", "score": 0.9})
+    assert mic_state.is_muted(kitchen)
+    await kitchen._on_control({"type": "mic_state", "muted": False})
+    assert not mic_state.is_muted(kitchen)
+
+
+async def test_the_asking_room_s_refusal_names_it() -> None:
+    app = _app()
+    await mic_state.heard(_Sat(app, "k1", KITCHEN), True)
+    assert mic_state.refusal(app, KITCHEN, name="Kitchen") == "The Kitchen's microphone is muted."
+    assert mic_state.in_room(mic_state.ONLY, "Kitchen") == (
+        "The only microphone in the Kitchen that can take a call is muted.")

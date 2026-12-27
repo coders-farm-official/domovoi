@@ -90,16 +90,32 @@ def target_for(app: Any, room_id: str | None) -> Any | None:
     return _open_device(app, room_id or "") or speaker
 
 
-def refusal(app: Any, room_id: str | None) -> str | None:
+def refusal(app: Any, room_id: str | None, *, name: str | None = None) -> str | None:
     """Why no microphone of ``room_id`` may be opened, in words; None when
-    one may (or the reason isn't mute)."""
+    one may (or the reason isn't mute). ``name``: the room's name, where
+    "that room" would be read as another one (the asking room's refusal)."""
     devices = _devices(app, room_id or "")
     muted = [s for s in devices if is_muted(s)]
     if not muted or _open_device(app, room_id or "") is not None:
         return None
-    if len(devices) == 1:
-        return ONE
-    return ALL if len(muted) == len(devices) else ONLY
+    words = ONE if len(devices) == 1 else ALL if len(muted) == len(devices) else ONLY
+    return words if name is None else in_room(words, name)
+
+
+def in_room(words: str, name: str) -> str:
+    """``words`` naming the room."""
+    return words.replace("That room's", f"The {name}'s").replace("that room", f"the {name}")
+
+
+def _says_muted(sample: dict[str, Any]) -> bool | None:
+    """What a health sample says of Mute, None when nothing. ``muted`` where
+    the device sends it: a microphone that isn't capturing yet isn't muted.
+    Older software and the room apps send only ``mic_expected``."""
+    muted = sample.get("muted")
+    if isinstance(muted, bool):
+        return muted
+    expected = sample.get("mic_expected")
+    return not expected if isinstance(expected, bool) else None
 
 
 async def recall(session: Any) -> None:
@@ -118,7 +134,7 @@ async def recall(session: Any) -> None:
     except Exception as e:  # noqa: BLE001 — unknown, then
         log.debug("mic state: %s's last health sample unreadable (%s)", sid, type(e).__name__)
         return
-    if row is not None and (row.get("sample") or {}).get("mic_expected") is False:
+    if row is not None and _says_muted(row.get("sample") or {}) is True:
         states.setdefault(sid, True)
 
 
@@ -126,9 +142,9 @@ async def from_health(session: Any, sample: dict[str, Any]) -> None:
     """The health sample's ``mic_expected``, for a device that has no quicker
     word. A resent copy of the last one (a phone's battery report) says
     nothing new, and may be older than what is already known."""
-    expected = sample.get("mic_expected")
+    muted = _says_muted(sample)
     abilities = getattr(session, "abilities", None)
-    if (not isinstance(expected, bool) or not getattr(session, "mic_enabled", True)
+    if (muted is None or not getattr(session, "mic_enabled", True)
             or (abilities is not None and abilities.allows(ABILITY))):
         return
     rest = {k: v for k, v in sample.items() if k not in _REPLAY_CHANGES}
@@ -140,7 +156,16 @@ async def from_health(session: Any, sample: dict[str, Any]) -> None:
     seen = all_seen.get(session.satellite_id)
     all_seen[session.satellite_id] = rest
     if rest != seen:
-        await heard(session, not expected)
+        await heard(session, muted)
+
+
+async def woke(session: Any) -> None:
+    """A wake word or a button press from the device: its microphone is
+    open. Not from one that sends ``mic_state``: such a frame may have been
+    on its way when Mute was pressed, and the device says so itself."""
+    abilities = getattr(session, "abilities", None)
+    if abilities is None or not abilities.allows(ABILITY):
+        await heard(session, False)
 
 
 async def heard(session: Any, muted: bool) -> None:

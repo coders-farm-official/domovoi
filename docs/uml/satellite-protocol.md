@@ -429,7 +429,8 @@ decoded its start in memory).
 `{"type": "mic_state", "muted": true|false}` after every `ready` and at every
 change. The server also takes `capture_cancel` / `quiet_end` with reason
 `muted`, the health sample's `mic_expected` (older devices, up to a minute
-late), and a wake word as proof the microphone is open. The last known state is
+late: its `muted` field, else `mic_expected`), and, for a device without
+`mic_state`, a wake word as proof the microphone is open. The last known state is
 kept per device across reconnects (after a server restart, from the last stored
 health sample). A drop-in, a call to the room or a listen-in to it is refused
 (`target_muted`, or `listen_stopped` with that code and a `detail` for a

@@ -5056,7 +5056,7 @@ class StreamSession:
             return
         if t == "wake_claim":
             self._mute_heard = False
-            await mic_state.heard(self, False)
+            await mic_state.woke(self)
             # One turn per wake word (1.5.0): answered at once. A device
             # that never declared the ability is ignored quietly (an
             # `error` would end its turn).
@@ -5109,7 +5109,7 @@ class StreamSession:
             self._timer_mic_muted_until = 0.0
             if ctrl.get("trigger") in ("wake_word", "barge_in", "push_to_talk"):
                 self._mute_heard = False
-                await mic_state.heard(self, False)
+                await mic_state.woke(self)
             elif self._mute_heard and ctrl.get("trigger") in ("followup", "chat"):
                 # A satellite not yet upgraded may go on listening after its
                 # Mute: none of it is used until a wake word.
