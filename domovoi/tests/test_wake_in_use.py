@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from types import SimpleNamespace
 
 import pytest
 
-from domovoi import router
+from domovoi import phone_voice, router
 from domovoi.config import settings
 from domovoi.friend_houses import messages as fm
 from domovoi.models import Response
@@ -113,3 +114,17 @@ async def test_a_reply_whose_fixed_line_says_the_name_keeps_it(monkeypatch) -> N
     reply = Response(text="I can't look up alexa while Domovoi is offline.", matched_handler="music")
     await router._unheard_outside_reply(reply)
     assert "alexa" not in reply.text and "Domovoi" in reply.text
+
+
+async def test_an_announcement_from_a_phone_is_filtered(monkeypatch) -> None:
+    monkeypatch.setattr(fm, "_db", _db([("den", "chosen", "alexa_house", None)]))
+    heard: list[str] = []
+
+    class _Room:
+        async def announce(self, text, **kwargs):
+            heard.append(text)
+
+    response = Response(text="ok", announce_to_rooms=["den"], announce_text="alexa says dinner")
+    phone_voice._fan_out(_app(active_sessions={"den": _Room()}), response, "phone-1")
+    await asyncio.gather(*list(phone_voice._BACKGROUND))
+    assert heard == ["says dinner"]

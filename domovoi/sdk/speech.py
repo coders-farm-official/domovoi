@@ -196,6 +196,10 @@ class SpeechAPI:
             if not callable(getattr(ctx, "speak_interim", None)):
                 return False
             line = await self._said(text)
+            if (line or "").strip():
+                from domovoi.friend_houses import messages as wake_words
+
+                line = wake_words.unheard(line, await wake_words.wake_phrases())
             return await _interim.say(ctx, line, handler=self._handler_label())
         except Exception as e:  # noqa: BLE001 - an interim line is best-effort
             log.warning("speech.interim (plugin %s) failed: %s", self.slug, e)
