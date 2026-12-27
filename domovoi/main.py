@@ -102,6 +102,7 @@ from domovoi.guest_queue import (  # noqa: E402
     require_device_read_or_active_room_guest,
 )
 from domovoi import llm_endpoint  # noqa: E402
+from domovoi import config_env_writer, remembered_settings  # noqa: E402
 from domovoi.clients import openai_compat  # noqa: E402
 from domovoi.clients.ollama import get_ollama_client, reset_ollama_client  # noqa: E402
 from domovoi.clients.tts import get_tts_client  # noqa: E402
@@ -401,6 +402,7 @@ async def _load_held_off_switches() -> None:
     from domovoi import egress, off_switches
 
     saved_answer = egress.read_policy()
+    await _settle_remembered_settings()
     off_switches.load(settings)
     await off_switches.load_db(settings)
     off_switches.on_late_hold = lambda names: _apply_held(names, saved_answer)
@@ -411,6 +413,26 @@ async def _load_held_off_switches() -> None:
     await off_switches.save_db()
     if held.get("internet_access") == "never":
         _follow_held_never(saved_answer)
+
+
+async def _settle_remembered_settings() -> None:
+    """Settle the settings the file couldn't give (domovoi/remembered_settings.py):
+    a house with an admin account is set up, so a missing or empty file there
+    is a lost one, not a new house."""
+    from domovoi import remembered_settings
+
+    set_up: bool | None = None
+    if remembered_settings.needs_database():
+
+        async def claimed() -> bool:
+            async with session_scope() as s:
+                return await admin_auth_mod.has_admin_auth(s)
+
+        try:
+            set_up = await asyncio.wait_for(claimed(), 10)
+        except Exception as e:  # noqa: BLE001 - counts as set up
+            log.warning("settings: couldn't tell whether this house is set up: %s", type(e).__name__)
+    remembered_settings.resolve(settings, set_up=set_up)
 
 
 def _follow_held_never(saved_answer: str) -> None:
@@ -3945,6 +3967,9 @@ async def admin_snapshot() -> dict[str, Any]:
         # reason: the web hop refuses a guest itself while it is off, and
         # its own settings copy goes stale the moment Settings saves it.
         "guest_queue_editing": bool(settings.guest_queue_editing),
+        # A sentence while a setting runs on a remembered or careful value
+        # (domovoi/remembered_settings.py), for Health.
+        "settings_problem": remembered_settings.problem(config_env_writer._ENV_FILE),
         # Whether rooms waiting for adoption are listed (the web lists them).
         "satellite_adoption_enabled": bool(settings.satellite_adoption_enabled),
         # Off switches live but not saved to .env (domovoi/off_switches.py):

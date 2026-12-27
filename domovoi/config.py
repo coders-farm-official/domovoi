@@ -8,7 +8,7 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The internet answer's gate (no cycle: egress never imports this module).
-from domovoi import egress
+from domovoi import egress, remembered_settings
 
 # .env lives next to config.py (in domovoi/), but `python -m
 # domovoi.main` is typically run from the repo root, where
@@ -2171,6 +2171,9 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+# A line the file couldn't give doesn't fall to the open default: the
+# remembered or careful value instead (domovoi/remembered_settings.py).
+remembered_settings.apply(settings, _ENV_FILE)
 # Under INTERNET_ACCESS=never, HF_HUB_OFFLINE=1 for this process (unless set
 # by hand), before anything imports huggingface_hub (it reads it at import).
 # Remembered so Settings → Privacy → Internet can tell a profile-set value from a

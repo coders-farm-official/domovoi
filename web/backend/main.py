@@ -26,8 +26,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from domovoi import (
-    admin_auth, chat_access, config_env_writer, host_kind, house_id, outside_gate, server_identity,
-    settings_file, web_hop,
+    admin_auth, chat_access, config_env_writer, host_kind, house_id, outside_gate, remembered_settings,
+    server_identity, settings_file, web_hop,
 )
 from domovoi.build_info import build_info
 from domovoi.config import settings
@@ -873,7 +873,12 @@ def _settings_problem() -> str | None:
     for name in ("AI_FEATURES", "INTERNET_ACCESS", "LOOKUP_ALWAYS_ALLOW"):
         if not any(key.upper() == name for key in os.environ):  # the environment decides
             settings_file.value(config_env_writer._ENV_FILE, name)
-    return settings_file.problem()
+    # And what runs on a remembered value: the core's word, else this process's.
+    from web.backend.domovoi_client import get_cached_snapshot
+
+    remembered = (get_cached_snapshot() or {}).get("settings_problem") or remembered_settings.problem(
+        config_env_writer._ENV_FILE)
+    return " ".join(line for line in (settings_file.problem(), remembered) if line) or None
 
 
 async def _knows_browser_id(s: Any, request: Request) -> bool:
