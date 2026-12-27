@@ -948,7 +948,11 @@ public final class PlayerModel {
     /// The one call that stands in for `AVQueuePlayer`'s missing move, jump and
     /// previous (MAP §4.2). A folder book hands it the book's **parts** from
     /// ``partIndex`` on instead, so the engine never knows a book is one thing.
-    private func rebuildEngine(offsetSec: Double, keepPlaying: Bool = true) {
+    private func rebuildEngine(
+        offsetSec: Double,
+        keepPlaying: Bool = true,
+        playsOnlyIfModelIsPlaying: Bool = false
+    ) {
         guard let item = current else {
             engine.removeAll()
             return
@@ -960,7 +964,11 @@ public final class PlayerModel {
         // Read before the sources are replaced: a song still loading is not
         // `isPlaying` yet, but it is wanted, and a skip in a skip must not
         // turn that into a pause.
-        let wantsPlay = isPlaying || engine.wantsToPlay
+        // `playsOnlyIfModelIsPlaying` is the proof task's rule: the engine's
+        // own word is not asked, because a real `AVQueuePlayer` can keep a
+        // non-zero rate after `removeAllItems` and would read as wanting to
+        // play on a restore the person left paused.
+        let wantsPlay = playsOnlyIfModelIsPlaying ? isPlaying : (isPlaying || engine.wantsToPlay)
         let urls: [URL]
         if item.parts.count > 1 {
             urls = item.parts[min(partIndex, item.parts.count - 1)...]
@@ -1043,8 +1051,9 @@ public final class PlayerModel {
     /// The rebuild is at `offsetSec`, the place the caller meant, not at the
     /// engine's clock: an item that failed or has not loaded reports 0, and
     /// a resumed book or podcast must not start over (nor save 0). Whether it
-    /// plays is the **live** state after the wait (`rebuildEngine` plays when
-    /// `isPlaying || engine.wantsToPlay`), not what the caller passed: a
+    /// plays is the **live** `isPlaying` after the wait (alone: see
+    /// `playsOnlyIfModelIsPlaying`; `playNow` and `resumeLocal` set it before
+    /// this fires), not what the caller passed: a
     /// `resumeLocal` rebuilds with `keepPlaying: false` and plays afterwards,
     /// and a pause in the meantime stays a pause. A rebuild by anyone else
     /// cancels this one.
@@ -1070,7 +1079,7 @@ public final class PlayerModel {
             case .idle, .failed: break
             case .readyToPlay, .playing: return
             }
-            self.rebuildEngine(offsetSec: offsetSec, keepPlaying: true)
+            self.rebuildEngine(offsetSec: offsetSec, keepPlaying: true, playsOnlyIfModelIsPlaying: true)
         }
     }
 

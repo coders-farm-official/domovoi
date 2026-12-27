@@ -550,4 +550,23 @@ final class AudioStreamTests: XCTestCase {
         XCTAssertFalse(callsAfterLastSetItems(h.engine).contains(.play), "nobody asked it to play")
         XCTAssertFalse(h.model.isPlaying)
     }
+
+    /// A restore the person left paused: the engine's own `wantsToPlay` can
+    /// read true (a real queue player keeps its rate after `removeAllItems`),
+    /// and the proof's rebuild must still not play.
+    func testAPausedRestoreOnAColdGateIsNotPlayedByTheRebuild() async {
+        let h = coldHouse()
+        h.engine.slowLoads = true
+        h.model.play([PlayerSeed.transmission], startAt: 0)
+        await settleOnWall({ h.health.arrivals > 0 }, "the proof being asked for", limit: 120)
+        h.model.pause()
+        h.engine.status = .idle
+        h.engine.wantsToPlay = true   // what a real engine can say here
+        h.health.release()
+        await h.model.settleProofForTests()
+
+        XCTAssertTrue(h.engine.lastSetItems[0].contains("device_token=\(tokenA)"))
+        XCTAssertFalse(callsAfterLastSetItems(h.engine).contains(.play), "the model was paused")
+        XCTAssertFalse(h.model.isPlaying)
+    }
 }
