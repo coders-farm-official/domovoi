@@ -940,6 +940,9 @@ public final class PlayerModel {
     /// One turn of the 500 ms ticker.
     func tickForTests() { tick() }
 
+    /// Whether a position save is in flight (set only past the server and id guards).
+    var isSavingForTests: Bool { saving }
+
     /// The current source reached its end.
     func itemFinishedForTests() { itemFinished() }
 

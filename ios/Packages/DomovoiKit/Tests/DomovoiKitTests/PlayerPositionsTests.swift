@@ -364,17 +364,31 @@ final class PlayerPositionsTests: XCTestCase {
             },
             "the throttle being free"
         )
+        await h.settle(until: { !h.model.isSavingForTests }, "the last save being answered")
         XCTAssertTrue(h.store.setServerURL(other))
         let reads = readQueries("/api/podcasts/positions/9").count
         let posts = PlayerHouse.bodies(for: "/api/podcasts/positions/9").count
         let read = await h.model.fetchPosition(PlayerSeed.episode)
         XCTAssertEqual(read, .start)
         h.model.noteEnteredBackground()
-        // A refusal has nothing to wait for, so the save's task is given a
-        // wall-clock beat to have run.
-        try? await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(PlayerHouse.bodies(for: "/api/podcasts/positions/9").count, posts, "a save went to the other house")
+        // The guard sits before `saving = true`: no save was even started,
+        // which is the early return itself and not the save task's own
+        // check.
+        XCTAssertFalse(h.model.isSavingForTests, "a save was started for the old house's path")
+        XCTAssertEqual(PlayerHouse.bodies(for: "/api/podcasts/positions/9").count, posts)
         XCTAssertEqual(readQueries("/api/podcasts/positions/9").count, reads, "a read went to the other house")
+        // The control: back at the house it belongs to, once the shell says
+        // so, the same save goes out.
+        h.store.trustServer(PlayerHarness.serverAddress, identity: TestIdentity.real.pin)
+        XCTAssertTrue(h.store.setServerURL(PlayerHarness.serverAddress))
+        h.model.serverChanged(to: PlayerServerScope(address: PlayerHarness.serverAddress, fingerprint: "AA"))
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").count > posts
+            },
+            "the save at the house it belongs to"
+        )
     }
 
     // MARK: - the save
