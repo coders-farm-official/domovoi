@@ -57,7 +57,6 @@ struct PhotosView: View {
             // the visible-only watcher below: the models are told now.
             if DeviceIDWatch.houseMoved(builtAt: serverBuiltFor, now: model.inputs.serverURL) {
                 photos?.serverChanged()
-                feedVideos?.serverChanged()
                 feedVideos?.saves.serverChanged()
                 posters?.serverChanged()
                 serverBuiltFor = model.inputs.serverURL
@@ -104,7 +103,7 @@ struct PhotosView: View {
             guard visible else { return }
             serverBuiltFor = model.inputs.serverURL
             photos?.serverChanged()
-            feedVideos?.serverChanged()
+            feedVideos?.saves.serverChanged()
             posters?.serverChanged()
         }
         .sheet(item: Binding(

@@ -196,6 +196,8 @@ final class PlayerHarness {
     let session: RecordingPlayerAudioSession
     let nowPlaying: RecordingNowPlayingPublisher
     let clock: PlayerTestClock
+    /// The store the client reads, for a case that moves house under the player.
+    let store: InMemoryShellStore
 
     static let serverAddress = "http://10.0.0.42:6369"
 
@@ -224,6 +226,7 @@ final class PlayerHarness {
         self.session = session
         self.nowPlaying = publisher
         self.clock = clock
+        self.store = store
         // Not `liveDeviceID ?? { deviceID }`: Swift 6.2 infers the literal
         // as `@Sendable` and then refuses the non-Sendable optional.
         let fixedID = deviceID

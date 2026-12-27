@@ -1390,6 +1390,9 @@ public final class PlayerModel {
         }
         guard let path = PlayerServerPositions.path(for: item) else { return .start }
         // The id, like the server, is taken before the round trip.
+        // And nothing goes out in the gap between the store's move and the
+        // shell's refresh: the path is the old house's.
+        guard !liveServerMoved else { return .start }
         let who = deviceID()
         guard !ServerCredentials.isBlank(who) else { return .start }
         let wantedServer = activeServer
@@ -1429,6 +1432,7 @@ public final class PlayerModel {
         guard !saving else { return }
         // This house's id for this phone, now: a blank one (a shell with none)
         // saves nothing rather than a row of nobody's.
+        guard !liveServerMoved else { return }
         let who = deviceID()
         guard !ServerCredentials.isBlank(who) else { return }
         saving = true
@@ -1455,7 +1459,22 @@ public final class PlayerModel {
 
     // MARK: - which server the queue belongs to
 
+    /// The address the app talked to when ``activeServer`` was last set.
+    private var activeBase: String?
+
+    /// Whether the live store has moved house since ``activeServer`` was set.
+    /// It only follows at the shell's `refresh()`, and the client reads the
+    /// live store, so a save or an up-next call started in between would carry
+    /// the old house's item path to the new one under its id: nothing is the
+    /// same server until the shell has said so (as
+    /// ``ListenAlongModel``'s `serverMoved`).
+    private var liveServerMoved: Bool {
+        guard let activeBase else { return false }
+        return ServerCredentials.normalize(client.baseURL) != ServerCredentials.normalize(activeBase)
+    }
+
     private func sameServer(_ captured: PlayerServerScope?) -> Bool {
+        guard !liveServerMoved else { return false }
         switch (captured, activeServer) {
         case (nil, nil): return true
         case (let a?, let b?): return a.isSameServer(as: b)
@@ -1481,6 +1500,7 @@ public final class PlayerModel {
     public func serverChanged(to: PlayerServerScope) {
         let before = activeServer
         activeServer = to
+        activeBase = client.baseURL
         if let queued = queueServer, queued.isSameServer(as: to) {
             queueServer = queued.merge(to)
             return
