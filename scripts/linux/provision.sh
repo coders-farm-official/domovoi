@@ -4353,7 +4353,13 @@ inputs_env() {
   echo "internet=$INTERNET"
   echo "$CHECKOUT"
 }
-check_env() { [ -f "$CHECKOUT/domovoi/.env" ] && [ ! -e "$PODCASTS_HELD" ]; }
+# Not done while .env lacks the AI line env_keys writes: a lost line with the
+# same answer as last run leaves the step's inputs as they were.
+check_env() {
+  [ -f "$CHECKOUT/domovoi/.env" ] && [ ! -e "$PODCASTS_HELD" ] || return 1
+  { [ "$AI" = yes ] && [ "$AI_UNSETTLED" = 1 ]; } \
+    || as_svc grep -q '^[[:space:]]*AI_FEATURES[[:space:]]*=' "$CHECKOUT/domovoi/.env"
+}
 plan_env() {
   if [ -n "$TIER_EFF" ]; then
     echo "tier $TIER_EFF (MemTotal ${MEM_MIB} MiB)"
