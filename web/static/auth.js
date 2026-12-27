@@ -240,7 +240,12 @@ const House = (() => {
   const timed = async (url, opts) => {
     const stop = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = stop ? setTimeout(() => stop.abort(), PROBE_TIMEOUT_MS) : null;
-    try { return await fetch(url, { ...opts, cache: 'no-store', ...(stop ? { signal: stop.signal } : {}) }); }
+    try {
+      // Never followed: these carry a token or a cookie.
+      const r = await fetch(url, { ...opts, cache: 'no-store', redirect: 'manual', ...(stop ? { signal: stop.signal } : {}) });
+      if (r.type === 'opaqueredirect') throw new TypeError('redirected');
+      return r;
+    }
     finally { if (timer) clearTimeout(timer); }
   };
 
@@ -348,8 +353,11 @@ const House = (() => {
     const timer = stop ? setTimeout(() => stop.abort(), PROBE_TIMEOUT_MS) : null;
     try {
       const r = await fetch(`${base()}/api/house`, {
-        credentials: 'omit', cache: 'no-store', ...(stop ? { signal: stop.signal } : {}),
+        credentials: 'omit', cache: 'no-store', redirect: 'manual', ...(stop ? { signal: stop.signal } : {}),
       });
+      // Sent elsewhere (a proxy's or a network's sign-in page): not followed,
+      // and said so, since nothing is sent until it stops.
+      if (r.type === 'opaqueredirect') return { redirected: true };
       // No such route (an older house), or something in front that wants a
       // sign-in of its own: as before 1.6.2.
       if (r.status === 404 || r.status === 405 || r.status === 401 || r.status === 403) return { older: true };
@@ -375,6 +383,7 @@ const House = (() => {
 
   // ── The card (plain DOM: the room display has no components.jsx) ────
   let card = null;
+  let cardKind = null;     // 'other' (another answerer) | 'turned' (redirected)
   let stilled = [];
   const el = (tag, style, text) => {
     const node = document.createElement(tag);
@@ -392,22 +401,35 @@ const House = (() => {
     card.remove();
     card = null;
   };
-  const showCard = () => {
-    if (card || typeof document === 'undefined' || !document.body || !document.createElement) return;
+  const showCard = (kind = 'other') => {
+    if (typeof document === 'undefined' || !document.body || !document.createElement) return;
+    if (card && cardKind === kind) return;
+    hideCard();
+    cardKind = kind;
+    const turned = kind === 'turned';
+    const title = turned ? 'This page can\u2019t tell which house this is'
+      : 'This isn\u2019t the house this page was opened on';
     card = el('div', 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;'
       + 'justify-content:center;padding:20px;overflow:auto;background:var(--canvas,#fff);color:var(--fg,#111)');
     card.id = 'house-hold';
     card.setAttribute('role', 'alertdialog');
-    card.setAttribute('aria-label', 'This isn\u2019t the house this page was opened on');
+    card.setAttribute('aria-label', title);
     const box = el('div', 'max-width:460px;font:15px/1.5 system-ui,sans-serif');
-    box.appendChild(el('h2', 'font-size:19px;margin:0 0 10px',
-      'This isn\u2019t the house this page was opened on'));
-    box.appendChild(el('p', 'margin:0 0 10px', 'Something else is answering at this address, so this '
-      + 'page has stopped sending. If you changed Wi-Fi, it carries on by itself when you\u2019re back. '
-      + 'What you typed is still on this page.'));
-    box.appendChild(el('p', 'margin:0 0 10px', 'If your house was just set up again from scratch, or put '
-      + 'back to an older version of Domovoi, this stays. If that is so and you\u2019re on your home network, '
-      + 'open what\u2019s here.'));
+    box.appendChild(el('h2', 'font-size:19px;margin:0 0 10px', title));
+    if (!turned) {
+      box.appendChild(el('p', 'margin:0 0 10px', 'Something else is answering at this address, so this '
+        + 'page has stopped sending. If you changed Wi-Fi, it carries on by itself when you\u2019re back. '
+        + 'What you typed is still on this page.'));
+      box.appendChild(el('p', 'margin:0 0 10px', 'If your house was just set up again from scratch, or put '
+        + 'back to an older version of Domovoi, this stays. If that is so and you\u2019re on your home network, '
+        + 'open what\u2019s here.'));
+    } else {
+      box.appendChild(el('p', 'margin:0 0 10px', 'The address it asks first, /api/house, is being sent '
+        + 'on to another page, so this page has stopped sending. What you typed is still on this page.'));
+      box.appendChild(el('p', 'margin:0 0 10px', 'This is usually a sign-in page in front of Domovoi: a '
+        + 'Wi-Fi network\u2019s, or a reverse proxy\u2019s. If the proxy is yours, let /api/house through '
+        + 'without its sign-in.'));
+    }
     const row = el('div', 'display:flex;flex-wrap:wrap;gap:8px;margin-top:14px');
     const button = (label, onClick) => {
       const b = el('button', 'font:inherit;padding:8px 14px;border-radius:8px;cursor:pointer;'
@@ -421,18 +443,21 @@ const House = (() => {
       + 'can read the sign-ins this browser has saved for every Domovoi at this address, and what you '
       + 'typed on this page is lost.');
     button('Check again', () => { probe(); });
-    const first = button('Open what\u2019s here', () => {
-      first.style.display = 'none';
-      second.style.display = '';
-      sure.style.display = '';
-    });
-    const second = button('Yes, open it', () => {
-      opening = true;      // nothing goes out as the page leaves
-      try { window.location.reload(); } catch { /* no page */ }
-    });
-    second.style.display = 'none';
+    // Nothing to open where no house has answered.
+    if (!turned) {
+      const first = button('Open what\u2019s here', () => {
+        first.style.display = 'none';
+        second.style.display = '';
+        sure.style.display = '';
+      });
+      const second = button('Yes, open it', () => {
+        opening = true;      // nothing goes out as the page leaves
+        try { window.location.reload(); } catch { /* no page */ }
+      });
+      second.style.display = 'none';
+    }
     box.appendChild(row);
-    box.appendChild(sure);
+    if (!turned) box.appendChild(sure);
     card.appendChild(box);
     // The page underneath keeps what was typed but takes no more.
     stilled = Array.from(document.body.children || []).filter((n) => !n.inert);
@@ -463,7 +488,9 @@ const House = (() => {
     if (inflight) return inflight;
     inflight = (async () => {
       const seq = staleSeq;
-      const answer = await ask();
+      let answer = await ask();
+      const turned = !!(answer && answer.redirected);
+      if (turned) answer = null;
       if (phase === 'unasked') {
         let settled = false;
         if (answer && answer.older) { phase = 'older'; settled = true; }
@@ -487,6 +514,11 @@ const House = (() => {
       } else {
         stale = true;                              // can't reach the house: hold
         if (foreign) retryLater();
+      }
+      // The other house's card outranks this one.
+      if (!foreign) {
+        if (turned) showCard('turned');
+        else if (answer) hideCard();
       }
       inflight = null;
       // Heard again after holding (the card, or no answer): what could not

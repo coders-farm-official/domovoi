@@ -22,8 +22,10 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import socket
 import time
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +40,7 @@ _TEREDO = ipaddress.IPv6Network("2001::/32")
 
 _clock = time.monotonic
 _cache: tuple[float, frozenset[ipaddress.IPv6Network]] | None = None
+_own_cache: tuple[float, frozenset[Any]] | None = None
 
 
 def _global_prefix(address: str) -> ipaddress.IPv6Network | None:
@@ -86,7 +89,56 @@ def is_on_link(address: ipaddress.IPv6Address) -> bool:
     return any(address in network for network in prefixes())
 
 
+#: Docker's own networks (``br0`` is a household's bridge, not one of these).
+_CONTAINER_BRIDGE = re.compile(r"docker[0-9]+|docker_gwbridge|br-[0-9a-f]{12}")
+
+
+def _read_own() -> frozenset[Any]:
+    import psutil
+
+    found: set[Any] = set()
+    for name, entries in psutil.net_if_addrs().items():
+        bridge = _CONTAINER_BRIDGE.fullmatch(name) is not None
+        for entry in entries:
+            if entry.family not in (socket.AF_INET, socket.AF_INET6):
+                continue
+            try:
+                ip = ipaddress.ip_address((entry.address or "").split("%", 1)[0])
+                mask = getattr(entry, "netmask", None)
+                if bridge and entry.family == socket.AF_INET and mask:
+                    found.add(ipaddress.ip_network(f"{ip}/{mask}", strict=False))
+                    continue
+                found.add(ipaddress.ip_network(str(ip)))
+            except ValueError:
+                continue
+    return frozenset(found)
+
+
+def is_this_server(address: str | None) -> bool:
+    """Whether ``address`` is this server itself or one of its own
+    containers: where a proxy running on it connects from."""
+    global _own_cache
+    try:
+        ip = ipaddress.ip_address((address or "").split("%", 1)[0])
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback:
+        return True
+    now = _clock()
+    if _own_cache is None or now - _own_cache[0] >= CACHE_SEC:
+        try:
+            found = _read_own()
+        except Exception as e:  # noqa: BLE001 — psutil missing or refused
+            log.warning("couldn't read this server's addresses: %s", type(e).__name__)
+            found = frozenset()
+        _own_cache = (now, found)
+    return any(ip in network for network in _own_cache[1])
+
+
 def reset() -> None:
     """Tests: read the interfaces again."""
-    global _cache
+    global _cache, _own_cache
     _cache = None
+    _own_cache = None

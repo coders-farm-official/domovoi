@@ -112,6 +112,7 @@ _pull_tasks: dict[int, asyncio.Task] = {}
 _cancelled: set[int] = set()
 # What a pull that was running when the box was switched to "never" says.
 PULL_CANCELLED_INTERNET_OFF = "cancelled: internet access was turned off"
+PULL_CANCELLED_AI_OFF = "cancelled: AI was turned off"
 
 
 # The roles another model server (domovoi/llm_endpoint.py) takes over, and
@@ -598,6 +599,8 @@ async def delete_installed(name: str):
     (2026-10-13)."""
     import httpx
 
+    if ai_features.turned_off():
+        raise ai_features.http_exception("removing a model")
     if llm_endpoint.active():
         raise HTTPException(status_code=409, detail=MODELS_ARE_ELSEWHERE)
     try:
@@ -664,6 +667,10 @@ async def start_pull(body: PullBody) -> dict[str, Any]:
     registry. A reference to a registry inside the house (a LAN host) is
     the one pull that stays allowed."""
     model = body.model.strip()
+    # AI off: nothing is asked of the model server. "Turn on" (POST /ai)
+    # turns it on first and then downloads.
+    if ai_features.turned_off():
+        raise ai_features.http_exception("model download")
     if llm_endpoint.active():
         raise HTTPException(status_code=409, detail=MODELS_ARE_ELSEWHERE)
     if egress.internet_turned_off() and not _local_registry(model):
@@ -982,6 +989,10 @@ async def _run_pull(job_id: int, model: str) -> None:
         async for chunk in stream:
             if job_id in _cancelled:
                 raise asyncio.CancelledError()
+            # AI switched off while this ran: stop it, as below.
+            if ai_features.turned_off():
+                await _finish(job_id, "cancelled", error=PULL_CANCELLED_AI_OFF)
+                return
             # The box was switched to "never" while this pull ran: stop it
             # (closing the stream makes Ollama abandon the transfer).
             if egress.internet_turned_off() and not _local_registry(model):

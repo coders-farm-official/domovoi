@@ -51,6 +51,10 @@ _WEB = "web/backend/api/"
 _FH = "domovoi/friend_houses/"
 
 FLAGS: tuple[Flag, ...] = (
+    Flag("house_check_speech",
+         "GET /api/house-check carries the speech watchdog's timeouts; the open "
+         "health answer no longer does.",
+         code=(("domovoi/house_check.py", '"speech": _speech_detail()'),)),
     # ── Sign-in from outside the home ───────────────────────────────
     Flag("outside_signin",
          "A caller from outside the home network must be paired or signed in; "
@@ -116,6 +120,8 @@ FLAGS: tuple[Flag, ...] = (
          routes=("GET /api/satellites/{satellite_id}/problems",)),
     Flag("house_id", "Which house this is, asked openly before anything is sent.",
          routes=("GET /api/house",)),
+    Flag("settings_problem", "Health says when the settings file couldn't be read.",
+         code=(("web/backend/schemas.py", "settings_problem"),)),
     Flag("build_info", "The build's commit and channel.",
          routes=("GET /api/capabilities/build",)),
     # ── Models ──────────────────────────────────────────────────────

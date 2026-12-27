@@ -2090,15 +2090,15 @@ async def health(
         raise HTTPException(status_code=503, detail="no handlers registered")
     doc: dict[str, Any] = {
         "status": "ok",
-        "bot_name": settings.bot_name,
+        # A fixed word, not the household's name for its assistant: this
+        # answer is open. Satellites only need it to be there
+        # (satellite/discovery.py).
+        "bot_name": "Domovoi",
         "use_stubs": "true" if settings.use_stubs else "false",
         "stt": stt_status()["state"],
-        # The turn watchdog's view of speech recognition
-        # (domovoi/turn_watchdog.py): ok / slow (a request timed out in the
-        # last 15 minutes) / stalled (a speech worker stuck: only a restart
-        # frees it), stuck workers of how many, the last timeout's stage
-        # and time. No room names: this answer is open.
-        "speech": turn_watchdog.speech_health(),
+        # Whether a speech worker is stuck (domovoi/turn_watchdog.py), and
+        # nothing about when anybody spoke: this answer is open.
+        "speech": turn_watchdog.open_speech_health(),
     }
     # Who hears the turns, only when a speech service on the host is
     # configured (the Mac): Health says "on this Mac's graphics chip" or why
@@ -2110,11 +2110,10 @@ async def health(
         # Never when the latest turn was heard (``last_at``): this answer is
         # open, and that says whether anybody is home.
         doc["stt_engine"] = {k: _engine.get(k) for k in (
-            "active", "host_state", "local_standby", "use_host", "down_since",
-            # Who heard the latest turn and why (a Mac whose speech service
-            # shares the graphics chip hears a turn on the processor while
-            # the language model is busy: gpu_shared_llm_busy).
-            "shares_gpu", "last_engine", "last_reason")}
+            # Not who heard the latest turn, or why: that moves only when
+            # someone speaks (the signed-in house check has it).
+            "active", "host_state", "local_standby", "use_host",
+            "shares_gpu")}
     if PAIRING_PROOF_VERSION:
         # 1.4.0: this server can PROVE an approval to a room device — the
         # exchange in satellite/pairing_proof.py. A device that asks every
@@ -11696,6 +11695,10 @@ async def get_llm_endpoint() -> dict[str, Any]:
 async def test_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
     """List the models at an address, with the key it would be saved with.
     Sends nothing about the household."""
+    from domovoi import ai_features
+
+    if ai_features.turned_off():  # it would ask the server
+        raise ai_features.http_exception("model server test")
     try:
         endpoint = await asyncio.to_thread(llm_endpoint.plan_test, body.model_dump())
     except llm_endpoint.Refused as e:

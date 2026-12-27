@@ -2029,8 +2029,8 @@ is `auto`, which the core resolves to its current LAN address.
   questions are off (Settings → Chat & AI → Models, `AI_FEATURES=false`), every request
   to this box's Ollama (any host on port 11434, or the core's `OLLAMA_URL`)
   raises `ai_features.AITurnedOffConnectError` (an `AITurnedOff` and an
-  `httpx.ConnectError`) before anything is sent, except its read-only
-  listings `/api/tags`, `/api/ps` and `/api/version`: the native API and
+  `httpx.ConnectError`) before anything is sent, its read-only
+  listings `/api/tags`, `/api/ps` and `/api/version` included: the native API and
   the OpenAI-compatible `/v1/chat/completions`, `/v1/completions`,
   `/v1/embeddings` alike. Every other host stays open. Treat it like Ollama being down: skip the
   step (a summary, a generated answer) and keep what works without it.

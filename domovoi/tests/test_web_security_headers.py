@@ -51,7 +51,7 @@ async def test_every_response_carries_the_security_headers(method, path, headers
     assert "base-uri 'none'" in csp
     assert r.headers["x-frame-options"] == "DENY"
     assert r.headers["x-content-type-options"] == "nosniff"
-    assert r.headers["referrer-policy"] == "no-referrer"
+    assert r.headers["referrer-policy"] == "same-origin"
 
 
 @pytest.mark.asyncio
@@ -238,7 +238,7 @@ def test_a_handler_s_own_policy_wins_over_the_site_one() -> None:
     assert headers["content-security-policy"] == "sandbox"
     # The rest still lands.
     assert headers["x-frame-options"] == "DENY"
-    assert headers["referrer-policy"] == "no-referrer"
+    assert headers["referrer-policy"] == "same-origin"
 
 
 def test_the_web_app_runs_the_header_middleware_outermost() -> None:

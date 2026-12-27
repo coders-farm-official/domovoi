@@ -35,7 +35,7 @@ from typing import Any, AsyncIterator, Protocol
 # (web/backend/plugin_host.py), and this module is preloaded there.
 from domovoi.ollama_address import dialled
 from domovoi import model_place
-from domovoi import llm_activity, llm_endpoint, model_slots, smart_memory
+from domovoi import ai_features, llm_activity, llm_endpoint, model_slots, smart_memory
 from domovoi.clients import openai_compat
 from domovoi.clients.openai_compat import OllamaChatError
 from domovoi.config import normalize_think_setting, settings
@@ -179,6 +179,7 @@ def _reach_gate(inner: Any) -> Any:
             self._inner = inner
 
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            model_place.refuse_ai_off(request)
             if known_unreachable(request.url):
                 raise httpx.ConnectError(
                     "ollama refused a connection moments ago; not retrying yet",
@@ -241,6 +242,8 @@ async def tags_or_none(base_url: str | None = None, timeout: float = 5.0) -> lis
     vision check) and must not do so just because Ollama is down."""
     import httpx
 
+    if ai_features.turned_off():
+        return None
     if base_url is None and llm_endpoint.active():
         # Another server's list, in /api/tags' shape (no sizes or details).
         try:
@@ -282,6 +285,8 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
     which, unlike an empty list, doesn't mean "nothing is loaded"."""
     import httpx
 
+    if ai_features.turned_off():
+        return None  # not asked, so not known
     if base_url is None and llm_endpoint.active():
         return []  # no such question there
     url = f"{_ollama_base(base_url)}/api/ps"
@@ -335,7 +340,7 @@ async def server_version(base_url: str | None = None, timeout: float = 2.0) -> d
 
     minimum = ".".join(map(str, MIN_OLLAMA_VERSION))
     text = None
-    if base_url is None and llm_endpoint.active():
+    if ai_features.turned_off() or (base_url is None and llm_endpoint.active()):
         return {"version": None, "ok": None, "min": minimum}
     try:
         async with httpx.AsyncClient(timeout=timeout, **model_place.route(_ollama_base(base_url))) as c:
@@ -833,7 +838,7 @@ async def model_system_or_none(
     Ollama uses the message in place of the Modelfile's."""
     import httpx
 
-    if not (model or "").strip() or (base_url is None and llm_endpoint.active()):
+    if not (model or "").strip() or ai_features.turned_off() or (base_url is None and llm_endpoint.active()):
         return None
     try:
         async with httpx.AsyncClient(timeout=timeout, **model_place.route(_ollama_base(base_url))) as c:
@@ -1680,7 +1685,7 @@ class RealOllamaClient:
         """``GET /api/version`` → (major, minor, patch), None when it can't
         be had. Goes through the ollama client's own HTTP client when it has
         one (same host, same transport), else a short-lived one."""
-        if self._url is None:
+        if self._url is None or ai_features.turned_off():
             return None
         inner = getattr(self._client, "_client", None)
         try:
