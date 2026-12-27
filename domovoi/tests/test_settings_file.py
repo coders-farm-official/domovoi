@@ -170,9 +170,9 @@ def test_health_says_nothing_about_a_switch_the_environment_sets(env, monkeypatc
     _unreadable(env)
     for name in SWITCHES:
         monkeypatch.setenv(name, "true" if name != "INTERNET_ACCESS" else "always")
-    assert main._settings_problem() is None
+    assert main._settings_problem(household=False) is None
     monkeypatch.delenv("AI_FEATURES")
-    assert main._settings_problem() == settings_file.NEVER_LINE
+    assert main._settings_problem(household=False) == settings_file.NEVER_LINE
 
 
 # ─── Damaged, emptied and lost files (the batch's integration read, F2) ───
@@ -472,4 +472,5 @@ def test_health_says_where_the_copy_is(env) -> None:
     env.write_bytes(DAMAGED)
     _save_something(env)
     (copy,) = config_env_writer.damaged_copies(env)
-    assert f"domovoi/{copy.name}" in web._settings_problem()
+    assert f"domovoi/{copy.name}" in web._settings_problem(household=True)
+    assert web._settings_problem(household=False) is None

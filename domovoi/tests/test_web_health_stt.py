@@ -130,3 +130,41 @@ async def test_the_speech_engine_is_passed_through_with_only_its_keys(monkeypatc
 async def test_no_speech_engine_is_null(monkeypatch) -> None:
     body, _ = await _health(monkeypatch, _Resp(200, {"status": "ok", "stt": "ok"}))
     assert body["stt_engine"] is None
+
+
+# The kept copy of a damaged .env holds secrets: the open answer names it only
+# to a paired or signed-in caller.
+
+
+@pytest.mark.parametrize(("who", "address", "told"), [
+    ("ok", "127.0.0.1", True),
+    ("admin", "127.0.0.1", True),
+    ("no-auth", "127.0.0.1", False),
+    ("invalid", "127.0.0.1", False),
+    ("pre-setup", "8.8.8.8", False),  # outside, and nothing is set up yet
+])
+@pytest.mark.asyncio
+async def test_only_the_household_is_told_of_the_damaged_copy(
+        monkeypatch, tmp_path, who, address, told) -> None:
+    from domovoi import admin_auth, config_env_writer, outside_gate
+
+    env = tmp_path / ".env"
+    env.write_text("BOT_NAME=x\n", encoding="utf-8")
+    (tmp_path / ".env.damaged-20270101-000000").write_bytes(b"kept")
+    monkeypatch.setattr(config_env_writer, "_ENV_FILE", env)
+
+    async def check(*_a, **_k) -> str:
+        return who
+
+    async def refused(*_a, **_k) -> str:
+        return "no"
+
+    monkeypatch.setattr(admin_auth, "check_device_request", check)
+    monkeypatch.setattr(outside_gate, "admit_request", refused)
+    client = AsyncClient(transport=ASGITransport(app=web_app, client=(address, 5000)),
+                         base_url="http://test")
+    _scripted_core(monkeypatch, _Resp(200, {"status": "ok"}))
+    async with client:
+        r = await client.get("/api/health")
+    assert r.status_code == 200, r.text
+    assert (".env.damaged-" in (r.json()["settings_problem"] or "")) is told
