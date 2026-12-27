@@ -145,6 +145,8 @@ class Stream:
     kept: bool = False
     #: Its `quiet_end`'s reason.
     reason: str = ""
+    #: At least one frame of it has arrived.
+    heard: bool = False
     #: The room the microphone was in when the stream began.
     room_id: str = ""
 
@@ -205,8 +207,9 @@ class Arbiter:
 
         self.near = NearWakes(near_wake or (lambda a, b: None))
         self.turns: list[Turn] = []
-        #: Captures that ended with an answer to come: (rooms, when, owner).
-        self.ended: list[tuple[frozenset[str], float, str]] = []
+        #: Captures that ended with an answer to come: (rooms, when, owner,
+        #: turn). Taken back should the words turn out to need none.
+        self.ended: list[tuple[frozenset[str], float, str, str]] = []
         self._ids = itertools.count(1)
         #: "Stop streaming" frames on their way (kept so none is collected).
         self._stopping: set[asyncio.Task] = set()
@@ -305,6 +308,15 @@ class Arbiter:
         s.done.set()
         if getattr(s.session, "quiet_stream", None) is s:
             s.session.quiet_stream = None
+            self._hush_tail(s)
+
+    @staticmethod
+    def _hush_tail(s: Stream) -> None:
+        """A stream let go before its `quiet_end` may have frames on the
+        way: they are the stream's, never a call's or anyone else's."""
+        hush = getattr(s.session, "swallow_stream_tail", None)
+        if s.heard and not s.ended and callable(hush):
+            hush()
 
     def _tell_stop(self, s: Stream) -> None:
         self._post(s, {"type": "end_capture", "claim": s.claim})
@@ -322,7 +334,8 @@ class Arbiter:
     def _note_ended(self, t: Turn) -> None:
         now = self.clock()
         self.ended = [e for e in self.ended if now - e[1] <= ENDED_KEEP_SEC]
-        self.ended.append((t.rooms, now, t.owner.satellite_id))
+        self.ended.append((t.rooms, now, t.owner.satellite_id, t.id))
+        t.owner.ended_mark = t.id
 
     def _late_wake(self, session: Any, ctrl: dict[str, Any]) -> bool:
         """A wake word another device of the group had already been heard
@@ -336,7 +349,19 @@ class Arbiter:
         return any(
             session.room_id in rooms and session.satellite_id != owner
             and now - at <= ENDED_KEEP_SEC and heard <= at + SAME_MOMENT_SLACK_SEC
-            for rooms, at, owner in self.ended)
+            for rooms, at, owner, _turn in self.ended)
+
+    def unanswered(self, turn_id: str) -> None:
+        """A turn whose capture ended turned out to need no answer (talk
+        not meant for the house, a false wake, nothing usable): a device that
+        heard the same wake and starts late is served after all. Only this
+        turn is forgotten; another turn's answer still counts."""
+        self.ended = [e for e in self.ended if e[3] != turn_id]
+        for t in list(self.turns):
+            if t.id == turn_id:
+                # Gone, so that start is no barge-in over its last steps.
+                self.turns.remove(t)
+                self._release(t)
 
     def capture_over(self, session: Any, *, claim: int | None = None,
                      answered: bool = False) -> bool:
@@ -566,9 +591,13 @@ class Arbiter:
         self._prune()
         t = self._turn_with(s)
         if t is None:
-            # Its turn is gone: nothing will take this stream again.
+            # Its turn is gone: nothing will take this stream again. This
+            # frame is the stream's own if it had been sending.
+            unfinished = s.heard and not s.ended
+            self._hush_tail(s)
             self.end_quiet_stream(session)
-            return False
+            return unfinished
+        s.heard = True
         if s.dropped:
             return True  # not picked: the rest of it, up to quiet_end, goes
         if t.winner is None:
@@ -638,14 +667,17 @@ class Arbiter:
         if t.winner is None and len(t.streams) > 1:
             await self.decide(t, standby=False)
         t.capturing = False
-        if answered:
+        # Another device's audio is transcribed and answered also when the
+        # owner itself heard nothing (taken back if that stream is unusable).
+        picked_elsewhere = t.winner is not None and t.winner != session.satellite_id
+        if answered or picked_elsewhere:
             self._note_ended(t)
         # The owner was not muted: a standby is never read.
         for sid, s in t.streams.items():
             if s.quiet and sid != t.winner and not s.dropped:
                 s.pcm.clear()
                 self.let_go(s)
-        if t.winner is None or t.winner == session.satellite_id:
+        if not picked_elsewhere:
             return None
         return Handover(t, t.streams[t.winner], self)
 

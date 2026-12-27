@@ -135,15 +135,17 @@ class FakeHouse(
                 val (ct, ss) = TestKem.encapsulate(ek)
                 val hello2 = byteArrayOf(0, 2) + hello.copyOfRange(2, 6)
                 val msg2 = tamperMsg2(hs.writeMessage(tamperPayload2(hello2 + ct)))
-                out.write(AwayWire.frame(msg2))
-                out.flush()
+                // Counted before message 2 goes out: the phone can be done
+                // dialling, and a test reading the count, as soon as it has.
                 handshakes.incrementAndGet()
                 dac2Handshakes.incrementAndGet()
+                out.write(AwayWire.frame(msg2))
+                out.flush()
                 script(Conn(s, input, out, hs.hybridTransport(ss, ek, ct, AwayWire.LABEL), phone, payload))
             } else {
+                handshakes.incrementAndGet()
                 out.write(AwayWire.frame(hs.writeMessage(hello)))
                 out.flush()
-                handshakes.incrementAndGet()
                 script(Conn(s, input, out, hs.transport(), phone, payload))
             }
         } catch (e: Throwable) {

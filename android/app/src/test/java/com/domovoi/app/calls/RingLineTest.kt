@@ -225,4 +225,31 @@ class RingLineTest {
         assertEquals("until_off", me.dndChoice)
         assertEquals("hasn't turned calls on in the app", CallsText.whyNot(me.phones.single().whyNot))
     }
+
+    @Test fun aRingFromAwayCanBeAnsweredOnceTheListeningLineAdoptsIt() {
+        val ring = Ring(callId, RingFrom("kitchen", "Kitchen"), null)
+        val early = RingLineMachine(device, fp, seed)
+        assertFalse("not listening yet", early.adopt(ring))
+        val m = listening()
+        assertNull("never sent to this line", m.answer(callId))
+        assertTrue(m.adopt(ring))
+        assertTrue(m.answer(callId)!!.contains("answer"))
+        // The house's cancel is understood for it.
+        val other = listening().also { it.adopt(ring) }
+        assertEquals(
+            listOf(LineEvent.Cancelled(callId, "timeout")),
+            other.onText("""{"type":"ring_cancel","call_id":"$callId","reason":"timeout"}"""),
+        )
+    }
+
+    @Test fun aCancelThatCameBeforeTheAdoptionIsRemembered() {
+        val m = listening()
+        assertEquals(
+            emptyList<LineEvent>(),
+            m.onText("""{"type":"ring_cancel","call_id":"$callId","reason":"answered_elsewhere"}"""),
+        )
+        assertEquals("answered_elsewhere", m.goneReason(callId))
+        assertFalse(m.adopt(Ring(callId, RingFrom("kitchen", "Kitchen"), null)))
+        assertNull(m.answer(callId))
+    }
 }

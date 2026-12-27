@@ -56,7 +56,12 @@ class PeopleAdminTest {
             "This is a cascade delete. Domovoi will lose:\n" +
                 "• 3 voice profiles\n" +
                 "• what they said: 12 conversation turns in 2 sessions, with Domovoi's answers\n" +
-                "• their memories, favorites and preferences\n\n" +
+                "• their memories, favorites and preferences\n" +
+                "• their name on faces in Photos: their faces become unnamed, they are not removed. To remove them, " +
+                "use Forget face on their page in Photos first. (Faces that were put together with another person’s " +
+                "stay with that person.)\n" +
+                "• their photo hearts and their “Only me” photo albums (the albums only: the photos stay in Pictures; " +
+                "albums they made for everyone at home stay)\n\n" +
                 "Turns where someone else said their name stay: Domovoi goes by who was speaking.",
             PeopleAdminWords.forgetBody(alex, sessionCount = 2, turnCount = 12),
         )

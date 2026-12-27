@@ -417,7 +417,9 @@ chat or wake-word recording took the microphone before it began) says so at
 once, when `ready.features` lists `"capture_cancel"`. A command that began
 during a call (the wake word, "hang up") is not cancelled by that call, and
 neither is one the server has already ended. The frame:
-`{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"}`.
+`{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"|"stopped"}`.
+`muted` is for a person's Mute only; a device that is only stopping (room mode
+ending) says `stopped`, which the server takes as a plain cancel.
 `utt` is sent once `utterance_start` has gone, `claim` when the wake was
 claimed; either may be alone. With neither (a wake given up before its
 capture, nothing claimed) the server only brings back what the wake paused.
@@ -481,7 +483,10 @@ its greeting (up to 4 s) before `utterance_start`, after another device's
 command has already ended. Its `wake_ms` says when it heard the wake: heard
 before that capture ended (give or take 0.25 s), the start is dropped as a
 duplicate (`end_capture`, then `ignored`) and the answer goes on. A wake heard
-after it is a new one and interrupts the answer as ever.
+after it is a new one and interrupts the answer as ever. A turn that turns out
+to need no answer and says nothing (talk not meant for the house, a false wake,
+a blank capture with no apology) is forgotten, and a late start for that wake
+that arrives afterwards is served.
 
 **The pick.** Each stream is scored on its first 1.5 s (50 frames): the
 90th-percentile frame level (dBFS) minus that device's own `floor_dbfs` —

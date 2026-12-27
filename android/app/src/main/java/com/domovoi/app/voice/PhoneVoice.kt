@@ -119,6 +119,27 @@ fun applyPronunciations(p: Phonemizer, info: VoiceInfo?): PronunciationState {
     return PronunciationState("default", p.pronunciations().size, null)
 }
 
+/** What can be said about the list before the converter has loaded: whose it
+ *  is. A bad entry shows once it loads ([applyPronunciations]). */
+fun unloadedPronunciations(info: VoiceInfo?): PronunciationState =
+    if (info != null) PronunciationState("server", info.pairs().size, null)
+    else PronunciationState("default", 0, null)
+
+/**
+ * [PhoneVoice.prepare]'s order. The converter and the voice run native code
+ * (ONNX Runtime), so nothing is loaded for a voice that isn't downloaded:
+ * opening Settings must not run it.
+ */
+internal suspend fun warmVoice(
+    installed: suspend () -> Boolean,
+    converter: suspend () -> Unit,
+    model: suspend () -> Unit,
+) {
+    if (!installed()) return
+    converter()
+    model()
+}
+
 /** The phone's own choice ("Settings → Voices"). */
 object PhoneVoiceChoice {
     /** Speak with whatever voice the server speaks with (the default). */
@@ -246,7 +267,16 @@ class PhoneVoice(
                     clips = clips,
                 )
             }
-            phonemizer?.let { usePronunciations(it, info) }
+            val converter = phonemizer
+            if (converter != null) {
+                usePronunciations(converter, info)
+            } else {
+                val note = unloadedPronunciations(info)
+                _state.update {
+                    if (phonemizer != null) it
+                    else it.copy(pronunciationSource = note.source, pronunciationCount = note.count, pronunciationError = note.error)
+                }
+            }
         }
     }
 
@@ -282,8 +312,10 @@ class PhoneVoice(
             val files = PhonemizerFiles { path -> app.assets.open("phonemizer/$path") }
             val data = PhonemizerData.load(files)
             Phonemizer(data, OrtG2pModel.load(files)).also {
-                usePronunciations(it, cachedInfo())
+                // Stored before its note is written, so [refresh] can't
+                // put the unloaded one over it.
                 phonemizer = it
+                usePronunciations(it, cachedInfo())
                 Log.i(TAG, "converter loaded in ${(System.nanoTime() - t0) / 1_000_000} ms (${data.lex.size} words)")
             }
         }
@@ -334,14 +366,17 @@ class PhoneVoice(
             PiperVoice.defaultThreads(), dialect = dialect)
     }
 
-    /** Loads the converter, and the voice in use when it is downloaded, in
+    /** When the voice in use is downloaded, loads it and the converter in
      *  the background, so the first sentence does not wait for them. */
     fun prepare() {
         scope.launch {
             runCatching {
-                phonemizer()
                 val voice = PhoneVoiceChoice.effective(prefs.voiceChoice.value, cachedInfo()?.server_voice)
-                if (withContext(Dispatchers.IO) { store.verify(voice) }) voiceModel(voice)
+                warmVoice(
+                    installed = { withContext(Dispatchers.IO) { store.verify(voice) } },
+                    converter = { phonemizer() },
+                    model = { voiceModel(voice) },
+                )
             }.onFailure { Log.w(TAG, "prepare: ${it.message}") }
         }
     }
