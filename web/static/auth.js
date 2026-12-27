@@ -1226,8 +1226,8 @@ const Auth = (() => {
       outsideAsked = true;
       this.requestPairing();
     },
-    // A route that asks for a credential answered without the outside
-    // refusal: this browser is home again, or signed in or paired.
+    // A change got an answer other than the outside refusal: this browser is
+    // home again, or signed in or paired.
     noteHomeAnswer() {
       if (!outsideHome) return;
       outsideHome = false;

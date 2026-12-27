@@ -680,11 +680,13 @@ const _pairAgain = async (refusedDeviceToken) => {
 const _noteOutsideHome = () => {
   try { if (typeof Auth !== 'undefined' && Auth.noteOutsideHome) Auth.noteOutsideHome(); } catch {}
 };
-// Routes anyone may ask, from anywhere (web/backend/outside_policy.py): what
-// they answer says nothing about where this browser is.
+// Only a change says where this browser is: from outside, a cookie alone
+// still reads, but a change that gets past the refusal is from home or signed
+// in or paired. Routes anyone may ask (web/backend/outside_policy.py) say
+// nothing.
 const _isOpenPath = (path) => /^(https?:\/\/[^/]+)?\/api\/(health(\?|$)|house(\?|$)|auth\/)/.test(String(path || ''));
-const _noteHomeAnswer = (path) => {
-  if (_isOpenPath(path)) return;
+const _noteHomeAnswer = (method, path) => {
+  if (!_isMutation(method) || _isOpenPath(path)) return;
   try { if (typeof Auth !== 'undefined' && Auth.noteHomeAnswer) Auth.noteHomeAnswer(); } catch {}
 };
 
@@ -824,7 +826,7 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
     // Said once a page, on a read nobody pressed too: otherwise a visitor
     // from outside gets empty panels and no reason.
     if (_isOutsideRefusal(r.status, text)) _noteOutsideHome();
-    else if (r.status === 401 || r.status === 403) _noteHomeAnswer(path);
+    else if (r.status === 401 || r.status === 403) _noteHomeAnswer(method, path);
     // Only a mutation can be the block — reads are never blocked — and
     // probing on every refused GET would cost a request per empty panel.
     if (!deviceRefusal && _isMutation(method) && !noPrompt && _isAuthStatus(r.status)) {
@@ -850,7 +852,7 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
     else signInDismissed = true;
   }
   _noteAdminWrite(method, _authToken(), r.ok);
-  if (r.ok) _noteHomeAnswer(path);
+  if (r.ok) _noteHomeAnswer(method, path);
 
   if (!r.ok) {
     if (text === null) text = await r.text().catch(() => '');
