@@ -163,6 +163,8 @@ def _file_values(path: Path) -> tuple[dict[str, str], bool]:
             return dict(last or {}), last is None and not path.exists()
         from dotenv import dotenv_values
 
+        if "\0" in path.read_text(encoding="utf-8-sig"):  # what a power cut leaves
+            return dict(last or {}), False
         values = {
             k.upper(): v for k, v in dotenv_values(path).items()
             if k.upper() in FIELDS.values() and v is not None

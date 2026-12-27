@@ -212,7 +212,7 @@ def policy() -> str:
         value = normalize_policy(raw)
     else:
         value = normalize_policy(_env_file_value(Path(path)))
-        if settings_file.problem() is not None:
+        if settings_file.failing(Path(path), ENV_KEY):
             return value  # a failed read is tried again at the next call
     _cache = (key, value)
     return value

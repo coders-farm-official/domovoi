@@ -9,16 +9,31 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
-* **A broken or emptied settings file no longer switches things back on.** <!-- manual: none (a fix; Health says it) -->
+* **A broken or emptied settings file no longer switches these back on.** <!-- manual: none (a fix; Health says it) -->
   Drop-in, calls from away, USB room adoption, guests changing the music, who
   sees problems, the memory extractor and the update check keep what you chose
-  (Domovoi remembers it), and Health says so. On a house already set up with
-  nothing remembered, they stay off (drop-in asks first) until you set them again.
+  (Domovoi remembers it), and Health says so. If Domovoi can't read one of
+  these and remembers nothing for it, on a house that is already set up it is
+  off (drop-ins also ring first, and only admins see problems on Home) until you
+  set it again.
   Deleting a line from `.env` no longer turns one of these back on: set it in
   Settings, or write the line.
-* **A settings file that can't be read no longer turns anything on.** <!-- manual: none (a fix; Health says it) -->
-  Domovoi keeps the last answer it read. If it never read one, AI, internet
-  access and "always allow" lookups are off until it can, and Health says so.
+* **A settings file that can't be read no longer turns AI or internet access on.** <!-- manual: none (a fix; Health says it) -->
+  Domovoi keeps the last answer it read or remembers for AI, internet access
+  and "always allow" lookups, and Health says so. A change typed into the file by
+  hand that turns one of these off is remembered as soon as Domovoi reads it;
+  one that turns it back on, after a restart. A damaged file with blank (NUL) bytes in
+  it, as a power cut can leave, counts as unreadable; an empty or missing one
+  does too on a house that has had the file or is already set up, while a new
+  house takes the usual defaults. Whatever Domovoi has not read and does not
+  remember is off; to turn it on again, set it in Settings or write its line. Once
+  Domovoi has read the line that turned one off, or you turned it off in
+  Settings, deleting the line doesn't turn it back on. Some other things you
+  turned off, such as lyrics search, can come back on: check Settings. Before
+  Domovoi saves over a damaged file it keeps a copy, exactly as found, as
+  `domovoi/.env.damaged-<date>` (it holds your passwords and keys: delete it
+  once you have checked your settings). If it can't keep the copy, it changes
+  nothing.
 * **With AI off, Domovoi's server doesn't contact the AI server at all.** <!-- manual: none (nothing to do) -->
   Not even to list its models, so turning AI on again can't say in advance
   what is already downloaded. Add-ons' requests to it are refused too.
@@ -79,7 +94,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   First-run setup can't be done from outside. A satellite that connects from
   outside your home keeps working if it is already paired; a new one has to
   be paired at home. If your proxy takes IPv6, your
-  home devices are recognised only when the Domovoi server has an address on
+  home devices that use public IPv6 addresses are recognised only when the Domovoi server has an address on
   the same IPv6 network: a Mac install, or a house with several IPv6
   networks, asks those devices to pair too. Details:
   [Security and privacy](SECURITY_PRIVACY.md#reaching-your-house-from-outside).
@@ -99,12 +114,17 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   or put back to 1.6.1 or earlier, the message stays: if so, and you're on your home
   network, choose "Open what's here". If what answers can't be
   read at all (some hotel sign-in pages), it stops sending without that
-  message. This mainly helps when a laptop or tablet moves to another network. It is not protection against
+  message (one that redirects shows "This page can't tell which house this is"
+  instead). This mainly helps when a laptop or tablet moves to another network. It is not protection against
   someone who has been on your home network: they can listen in, pass your
   messages through, or copy what identifies your house. It does not protect a
   page you reload or open fresh, cannot stop your browser sending cookies and
   some picture or audio requests to whatever answers, can miss a change for a
-  few seconds, and does not protect against a plugin you installed.
+  few seconds, and does not protect against a plugin you installed. If your own
+  proxy asks for its own sign-in by redirecting, let `/api/house` through
+  without it, or the dashboard stops on "This page can't tell which house this
+  is". That lets anyone who can reach the proxy read your house's id, a random
+  number that says only that it is the same house.
 * **Two Domovois in one browser no longer mix each other up.** If you open <!-- manual: troubleshooting -->
   your own house and a relative's in the same browser (both often answer as
   `domovoi.local`), a paired browser's dashboard now keeps each house's

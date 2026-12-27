@@ -435,6 +435,28 @@ async def _settle_remembered_settings() -> None:
         except Exception as e:  # noqa: BLE001 - counts as set up
             log.warning("settings: couldn't tell whether this house is set up: %s", type(e).__name__)
     remembered_settings.resolve(settings, set_up=set_up)
+    _follow_live_switches()
+
+
+def _follow_live_switches() -> None:
+    """``settings`` was built from a file that couldn't give the switches read
+    live: make it say what their readers say, so nothing decided from it at
+    start is more open."""
+    from domovoi import ai_features, config, egress, internet_profile, live_env, settings_file
+
+    on = ai_features.enabled()
+    answer = egress.policy()
+    lookups = live_env.flag("lookup_always_allow", bool(settings.lookup_always_allow))
+    if settings_file.problem() is None:
+        return
+    settings.ai_features = on
+    settings.lookup_always_allow = lookups
+    old = settings.internet_access
+    if answer and egress.normalize_policy(old) != answer:
+        settings.internet_access = answer
+        internet_profile.apply_at_start(answer)
+        if egress.apply_process_env():  # "never": no model downloads this run
+            config.HF_HUB_OFFLINE_SET_BY_PROFILE = True  # so lifting it asks for a restart
 
 
 def _follow_held_never(saved_answer: str) -> None:
@@ -10872,7 +10894,8 @@ def _env_write_refusal(e: BaseException) -> str:
     and the character) as it is; anything else, an OSError with the
     server's absolute path in it, as a fixed sentence (the log keeps the
     detail)."""
-    if isinstance(e, ValueError) and not isinstance(e, UnicodeError):
+    if isinstance(e, config_env_writer.DamagedNotKept) or (
+            isinstance(e, ValueError) and not isinstance(e, UnicodeError)):
         return str(e)
     return "couldn't save the settings"
 

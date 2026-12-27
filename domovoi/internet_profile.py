@@ -233,11 +233,12 @@ def hf_hub_offline_next_boot(answer: str) -> bool:
 # ─── Re-deriving ──────────────────────────────────────────────────────────
 
 
-def _rederive(names: list[str], answer: str, result: InternetApplyResult) -> None:
+def _rederive(names: list[str], answer: str, result: InternetApplyResult, *, at_start: bool = False) -> None:
     """Re-derive the given profile fields under ``answer``. Live-tier ones
     go onto the singleton now (object.__setattr__ — the filled value is
     not "set"); restart-tier ones are listed when their next-boot value
-    differs from the live one."""
+    differs from the live one. ``at_start``: nothing has read them yet, so
+    they go onto the singleton too."""
     hand = hand_set_fields()
     for name in names:
         pd = PROFILE_BY_NAME[name]
@@ -246,7 +247,7 @@ def _rederive(names: list[str], answer: str, result: InternetApplyResult) -> Non
             continue
         target = _derived(pd, answer, settings)
         live = getattr(settings, name)
-        if pd.applies == "live":
+        if pd.applies == "live" or at_start:
             if live != target:
                 object.__setattr__(settings, name, target)
                 result.applied.append(name)
@@ -270,6 +271,13 @@ def schedule_probe_recheck() -> None:
     task = loop.create_task(probe.check_now(), name="connectivity-recheck")
     _PENDING.add(task)
     task.add_done_callback(_PENDING.discard)
+
+
+def apply_at_start(answer: str) -> None:
+    """Every follower, restart-tier ones included, takes ``answer`` before the
+    core builds its workers (the settings file couldn't give it)."""
+    _rederive([pd.name for pd in PROFILE_DEFAULTS], egress.normalize_policy(answer), InternetApplyResult(),
+              at_start=True)
 
 
 def apply_answer(old: str, new: str) -> InternetApplyResult:
