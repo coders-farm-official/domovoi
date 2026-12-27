@@ -8,7 +8,7 @@ from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The internet answer's gate (no cycle: egress never imports this module).
-from domovoi import egress
+from domovoi import egress, remembered_settings
 
 # .env lives next to config.py (in domovoi/), but `python -m
 # domovoi.main` is typically run from the repo root, where
@@ -360,7 +360,8 @@ def profile_value(pd: ProfileDefault, answer: str, s: object) -> object | None:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=str(_ENV_FILE), env_file_encoding="utf-8", extra="ignore")
+    # "utf-8-sig": a byte-order mark would otherwise hide the first line.
+    model_config = SettingsConfigDict(env_file=str(_ENV_FILE), env_file_encoding="utf-8-sig", extra="ignore")
 
     # Extra host names this server answers to, comma-separated (e.g.
     # "domovoi.example.net,domovoi.tailnet.ts.net"). Both processes refuse
@@ -1673,6 +1674,13 @@ class Settings(BaseSettings):
     #               Nothing is bridged until someone in the target room
     #               says yes to their own satellite.
     dropin_accept_mode: str = "auto"
+
+    @field_validator("dropin_accept_mode", mode="before")
+    @classmethod
+    def _dropin_accept_mode_any_case(cls, value: object) -> object:
+        # "Ring" reads as "ring": the handlers compare the plain spelling.
+        return value.strip().lower() if isinstance(value, str) else value
+
     # How long a call waits for the asked room to answer (confirm and ring
     # modes). A phone gives up after this; the room's ask carries an
     # expires_at of this plus a short prompt allowance, and a "yeah" after
@@ -2171,6 +2179,9 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+# A line the file couldn't give doesn't fall to the open default: the
+# remembered or careful value instead (domovoi/remembered_settings.py).
+remembered_settings.apply(settings, _ENV_FILE)
 # Under INTERNET_ACCESS=never, HF_HUB_OFFLINE=1 for this process (unless set
 # by hand), before anything imports huggingface_hub (it reads it at import).
 # Remembered so Settings → Privacy → Internet can tell a profile-set value from a

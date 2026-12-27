@@ -38,7 +38,7 @@ import os
 import re
 import threading
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import date
 from pathlib import Path
 
@@ -247,9 +247,11 @@ def _written(path: Path, names: Iterable[str]) -> None:
     """The core's .env took ``names``: any unsaved off switch on them is over
     (domovoi/off_switches.py)."""
     if path == _ENV_FILE:
-        from domovoi import off_switches
+        from domovoi import off_switches, remembered_settings
 
         off_switches.env_written(names)
+        if isinstance(names, Mapping):  # new values: the house's choice now
+            remembered_settings.written(names)
 
 
 def _replace_file(path: Path, content: str) -> None:
