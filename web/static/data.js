@@ -23,12 +23,16 @@
 // (House, auth.js); without auth.js (a test harness) the bare name.
 const _houseKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
 const _houseHeld = () => typeof House !== 'undefined' && House.hold();
-const _houseBlocked = () => typeof House !== 'undefined' && House.blocked();
 const _houseNeeds = (writes) => typeof House !== 'undefined' && House.needs(writes);
 const _houseUnsure = () => typeof House !== 'undefined' && !House.safe();
 // Before a send that builds its own request (an XHR upload, a raw fetch).
 const houseReady = async (writes) => {
-  if (_houseNeeds(writes) && !(await House.check(writes))) throw new TypeError('Failed to fetch');
+  if (_houseNeeds(writes) && !(await House.check(writes))) {
+    // Fails like an unreachable server; `held` says nothing was sent.
+    const err = new TypeError('Failed to fetch');
+    err.held = true;
+    throw err;
+  }
 };
 const _houseStale = () => { if (typeof House !== 'undefined') House.markStale(); };
 
@@ -916,7 +920,7 @@ const apiFetch = (path, opts = {}) => {
   return _sendWithAuthRetry(send, { method: init.method, body: init.body, quiet, noPrompt,
                                     keepalive: !!init.keepalive })
     .catch((e) => {
-      if (path === '/api/health' && !init.method && _houseBlocked()) return _bareHealth(url, e);
+      if (path === '/api/health' && !init.method && e && e.held) return _bareHealth(url, e);
       _announcePluginAiOff(path, e);
       throw e;
     });
@@ -1359,6 +1363,23 @@ const useRetryAfterCredential = (refusal, retry) => {
   }, [refusal, retry]);
 };
 
+/* A read that got no answer (or was held, auth.js House) is made again once
+ * the house is heard again. A refusal with a status is not: that was an
+ * answer. */
+const useRetryWhenBack = (failure, retry) => {
+  // A read that keeps failing by itself is not asked for ever.
+  const triesRef = React.useRef(0);
+  React.useEffect(() => {
+    if (!failure) triesRef.current = 0;
+    if (!failure || failure.status || typeof House === 'undefined' || !House.onBack) return undefined;
+    return House.onBack(() => {
+      if (triesRef.current >= 3) return;
+      triesRef.current += 1;
+      retry();
+    });
+  }, [failure, retry]);
+};
+
 /* ── Reads whose ANSWER depends on the credential ─────────────────────
  *
  * Most reads are allowed or refused, and the retry in the hooks below
@@ -1491,6 +1512,7 @@ const useApiList = (path, { eventTypes = [], pickItems = (x) => x, quiet = false
   // Not for a refetchOnAuth read: it re-reads on EVERY credential change
   // already, so this would read twice.
   useRetryAfterCredential(refetchOnAuth ? null : error, refresh);
+  useRetryWhenBack(error, reread);
 
   React.useEffect(() => {
     if (!eventTypes || eventTypes.length === 0) return;
@@ -1566,6 +1588,7 @@ const useApiObject = (path, { eventTypes = [], quiet = false, refetchOnAuth = fa
   // Not for a refetchOnAuth read: it re-reads on EVERY credential change
   // already, so this would read twice.
   useRetryAfterCredential(refetchOnAuth ? null : error, refresh);
+  useRetryWhenBack(error, reread);
 
   React.useEffect(() => {
     if (!eventTypes || eventTypes.length === 0) return;

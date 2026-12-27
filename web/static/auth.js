@@ -149,6 +149,8 @@ const House = (() => {
   const sockets = new Set();
   const tags = {};         // cache tags, when storage can't keep them
   const busy = [];         // "still in use in the background" (keepAsking)
+  const backListeners = new Set();   // told when the house is heard again (onBack)
+  let missed = false;      // something was held since it was last heard
   let inflight = null;
   let readyPromise = null;
   let retryTimer = null;
@@ -403,8 +405,9 @@ const House = (() => {
     box.appendChild(el('p', 'margin:0 0 10px', 'Something else is answering at this address, so this '
       + 'page has stopped sending. If you changed Wi-Fi, it carries on by itself when you\u2019re back. '
       + 'What you typed is still on this page.'));
-    box.appendChild(el('p', 'margin:0 0 10px', 'If your house was just reinstalled, restored or put back '
-      + 'to an earlier version, this stays: open what\u2019s here.'));
+    box.appendChild(el('p', 'margin:0 0 10px', 'If your house was just set up again from scratch, or put '
+      + 'back to an older version of Domovoi, this stays. If that is so and you\u2019re on your home network, '
+      + 'open what\u2019s here.'));
     const row = el('div', 'display:flex;flex-wrap:wrap;gap:8px;margin-top:14px');
     const button = (label, onClick) => {
       const b = el('button', 'font:inherit;padding:8px 14px;border-radius:8px;cursor:pointer;'
@@ -486,6 +489,14 @@ const House = (() => {
         if (foreign) retryLater();
       }
       inflight = null;
+      // Heard again after holding (the card, or no answer): what could not
+      // be sent or read meanwhile is tried again.
+      if (!answer || foreign || phase === 'unasked') missed = true;
+      // (Only where the house has an id: elsewhere any answer looks alike.)
+      else if (missed && !stale && phase === 'known') {
+        missed = false;
+        backListeners.forEach((fn) => { try { fn(); } catch { /* one listener */ } });
+      }
     })();
     return inflight;
   };
@@ -570,6 +581,11 @@ const House = (() => {
     away: () => asks && (phase === 'unasked' || foreign || opening),
     foreign: () => foreign,
     onState(fn) { stateListeners.push(fn); },
+    // `fn()` once the house is heard again after a hold. Returns the undo.
+    onBack(fn) {
+      backListeners.add(fn);
+      return () => { backListeners.delete(fn); };
+    },
     // `fn()` true: ask by itself even while the tab is out of view.
     keepAsking(fn) { busy.push(fn); },
     // A random tag of this browser's own for a house it started fresh, to
@@ -594,7 +610,9 @@ const House = (() => {
       if (!readyPromise) readyPromise = probe();
       return readyPromise;
     },
-    markStale() { if (asks && phase !== 'unasked') { stale = true; staleSeq += 1; } },
+    // A send that got no answer (or a socket that closed): asked again, and
+    // what was not sent or read is tried again once the house is heard.
+    markStale() { if (asks && phase !== 'unasked') { stale = true; staleSeq += 1; missed = true; } },
     // This house accepted `token`: see rescue.
     accepted(token) {
       return asks && phase === 'known' ? rescue(id, token).catch(() => {}) : Promise.resolve();

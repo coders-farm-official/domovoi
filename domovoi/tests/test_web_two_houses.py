@@ -101,7 +101,10 @@ const load = async (storage, net, opts = {}) => {
       headers: { get: () => null },
       text: async () => JSON.stringify(body), json: async () => body,
     });
-    if (path === '/api/health') return reply(200, { db_reachable: !net.dbDown });
+    if (path === '/api/health') {
+      if (net.healthFails) throw new TypeError('Failed to fetch');
+      return reply(200, { db_reachable: !net.dbDown });
+    }
     if (path === '/api/house') {
       if (net.dbDown) return reply(503, { detail: 'the database did not answer' });
       if (net.silent && o.credentials === 'include') throw new TypeError('Failed to fetch');
@@ -508,6 +511,29 @@ const scenarios = {
     await p.post();
     return { urls: p.calls.slice(before).map((c) => c.url) };
   },
+  // Heard again after a hold: told once, for the card and for silence alike.
+  async heard_again() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    p.run('var backs = 0; House.onBack(() => { backs += 1; });');
+    const seen = [];
+    for (const house of ['A', 'B', 'A', 'A', 'down', 'A']) {
+      net.house = house;
+      await p.beat();
+      seen.push(p.run('backs'));
+    }
+    return { seen };
+  },
+  // An ordinary failed health read is not a hold: no second, bare read.
+  async health_fails() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    net.healthFails = true;
+    let got = 'ok';
+    try { await p.run('apiFetch')('/api/health'); } catch (e) { got = 'failed'; }
+    await settle();
+    return { got, reads: p.calls.filter((c) => c.url === '/api/health').length };
+  },
   // A change is asked about even right after the last answer.
   async write_asks_first() {
     const net = { house: 'A' };
@@ -613,7 +639,7 @@ const scenarios = {
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
-         "no_answer_at_pairing,database_down,fresh_id,answerers,write_asks_first,other_tab_switched,"
+         "no_answer_at_pairing,database_down,fresh_id,answerers,write_asks_first,heard_again,health_fails,other_tab_switched,"
          "sockets_held,beat_and_events,open_whats_here,cache_tag")
 
 
@@ -748,6 +774,28 @@ def test_a_server_picked_in_another_tab_does_not_move_this_one(results) -> None:
     urls = results["other_tab_switched"]["urls"]
     assert "/api/auth/login" in urls
     assert not [u for u in urls if "other.local" in u]
+
+
+def test_the_page_is_told_once_when_the_house_is_heard_again(results) -> None:
+    assert results["heard_again"]["seen"] == [0, 0, 1, 1, 1, 2]
+
+
+def test_an_ordinary_failed_health_read_is_not_read_again_bare(results) -> None:
+    assert results["health_fails"] == {"got": "failed", "reads": 1}
+
+
+def test_an_unsent_sheet_is_sent_when_the_house_is_back() -> None:
+    # (The sheet save carries its base version, so a newer copy is a
+    # conflict. The document save has none: it is not resent by itself.)
+    src = (STATIC / "sheet_editor.jsx").read_text(encoding="utf-8")
+    assert "House.onBack(" in src
+    assert "!unsentRef.current || metaRef.current.conflict || resentRef.current >= 3) return;" in src
+    assert "House.onBack" not in (STATIC / "doc_editor.jsx").read_text(encoding="utf-8")
+
+
+def test_failed_reads_are_made_again_when_the_house_is_back() -> None:
+    src = (STATIC / "data.js").read_text(encoding="utf-8")
+    assert src.count("useRetryWhenBack(error, reread);") == 2
 
 
 def test_a_change_is_asked_about_first(results) -> None:

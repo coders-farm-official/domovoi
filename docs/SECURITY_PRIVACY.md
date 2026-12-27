@@ -967,10 +967,10 @@ header), the restart button's health check and the visualizer's preset reads
 What this does **not** cover:
 
 * a tab whose first answer had no id (an older house, or a proxy that wants
-  its own sign-in): it has nothing to compare with;
+  its own sign-in): it cannot tell another answerer with no id from that one
+  (it does show the card if an id appears later);
 * **scripts loaded when first needed** (the editors, drawing, terminal,
   visualizer, plugin and game files): they come from whatever answers, and run in the page;
-
 * someone who has been on the home network: they can listen in, pass
   messages through to the real house, or copy the house's id and answer with
   it (the id is in an open route, and half of it in the cookie names);
@@ -984,7 +984,12 @@ What this does **not** cover:
 * the few seconds between a silent network change and the next question, and
   a change between a question and the send it allowed;
 * plugin pages: their code runs in the page and reads the same storage;
-* the first answer of a page drawn while the house was silent.
+* the first answer of a page drawn while the house was silent;
+* a wall screen nobody touches: after the house is set up again from scratch
+  or put back to 1.6.1 or earlier it keeps the card until someone presses the two buttons;
+* this browser's old id (not a sign-in), which is kept under its old name for
+  tabs still running the dashboard from before, so an older house at the same
+  address is sent it.
 
 ### Which names the server answers to
 
