@@ -137,3 +137,28 @@ async def test_an_announcement_is_filtered_unless_it_is_the_houses_own_line(monk
 
     signature = inspect.signature(StreamSession.announce)
     assert signature.parameters["own_words"].default is False
+
+
+async def test_a_slow_database_is_not_waited_for(monkeypatch) -> None:
+    async def stalled():
+        await asyncio.sleep(30)
+        return {"nothing"}
+
+    monkeypatch.setattr(fm, "_words_in_use", stalled)
+    monkeypatch.setattr(fm, "WAKE_READ_WAIT_SEC", 0.05)
+    fm._LAST_IN_USE.clear()
+    fm._LAST_IN_USE.add("alexa")
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    reading = router._start_wake_read()
+    assert await router._turn_wake_phrases(reading) == ["alexa"]     # a turn: no wait
+    assert await fm.wake_phrases() == ["alexa"]                      # others: bounded
+    assert loop.time() - began < 2
+    for task in (reading, *fm._READING):
+        task.cancel()
+
+
+def test_a_reply_keeps_only_its_own_fixed_line() -> None:
+    line = "Domovoi can't check the model server right now."
+    said = router._unheard_around(f"Domovoi drop in. {line}", [line], ["domovoi"])
+    assert said == f"drop in. {line}"

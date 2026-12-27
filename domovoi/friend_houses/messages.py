@@ -843,16 +843,33 @@ async def _words_in_use() -> set[str]:
     return phrases
 
 
-async def wake_phrases() -> list[str]:
-    """The wake phrases in use in this house (:func:`_words_in_use`), or
-    the last answer when they can't be read now."""
+#: How long a caller waits for the words before it takes the last answer.
+WAKE_READ_WAIT_SEC = 0.4
+#: The read under way, if one is (a container: the test-side reset).
+_READING: list[asyncio.Task] = []
+
+
+async def _read_words() -> None:
     try:
-        found = await _words_in_use()
+        found = await asyncio.wait_for(_words_in_use(), 10.0)
     except Exception as e:  # noqa: BLE001 — the last answer, or every word
         log.debug("wake words in use not read: %s", type(e).__name__)
     else:
         _LAST_IN_USE.clear()
         _LAST_IN_USE.update(found)
+
+
+async def wake_phrases() -> list[str]:
+    """The wake phrases in use in this house (:func:`_words_in_use`), or
+    the last answer when they can't be read now. A slow database is not
+    waited for past :data:`WAKE_READ_WAIT_SEC`: the read goes on, for the
+    next caller."""
+    loop = asyncio.get_running_loop()
+    task = _READING[0] if _READING else None
+    if task is None or task.done() or task.get_loop() is not loop:
+        task = loop.create_task(_read_words(), name="wake-words-in-use")
+        _READING[:] = [task]
+    await asyncio.wait({task}, timeout=WAKE_READ_WAIT_SEC)
     return known_wake_phrases()
 
 

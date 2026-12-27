@@ -339,7 +339,10 @@ async def write_and_save(state: dict[str, Any]) -> Saved:
         async with session_scope() as s:
             await _say_line(s, thread_id, f"I couldn't write this letter up: {e}. Your words are above.",
                             error=str(e))
-        raise LetterFailed(f"I couldn't write it up: {e}. Your words are in Chat, in {title}") from None
+        from domovoi.friend_houses import messages
+
+        said_title = await messages.say_saved(title) or "a letter"
+        raise LetterFailed(f"I couldn't write it up: {e}. Your words are in Chat, in {said_title}") from None
     body = blocks.xml_safe(prompts.clean(reply))[:200_000]
     if not blocks.parse(body):
         async with session_scope() as s:

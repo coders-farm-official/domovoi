@@ -5037,8 +5037,8 @@ keep the assistant's name, a song title holding it included.
 - A trained word is matched as its phrase is written in Settings. If you
   respelled it for the training voices ("hey ko lin"), the usual spelling
   ("Hey Colin") is said.
-- A saved name that is exactly one of these is left out too: a dog called
-  Jarvis is not named aloud.
+- A saved name that is exactly a wake word in use is left out too: where a
+  room wakes on "Hey Jarvis", a dog called Jarvis is not named aloud.
 - **Near spellings, sound-alikes and look-alike letters from other alphabets
   are said** ("Alex", "jarvice", "a lexa"),
   so that real names are never dropped. This is therefore not proof against a
