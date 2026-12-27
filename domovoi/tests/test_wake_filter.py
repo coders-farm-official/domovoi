@@ -43,7 +43,7 @@ def test_names_near_a_wake_word_are_kept(said: str) -> None:
     ("Ale\u034fxa now", "now"),                       # a mark nothing is heard of
     ("Ale\u3164xa now", "now"),                       # a filler
     ("Alexa\u2122 now", "\u2122 now"),
-    ("Jarvis\u00b2 now", "now"),
+    ("Jarvis\u00b2 now", "\u200b\u00b2 now"),
 ])
 def test_a_whole_wake_phrase_is_left_out(said: str, want: str) -> None:
     assert fm.says_wake_phrase(said, PHRASES) is True

@@ -726,8 +726,11 @@ def _builtin_wake_phrases() -> set[str]:
         pass
     # The assistant's name as written too: the list above keeps a to z only,
     # which runs "Mister Biscuit" together and spoils "Zo\u00eb".
-    name = " ".join(re.findall(r"[^\W_]+", (settings.bot_name or "").lower()))
-    if len(name) >= 3:
+    # A name with vowel signs would split into pieces that are words of their
+    # own, so only one made of whole letters is added.
+    written = unicodedata.normalize("NFC", (settings.bot_name or "").lower())
+    name = " ".join(re.findall(r"[^\W_]+", written))
+    if len(name) >= 3 and all(c.isalnum() or c in " .'-_" for c in written):
         phrases.add(name)
     return phrases
 
@@ -794,7 +797,8 @@ def _plain(ch: str) -> str:
     # the trade mark sign, which would join the word before it.
     if category[0] == "L" or category == "Nd" or (len(folded) == 1 and folded.isalpha()):
         return folded
-    return " " if category[0] == "N" else ch         # "Alexa\u00b2" ends at the a
+    # "Alexa\u00b2" ends at the a, and a fraction is still said.
+    return "\u200b" + ch if category[0] == "N" else ch
 
 
 def _cut(said: str, phrases: list[str]) -> str:
