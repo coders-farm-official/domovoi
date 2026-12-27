@@ -442,7 +442,7 @@ def _follow_live_switches() -> None:
     """``settings`` was built from a file that couldn't give the switches read
     live: make it say what their readers say, so nothing decided from it at
     start is more open."""
-    from domovoi import ai_features, egress, internet_profile, live_env, settings_file
+    from domovoi import ai_features, config, egress, internet_profile, live_env, settings_file
 
     on = ai_features.enabled()
     answer = egress.policy()
@@ -455,7 +455,8 @@ def _follow_live_switches() -> None:
     if answer and egress.normalize_policy(old) != answer:
         settings.internet_access = answer
         internet_profile.apply_answer(old, answer)
-        egress.apply_process_env()  # "never": no model downloads this run
+        if egress.apply_process_env():  # "never": no model downloads this run
+            config.HF_HUB_OFFLINE_SET_BY_PROFILE = True  # so lifting it asks for a restart
 
 
 def _follow_held_never(saved_answer: str) -> None:

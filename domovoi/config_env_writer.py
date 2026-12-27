@@ -217,7 +217,7 @@ def write_env_values(
             with open(path, encoding="utf-8", newline="") as fh:
                 # Zero bytes (a power cut's) are dropped: kept, the file would
                 # stay unreadable and this save would not apply.
-                existing = _env_lines(fh.read().replace("\0", ""))
+                existing = _env_lines(_without_zeros(path, fh.read()))
 
         out: list[str] = []
         seen: set[str] = set()
@@ -243,6 +243,18 @@ def write_env_values(
         path.parent.mkdir(parents=True, exist_ok=True)
         _replace_file(path, content)
     _written(path, changes)
+
+
+def _without_zeros(path: Path, text: str) -> str:
+    """``text`` minus a power cut's zero bytes. The rewrite hides the damage,
+    so it is recorded first (remembered_settings.damaged)."""
+    if "\0" not in text:
+        return text
+    if path == _ENV_FILE:
+        from domovoi import remembered_settings
+
+        remembered_settings.damaged(path)
+    return text.replace("\0", "")
 
 
 def _written(path: Path, names: Iterable[str]) -> None:
@@ -332,7 +344,7 @@ def remove_env_keys(names: Iterable[str], env_path: Path | None = None) -> list[
     with LOCK:
         if not wanted or not path.exists():
             return []
-        raw = path.read_bytes().decode("utf-8").replace("\0", "")
+        raw = _without_zeros(path, path.read_bytes().decode("utf-8"))
         # Split on "\n" only, each line keeping its own ending (R7-ROUTE-10).
         lines = [ln + "\n" for ln in raw.split("\n")]
         lines[-1] = lines[-1][:-1]

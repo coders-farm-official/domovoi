@@ -336,6 +336,8 @@ def resolve(settings: Any, *, set_up: bool | None, keep: bool = True) -> None:
                 del _running[name]
     if keep:  # the core's to write
         remember(settings)
+        if set_up is True:
+            _keep_unreadable_switches()
 
 
 def _mark_lost() -> None:
@@ -363,6 +365,19 @@ def _switches_read() -> dict[str, str | None]:
     return out
 
 
+def _keep_unreadable_switches() -> None:
+    """A set-up house: a switch that was never read and isn't in the copy is
+    kept as the careful one, so a save that makes the file readable again
+    doesn't reopen it."""
+    from domovoi import config_env_writer, settings_file
+
+    env_file = _env_file or config_env_writer._ENV_FILE
+    never = {name: CAREFUL_SWITCHES[name] for name in SWITCHES
+             if not _in_environment(name) and settings_file.value(env_file, name)[0] == settings_file.NEVER}
+    if never:
+        _update({}, lines=set(), switches=never, env_file=env_file)
+
+
 def remember(settings: Any) -> None:
     """Keep the values that were really read, and a set-up house's careful
     ones."""
@@ -384,6 +399,20 @@ def remember(settings: Any) -> None:
         # the careful one, so a save that makes the file again reopens nothing.
         switches = {**(CAREFUL_SWITCHES if _stick else {}), **(memory["switches"] if memory else {}), **read}
         _save(values, _had_file or bool(_stick), lines, switches)
+
+
+def damaged(env_file: Path) -> None:
+    """``env_file`` was found damaged and is about to be rewritten without the
+    damage, after which a line it lost looks like one it never had. Whatever
+    isn't remembered is remembered as the careful value, so a lost line reads
+    as that (a line that survived is still what counts)."""
+    memory = _load(env_file)
+    values = memory["settings"] if memory else {}
+    switches = memory["switches"] if memory else {}
+    ours = {name: careful for name, careful in CAREFUL.items() if name not in values}
+    _update(ours, lines=set(ours),
+            switches={name: v for name, v in CAREFUL_SWITCHES.items() if name not in switches},
+            env_file=env_file)
 
 
 def written(changes: Mapping[str, Any]) -> None:
@@ -445,6 +474,6 @@ def problem(env_file: Path) -> str | None:
             "restart Domovoi.")
 
 
-__all__ = ["CAREFUL", "CAREFUL_ONE", "CAREFUL_SWITCHES", "LABELS", "REMEMBERED", "SWITCHES", "apply", "forget",
-           "had_file", "held", "needs_database", "path", "problem", "rank", "remember", "resolve", "stricter",
+__all__ = ["CAREFUL", "CAREFUL_ONE", "CAREFUL_SWITCHES", "LABELS", "REMEMBERED", "SWITCHES", "apply", "damaged",
+           "forget", "had_file", "held", "needs_database", "path", "problem", "rank", "remember", "resolve", "stricter",
            "switch", "tighten", "written"]

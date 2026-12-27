@@ -38,7 +38,7 @@ kept: dict[str, dict[str, str]] = {}
 
 NEVER_LINE = "Domovoi couldn't read its settings, so AI is off until it can."
 OTHERS_LINE = "Domovoi couldn't read its settings, so internet access and \"always allow\" stay off until it can."
-KEPT_LINE = ("A line is gone from domovoi/.env, so Domovoi is keeping your earlier choice for it. "
+KEPT_LINE = ("A line is gone from domovoi/.env, so Domovoi is keeping it as it was. "
              "To change it, set it in Settings or write the line.")
 LAST_LINE = "Domovoi couldn't read its settings, so it is keeping the last ones it read."
 

@@ -26,7 +26,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   it, as a power cut can leave, counts as unreadable; an empty or missing one
   does too on a house that has had the file or is already set up, while a new
   house takes the usual defaults. Whatever Domovoi has not read and does not
-  remember stays off until the file reads (restart Domovoi afterwards). Once
+  remember is off; to turn it on again, set it in Settings or write its line. Once
   Domovoi has read the line that turned one off, or you turned it off in
   Settings, deleting the line doesn't turn it back on. Some other things you
   turned off, such as lyrics search, can come back on: check Settings.
@@ -110,7 +110,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   or put back to 1.6.1 or earlier, the message stays: if so, and you're on your home
   network, choose "Open what's here". If what answers can't be
   read at all (some hotel sign-in pages), it stops sending without that
-  message (one that redirects shows "This page can\'t tell which house this is"
+  message (one that redirects shows "This page can't tell which house this is"
   instead). This mainly helps when a laptop or tablet moves to another network. It is not protection against
   someone who has been on your home network: they can listen in, pass your
   messages through, or copy what identifies your house. It does not protect a
