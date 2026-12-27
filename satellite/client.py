@@ -9971,6 +9971,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
                 # updated later by the `room` frame. False on an older core.
                 self._room_claim = wake_claim.room_says_claim(payload.get("room"))
                 self._resend_pending_mute()
+                self._say_mic_state()
                 # Which room this device is in and its name (1.5.0; an older
                 # core sends none and the last one known stays).
                 self._room_place = wake_claim.room_place(
@@ -10815,6 +10816,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
         else:
             hello["supports"] = list(PI_SUPPORTS)
         hello["supports"].append(wake_claim.ABILITY)
+        # A spare computer has a software Mute: the house is told of it, so
+        # nobody's call or listen-in opens it (domovoi/mic_state.py).
+        if pc_engine.is_pc(self.cfg):
+            hello["supports"].append(pc_engine.MIC_STATE)
         # It plays the room's synced sound from /v1/room-audio (1.5.0): a
         # boolean for a Pi (whose hello has no `supports`), the name in a
         # spare computer's list.

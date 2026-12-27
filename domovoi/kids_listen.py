@@ -158,15 +158,15 @@ class KidsListenSession(PhoneDropinSession):
     async def run(self) -> None:
         await self.ws.accept()
         app = self.ws.app
-        from domovoi import dropin_common
+        from domovoi import dropin_common, mic_state
 
         mark = dropin_common.hang_up_counts(app, self.target_room)
         code = listen_feasibility(app, self.room_id, self.target_room)
         if code != OK:
-            await self._safe_send_text({"type": "error", "code": code})
+            await self._refuse(code)
             await self._close()
             return
-        target = app.state.active_sessions[self.target_room]
+        target = mic_state.target_for(app, self.target_room)
 
         expires = kids_room.expiry_from_now()
         try:
@@ -197,13 +197,13 @@ class KidsListenSession(PhoneDropinSession):
                 )
                 if refusal in passed_on or refusal == "kids_room":
                     self.refused_code = refusal
-                if refusal in passed_on or refusal == "log_unavailable":
+                if refusal in passed_on or refusal in ("log_unavailable", mic_state.CODE):
                     code = refusal
                 elif refusal == "kids_room":
                     code = "unavailable"   # the check couldn't run
                 else:
                     code = "target_offline" if moved else "target_busy"
-                await self._safe_send_text({"type": "error", "code": code})
+                await self._refuse(code)
                 return
             self._set_expiry(expires)
             await self._safe_send_text({
@@ -230,6 +230,17 @@ class KidsListenSession(PhoneDropinSession):
             app.state.satellite_full_duplex.pop(self.room_id, None)
             await self._write_end()
             await self._close()
+
+    async def _refuse(self, code: str) -> None:
+        """No listen-in. For a muted room, the frame released apps show the
+        house's own words for (an ``error`` would only say it failed)."""
+        from domovoi import mic_state
+
+        if code == mic_state.CODE:
+            words = mic_state.refusal(self.ws.app, self.target_room) or mic_state.ONE
+            await self._safe_send_text({"type": "listen_stopped", "code": code, "detail": words})
+            return
+        await self._safe_send_text({"type": "error", "code": code})
 
     def _set_expiry(self, expires: datetime) -> None:
         self.expires_at = expires

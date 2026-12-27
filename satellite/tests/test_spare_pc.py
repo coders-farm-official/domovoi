@@ -102,9 +102,10 @@ def test_the_laptop_hello_is_the_fixtures_linux_pc_hello():
         assert got[key] == want[key], key
     # 1.5.0 adds one ability to the fixtures' (pre-1.5.0) laptop: wake_claim.
     adds = FIXTURES["room_turns"]["hello_supports_adds"]
-    assert got["supports"] == [*want["supports"], adds]
+    # mic_state: a software Mute, said to the house.
+    assert got["supports"] == [*want["supports"], adds, "mic_state"]
     expect = FIXTURES["devices"]["linux_pc"]["expect"]
-    assert not set(got["supports"]) & (set(expect["not_allowed"]) - {adds})
+    assert not set(got["supports"]) & (set(expect["not_allowed"]) - {adds, "mic_state"})
 
 
 def test_the_laptop_never_declares_what_needs_root():
@@ -911,3 +912,15 @@ def test_a_mute_undone_while_a_recording_is_set_up_still_leaves_it_off():
     sat._stop_ack = lambda: None
     sat._enter_wake_recording({"slug": "hey_house"})
     assert not sat.wake_recording.is_set() and said == [CANCEL]
+
+
+def test_a_mute_says_so_to_a_house_that_asks():
+    sat, said = _mutable_pc()
+    sat._core_features = frozenset({"mic_state"})
+    sat._set_muted(True)
+    sat._input_stream = Stream()
+    sat._set_muted(False)
+    assert said == [{"type": "mic_state", "muted": True}, {"type": "mic_state", "muted": False}]
+    said.clear()
+    sat._handle_text_frame({"type": "ready", "features": ["mic_state"]})
+    assert {"type": "mic_state", "muted": False} in said   # after every ready
