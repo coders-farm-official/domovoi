@@ -109,6 +109,11 @@ const load = async (storage, net, opts = {}) => {
       if (net.dbDown) return reply(503, { detail: 'the database did not answer' });
       if (net.silent && o.credentials === 'include') throw new TypeError('Failed to fetch');
       if (net.older) return reply(404, { detail: 'Not Found' });
+      // A redirect off this origin: followed, the browser refuses the page.
+      if (net.answer === 'redirect') {
+        if (o.redirect !== 'manual') throw new TypeError('Failed to fetch');
+        return { ...reply(0, {}), type: 'opaqueredirect' };
+      }
       if (net.answer === 'error') return reply(502, { detail: 'bad gateway' });
       if (net.answer === 'html') {
         return { ...reply(200, {}), json: async () => JSON.parse('<html>sign in</html>') };
@@ -574,6 +579,36 @@ const scenarios = {
     return { first, again, writes, reads, card: !!p.card(), reloads: p.reloads(), afterRead, home,
              refusedAtHome: p.Auth.outsideHome };
   },
+  // A redirected /api/house: said so, nothing sent, gone when it answers.
+  async redirected() {
+    const net = { house: 'A', answer: 'redirect' };
+    const p = await load(makeStorage({}), net);
+    const title = () => (p.card() ? p.card().attrs['aria-label'] : null);
+    const answer = async (how) => { net.answer = how; await p.runTimers(); await p.beat(); return title(); };
+    const first = title();
+    const held = await p.post();
+    const sent = p.calls.filter((c) => c.url !== '/api/house' && c.url !== '/api/health').length;
+    const back = await answer(undefined);
+    const again = await answer('redirect');
+    net.house = 'B';
+    const other = await answer(undefined);
+    return { first, held, sent, back, again, other, reloads: p.reloads() };
+  },
+  // The reload after a person's things are cleared waits for this house.
+  async claim_reload() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage({}), net);
+    const Babel = require(staticDir + '/vendor/babel/babel.min.js');
+    p.run('var React = {};');
+    p.run(Babel.transform(fs.readFileSync(staticDir + '/claim_approval.jsx', 'utf8'), { presets: ['react'] }).code);
+    await p.run('claimBlockingReload')('Sam');
+    const go = async (house) => { net.house = house; await p.runTimers(); return p.reloads(); };
+    const other = await go('B');
+    const card = !!p.card();
+    const down = await go('down');
+    await go('A');
+    return { other, card, down, home: await go('A') };
+  },
   // A change is asked about even right after the last answer.
   async write_asks_first() {
     const net = { house: 'A' };
@@ -679,7 +714,7 @@ const scenarios = {
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
-         "no_answer_at_pairing,database_down,fresh_id,answerers,write_asks_first,outside_home,heard_again,health_fails,other_tab_switched,"
+         "no_answer_at_pairing,database_down,fresh_id,answerers,write_asks_first,redirected,claim_reload,outside_home,heard_again,health_fails,other_tab_switched,"
          "sockets_held,beat_and_events,open_whats_here,cache_tag")
 
 
@@ -836,6 +871,19 @@ def test_an_unsent_sheet_is_sent_when_the_house_is_back() -> None:
 def test_failed_reads_are_made_again_when_the_house_is_back() -> None:
     src = (STATIC / "data.js").read_text(encoding="utf-8")
     assert src.count("useRetryWhenBack(error, reread);") == 2
+
+
+def test_a_redirected_question_is_said_and_holds_everything(results) -> None:
+    r = results["redirected"]
+    cant = "This page can\u2019t tell which house this is"
+    assert r["first"] == cant and r["again"] == cant
+    assert r["held"] == "unreachable" and r["sent"] == 0
+    assert r["back"] is None and r["reloads"] == 0
+    assert r["other"] == "This isn\u2019t the house this page was opened on"
+
+
+def test_the_reload_after_clearing_waits_for_this_house(results) -> None:
+    assert results["claim_reload"] == {"other": 0, "card": True, "down": 0, "home": 1}
 
 
 def test_outside_home_is_the_house_answering_and_asks_once(results) -> None:

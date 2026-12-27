@@ -169,6 +169,13 @@ const claimClearPersonLocal = () => {
   } catch { /* no storage here */ }
 };
 
+/* The page never reloads into whatever answers: the house is asked first
+ * (House, auth.js), and again until it is this one. */
+const claimReload = async () => {
+  if (typeof House !== 'undefined' && !(await House.check(true))) { setTimeout(claimReload, 2000); return; }
+  try { window.location.reload(); } catch { /* no window.location */ }
+};
+
 /* The full-screen "Clearing Sam's things from this browser…" while the
  * page signs out of admin, forgets the person's local things and reloads
  * (owner decisions: every owner change away from a person hides that
@@ -184,7 +191,7 @@ const claimBlockingReload = async (name) => {
   } catch { /* no DOM here (a test harness) */ }
   await claimEndAdmin();
   claimClearPersonLocal();
-  try { setTimeout(() => window.location.reload(), 250); } catch { /* no window.location */ }
+  try { setTimeout(claimReload, 250); } catch { /* no timers */ }
 };
 
 /* "Ask Sam's devices" / "sign in as admin" after the claimed_elsewhere refusal. */

@@ -954,10 +954,11 @@ older than about ten seconds, and after going offline, coming back into view,
 a failed request, or the state or co-editing socket closing. Once it has an
 id, any other id, or none (a 404, 405, 401 or 403 included), holds those
 sends, closes its sockets (plugins' too) and puts a card
-over the page; it never reloads itself into what answers. A 5xx or unreadable
-answer (a redirect, or a sign-in page served as an ordinary page) is "can't
-reach the house": no
-card, and the page's own requests send no token, claim key or change (cookies,
+over the page; it never reloads itself into what answers. A redirect is not
+followed: the card says the page can't tell which house this is. A 5xx or
+unreadable answer (a sign-in page served as an ordinary page) is "can't reach
+the house": no
+card. In both the page's own requests send no token, claim key or change (cookies,
 the device key and admin session among them, still go with anything the
 browser loads). A tab playing music keeps asking while in the background.
 Some
