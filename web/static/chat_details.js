@@ -87,13 +87,19 @@ const ChatDetails = (() => {
     if (!isUser && m.model) {
       const why = { chat: ' (chat model)', vision: ' (vision model: images attached)',
                     override: ' (chosen for this message)',
-                    documents: ' (chat model: answered from the attached documents)' }[st && st.model_role] || '';
+                    documents: ' (chat model: answered from the attached documents)',
+                    lookup: ' (chat model: answered from what was looked up)',
+                    draft: ' (chat model: wrote the draft)',
+                    video: ' (chat model: about the video)' }[st && st.model_role] || '';
       // A letter photo: one model read the picture (stats.vision_model),
-      // another explained it. A letter that failed names the reader only.
+      // another explained it. A failed one stores the reader alone and not
+      // which step failed. When no words were read, nothing was explained.
       if (st && st.model_role === 'letter') {
-        out.push(['model', st.vision_model
-          ? `${st.vision_model} (vision model: read the picture) · ${m.model} (chat model: explained it)`
-          : `${m.model} (vision model: reading the picture)`]);
+        const read = (m.doc && m.doc.sources) || [];
+        const nothing = read.length > 0 && read.every((s) => !String(s.text || '').trim());
+        const reader = st.vision_model && `${st.vision_model} (vision model: read the picture)`;
+        out.push(['model', !reader ? `${m.model} (vision model: letter photo, not finished)`
+          : nothing ? reader : `${reader} · ${m.model} (chat model: explained it)`]);
       } else {
         out.push(['model', m.model + why]);
       }
