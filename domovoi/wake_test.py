@@ -247,9 +247,10 @@ _ROWS = (
     ("music_some", "Music (some)", lambda c, echo: c["noise"] == "music" and c["snr_db"] == 10),
     ("music_loud", "Music (loud)", lambda c, echo: c["noise"] == "music" and c["snr_db"] == 0),
     ("talk", "Other talk, like a TV", lambda c, echo: c["noise"] == "talk"),
-    ("slow", "Slow speech", lambda c, echo: c["speed"] == 0.75),
+    # "speed" is the generator's length scale: how long it takes to say.
+    ("slow", "Slow speech", lambda c, echo: c["speed"] == 1.25),
     ("normal_speed", "Normal speech", lambda c, echo: c["speed"] == 1.0),
-    ("fast", "Fast speech", lambda c, echo: c["speed"] == 1.25),
+    ("fast", "Fast speech", lambda c, echo: c["speed"] == 0.75),
     ("echo", "Room echo", lambda c, echo: echo),
     ("no_echo", "No echo", lambda c, echo: not echo),
 )

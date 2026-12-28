@@ -152,6 +152,15 @@ def test_the_next_step_only_what_can_be_done():
     assert step(can_train=False) is None
 
 
+def test_slow_speech_is_the_longer_one():
+    # The condition's number is a length scale: 1.25 takes longer to say.
+    report = _report()
+    for v in report["voices"]:
+        v["top"] = [0 if c["speed"] == 1.25 else 89 for c in report["conditions"]]
+    rows = {r["key"]: r["all"]["woke"] for r in wake_test.summarize(report, 0.7)["rows"]}
+    assert rows["slow"] == 0 and rows["fast"] > 0
+
+
 def test_old_figures_say_so_after_a_run_that_did_not_finish():
     r = _view(report=_report(), run_state="failed")["result"]
     assert "The figures shown are from an earlier test." in r["notes"]
