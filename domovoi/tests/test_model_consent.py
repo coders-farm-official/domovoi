@@ -2628,3 +2628,79 @@ def test_with_ai_off_an_ollama_house_is_shown_no_other_server_limits(monkeypatch
     monkeypatch.setattr(settings, "use_stubs", False)
     with ai_features.override(False):
         assert llm_endpoint._restricted() is False
+
+
+# ─── A yes given while the server didn't answer (owner, 2026-12-27) ───────
+
+ALIAS = "house-alias"
+NO_ANSWER = (503, b"starting")
+SAYS_CLOUD = (200, b'{"remote_host": "https://example.com", "remote_model": "big"}')
+SAYS_HERE = (200, b"{}")
+CANT_SAY = (404, b"404 page not found")
+
+
+def _server_now(url: str, answer: tuple[int, bytes]) -> None:
+    server_show[url][:] = list(answer)
+    model_place._said.clear()
+
+
+def _agree_while_down(url: str, monkeypatch) -> str:
+    _server_now(url, NO_ANSWER)
+    _, needed = model_place.config_consent({"ollama_model": ALIAS}, False)
+    assert model_place.config_consent({"ollama_model": ALIAS}, True, "a", (needed[0]["key"],)) == ({}, [])
+    monkeypatch.setattr(settings, "ollama_model", ALIAS)
+    assert not model_place.agreed(ALIAS)
+    assert model_place.refusal_for(ALIAS) == model_place.UNSURE_WAITING_LINE  # nothing goes on it
+    return needed[0]["key"]
+
+
+def _ask_card() -> dict | None:
+    return next((m["ask"] for m in model_place.internet_models() if m["role"] == "questions" and "ask" in m), None)
+
+
+def test_the_server_confirming_a_cloud_model_keeps_the_yes(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    _agree_while_down(url, monkeypatch)
+    _server_now(url, SAYS_CLOUD)
+    assert model_place.refusal_for(ALIAS) is None
+    assert model_place.agreed(ALIAS) and _ask_card() is None
+
+
+def test_a_model_found_at_home_drops_the_yes_and_asks_if_it_moves(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    key = _agree_while_down(url, monkeypatch)
+    _server_now(url, SAYS_HERE)
+    assert model_place.refusal_for(ALIAS) is None
+    assert key not in [r["key"] for r in model_place.agreement_rows()]
+    _server_now(url, SAYS_CLOUD)
+    assert model_place.refusal_for(ALIAS) == model_place.WAITING_LINE
+    assert _ask_card() is not None
+
+
+def test_a_server_that_cannot_say_asks_once_more_and_not_again(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    key = _agree_while_down(url, monkeypatch)
+    _server_now(url, CANT_SAY)
+    assert model_place.refusal_for(ALIAS) == model_place.WAITING_LINE
+    card = _ask_card()
+    assert card is not None and card["key"] == key and "asks once more" in card["text"]
+    model_place.remember_keys([key], who="b")
+    assert model_place.refusal_for(ALIAS) is None and _ask_card() is None
+    _server_now(url, NO_ANSWER)
+    model_place.remember_keys([key], unchecked=True)  # saved again while down
+    assert model_place.agreed(ALIAS)
+
+
+def test_an_unchecked_yes_is_not_taken_for_an_address_on_the_internet(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    _agree_while_down(url, monkeypatch)
+    monkeypatch.setattr(model_place, "_address_is_home", lambda _url: False)
+    _server_now(url, SAYS_CLOUD)
+    assert model_place.refusal_for(ALIAS) == model_place.WAITING_LINE
+    assert _ask_card() is not None
+
+
+def test_an_unchecked_yes_cannot_be_confirmed_without_its_card(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    key = _agree_while_down(url, monkeypatch)
+    assert key not in model_place.answerable_keys()

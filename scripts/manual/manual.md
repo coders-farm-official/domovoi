@@ -149,7 +149,9 @@ an admin agrees, even one the house was using before an update. Until then
 rooms and chat say an admin needs to agree on the dashboard; timers, music
 and other direct commands keep working. Agree on Home, Health or the Models
 page, or pick a model that runs at home. What you have agreed to is listed
-there, with **stop using this** to take it back. While the model that works
+there, with **stop using this** to take it back. If you agreed while the model's
+server didn't answer, Domovoi checks again when it does, and asks once more if
+it can't tell from that where the model runs. While the model that works
 out commands is waiting, say the usual phrases: a loosely worded request is
 answered with "an admin needs to agree". Chat voice mode never uses a model
 on the internet, and needs a local Ollama memory model (the default).

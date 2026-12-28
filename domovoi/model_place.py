@@ -851,6 +851,14 @@ def consent(model: str) -> dict[str, str]:
 # :func:`require` (the four places that build such a request call it; the
 # guard test lists them), so a new caller is covered by using them.
 # Agreements are kept in the settings file, which both processes read live.
+#
+# A "yes" given while the server didn't answer, so Domovoi couldn't check
+# where the model runs, is kept marked unchecked (owner, 2026-12-27). It lets
+# nothing through by itself. The next time the server answers: the server's
+# own word that it is a cloud model, at an address that is at home, is what
+# the card said, and the mark comes off; a model at home needs no agreement,
+# so it is dropped; anything else shows the card once more, and that answer
+# stays.
 
 _AGREED = "llm_internet_agreed"
 
@@ -950,8 +958,8 @@ def _agreement(model: str, url: str) -> str:
     return f"{model_name(model)}@{server_id(url)}"
 
 
-def _kept() -> dict[str, tuple[str, str]]:
-    """{agreement: (when, who)} as the settings file holds it."""
+def _kept() -> dict[str, tuple[str, str, bool]]:
+    """{agreement: (when, who, unchecked)} as the settings file holds it."""
     from domovoi.config_env_writer import get_value
 
     try:
@@ -960,28 +968,79 @@ def _kept() -> dict[str, tuple[str, str]]:
         return {}
     out = {}
     for entry in entries:
-        key, _, rest = entry.partition("|")
-        when, _, who = rest.partition("|")
+        key, when, who, *marks = [*entry.split("|"), "", ""]
         # Percent-encoded, so a model name with a space in it can't split.
-        out[unquote(key)] = (when, unquote(who))
+        out[unquote(key)] = (when, unquote(who), "u" in marks)
     return out
 
 
-def _keep(kept: dict[str, tuple[str, str]]) -> None:
+def _keep(kept: dict[str, tuple[str, str, bool]]) -> None:
     from domovoi.config_env_writer import write_env_values
 
     write_env_values({_AGREED: " ".join(
-        f"{quote(key, safe='@:/.-_')}|{when}|{quote(who, safe='')}" for key, (when, who) in sorted(kept.items()))})
+        f"{quote(key, safe='@:/.-_')}|{when}|{quote(who, safe='')}{'|u' if unchecked else ''}"
+        for key, (when, who, unchecked) in sorted(kept.items()))})
 
 
 def _agreements() -> set[str]:
-    return set(_kept())
+    """What is agreed to and counts: not what is still marked unchecked."""
+    return {key for key, (_when, _who, unchecked) in _kept().items() if not unchecked}
+
+
+def _unchecked(model: str, url: str) -> bool:
+    entry = _kept().get(_agreement(model, url))
+    return bool(entry and entry[2])
+
+
+def _address_is_home(url: str) -> bool:
+    host = host_of(url)
+    if host is None:
+        return False
+    if not host or this_computer(host):
+        return True
+    if not egress.is_local_host(host):
+        return False
+    try:
+        return llm_endpoint.classify(host)[0] != llm_endpoint.INTERNET
+    except llm_endpoint.Refused:
+        return False
+
+
+def _server_said_cloud(model: str, url: str) -> bool:
+    server = server_id(url)
+    return any(key[1] == model and said[1] is True and server_id(key[0]) == server
+               for key, said in list(_said.items()))
+
+
+def _settle_unchecked(model: str, url: str, where: str | None) -> bool:
+    """An unchecked agreement meets ``where``, just found. True when it is
+    now confirmed. Unknown leaves it as it is."""
+    if where is None or not _unchecked(model, url):
+        return False
+    at_home = where in (COMPUTER, HOME)
+    if not at_home and not (_address_is_home(url) and _server_said_cloud(model, url)):
+        return False  # not what the card showed, or not the server's own word
+    key = _agreement(model, url)
+    try:
+        with config_env_writer.LOCK:
+            kept = _kept()
+            entry = kept.get(key)
+            if entry is None or not entry[2]:
+                return False  # withdrawn or answered meanwhile
+            if at_home:
+                del kept[key]
+            else:
+                kept[key] = (entry[0], entry[1], False)
+            _keep(kept)
+    except (OSError, ValueError) as e:
+        log.warning("couldn't keep what a model check found: %s", type(e).__name__)
+    return not at_home
 
 
 def agreement_rows() -> list[dict[str, str]]:
     """What admins have agreed to, for the Models page."""
     rows = []
-    for key, (when, who) in sorted(_kept().items()):
+    for key, (when, who, _unchecked_one) in sorted(_kept().items()):
         model, _, server = key.partition("@")
         rows.append({"key": key, "model": model, "server": server, "when": when, "who": who})
     return rows
@@ -994,9 +1053,9 @@ def remember_agreed(models: list[str], *, url: str | None = None, who: str = "")
     when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
     with config_env_writer.LOCK:
         kept = _kept()
-        new = [key for key in (_agreement(m, server) for m in models if m) if key not in kept]
+        new = [key for key in (_agreement(m, server) for m in models if m) if key not in kept or kept[key][2]]
         if new:
-            _keep({**kept, **{key: (when, who) for key in new}})
+            _keep({**kept, **{key: (when, who, False) for key in new}})
 
 
 def withdraw(key: str) -> bool:
@@ -1024,16 +1083,18 @@ def answerable_keys() -> set[str]:
     return asked_keys() | _agreements()
 
 
-def remember_keys(keys: list[str], *, who: str = "") -> None:
+def remember_keys(keys: list[str], *, who: str = "", unchecked: bool = False) -> None:
     """Keep the agreement for exactly the ``model@server`` keys a card showed,
-    whatever is configured by the time they arrive. Raises when the settings
-    file can't be written."""
+    whatever is configured by the time they arrive. ``unchecked``: the server
+    didn't answer, so it is marked to be looked at again. A "yes" already
+    checked is never marked. Raises when the settings file can't be
+    written."""
     when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
     with config_env_writer.LOCK:
         kept = _kept()
-        new = [key for key in keys if key and key not in kept]
+        new = [key for key in keys if key and (key not in kept or (kept[key][2] and not unchecked))]
         if new:
-            _keep({**kept, **{key: (when, who) for key in new}})
+            _keep({**kept, **{key: (when, who, unchecked) for key in new}})
 
 
 def agreed(model: str, url: str | None = None) -> bool:
@@ -1066,10 +1127,14 @@ def refusal_for(model: str, url: str | None = None) -> str | None:
     if name:
         other = url is not None and server_id(url) != server_id(server_url())
         where = placement("qa", name, url=url if (other or not llm_endpoint.active()) else None)
+    at = url if url is not None else server_url()
     if where in (COMPUTER, HOME):
+        _settle_unchecked(name, at, where)
         return None
     if egress.internet_turned_off():
         return UNSURE_LINE if where is None else INTERNET_OFF_LINE
+    if name and _settle_unchecked(name, at, where):
+        return None
     if where is None and redirected(url if url is not None else server_url()):
         return REDIRECT_LINE
     if where is None and refused_key(url if url is not None else server_url()):
@@ -1100,6 +1165,8 @@ def waiting_line(role: str) -> str | None:
     # every turn, and the request itself asks (L1). Nor on one that stopped
     # answering after it was judged: the gate waits for it once, not twice.
     where = placement(role, wait=False, remembered=True)
+    if role != "chat_voice" and _settle_unchecked(name, server_url(), where):
+        return None
     if where == INTERNET or (where is None and unclear(name)):
         return WAITING_LINE
     if where is None and redirected(server_url()):
@@ -1147,7 +1214,8 @@ def held_already(model: str, url: str) -> None:
         return
     if egress.internet_turned_off():
         raise ModelWaiting(INTERNET_OFF_LINE)
-    if not agreed(model, url):
+    # An unchecked "yes" is settled by the gate itself, so not judged here.
+    if not agreed(model, url) and not _unchecked(model, url):
         raise ModelWaiting(WAITING_LINE)
 
 
@@ -1454,6 +1522,8 @@ def internet_models() -> list[dict[str, str]]:
         if not name:
             continue
         where = placement(role)
+        if role != "chat_voice":
+            _settle_unchecked(name, server_url(), where)
         if where == INTERNET or (where is None and role != "chat_voice" and unclear(name)):
             entry = {"role": label, "model": name}
             if role == "chat_voice":
@@ -1469,7 +1539,11 @@ def internet_models() -> list[dict[str, str]]:
                 # One reading: what is shown is what a "yes" records.
                 url = server_url()
                 if not agreed(name, url):
-                    entry["ask"] = {**earlier_consent(name, server_id(url)), "key": _agreement(name, url)}
+                    ask = earlier_consent(name, server_id(url))
+                    if _unchecked(name, url):
+                        ask["text"] = ("Someone agreed to this while Domovoi couldn't check the model "
+                                       "server, so it asks once more.\n\n" + ask["text"])
+                    entry["ask"] = {**ask, "key": _agreement(name, url)}
             out.append(entry)
         elif where is None and role != "chat_voice" and not agreed(name):
             # Held, with nothing to agree to yet: said, with a way to try again.
@@ -1518,7 +1592,10 @@ def config_consent(changes: dict, confirmed: bool, who: str = "",
             refused[key] = INTERNET_OFF_LINE
         elif confirmed and _agreement(name, server) in shown:
             try:
-                remember_keys([_agreement(name, server)], who=who)
+                # No answer at all from the server (one that answers "can't
+                # say" has been checked as far as it can be).
+                remember_keys([_agreement(name, server)], who=who,
+                              unchecked=where is None and not _cannot_say(name, server))
             except (OSError, ValueError) as e:
                 log.warning("couldn't keep the agreement for a model: %s", type(e).__name__)
         else:
