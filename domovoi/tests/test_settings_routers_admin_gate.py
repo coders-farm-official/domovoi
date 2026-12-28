@@ -105,8 +105,9 @@ def test_the_expected_surface_is_what_got_gated() -> None:
     # household's default wake word, V054) on 2026-11-14; PUT room (a
     # room's wake-word list, V063) and POST tuning, tuning/undo and
     # tuning/use ("Tune Domovoi to your household") on 2026-11-16; POST
-    # import and import/check ("Add a wake word from a file") on 2026-12-23.
-    assert counts == {"greetings": 3, "voices": 3, "wake_words": 27}
+    # import and import/check ("Add a wake word from a file") on 2026-12-23;
+    # POST {id}/test and {id}/test/stop (the wake-word test) on 2026-12-28.
+    assert counts == {"greetings": 3, "voices": 3, "wake_words": 29}
 
 
 # ─── HTTP: the gate through the real dependency, classifier stubbed ────────
