@@ -82,11 +82,10 @@ def test_an_admin_without_the_link_still_only_reads() -> None:
 
 def test_the_migration() -> None:
     sql = MIGRATION.read_text(encoding="utf-8")
-    assert "ADD COLUMN IF NOT EXISTS chats_person_id  BIGINT" in sql
+    assert "ADD COLUMN chats_person_id BIGINT" in sql
     assert "ADD COLUMN IF NOT EXISTS follow_person_id BIGINT" in sql
     # Only devices are backfilled: an old chat is never given a person.
-    updates = re.findall(r"^UPDATE (\w+)", sql, re.M)
-    assert updates == ["devices"]
+    assert re.findall(r"^\s*UPDATE (\w+)", sql, re.M) == ["devices"]
 
 
 def test_only_the_two_typed_chat_routes_make_a_following_chat() -> None:
@@ -348,41 +347,112 @@ async def test_what_never_follows(_db, clean) -> None:
         await h.close()
 
 
+async def _old_link(dev: str, person: int, at: int, *, claim_key: bool = True, shared: bool = False) -> None:
+    """A device linked before the update: keyed, claimed at minute ``at``."""
+    await _run(
+        "INSERT INTO devices (device_id, name, platform, owner_person_id, owner_claimed_at, claim_key_hash, "
+        "device_key_hash, shared_screen) VALUES (:d, :d, 'browser', :p, "
+        "TIMESTAMPTZ '2026-01-01' + make_interval(mins => :at), :c, :k, :s)",
+        d=dev, p=person, at=at, c=f"claim-{dev}" if claim_key else None, k=f"key-{dev}", s=shared)
+
+
+async def _old_ask(asker: str, person: int, at: int, *, kind: str = "claim", by: str | None = None,
+                   admin: bool = False) -> None:
+    """A collected request as V090 kept it: the claim's own time."""
+    await _run(
+        "INSERT INTO claim_requests (id, kind, person_id, asker_device_id, asker_name, asker_kind, "
+        "match_code, key_hash, proposed_name, expires_at, status, answered_at, answered_by_device_id, "
+        "answered_by_admin, collected_at) VALUES (:id, :k, :p, :a, 'x', 'browser', '1234', :h, :n, now(), "
+        "'collected', now(), :by, :adm, TIMESTAMPTZ '2026-01-01' + make_interval(mins => :at))",
+        id=f"cr_{asker}_{kind}", k=kind, p=person, a=asker, h="h" if kind == "device_key" else None,
+        n="Kid" if kind == "new_person" else None, by=by, adm=admin, at=at)
+
+
 @requires_db
 @pytest.mark.asyncio
-async def test_the_update_confirms_sign_ins_and_touches_no_chat(_db, clean) -> None:
+async def test_the_update_confirms_only_what_the_rule_would_not_refuse(_db, clean) -> None:
+    ids = await _people("Sam", "Alex", "Kid", "Zed", "Wall")
+    sam, alex, kid, zed, wall = (ids[n] for n in ("Sam", "Alex", "Kid", "Zed", "Wall"))
+    # Alex: one device, "this is me".
+    await _old_link("alex-only", alex, 1)
+    # Sam: a phone that said "this is me" (no history), a browser the phone
+    # approved, a browser an admin linked as Sam on their own card, a device
+    # that browser then approved, and one an admin set from elsewhere.
+    await _old_link("sam-phone", sam, 2)
+    await _old_link("sam-laptop", sam, 3)
+    await _old_ask("sam-laptop", sam, 3, by="sam-phone")
+    await _old_link("parents-browser", sam, 4)
+    await _old_ask("parents-browser", sam, 4, admin=True)
+    await _old_link("approved-by-parent", sam, 5)
+    await _old_ask("approved-by-parent", sam, 5, by="parents-browser")
+    await _old_link("sam-admin-set", sam, 6, claim_key=False)
+    # Kid: added as "someone new" with an admin's yes, then a second device.
+    await _old_link("kid-first", kid, 7)
+    await _old_ask("kid-first", kid, 7, kind="new_person", admin=True)
+    await _old_link("kid-second", kid, 8)
+    await _old_ask("kid-second", kid, 8, by="kid-first")
+    # Zed: one device whose key an admin replaced after the claim.
+    await _old_link("zed-rekeyed", zed, 9)
+    await _old_ask("zed-rekeyed", zed, 10, kind="device_key", admin=True)
+    await _old_link("wall", wall, 11, shared=True)
+
+    sql = MIGRATION.read_text(encoding="utf-8")
+    update = sql[sql.index("UPDATE devices d"):sql.index("  END IF;")].rstrip().rstrip(";")
+    await _run(update)
+    confirmed = {d for d in ("alex-only", "sam-phone", "sam-laptop", "parents-browser", "approved-by-parent",
+                             "sam-admin-set", "kid-first", "kid-second", "zed-rekeyed", "wall")
+                 if await _value("SELECT chats_person_id FROM devices WHERE device_id = :d", d=d) is not None}
+    assert confirmed == {"alex-only", "sam-laptop", "kid-first", "kid-second"}
+
+    # Run again (by hand): nothing is confirmed a second time.
+    await _run("UPDATE devices SET chats_person_id = NULL WHERE device_id = 'alex-only'")
+    await _run(sql[sql.index("DO $$"):].rstrip().rstrip(";"))
+    assert await _value("SELECT chats_person_id FROM devices WHERE device_id = 'alex-only'") is None
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_first_device_key_clears_a_confirmation(_db, clean) -> None:
+    h = await _House().open()
+    try:
+        c = _dev(h.token, "browser-late")
+        await c.__aenter__()
+        h.clients.append(c)
+        await _reg(c, "browser-late", want=False)
+        await _run("UPDATE devices SET chats_person_id = 7 WHERE device_id = 'browser-late'")
+        assert (await _reg(c, "browser-late"))["device_key"]
+        assert await _value("SELECT chats_person_id FROM devices WHERE device_id = 'browser-late'") is None
+    finally:
+        await h.close()
+
+
+@requires_db
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["card", "registration"])
+async def test_an_admins_yes_or_registration_cannot_add_a_second_confirmed_device(path, _db, clean) -> None:
     sam = await _sam()
     h = await _House().open()
     try:
-        own = await h.device("phone-own")
-        await h.device("phone-admin")
-        await h.device("phone-screen")
-        await _sign_in(own, "phone-own", sam)
-        # An admin setting ANOTHER device's person: no claim time.
-        await _sign_in(own, "phone-admin", sam, bearer(h.admin))
-        await _sign_in(own, "phone-screen", sam, bearer(h.admin))
-        chat = await _chat(own)
+        one, two, three = (await h.device("phone-one"), await h.device("phone-two"),
+                           await h.device("phone-three"))
+        await _sign_in(one, "phone-one", sam)
+
+        async def add(c: Any, dev: str) -> bool:
+            if path == "registration":
+                r = await c.post("/api/devices/register", headers=bearer(h.admin),
+                                 json={"device_id": dev, "platform": "android", "owner_person_id": sam})
+                assert r.status_code == 200 and r.json()["owner_person_id"] == sam, r.text
+                return r.json()["chats_follow"]
+            req = (await _ask(c, dev, person_id=sam)).json()["id"]
+            # An admin's yes from no device of Sam's.
+            async with web_client(headers={"X-Requested-With": "t", HEADER: h.token, **bearer(h.admin)}) as adm:
+                r = await adm.post(f"/api/claim-requests/{req}/answer", json={"answer": "yes"})
+                assert r.status_code == 200, r.text
+            return (await c.get(f"/api/devices/{dev}/claim-requests/{req}")).json()["device"]["chats_follow"]
+
+        assert await add(two, "phone-two") is False       # phone-one is confirmed
         await _run("UPDATE devices SET chats_person_id = NULL")
-        await _run("UPDATE chat_threads SET follow_person_id = NULL")
-        await _run("UPDATE devices SET shared_screen = true, owner_claimed_at = now(), claim_key_hash = 'h1' "
-                   "WHERE device_id = 'phone-screen'")
-        # A link made on another device before setup: stamped, but no claim key.
-        await _run("UPDATE devices SET owner_claimed_at = now() WHERE device_id = 'phone-admin'")
-        backfill = MIGRATION.read_text(encoding="utf-8")
-        await _run(backfill[backfill.index("UPDATE devices"):].rstrip().rstrip(";"))
-        assert await _confirmed("phone-own")
-        assert not await _confirmed("phone-admin")
-        assert not await _confirmed("phone-screen")
-        assert await _value("SELECT follow_person_id FROM chat_threads WHERE id = :t", t=chat) is None
-        # A device key an admin placed after the claim: not confirmed.
-        await _run("UPDATE devices SET chats_person_id = NULL")
-        await _run(
-            "INSERT INTO claim_requests (id, kind, person_id, asker_device_id, asker_name, asker_kind, "
-            "match_code, key_hash, expires_at, status, answered_at, answered_by_admin, collected_at) VALUES "
-            "('cr_backfill', 'device_key', :p, 'phone-own', 'x', 'phone', '1234', 'h2', now(), 'collected', "
-            "now(), true, now() + interval '1 second')", p=sam)
-        await _run(backfill[backfill.index("UPDATE devices"):].rstrip().rstrip(";"))
-        assert not await _confirmed("phone-own")
+        assert await add(three, "phone-three") is True    # no confirmed device
     finally:
         await h.close()
 

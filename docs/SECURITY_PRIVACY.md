@@ -3694,8 +3694,19 @@ on **any new or replaced device key** (so approving a "lost key" request never
 hands over followed chats). To confirm a device that is linked but not
 confirmed: sign out there, sign in again and ask the person's devices, or an
 admin sets the person again once no other device of theirs is confirmed.
-Sign-ins that existed at the update (made by the device or approved, not set by
-an admin, and with no device key an admin placed since) count as confirmed.
+**Sign-ins that existed at the update** count as confirmed only where the rule
+above can be shown to hold: the device claimed the person itself or was
+approved (not set by an admin, and no device key an admin placed since), and it
+is the person's only linked device, or one of their devices approved it, or it
+is the device that asked to add them. So where a person has two or more linked
+devices, the ones with no such record (typically the first phone that said
+"this is me") start unconfirmed: they read and write as before, and new chats
+do not follow to or from them until they are confirmed again.
+
+**A lost or stolen device** that is signed in and confirmed keeps receiving
+that person's new chats until it is unlinked. If you no longer have it, an
+admin sets it to nobody (Settings → Household → Phones & browsers → Known
+devices). If you do have it, press "this is not me" on it.
 
 **What follows.** Only text chats made from then on, on a confirmed device:
 `chat_threads.follow_person_id`, set in the same INSERT. Older chats, chats
