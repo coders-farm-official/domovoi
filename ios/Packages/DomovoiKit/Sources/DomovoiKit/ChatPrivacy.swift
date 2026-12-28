@@ -174,11 +174,14 @@ public enum ChatPrivacyRules {
 
     /// Below this much room the pinned header goes into the scroll instead,
     /// so the composer always stays on screen (a short phone in landscape,
-    /// keyboard up).
+    /// keyboard up). It is pinned again only from ``headerPinsFrom``, so a
+    /// rotation or a keyboard animation near the line doesn't flip it.
     public static let headerScrollsBelow: Double = 300
+    public static let headerPinsFrom: Double = 340
 
-    public static func headerScrolls(room: Double) -> Bool {
-        room > 0 && room < headerScrollsBelow
+    public static func headerScrolls(room: Double, wasScrolling: Bool = false) -> Bool {
+        if room <= 0 { return false }
+        return wasScrolling ? room < headerPinsFrom : room < headerScrollsBelow
     }
 
     /// Whether the list says that signing in as admin shows every chat in

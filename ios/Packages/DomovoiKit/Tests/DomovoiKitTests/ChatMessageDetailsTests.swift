@@ -84,6 +84,17 @@ final class ChatMessageDetailsTests: XCTestCase {
         XCTAssertTrue(ChatPrivacyRules.headerScrolls(room: 180))
     }
 
+    func testTheHeaderSwapHasAGapSoItDoesNotFlip() {
+        // Pinned: goes into the scroll only below 300.
+        XCTAssertFalse(ChatPrivacyRules.headerScrolls(room: 320, wasScrolling: false))
+        XCTAssertTrue(ChatPrivacyRules.headerScrolls(room: 290, wasScrolling: false))
+        // Scrolling: pinned again only from 340.
+        XCTAssertTrue(ChatPrivacyRules.headerScrolls(room: 320, wasScrolling: true))
+        XCTAssertFalse(ChatPrivacyRules.headerScrolls(room: 340, wasScrolling: true))
+        // Not measured yet: pinned.
+        XCTAssertFalse(ChatPrivacyRules.headerScrolls(room: 0, wasScrolling: true))
+    }
+
     func testOnlyADockedRealKeyboardCounts() {
         let window = CGRect(x: 0, y: 0, width: 393, height: 852)
         // Docked, 336 high.

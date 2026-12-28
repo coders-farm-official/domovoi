@@ -27,15 +27,15 @@ struct ChatConversationView: View {
     /// The composer's focus: a send and a tap on the conversation close the
     /// keyboard (finding 9; a swipe already does, ``transcript``).
     @FocusState private var composerFocused: Bool
-    /// The keyboard's height, for the phone bar's sake (``keyboardHeight(_:)``).
-    @State private var keyboardHeight: CGFloat = 0
-    /// The height the whole conversation is given, measured from the layout:
-    /// the keyboard and the safe areas are already out of it
+    /// Whether the privacy band is drawn, decided from the height the whole
+    /// conversation is given (the keyboard and the safe areas already out
+    /// of it), with hysteresis so a small phone's keyboard opening and
+    /// closing does not flip it back and forth
     /// (``ChatPrivacyRules/showsBand(room:wasShown:)``).
-    @State private var room: CGFloat = 0
-    /// Whether the privacy band is drawn (with hysteresis, so a small phone's
-    /// keyboard opening and closing does not flip it back and forth).
     @State private var bandShown = true
+    /// Whether the header went into the scroll for want of room; kept so the
+    /// swap has a gap (``ChatPrivacyRules/headerScrolls(room:wasScrolling:)``).
+    @State private var headerScrolling = false
     /// The message whose details are open: one sheet for the whole
     /// conversation, not one per bubble.
     @State private var detailsTarget: ChatMessageDetailsTarget?
@@ -117,7 +117,6 @@ struct ChatConversationView: View {
     /// own, with a concrete input type, and adds nothing but its modifiers.
     var body: some View {
         toasts(watchers(stack))
-            .keyboardHeight($keyboardHeight)
             // **One `.sheet` over four cases**, which is ``ChatSheet``'s shape and
             // not a preference: several `.sheet` modifiers on one view do not
             // reliably coexist.
@@ -148,14 +147,13 @@ struct ChatConversationView: View {
             composer
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            room = height
             bandShown = ChatPrivacyRules.showsBand(room: Double(height), wasShown: bandShown)
+            headerScrolling = ChatPrivacyRules.headerScrolls(room: Double(height), wasScrolling: headerScrolling)
         }
-        // On the stack, not on ``body``, which already carries the other
-        // sheet: two `.sheet`s on one view do not reliably coexist.
-            .sheet(item: $detailsTarget) { target in
-                ChatMessageDetailsSheet(rows: target.rows)
-            }
+        // The message details sheet, one per conversation.
+        .sheet(item: $detailsTarget) { target in
+            ChatMessageDetailsSheet(rows: target.rows)
+        }
     }
 
     private func showDetails(_ message: ChatLiveMessage) {
@@ -456,9 +454,9 @@ struct ChatConversationView: View {
     ///
     /// **Also when there is hardly any room** (a short phone in landscape with
     /// the keyboard up): the header goes into the scroll so the composer
-    /// always stays on screen (``ChatPrivacyRules/headerScrolls(room:)``).
+    /// always stays on screen (``ChatPrivacyRules/headerScrolls(room:wasScrolling:)``).
     private var chromeScrolls: Bool {
-        dynamicTypeSize.isAccessibilitySize || ChatPrivacyRules.headerScrolls(room: Double(room))
+        dynamicTypeSize.isAccessibilitySize || headerScrolling
     }
 
     /// The title row with the place, the per-thread internet switch, and the
