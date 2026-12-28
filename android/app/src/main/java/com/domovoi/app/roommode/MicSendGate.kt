@@ -32,6 +32,10 @@ class MicSendGate(muted: Boolean) {
         }
     }
 
+    /** Tells [tell] the Mute as it stands, with no change possible meanwhile:
+     *  whatever is queued here last is the truth. */
+    fun report(tell: (muted: Boolean) -> Unit): Unit = synchronized(lock) { tell(muted) }
+
     /** Runs [frame] unless muted now, or muted at any time since [mutes]
      *  read [since]. [frame] answers whether the socket took it. */
     fun send(since: Int, frame: () -> Boolean): MicSend = synchronized(lock) {

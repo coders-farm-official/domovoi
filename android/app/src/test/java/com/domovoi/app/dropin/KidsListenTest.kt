@@ -137,6 +137,7 @@ class KidsListenTest {
         // Not "refused: kids_room" any more; other codes unchanged.
         assertEquals("that room is already in a call", dropinRefusalWords("target_busy", "Nursery"))
         assertEquals(DROPIN_REFUSED, dropinRefusalWords("some_new_code", "Nursery"))
+        assertEquals("That room's microphone is muted.", dropinRefusalWords("target_muted", "Nursery"))
         assertEquals(
             "The call didn't connect, because it couldn't be saved in the call log.",
             houseRefusalSentence(" The call didn't connect, because it couldn't be saved in the call log. "),

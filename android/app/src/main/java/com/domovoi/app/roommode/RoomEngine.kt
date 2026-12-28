@@ -358,9 +358,14 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             // A wake heard in a call and not yet acted on is forgotten.
             forgetCallWake = true
         }
+        // Every change, on and off.
+        tellMicState()
         store.setMuted(on)
         update { it.copy(muted = on, micLive = if (on) false else it.micLive) }
     }
+
+    /** Mute as it is, to a house that asks ([RoomProtocol.MIC_STATE]). */
+    private fun tellMicState() = gate.report { send(RoomProtocol.micState(it)) }
 
     /** "Check now" while waiting for approval: one retry, at most every 10 s. */
     fun retryNow() {
@@ -590,6 +595,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
         readyAt = SystemClock.elapsedRealtime()
         reconnects.incrementAndGet()
         update { it.copy(link = Link.Ready) }
+        // First of all: until it hears, the house goes by what it last knew.
+        tellMicState()
         // A mute this house may not have heard (offline, or a dead socket).
         lateMute.onReady(SystemClock.elapsedRealtime())?.let { send(it) }
         send(RoomProtocol.volumeStatus(volume.level()))
@@ -1221,7 +1228,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
     private fun claimWake(word: String, score: Float?): Pair<Int, WakeClaim.Decision> {
         val claim = claims.open()
         val floor = WakeClaim.floorDbfs(preWake.toList())
-        val sent = send(RoomProtocol.wakeClaim(claim, word, score, floor))
+        // Behind a Mute it would tell the house this microphone is open.
+        val sent = gate.send(gate.mutes) { send(RoomProtocol.wakeClaim(claim, word, score, floor)) } == MicSend.SENT
         val decision = WakeClaim.decide(claims.await(claim, if (sent) WakeClaim.FAIL_OPEN_MS else 0))
         Log.i(TAG, "wake claim $claim: ${decision.role}" + if (decision.failedOpen && sent) " (no answer in time)" else "")
         return claim to decision
@@ -1425,9 +1433,14 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
             captureUtt = null
             return CaptureOutcome.CANCELLED
         }
-        if (!ready || !send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord, claim))) {
+        // Behind a Mute it would tell the house this microphone is open.
+        val opened = if (!ready) MicSend.FAILED else gate.send(mutes) {
+            send(RoomProtocol.utteranceStart(trigger, utt, 0, wakeMs, wakeScore, wakeWord, claim))
+        }
+        if (opened != MicSend.SENT) {
             captureUtt = null
-            return CaptureOutcome.DROPPED
+            if (opened == MicSend.MUTED) tellStopped(claim, null, WakeClaim.MUTED)
+            return if (opened == MicSend.MUTED) CaptureOutcome.CANCELLED else CaptureOutcome.DROPPED
         }
         setPhase(Phase.CAPTURING)
         update { it.copy(micLive = true) }
@@ -1670,6 +1683,8 @@ class RoomEngine(private val context: Context, private val store: RoomStore) : R
                 onPower = b.onPower,
                 plugged = b.plugged,
                 tempC = b.tempC ?: base.tempC,
+                // Now, not as it was a minute ago.
+                micExpected = !muted,
             )
             if (send(HealthSample.build(f))) batteryReporter.sent(b, now)
         }

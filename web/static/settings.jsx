@@ -4171,6 +4171,9 @@ const AddWakeWord = ({ onAdd, preview, fire, trainable = true }) => {
                style={{ ..._wakeFieldStyle, flex: 1, minWidth: 220 }}/>
         <Button variant="primary" icon="plus" type="submit" disabled={busy}>Create</Button>
       </div>
+      <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+        Name it as it’s normally written. The spoken phrase can be spelled out so the voices say it right.
+      </div>
       {problem && <div role="alert" style={{ fontSize: 13, color: 'var(--err-ink)' }}>{problem}</div>}
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
         {/* A synthetic-only word is never recorded, only trained: not on a
