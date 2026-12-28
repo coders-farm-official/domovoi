@@ -49,6 +49,8 @@ _REASON = re.compile(r"ERROR \S+: (.*?); exiting with status \d+")
 _FRAME = re.compile(r'^\s*File "(.+)", line (\d{1,7}),? in (.{1,200}?)\s*\Z')
 _FAULT_THREAD = re.compile(r"^(?:Current thread|Thread) 0x[0-9a-fA-F]+")
 _SECONDS = re.compile(r"(?:for|within|after) (\d{1,6}) s\b")
+#: What the watchdog adds to a reason when it held the restart first.
+_WAITED = re.compile(r"\(waited (\d{1,6}) s for a stalled disk before restarting\)")
 _HOMES = re.compile(r"(?i)(?:[A-Z]:)?[\\/]+(?:home|users)[\\/]+[^\\/\s\"']+|/root(?=[/\s\"']|\Z)")
 
 
@@ -121,8 +123,13 @@ def _event(at: str, stamp: float, reason: str) -> dict[str, Any]:
     kind = _kind(reason)
     found = _SECONDS.search(reason) if kind in ("frozen", "dashboard") else None
     seconds = int(found.group(1)) if found else None
-    return {"at": at, "stamp": stamp, "kind": kind, "seconds": seconds, "title": title_for(kind, seconds),
-            "reason": reason, "stack": [], "stack_of": None, "machine": []}
+    title = title_for(kind, seconds)
+    held = _WAITED.search(reason)
+    waited = int(held.group(1)) if held else None
+    if waited:
+        title += f" It waited {waited} seconds for a stalled disk before restarting."
+    return {"at": at, "stamp": stamp, "kind": kind, "seconds": seconds, "title": title,
+            "waited_sec": waited, "reason": reason, "stack": [], "stack_of": None, "machine": []}
 
 
 def _frames(lines: list[str], *, newest_first: bool) -> list[dict[str, str]]:
@@ -248,8 +255,8 @@ def week_count(found: list[dict[str, Any]], now: float | None = None) -> int:
 
 def payload(*, report: Path | None = None, last: Path | None = None,
             now: float | None = None) -> dict[str, Any]:
-    """``{week_count, total, freezes: [{at, kind, seconds, title, reason,
-    stack: [{where, code}], stack_of, machine}]}``, newest first, at most
+    """``{week_count, total, freezes: [{at, kind, seconds, title, waited_sec,
+    reason, stack: [{where, code}], stack_of, machine}]}``, newest first, at most
     :data:`MAX_EVENTS`."""
     found = events(report=report, last=last)
     return {

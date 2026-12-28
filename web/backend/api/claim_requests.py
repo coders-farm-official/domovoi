@@ -1381,16 +1381,20 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         kind, person_id, asker = r[1], r[2], r[3]
         replaces = kind == "device_key" and r[12] is not None
         admin = await _admin(request, read=False)
-        me = None if admin else await devices_api.caller_device_row(s, request)
+        me = await devices_api.caller_device_row(s, request)
         # The device that holds the key the request would replace, proven by
         # it: it may refuse, never approve.
-        holder = bool(replaces and me is not None and me.device_id == asker and me.proof == "device_key")
+        holder = bool(not admin and replaces and me is not None and me.device_id == asker
+                      and me.proof == "device_key")
         if holder:
             if body.answer != "no":
                 raise _not_approver(await _person_name(s, person_id))
         elif not admin and (not _is_approver(me, person_id) or me.device_id == asker):
             raise _not_approver(await _person_name(s, person_id))
-        approver_id = None if admin else me.device_id
+        # An admin's answer from one of the person's own devices is also that
+        # device's yes (it decides whether chats follow onto the asker, V133).
+        own_yes = _is_approver(me, person_id) and me.device_id != asker
+        approver_id = me.device_id if (own_yes or not admin) else None
         # The device row first (the order every claim write takes), then
         # the request.
         dev = (await s.execute(

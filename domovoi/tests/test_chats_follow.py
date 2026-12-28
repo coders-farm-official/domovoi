@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from domovoi import chat_access
+from domovoi import chat_access, phone_voice
 from domovoi.chat_access import Action, Thread, Viewer
 from domovoi.db.session import engine, session_scope
 from domovoi.tests.auth_testkit import (
@@ -278,7 +278,9 @@ async def test_before_setup_nobody_is_an_admin_for_confirming(_db, clean) -> Non
     h = await _House().open(claimed=False)
     try:
         one, two = await h.device("phone-one"), await h.device("phone-two")
-        await _sign_in(one, "phone-one", sam)
+        # Nothing confirms before setup, even with nothing to disclose.
+        assert (await _sign_in(one, "phone-one", sam))["chats_follow"] is False
+        await _run("UPDATE devices SET chats_person_id = owner_person_id WHERE device_id = 'phone-one'")
         a = await _chat(one)
         assert (await _sign_in(two, "phone-two", sam))["chats_follow"] is False
         assert await _ids(two) == []
@@ -362,14 +364,65 @@ async def test_the_update_confirms_sign_ins_and_touches_no_chat(_db, clean) -> N
         chat = await _chat(own)
         await _run("UPDATE devices SET chats_person_id = NULL")
         await _run("UPDATE chat_threads SET follow_person_id = NULL")
-        await _run("UPDATE devices SET shared_screen = true, owner_claimed_at = now() "
+        await _run("UPDATE devices SET shared_screen = true, owner_claimed_at = now(), claim_key_hash = 'h1' "
                    "WHERE device_id = 'phone-screen'")
+        # A link made on another device before setup: stamped, but no claim key.
+        await _run("UPDATE devices SET owner_claimed_at = now() WHERE device_id = 'phone-admin'")
         backfill = MIGRATION.read_text(encoding="utf-8")
         await _run(backfill[backfill.index("UPDATE devices"):].rstrip().rstrip(";"))
         assert await _confirmed("phone-own")
         assert not await _confirmed("phone-admin")
         assert not await _confirmed("phone-screen")
         assert await _value("SELECT follow_person_id FROM chat_threads WHERE id = :t", t=chat) is None
+        # A device key an admin placed after the claim: not confirmed.
+        await _run("UPDATE devices SET chats_person_id = NULL")
+        await _run(
+            "INSERT INTO claim_requests (id, kind, person_id, asker_device_id, asker_name, asker_kind, "
+            "match_code, expires_at, status, answered_at, answered_by_admin, collected_at) VALUES "
+            "('cr_backfill', 'device_key', :p, 'phone-own', 'x', 'phone', '1234', now(), 'collected', "
+            "now(), true, now() + interval '1 second')", p=sam)
+        await _run(backfill[backfill.index("UPDATE devices"):].rstrip().rstrip(";"))
+        assert not await _confirmed("phone-own")
+    finally:
+        await h.close()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_an_admin_saying_yes_from_their_own_confirmed_phone_counts(_db, clean) -> None:
+    sam = await _sam()
+    h = await _House().open()
+    try:
+        one, two = await h.device("phone-one"), await h.device("phone-two")
+        await _sign_in(one, "phone-one", sam)
+        r = await _ask(two, "phone-two", person_id=sam)
+        req = r.json()["id"]
+        r = await one.post(f"/api/claim-requests/{req}/answer", json={"answer": "yes"}, headers=bearer(h.admin))
+        assert r.status_code == 200, r.text
+        done = (await two.get(f"/api/devices/phone-two/claim-requests/{req}")).json()
+        assert done["device"]["chats_follow"] is True
+    finally:
+        await h.close()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_chat_started_with_the_mic_stays_on_its_device(_db, clean) -> None:
+    sam = await _sam()
+    h = await _House().open()
+    try:
+        one = await h.device("phone-one")
+        await _sign_in(one, "phone-one", sam)
+        spoken, typed = await _chat(one), await _chat(one)
+        await _run("INSERT INTO chat_messages (thread_id, role, content) VALUES (:t, 'user', 'typed first')",
+                   t=typed)
+        for t in (spoken, typed):
+            await phone_voice._write_turn(
+                thread_id=t, device_id="phone-one", transcript="said aloud", reply="ok",
+                speaker_person_id=None, speaker_confidence=None, model=None, error=None, stats={})
+        follow = "SELECT follow_person_id FROM chat_threads WHERE id = :t"
+        assert await _value(follow, t=spoken) is None
+        assert await _value(follow, t=typed) == sam
     finally:
         await h.close()
 

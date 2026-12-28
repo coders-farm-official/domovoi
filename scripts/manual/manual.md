@@ -1030,14 +1030,14 @@ see [Chat on the phone](#node:phone-chat).
 wherever you're signed in as Sam. Chats made without signing in stay on
 that device. Signing in here doesn't move older chats. They stay on the
 device where you made them. Only chats you type follow you, not ones made
-by voice.
+by voice (a chat you start with the mic stays on that device).
 
 - A phone or browser shows your chats from elsewhere only once its sign-in
   is confirmed: it was the only one signed in as you, one of your confirmed
   phones or browsers said yes to it, or an admin set it and you had no other
   confirmed one.
 - If a browser says it doesn't show your chats, press **this is not me**
-  there, then **this is me** again and ask your other devices. If you have
+  there (if it won't, press **this is me** first), then **this is me** again and ask your other devices. If you have
   none, an admin sets it to nobody and then to you again in
   [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
 - Signing out (**this is not me**) hides them at once. On a shared screen
@@ -3216,8 +3216,10 @@ Some settings apply only after a restart: [Settings → System → About &
 updates](#settings/about) → **Restart Domovoi** *(admin)*.
 
 **If every satellite is offline but the dashboard opens**, the server's core
-has stopped answering. It restarts itself within about a minute. If it
-doesn't, an admin presses **Restart the core**. It's on [Home](#home), on
+has stopped answering. It restarts itself within about a minute. While the
+server's disk is stalled (too busy to answer) it waits for the disk first,
+usually up to about three minutes, because a restart would only freeze again. If it
+doesn't come back, an admin presses **Restart the core**. It's on [Home](#home), on
 [Settings → Household → Rooms](#settings/rooms), on [Settings →
 System → About & updates](#settings/about), and on the Domovoi server row
 of [Settings → System → Health](#settings/health). The app says the core

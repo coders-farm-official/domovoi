@@ -4,7 +4,8 @@ the core needs and no dependency.
 The shipped ``domovoi-core.service`` is ``Type=notify`` with
 ``WatchdogSec=`` (scripts/linux/units/): the core says ``READY=1`` once its
 startup is done, and its loop watchdog (domovoi/loop_watchdog.py) sends
-``WATCHDOG=1`` while the core is healthy. If those keep-alives stop, because
+``WATCHDOG=1`` while the core is healthy (or a restart is held for a stalled
+disk). If those keep-alives stop, because
 even the watchdog's own thread can't run, systemd ends the process
 (SIGABRT, which faulthandler turns into every thread's stack in the
 journal) and starts it again.
