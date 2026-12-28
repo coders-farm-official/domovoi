@@ -191,6 +191,16 @@ those voices shaped it; **Synthetic voices only** avoids that.
   Domovoi's own numpy code (`domovoi/clients/speaker_encoder.py`, MIT).
   Before 1.3.0, voice ID used Resemblyzer's weights (Apache-2.0), from its
   Python package; neither it nor torch is installed any more.
+- The wake-word test's voice table
+  (`scripts/wake_word/docker/voices.json`): one letter, f or m, for each of
+  the voice generator's 904 speakers, and which 100 the test keeps. Taken
+  from the speaker table of [LibriTTS-R](https://www.openslr.org/141/)
+  (from [LibriTTS](https://www.openslr.org/60/)),
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): Y. Koizumi,
+  H. Zen, S. Karita, Y. Ding, K. Yatabe, N. Morioka, M. Bacchiani,
+  Y. Zhang, W. Han and A. Bapna (LibriTTS-R); H. Zen, V. Dang, R. Clark,
+  Y. Zhang, R. J. Weiss, Y. Jia, Z. Chen and Y. Wu (LibriTTS). Changed: cut
+  down to that letter; no names or reader numbers.
 - The Windows tray icon's QR code ("Show a code for your phone",
   `windows/tray/Qr.cs`) is adapted from Project Nayuki's
   [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library)
