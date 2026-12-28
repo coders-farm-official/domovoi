@@ -40,12 +40,6 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   internet connection."; they come back when the internet does. The picture
   holds still when the phone is set to reduce motion.
 
-* **Android: Call buttons need internet** <!-- manual: chat, talk -->
-  (next Android app release). The Call buttons for calls from away show only
-  while the phone has a working internet connection. Without one they are
-  hidden and a line says "Calls need an internet connection."; they come back
-  when the internet does.
-
 * **iPhone: see the lyrics while listening along** (next iPhone app <!-- manual: phone-music -->
   release). The "Listening along with…" bar has a **Lyrics** button that shows
   the words of the room's song, moving line by line with what your phone is
