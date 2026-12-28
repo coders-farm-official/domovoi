@@ -1325,6 +1325,16 @@ public final class ChatModel {
         return !onAway && ChatPrivacyRules.offersScope(adminSignedIn: container.admin.signedIn)
     }
 
+    /// The line in the filter's place while this phone is not signed in as an
+    /// admin: "Signing in as admin shows all chats in the house", with a way
+    /// to sign in. The session lives in memory only, by design
+    /// (``AdminSession``), so every restart lands here until the person signs
+    /// in again.
+    public var offersScopeSignIn: Bool {
+        _ = identityTick
+        return ChatPrivacyRules.offersScopeSignIn(adminSignedIn: container.admin.signedIn, onAway: onAway)
+    }
+
     public func showAllChats(_ all: Bool) {
         guard all != wantAll else { return }
         wantAll = all

@@ -9,6 +9,17 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: chat fixes from the first phone test** <!-- manual: chat -->
+  (next iPhone app release). The keyboard now closes when you send a message,
+  and a tap or a swipe on the conversation closes it too; the bottom tab bar
+  steps aside while you type. The privacy line and the "Share with household"
+  card no longer cover the first message, and the line wraps instead of
+  ending in "…". The model's name is gone from under each reply: press and
+  hold a message and choose **details** to see it, with when it was sent and
+  how long it is. Without an admin sign-in the chat list now says that
+  signing in as admin shows all chats in the house, with a link to sign in,
+  where the switch used to vanish.
+
 * **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
   (next iPhone app release). A phone set up as a room now tells the house
   whenever its Mute changes, including after the app restarts or reconnects
