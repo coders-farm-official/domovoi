@@ -115,9 +115,9 @@ async def test_create_container_binds_control_port_to_loopback_and_stream_to_lan
     assert len(runs) == 1
     published = _pairs(runs[0], "-p")
     assert "127.0.0.1:6650:6600" in published, published
-    assert "8050:8001" in published, published
-    # Nothing else is published, and the stream port carries no host address.
-    assert sorted(published) == ["127.0.0.1:6650:6600", "8050:8001"]
+    assert "0.0.0.0:8050:8001" in published, published
+    # Nothing else is published, and the stream port is IPv4 only: no "::".
+    assert sorted(published) == ["0.0.0.0:8050:8001", "127.0.0.1:6650:6600"]
 
 
 async def test_ensure_container_recreates_a_container_whose_control_port_is_wide_open(

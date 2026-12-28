@@ -615,6 +615,8 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
   const savingRef = React.useRef(false);
   const againRef = React.useRef(false);
   const busyRef = React.useRef(false);   // a save is waiting to be tried again
+  const unsentRef = React.useRef(false); // the last save got no answer
+  const resentRef = React.useRef(0);     // ... and how often it was sent again
   const blockedRef = React.useRef(blocked);
   blockedRef.current = blocked;
   const sessionRef = React.useRef(`s-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`);
@@ -650,6 +652,8 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
       meta.lastSaved = JSON.stringify(sheetSnapshotForSave(fWorkbook, origins));
       meta.conflict = false;
       busyRef.current = false;
+      unsentRef.current = false;
+      resentRef.current = 0;
       setRefused(null);
       setSaveState('saved');
       return true;
@@ -671,6 +675,8 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
       // Busy with other sheets, or the upload stalled: try again, and keep
       // one notice up however often that takes.
       const again = !!(e && (e.status === 429 || e.status === 408));
+      // No answer at all (or held, auth.js House): sent when the house is back.
+      unsentRef.current = !(e && e.status);
       const msg = mutationErrorText(e);
       if (msg && fire) fire(msg, again ? { key: 'sheet-save-busy' } : undefined);
       setSaveState('error');
@@ -693,6 +699,15 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
   };
   const onSaveRef = React.useRef(onSave);
   onSaveRef.current = onSave;
+  React.useEffect(() => {
+    if (typeof House === 'undefined' || !House.onBack) return undefined;
+    return House.onBack(() => {
+      // Not for ever: a save that keeps getting no answer waits for an edit.
+      if (!unsentRef.current || metaRef.current.conflict || resentRef.current >= 3) return;
+      resentRef.current += 1;
+      onSaveRef.current();
+    });
+  }, []);
 
   /* After any change Univer makes (an edit, but also the formula engine
    * filling in results), look once things settle: only a workbook that
@@ -729,6 +744,7 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
         // A busy answer is tried again a few times before it is shown.
         const open = async () => {
           for (let tries = 0; ; tries += 1) {
+            if (typeof _houseNeeds === 'function' && _houseNeeds(false)) await houseReady(false);
             const res = await fetch(`${API_BASE}/api/documents/workbook/${enc}`,
               { cache: 'no-store', credentials: 'include', headers: apiHeaders() });
             if (res.status !== 429 || tries >= SHEET_OPEN_TRIES || cancelled) return res;
@@ -885,8 +901,9 @@ const SheetEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null, inA
   // write this copy over theirs.
   const reloadTheirs = async () => {
     // This copy goes only once theirs can be opened: it may be the only one.
-    const there = await fetch(`${API_BASE}/api/documents/workbook/${enc}`,
-      { cache: 'no-store', credentials: 'include', headers: apiHeaders() })
+    const there = await (typeof _houseNeeds === 'function' && _houseNeeds(false) ? houseReady(false) : Promise.resolve())
+      .then(() => fetch(`${API_BASE}/api/documents/workbook/${enc}`,
+        { cache: 'no-store', credentials: 'include', headers: apiHeaders() }))
       .then((r) => r.ok, () => false);
     if (!there) {
       if (fire) fire('Their version can’t be opened right now. Your copy is still here.');

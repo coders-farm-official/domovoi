@@ -39,6 +39,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi.friend_houses.messages import say_saved
 from domovoi import household_time
 from domovoi.handlers.base import FastPath, Handler, HandlerDisplay
 from domovoi.handlers.shared.clock_time import WEEKDAYS, spoken_clock, spoken_day
@@ -288,7 +289,7 @@ class CalendarHandler(Handler):
         return await self._anything(m.group("range"), m.groupdict().get("free"), ctx, session)
 
     async def _write_from_match(self, m, ctx, session) -> Response:
-        return self._reply(
+        return await self._reply(
             ctx,
             "I can only read the calendar, not change it. Add or change "
             "events on the Calendar page, on the dashboard or in the app.",
@@ -296,12 +297,14 @@ class CalendarHandler(Handler):
         )
 
     # ─── Reading ──────────────────────────────────────────────────────
-    def _reply(self, ctx: Context, text_: str, *, outside: bool = True) -> Response:
+    async def _reply(self, ctx: Context, text_: str, *, outside: bool = True) -> Response:
         """A reply about the calendar. Its events' titles can come from a
         subscribed feed or an invitation someone else wrote: the chat
         model's history keeps a stand-in (R7-FH-1, review of bb215d42)."""
         if not outside:
             return Response(text=text_, session_id=ctx.session_id, matched_handler=self.name)
+        # A title someone else wrote never says a wake phrase aloud.
+        text_ = await say_saved(text_) or "I couldn't read the calendar just now."
         return Response(text=text_, session_id=ctx.session_id, matched_handler=self.name,
                         history_text="I said what's on the calendar.", outside_text=True)
 
@@ -385,17 +388,17 @@ class CalendarHandler(Handler):
         if span.today:
             upcoming = [e for e in events if self._still_to_come(e, now)]
             if not events:
-                return self._reply(ctx, await self._nothing_then_next(span, now, session))
+                return await self._reply(ctx, await self._nothing_then_next(span, now, session))
             if not upcoming:
-                return self._reply(ctx, f"That's everything for {span.said}: nothing else on the calendar.")
+                return await self._reply(ctx, f"That's everything for {span.said}: nothing else on the calendar.")
             if len(upcoming) < len(events):
                 items = [_item(e) for e in upcoming[:_MAX_SPOKEN]]
                 if len(upcoming) > len(items):
                     items.append(f"{len(upcoming) - len(items)} more")
-                return self._reply(ctx, f"Still to come {span.said}: {_and_join(items)}.")
+                return await self._reply(ctx, f"Still to come {span.said}: {_and_join(items)}.")
         if not events:
-            return self._reply(ctx, await self._nothing_then_next(span, now, session))
-        return self._reply(ctx, self._list_text(events, span, now))
+            return await self._reply(ctx, await self._nothing_then_next(span, now, session))
+        return await self._reply(ctx, self._list_text(events, span, now))
 
     async def _nothing_then_next(self, span: _Span, now: datetime, session: AsyncSession) -> str:
         """"Nothing on the calendar tomorrow." - plus the next event, when
@@ -417,11 +420,11 @@ class CalendarHandler(Handler):
         now = household_time.now()
         events = await self._events(session, now, None, limit=1)
         if not events:
-            return self._reply(ctx, "Nothing coming up on the calendar.")
+            return await self._reply(ctx, "Nothing coming up on the calendar.")
         e = events[0]
         if e.busy:
-            return self._reply(ctx, f"Next on the calendar: you're {_busy_span(e)} {self._day_of(e, now)}.")
-        return self._reply(ctx, f"Next on the calendar: {_item(e)} {self._day_of(e, now)}.")
+            return await self._reply(ctx, f"Next on the calendar: you're {_busy_span(e)} {self._day_of(e, now)}.")
+        return await self._reply(ctx, f"Next on the calendar: {_item(e)} {self._day_of(e, now)}.")
 
     async def _anything(
         self, spoken: str, free: str | None, ctx: Context, session: AsyncSession
@@ -433,11 +436,11 @@ class CalendarHandler(Handler):
             events = [e for e in events if self._still_to_come(e, now)]
         if not events:
             if free == "busy":
-                return self._reply(ctx, f"No, nothing on the calendar {span.said}.")
+                return await self._reply(ctx, f"No, nothing on the calendar {span.said}.")
             if free == "free":
-                return self._reply(ctx, f"Yes, nothing on the calendar {span.said}.")
-            return self._reply(ctx, f"No, nothing on the calendar {span.said}.")
+                return await self._reply(ctx, f"Yes, nothing on the calendar {span.said}.")
+            return await self._reply(ctx, f"No, nothing on the calendar {span.said}.")
         listed = self._list_text(events, span, now)
         if free == "free":
-            return self._reply(ctx, f"Not completely. {listed}")
-        return self._reply(ctx, f"Yes. {listed}")
+            return await self._reply(ctx, f"Not completely. {listed}")
+        return await self._reply(ctx, f"Yes. {listed}")

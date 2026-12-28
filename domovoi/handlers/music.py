@@ -478,6 +478,7 @@ def _format_song(song: dict) -> str:
 class MusicHandler(
     MusicRoomsMixin, MusicQueueMixin, MusicMisheardMixin, MusicChoiceMixin, Handler,
 ):
+    says_own_name = True        # its fixed lines say the name
     name = "music"
     # band rationale: greedy "^play (.+)$" catch-all — after every anchored media band
     #   (spoken_audio 270, radio plugin 280, playlist 290).

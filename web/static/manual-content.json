@@ -904,7 +904,7 @@
     },
     {
      "type": "p",
-     "text": "**Your own model server.** Domovoi normally runs its models with Ollama. An admin can point it at another server instead, one that speaks the OpenAI API, under **Where the AI runs** on the same page: type its address (and key, if it has one), press **test connection**, pick the models and save. What you say and type then goes to that server; for a server on another computer or on the internet the page says so and asks before it saves (one on this computer asks nothing). A model that isn't Ollama on this computer can only start simple things (timers, reminders, lists, music and the like); say the usual phrases for everything else. Domovoi believes what a server says about where its models run: a gateway or relay at home that passes requests on to the internet counts as at home, photos included, even with your internet answer No. A name with a dot in it counts as the internet, even for a computer in your house, unless it ends in `.local`, `.lan` or the like."
+     "text": "**Your own model server.** Domovoi normally runs its models with Ollama. An admin can point it at another server instead, one that speaks the OpenAI API, under **Where the AI runs** on the same page: type its address (and key, if it has one), press **test connection**, pick the models and save. What you say and type then goes to that server; for a server on another computer or on the internet the page says so and asks before it saves (one on this computer asks nothing). A model that isn't Ollama on this computer can only start simple things (timers, reminders, lists, music and the like); say the usual phrases for everything else. Domovoi believes what a server says about where its models run: a gateway or relay at home that passes requests on to the internet counts as at home, photos included, even with your internet answer No. A name with a dot in it counts as the internet, even for a computer in your house, unless it ends in `.local`, `.lan` or the like. So does a name with accented or other non-English letters."
     },
     {
      "type": "p",
@@ -1895,6 +1895,10 @@
     {
      "type": "p",
      "text": "Wait for the greeting or chime after the wake word, then speak. Words said over the greeting aren't heard."
+    },
+    {
+     "type": "p",
+     "text": "So that one room doesn't set off another, Domovoi leaves out any whole wake word your satellites listen for when it says an answer, a reminder, a title, a headline, an announcement or a message. A word nothing listens for is said, so someone called Alexa is named unless a room wakes on \"Alexa\". Names that only sound close, such as \"Alex\", are kept. A name that is exactly a wake word in use, such as a dog called Jarvis where a room wakes on \"Hey Jarvis\", is left out. If Domovoi can't tell what a device listens for, it leaves out every wake word it knows. Just after you change a wake word, one line may still say the new one."
     },
     {
      "type": "label",
@@ -5191,7 +5195,7 @@
        "text": "A room can wake on up to five words: see [Wake word and greeting](node:wake-word)."
       },
       {
-       "text": "A Pi or spare computer acting up: the room's **Satellites** tab, the satellite, under **maintenance**, **Restart satellite**. Updating it: **Upgrade satellite**, in the same place, or **Upgrade all** on the room's **Satellites** tab for every satellite there that needs it. For every room at once: [Keeping it running](node:updates), **Upgrade all satellites**. Each is out for a minute or so, then comes back on the house's version; if the new software won't start, it goes back by itself."
+       "text": "A Pi or spare computer acting up: the room's **Satellites** tab, the satellite, under **maintenance**, **Restart satellite**. Updating it: **Upgrade satellite**, in the same place, or **Upgrade all** on the room's **Satellites** tab for every satellite there that needs it. For every room at once: [Keeping it running](node:updates), **Upgrade all satellites**. None of these works while Domovoi is being updated or restarted. Each is out for a minute or so, then comes back on the house's version; if the new software won't start, it goes back by itself."
       },
       {
        "text": "A room's satellite replaced with new hardware: **Reset pairing** (also under the satellite's **maintenance**), then approve the new device."
@@ -5214,6 +5218,9 @@
       },
       {
        "text": "Mute that satellite while you're still talking and another one that heard you takes over. Mute is per device: the others keep listening. Muting a moment after the wake word works; later on, only one spare is kept, so muting that one too ends the turn with no answer. The satellite you mute needs **Upgrade satellite** for this."
+      },
+      {
+       "text": "A muted microphone is never opened by someone else: a drop-in or a listen-in to it is refused, and one already on ends. A call a room made to a person stays up once answered. Phones and tablets used as rooms can take up to a minute to tell the house. A hardware mute button can't be seen."
       },
       {
        "text": "Mute also ends a chat, a question waiting for your answer and a wake-word recording; after unmuting, say the wake word. A satellite needs **Upgrade satellite** for this."
@@ -6015,6 +6022,10 @@
      ]
     },
     {
+     "type": "p",
+     "text": "If you reach your house from outside through your own proxy or tunnel, there are no guests out there: a phone or browser has to be paired or signed in before Domovoi shows it anything."
+    },
+    {
      "type": "label",
      "role": "how",
      "text": "How to",
@@ -6420,7 +6431,7 @@
     },
     {
      "type": "p",
-     "text": "**Room satellites too.** The **Update Domovoi** question has a box, ticked: **Also upgrade the room satellites**. The house updates first; once it is back and healthy, each room's satellite is upgraded, one at a time, so the others keep listening. You can close the page. If the house update fails or rolls back, no satellite is touched. Any time a satellite is behind, this card also offers **Upgrade all satellites** (an admin) and then says how each room went. **Stop** lets the satellite being upgraded finish and starts no more. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once more. One that is switched off is offered again when it's back. Music in a room stops while its satellite restarts, then starts again. Phones and tablets used as rooms update through their app. On a Windows PC or Mac, the satellites wait until that part of the update is done too; if it doesn't finish, none is upgraded."
+     "text": "**Room satellites too.** The **Update Domovoi** question has a box, ticked: **Also upgrade the room satellites**. The house updates first; once it is back and healthy, each room's satellite is upgraded, one at a time, so the others keep listening. You can close the page. If the house update fails or rolls back, no satellite is touched. Any time a satellite is behind, this card also offers **Upgrade all satellites** (an admin) and then says how each room went. **Stop** lets the satellite being upgraded finish and starts no more. On this card, **Restart Domovoi** can't be pressed until the run is over. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once more. One that is switched off is offered again when it's back. Music in a room stops while its satellite restarts, then starts again. Phones and tablets used as rooms update through their app. On a Windows PC or Mac, the satellites wait until that part of the update is done too; if it doesn't finish, none is upgraded. If you start Setup from the Domovoi icon on the PC, Domovoi only notices once it is installing: let it finish before you press **Upgrade all satellites**."
     },
     {
      "type": "p",
@@ -6827,6 +6838,9 @@
       },
       {
        "text": "**Two Domovois in one browser** (yours and a relative's, both often `domovoi.local`): a paired browser's dashboard keeps each house's pairing, name and private chats apart. Browsers that aren't paired, the server switcher's saved list and Games don't yet. The first time you open the other house it may say \"This is a different Domovoi\"; enter that house's household token. A browser that got mixed up before the 1.6.2 update may need pairing once more. If the household token was changed and the browser lost its device key (cleared cookies, say), pair and then claim your person again (which may need an approval), and listens not yet sent and a guest Wi-Fi screen setting don't come back. A guest Wi-Fi screen set up through the server switcher may need turning on again. If 1.6.1 is put back, pair again, pick your name again and turn a guest Wi-Fi screen on again. This is a help against mix-ups, not protection from a house you don't trust."
+      },
+      {
+       "text": "**\"This isn't the house this page was opened on\"**: something else is answering at the address, usually because the computer changed Wi-Fi. The page has stopped sending and keeps what you typed; it carries on by itself when your house answers again. A hotel or proxy sign-in page may instead bring up **This page can't tell which house this is**, or leave the page unable to reach the house with no message. For your own proxy, let `/api/house` through without its sign-in. If your house was set up again from scratch, or put back to 1.6.1 or earlier, the message stays: if so, and you're on your home network, open what's here. If you meant to use the other house, press **Open what's here**, then **Yes, open it**, and only on a Wi-Fi you trust. It is not protection against someone who has been on your home network, or against a plugin you installed, and it does not cover a page you reload."
       },
       {
        "text": "**A word is said wrong**: [Say it like](node:voice)."

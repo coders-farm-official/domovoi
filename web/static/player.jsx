@@ -58,7 +58,13 @@ const RECENT_KEY = 'domovoi-player-recent';
 const RECENT_MAX = 60;
 // What is kept per house (House, auth.js).
 const _playerKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
-const _playerFreshHouse = () => (typeof House !== 'undefined' ? House.freshId() : null);
+const _playerCacheTag = () => (typeof House !== 'undefined' ? House.cacheTag() : null);
+// May the browser be given an address to load now? If not, the house is asked.
+const _playerHouseSafe = () => {
+  if (typeof House === 'undefined' || House.safe()) return true;
+  House.check(false);
+  return false;
+};
 
 /* ── URL builders (single source of truth for the new endpoints) ──────── */
 /* Media srcs must honor the selected server (ServerStore / API_BASE in
@@ -67,10 +73,11 @@ const _playerFreshHouse = () => (typeof House !== 'undefined' ? House.freshId() 
 const absMedia = (p) => (p && p.startsWith('/') ? `${API_BASE}${p}` : p);
 const playerUrls = {
   // `?h=` for a house new to this browser: its songs are cached apart from
-  // another house's (song #5 there is not song #5 here; sw.js).
+  // another house's (song #5 there is not song #5 here; sw.js). A random tag
+  // of this browser's, never the house's id: addresses are seen.
   audio: (trackId) => {
-    const house = _playerFreshHouse();
-    return absMedia(`/api/music/library/${trackId}/audio${house ? `?h=${house}` : ''}`);
+    const tag = _playerCacheTag();
+    return absMedia(`/api/music/library/${trackId}/audio${tag ? `?h=${tag}` : ''}`);
   },
   // Versioned (?v=, V059) through the shared builder, so a cover the
   // Cover Art Archive or an Undo changed is fetched anew (components.jsx).
@@ -229,8 +236,8 @@ const _upNextAddAt = (q, index) => {
 const OfflineCache = (() => {
   const META_KEY = 'domovoi-offline-meta';
   const cacheName = () => {
-    const house = _playerFreshHouse();
-    return house ? `domovoi-audio-v1-${house}` : 'domovoi-audio-v1';
+    const tag = _playerCacheTag();
+    return tag ? `domovoi-audio-v1-${tag}` : 'domovoi-audio-v1';
   };
   const DEFAULT_BUDGET_BYTES = 500 * 1024 * 1024; // 500 MB
 
@@ -297,6 +304,7 @@ const OfflineCache = (() => {
     const trackId = item.trackId;
     const url = playerUrls.audio(trackId);
     try {
+      if (typeof House !== 'undefined' && !House.safe() && !(await House.check(false))) return false;
       const resp = await fetch(url);
       if (!resp.ok) return false;
       const blob = await resp.clone().blob();
@@ -795,7 +803,10 @@ const _laController = (hooks) => {
     // A background tab's timers can be slowed to one a minute, past what
     // the house waits for; the sound arriving is not slowed.
     el.addEventListener('timeupdate', () => {
-      if (live() && Date.now() - lastBeat >= beatMs) beat();
+      if (!live()) return;
+      // Just woken: the sound can run before the tick does.
+      if (Date.now() - lastTick > LA_GONE_MS) hush();
+      if (Date.now() - lastBeat >= beatMs) beat();
     });
     el.addEventListener('error', () => { if (live()) dropped(); });
     el.addEventListener('ended', () => { if (live()) dropped(); });   // a live stream has no end
@@ -871,6 +882,11 @@ const _laController = (hooks) => {
     }
   };
 
+  // Something else answers at the house's address: stop listening to it.
+  if (typeof House !== 'undefined' && House.onState) {
+    House.onState((gone) => { if (gone) end({ tell: false }); });
+  }
+
   const stopTimers = () => {
     if (timer) clearInterval(timer);
     timer = null;
@@ -920,8 +936,11 @@ const _laController = (hooks) => {
       if (mine !== gen || !s || !a || s.room !== room) return;
       if (a.listening) { rejoined = false; lastHeard = Date.now(); release(); apply(a); return; }
       // Once, and again only when the last time was long enough ago to be
-      // another gap (not the house refusing to keep this browser).
-      if (a.reason === 'not_listening' && (!rejoined || Date.now() - rejoinedAt >= LA_GONE_MS)
+      // another gap (not the house refusing to keep this browser). Not for
+      // a hidden tab waiting for a tap (headphones pulled): it plays
+      // nothing, and joining again would keep it on the room's list.
+      const left = !!s.needsTap && typeof document !== 'undefined' && !!document.hidden;
+      if (a.reason === 'not_listening' && !left && (!rejoined || Date.now() - rejoinedAt >= LA_GONE_MS)
           && Date.now() - lastHeard < LA_REJOIN_WITHIN_MS) {
         // The house forgot this browser (asleep too long, a restart): join
         // again, quietly, once.
@@ -1490,6 +1509,23 @@ const PlaybackProvider = ({ children }) => {
 
   const current = index >= 0 && index < queue.length ? queue[index] : null;
 
+  // This browser's own player stops while something else answers. While it
+  // plays, the house is asked even with the tab in the background, so a
+  // song change there is as fresh as one in view.
+  React.useEffect(() => {
+    if (typeof House === 'undefined' || !House.onState) return;
+    if (House.keepAsking) {
+      House.keepAsking(() => {
+        const g = graphRef.current;
+        return !!g && g.els.some((el) => !el.paused);
+      });
+    }
+    House.onState((gone) => {
+      const g = graphRef.current;
+      if (gone && g) g.els.forEach((el) => { try { el.pause(); } catch {} });
+    });
+  }, []);
+
   // ── Listen along (a room's music, played here while it plays on) ────
   const [listening, setListening] = React.useState(null);
   const [listenNotice, setListenNotice] = React.useState(null);
@@ -1719,6 +1755,8 @@ const PlaybackProvider = ({ children }) => {
 
   /* ── Core: load an item into the active element and play ──────────── */
   const loadAndPlay = React.useCallback(async (item, { resumeSec = 0 } = {}) => {
+    // Nothing is loaded from whatever else answers at this address.
+    if (typeof House !== 'undefined' && House.foreign()) return;
     // Never two things at once: this browser's own music ends listening along.
     listenCtl.end();
     const g = buildGraph();
@@ -1758,13 +1796,15 @@ const PlaybackProvider = ({ children }) => {
     if (!g) return;
     const nextItem = queue[index + 1];
     const el = idleEl();
-    if (nextItem && el && el.src !== nextItem.src) {
+    // Not ahead of time unless the house has just answered.
+    if (nextItem && el && el.src !== nextItem.src && _playerHouseSafe()) {
       try { el.src = nextItem.src; el.load(); } catch {}
     }
   }, [queue, index]);
 
   /* Crossfade / gapless advance to a specific queue index. */
   const advanceTo = React.useCallback((nextIndex, { crossfade = false } = {}) => {
+    if (typeof House !== 'undefined' && House.foreign()) return;
     const g = graphRef.current;
     if (nextIndex < 0 || nextIndex >= queue.length) { stop(); return; }
     const nextItem = queue[nextIndex];
@@ -1968,6 +2008,7 @@ const PlaybackProvider = ({ children }) => {
    * with no metadata yet keeps the time as its default playback start
    * position (HTMLMediaElement), which play() honours. */
   const cueAt = React.useCallback((item, sec) => {
+    if (typeof House !== 'undefined' && House.foreign()) return;
     const g = buildGraph();
     if (!g || !item) return;
     const el = activeEl();
@@ -2372,6 +2413,8 @@ const PlaybackProvider = ({ children }) => {
   }, [queue, loadAndPlay, target]);
 
   function play() {
+    // A headset or lock-screen key reaches this with the card up.
+    if (typeof House !== 'undefined' && House.foreign()) return;
     if (listenCtl.active()) return;
     if (target.kind === 'room') { roomDid('resume', target.roomId); return; }
     const el = activeEl();

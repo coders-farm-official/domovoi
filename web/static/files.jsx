@@ -144,6 +144,7 @@ const TextEditorOverlay = ({ rel_path, onClose, fire, blockedReason = null }) =>
         // no-store: always read the file fresh. Without this a browser can
         // serve a cached (often empty, just-created) copy on reopen, making a
         // successful save look like it was lost.
+        if (typeof _houseNeeds === 'function' && _houseNeeds(false)) await houseReady(false);
         const r = await fetch(docTextUrl(rel_path), {
           cache: 'no-store', credentials: 'include', headers: apiHeaders(),
         });
@@ -1048,7 +1049,9 @@ const sendUploadFile = ({ libraryId, path, item, onConflict, onProgress }) => {
     library_id: libraryId, path: path || '', rel_path: item.rel,
     device_id: DeviceIdentity.id(), on_conflict: onConflict, reindex: 'false',
   });
-  const promise = new Promise((resolve, reject) => {
+  let stopped = false;   // cancelled while the house was being asked
+  const send = () => new Promise((resolve, reject) => {
+    if (stopped) { reject(Object.assign(new Error('cancelled'), { aborted: true })); return; }
     xhr.open('POST', `${API_BASE}/api/files/upload-stream?${q.toString()}`);
     xhr.withCredentials = true;
     const h = apiHeaders();
@@ -1069,7 +1072,10 @@ const sendUploadFile = ({ libraryId, path, item, onConflict, onProgress }) => {
     xhr.onabort = () => reject(Object.assign(new Error('cancelled'), { aborted: true }));
     xhr.send(item.file);
   });
-  return { promise, abort: () => { try { xhr.abort(); } catch { /* done already */ } } };
+  const dropped = () => { throw Object.assign(new Error('the connection to the server dropped'), { network: true }); };
+  const promise = typeof _houseNeeds === 'function' && _houseNeeds(true)
+    ? houseReady(true).then(send, dropped) : send();
+  return { promise, abort: () => { stopped = true; try { xhr.abort(); } catch { /* done already */ } } };
 };
 
 /* The queue. One batch at a time; `snap` is what the panel draws. */

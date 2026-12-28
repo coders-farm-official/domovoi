@@ -104,6 +104,7 @@ from typing import Any, Callable
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from domovoi.friend_houses import messages as wake_words
 from domovoi import lifecycle, room_devices
 from domovoi.config import settings
 from domovoi.db.repositories import (
@@ -1068,6 +1069,9 @@ class TimerDelivery:
         self._warned_unpaired: set[str] = set()
         self._last_prune: float | None = None
         self._closed = False
+        # The house's wake words, as last read (:meth:`_unheard`).
+        self._wake_phrases: list[str] | None = None
+        self._wake_read: asyncio.Task[None] | None = None
 
     # ── wiring ──────────────────────────────────────────────────────────
 
@@ -1251,6 +1255,8 @@ class TimerDelivery:
                 # not stay unsettled because the database blinked once.
                 log.warning("timer fires: resuming announcements after a restart failed: %s", e)
         popped = await ledger.pop_due(self._targets_for)
+        if popped:
+            await self._load_wake_phrases()
         sessions = self._sessions()
         new: list[_Fire] = []
         for rec, rows in popped:
@@ -1560,6 +1566,7 @@ class TimerDelivery:
                     target_room_id=room_id,
                     late_sec=(self._wall() - rec.due_at).total_seconds(),
                 )
+                line = self._unheard(line, rec.kind)
                 try:
                     self._speaking[room_id] = fid
                     try:
@@ -1791,7 +1798,10 @@ class TimerDelivery:
         ledger = self._ledger if self._ledger is not None else await self.ensure_ledger()
         now_wall = self._wall()
         sessions = self._sessions()
-        for rec, rows in await ledger.unsettled():
+        unsettled = await ledger.unsettled()
+        if unsettled:
+            await self._load_wake_phrases()
+        for rec, rows in unsettled:
             if rec.fire_id in self._fires:
                 continue
             fire = _Fire(rec=rec, ledger=ledger, fired_mono=self._clock(),
@@ -1813,6 +1823,32 @@ class TimerDelivery:
         for room in list(sessions):
             self.on_room_connected(room)
 
+    async def _load_wake_phrases(self) -> None:
+        """Read them as timers go off, waiting only a moment: a slow database
+        never holds an alarm, which then uses the last read."""
+        if self._wake_read is None or self._wake_read.done():
+            self._wake_read = asyncio.create_task(self._read_wake_phrases(),
+                                                  name="timer-wake-words")
+        await asyncio.wait({self._wake_read}, timeout=0.2)
+
+    async def _read_wake_phrases(self) -> None:
+        try:
+            # Bounded: a read that hangs must not stop every later one.
+            self._wake_phrases = await asyncio.wait_for(wake_words.wake_phrases(), 30.0)
+        except Exception as e:  # noqa: BLE001 — the last read stays
+            log.warning("timer fires: couldn't read the wake words: %s", type(e).__name__)
+
+    def _unheard(self, line: str, kind: str) -> str:
+        """``line`` without a whole wake phrase; an alarm that can't be
+        filtered still says that something went off."""
+        try:
+            said = wake_words.unheard(
+                line, self._wake_phrases or wake_words.known_wake_phrases())
+        except Exception as e:  # noqa: BLE001 — never said unfiltered
+            log.warning("timer fires: couldn't filter a line: %s", type(e).__name__)
+            said = ""
+        return said or ("Here's your reminder." if kind == "reminder" else "A timer is done.")
+
     async def shutdown(self, *, grace_sec: float = 1.0) -> None:
         """Stop every task. Rows stay pending/sending for the next boot's
         :meth:`resume_unsettled`.
@@ -1831,6 +1867,8 @@ class TimerDelivery:
         unwind (a ledger write in flight); one that takes longer is left
         behind rather than waited on."""
         self._closed = True
+        if self._wake_read is not None:
+            self._wake_read.cancel()
         tasks = [*self._tasks.values(), *self._aux]
         if tasks:
             _done, late = await asyncio.wait(tasks, timeout=grace_sec)

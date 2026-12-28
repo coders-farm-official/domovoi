@@ -897,3 +897,17 @@ def test_the_cli_prints_one_json_line(linux, capsys) -> None:
     out = capsys.readouterr().out.strip().splitlines()
     assert json.loads(out[-1])["started"] is True
     assert windows_side.main(["something"]) == 2
+
+
+def test_a_clock_stepped_back_a_little_keeps_the_holds(monkeypatch) -> None:
+    t = [1_800_000_000.0]
+    monkeypatch.setattr(windows_side, "_now", lambda: t[0])
+    req, _ = windows_side.make_request(on_this_pc=True)
+    windows_side.claim_request(req["id"])
+    windows_side._write_json(windows_side._MARK, {"at": t[0]})
+    t[0] -= 120
+    assert windows_side.step_running() is True
+    assert windows_side.linux_update_running() is True
+    t[0] -= 3600                                         # far off: stale
+    assert windows_side.step_running() is False
+    assert windows_side.linux_update_running() is False

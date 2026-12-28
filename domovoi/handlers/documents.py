@@ -630,7 +630,8 @@ class DocumentsHandler(Handler):
             ) + " Reading documents aloud still works.")
         waiting = await asyncio.to_thread(model_place.waiting_line, "qa")
         if waiting is not None:
-            return self._reply(ctx, waiting)
+            # A fixed line naming the assistant.
+            return self._reply(ctx, waiting).model_copy(update={"own_words": True})
         author, author_id = await self._speaker(ctx, session)
         state = letters.new_state(ask, author=author, author_id=author_id, room=ctx.satellite_room_id)
         await self._set(session, ctx, LETTER_KEY, state)

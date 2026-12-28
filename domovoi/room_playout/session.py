@@ -25,6 +25,7 @@ from domovoi import link_history
 from domovoi.room_playout import protocol as P
 from domovoi.room_playout.clock import now_us
 from domovoi.room_playout.service import RoomPlayout
+from domovoi.untrusted_text import shown
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +103,13 @@ class RoomAudioSession:
 
     # ── the socket ─────────────────────────────────────────────────────
     async def _refuse(self, reason: str) -> None:
-        log.warning("room-audio: refused %s (%s)", self.satellite_id, reason)
+        app = getattr(self.ws, "app", None)
+        await link_history.refresh_for(app, self.satellite_id)
+        known = link_history.is_known(app, self.satellite_id)
+        if not known:
+            log.info("room-audio: the refused device was %s", shown(self.satellite_id, 40))
+        log.warning("room-audio: refused %s (%s)",
+                    self.satellite_id if known else "(a device this house doesn't know)", reason)
         # For the room drawer (domovoi/link_history.py), and only for a
         # device the house knows: an unknown id can't grow this.
         if self.playout.registry.room_of(self.satellite_id) is not None:

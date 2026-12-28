@@ -82,10 +82,15 @@
  * left for its owner; once that house accepts a new token it is asked
  * again whether it knows this browser (rescue). The claim key, resume key
  * and guest screen key never go out under their bare names before a house
- * has shown it is theirs. Until the first answer nothing credentialed is sent; the tab asks
- * again before the state and co-editing sockets reconnect (not the Games
- * plugin's own socket) and after offline/visibility changes, and reloads if
- * a different house answers.
+ * has shown it is theirs. Until the first answer nothing credentialed is sent.
+ *
+ * AN OPEN TAB. The id it first gets is the house this page was opened on.
+ * It is asked again after offline, visibility, socket close and a failed
+ * request, when the last answer is older than MAX_AGE_MS, and before every
+ * write. Anything else answering (another id, or no id at all) holds every
+ * send, closes the sockets and puts a card over the page; the card goes
+ * when this house answers again. The page NEVER reloads itself into
+ * whatever answers: only the person can ("Open what's here", asked twice).
  *
  * This stops mix-ups between honest houses. It is no defence against a
  * hostile house served at the same address: its own page script reads all of
@@ -121,23 +126,33 @@ const House = (() => {
   const STAYS_HOME = ['domovoi-guest-wifi-screen', 'domovoi-guest-wifi-screen-id',
     'domovoi-listen-outbox'];
   const PROBE_TIMEOUT_MS = 8000;
-  const RELOAD_GAP_MS = 20 * 1000;
+  const MAX_AGE_MS = 10 * 1000;       // an answer older than this is asked again
+  const BEAT_MS = 8000;               // ... by itself while the tab is in view
 
   const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
   const set = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
   const drop = (k) => { try { localStorage.removeItem(k); } catch { /* private window */ } };
-  const base = () => get('domovoi-server') || '';
+  // A page that asks keeps the server it loaded with: another tab picking a
+  // different one must not move this tab's question away from its sends.
+  const loadedServer = asks ? get('domovoi-server') || '' : null;
+  const base = () => (loadedServer !== null ? loadedServer : get('domovoi-server') || '');
   const suffixed = (name) => (base() ? `${name}@${base()}` : name);
 
   let phase = asks ? 'unasked' : 'older';   // 'unasked' | 'known' | 'older'
   let id = null;
   let stale = false;       // ask again before the next send
   let staleSeq = 0;        // ... and how often that was said
-  let restarting = false;  // the page is reloading with the answer: send nothing
-  let foreign = false;     // another house answered: send nothing, reload
+  let opening = false;     // the person chose "Open what's here": send nothing
+  let foreign = false;     // something else answers: send nothing, show the card
+  let confirmedAt = 0;     // when this house last said its id
+  const stateListeners = [];
+  const sockets = new Set();
+  const tags = {};         // cache tags, when storage can't keep them
+  const busy = [];         // "still in use in the background" (keepAsking)
+  const backListeners = new Set();   // told when the house is heard again (onBack)
+  let missed = false;      // something was held since it was last heard
   let inflight = null;
   let readyPromise = null;
-  let renderedUnanswered = false;
   let retryTimer = null;
   let retryMs = 2000;
   const settleListeners = [];
@@ -153,8 +168,11 @@ const House = (() => {
     if (phase === 'unasked') { const h = get(lastKey()); return h && SHAPE.test(h) ? h : null; }
     return null;
   };
+  // The browser id left under its bare name for tabs still running the
+  // dashboard from before (move) is not something that still has to move.
+  const leftForOldTabs = (n) => n === 'domovoi-client-id' && get(n) === get('domovoi-house-shim');
   const hasOld = () => [TOKEN, 'domovoi-resume-key', 'domovoi-claim-key'].some((n) => get(suffixed(n)) !== null)
-    || IDENTITY.some((n) => get(n) !== null);
+    || IDENTITY.some((n) => get(n) !== null && !leftForOldTabs(n));
 
   // `name` (with its @server when it has one) as this house's.
   const key = (name) => {
@@ -210,6 +228,11 @@ const House = (() => {
       transfer(n, `${n}#${h}`, !viaSwitcher, overwrite);
       if (viaSwitcher) transfer(`${n}#legacy`, `${n}#${h}`, false);
     });
+    // A tab still running the old dashboard reads the bare id. Without one
+    // it makes a new id and, signed in as admin, registers it: this
+    // browser's device key is then replaced. Leave it the same id.
+    const mine = !viaSwitcher && get(`domovoi-client-id#${h}`);
+    if (mine && set('domovoi-client-id', mine)) set('domovoi-house-shim', mine);
     set(markerKey(h), 'adopted');
   };
 
@@ -217,7 +240,12 @@ const House = (() => {
   const timed = async (url, opts) => {
     const stop = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = stop ? setTimeout(() => stop.abort(), PROBE_TIMEOUT_MS) : null;
-    try { return await fetch(url, { ...opts, cache: 'no-store', ...(stop ? { signal: stop.signal } : {}) }); }
+    try {
+      // Never followed: these carry a token or a cookie.
+      const r = await fetch(url, { ...opts, cache: 'no-store', redirect: 'manual', ...(stop ? { signal: stop.signal } : {}) });
+      if (r.type === 'opaqueredirect') throw new TypeError('redirected');
+      return r;
+    }
     finally { if (timer) clearTimeout(timer); }
   };
 
@@ -243,7 +271,7 @@ const House = (() => {
       // The house is there but can't say: decide another day.
       if (r.status >= 500 && r.status !== 503) return 'later';
       const text = await r.text().catch(() => '');
-      if ((r.status === 401 || r.status === 403) && /x-device-token/i.test(text)) return 'refused';
+      if ((r.status === 401 || r.status === 403) && /x-device-token|"outside_home"/i.test(text)) return 'refused';
     } catch { /* no answer */ }
     return 'none';
   };
@@ -325,8 +353,11 @@ const House = (() => {
     const timer = stop ? setTimeout(() => stop.abort(), PROBE_TIMEOUT_MS) : null;
     try {
       const r = await fetch(`${base()}/api/house`, {
-        credentials: 'omit', cache: 'no-store', ...(stop ? { signal: stop.signal } : {}),
+        credentials: 'omit', cache: 'no-store', redirect: 'manual', ...(stop ? { signal: stop.signal } : {}),
       });
+      // Sent elsewhere (a proxy's or a network's sign-in page): not followed,
+      // and said so, since nothing is sent until it stops.
+      if (r.type === 'opaqueredirect') return { redirected: true };
       // No such route (an older house), or something in front that wants a
       // sign-in of its own: as before 1.6.2.
       if (r.status === 404 || r.status === 405 || r.status === 401 || r.status === 403) return { older: true };
@@ -338,33 +369,128 @@ const House = (() => {
     finally { if (timer) clearTimeout(timer); }
   };
 
-  const reload = () => {
-    try {
-      const last = Number(sessionStorage.getItem('domovoi-house-reload') || 0);
-      if (Date.now() - last < RELOAD_GAP_MS) {
-        const t = setTimeout(reload, RELOAD_GAP_MS);
-        if (t && typeof t.unref === 'function') t.unref();
-        return;
-      }
-      sessionStorage.setItem('domovoi-house-reload', String(Date.now()));
-    } catch { /* no sessionStorage: reload anyway */ }
-    try { window.location.reload(); } catch { /* no page */ }
-  };
-
   const retryLater = () => {
     if (retryTimer) return;
     try {
-      retryTimer = setTimeout(() => { retryTimer = null; probe(); }, retryMs);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        probe();
+      }, retryMs);
       if (retryTimer && typeof retryTimer.unref === 'function') retryTimer.unref();
     } catch { retryTimer = null; }
-    retryMs = Math.min(retryMs * 2, 15000);
+    retryMs = Math.min(retryMs * 2, foreign ? 5000 : 15000);
+  };
+
+  // ── The card (plain DOM: the room display has no components.jsx) ────
+  let card = null;
+  let cardKind = null;     // 'other' (another answerer) | 'turned' (redirected)
+  let stilled = [];
+  const el = (tag, style, text) => {
+    const node = document.createElement(tag);
+    node.style.cssText = style;
+    if (text) node.textContent = text;
+    return node;
+  };
+  // The page's own keyboard shortcuts stay quiet under the card.
+  const keys = (e) => { if (card) e.stopPropagation(); };
+  const hideCard = () => {
+    if (!card) return;
+    window.removeEventListener('keydown', keys, true);
+    stilled.forEach((n) => { n.inert = false; });
+    stilled = [];
+    card.remove();
+    card = null;
+  };
+  const showCard = (kind = 'other') => {
+    if (typeof document === 'undefined' || !document.body || !document.createElement) return;
+    if (card && cardKind === kind) return;
+    hideCard();
+    cardKind = kind;
+    const turned = kind === 'turned';
+    const title = turned ? 'This page can\u2019t tell which house this is'
+      : 'This isn\u2019t the house this page was opened on';
+    card = el('div', 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;'
+      + 'justify-content:center;padding:20px;overflow:auto;background:var(--canvas,#fff);color:var(--fg,#111)');
+    card.id = 'house-hold';
+    card.setAttribute('role', 'alertdialog');
+    card.setAttribute('aria-label', title);
+    const box = el('div', 'max-width:460px;font:15px/1.5 system-ui,sans-serif');
+    box.appendChild(el('h2', 'font-size:19px;margin:0 0 10px', title));
+    if (!turned) {
+      box.appendChild(el('p', 'margin:0 0 10px', 'Something else is answering at this address, so this '
+        + 'page has stopped sending. If you changed Wi-Fi, it carries on by itself when you\u2019re back. '
+        + 'What you typed is still on this page.'));
+      box.appendChild(el('p', 'margin:0 0 10px', 'If your house was just set up again from scratch, or put '
+        + 'back to an older version of Domovoi, this stays. If that is so and you\u2019re on your home network, '
+        + 'open what\u2019s here.'));
+    } else {
+      box.appendChild(el('p', 'margin:0 0 10px', 'The address it asks first, /api/house, is being sent '
+        + 'on to another page, so this page has stopped sending. What you typed is still on this page.'));
+      box.appendChild(el('p', 'margin:0 0 10px', 'This is usually a sign-in page in front of Domovoi: a '
+        + 'Wi-Fi network\u2019s, or a reverse proxy\u2019s. If the proxy is yours, let /api/house through '
+        + 'without its sign-in.'));
+    }
+    const row = el('div', 'display:flex;flex-wrap:wrap;gap:8px;margin-top:14px');
+    const button = (label, onClick) => {
+      const b = el('button', 'font:inherit;padding:8px 14px;border-radius:8px;cursor:pointer;'
+        + 'border:1px solid currentColor;background:transparent;color:inherit', label);
+      b.type = 'button';
+      b.addEventListener('click', onClick);
+      row.appendChild(b);
+      return b;
+    };
+    const sure = el('p', 'margin:12px 0 0;display:none', 'Only do this on a Wi-Fi you trust. What is here '
+      + 'can read the sign-ins this browser has saved for every Domovoi at this address, and what you '
+      + 'typed on this page is lost.');
+    button('Check again', () => { probe(); });
+    // Nothing to open where no house has answered.
+    if (!turned) {
+      const first = button('Open what\u2019s here', () => {
+        first.style.display = 'none';
+        second.style.display = '';
+        sure.style.display = '';
+      });
+      const second = button('Yes, open it', () => {
+        opening = true;      // nothing goes out as the page leaves
+        try { window.location.reload(); } catch { /* no page */ }
+      });
+      second.style.display = 'none';
+    }
+    box.appendChild(row);
+    if (!turned) box.appendChild(sure);
+    card.appendChild(box);
+    // The page underneath keeps what was typed but takes no more.
+    stilled = Array.from(document.body.children || []).filter((n) => !n.inert);
+    stilled.forEach((n) => { n.inert = true; });
+    document.body.appendChild(card);
+    window.addEventListener('keydown', keys, true);
+    // A full-screen video would cover the card.
+    try { if (document.fullscreenElement) document.exitFullscreen(); } catch { /* */ }
+  };
+
+  const tell = () => stateListeners.forEach((fn) => { try { fn(foreign); } catch { /* one listener */ } });
+  const setForeign = (on) => {
+    if (on === foreign) return;
+    foreign = on;
+    if (on) {
+      retryMs = 2000;
+      sockets.forEach((ws) => { try { ws.close(); } catch { /* closing already */ } });
+      showCard();
+    } else {
+      hideCard();
+    }
+    tell();
+    // Back again: what was refused meanwhile is read again.
+    if (!on) settleListeners.forEach((fn) => { try { fn(); } catch { /* one listener */ } });
   };
 
   const probe = () => {
     if (inflight) return inflight;
     inflight = (async () => {
       const seq = staleSeq;
-      const answer = await ask();
+      let answer = await ask();
+      const turned = !!(answer && answer.redirected);
+      if (turned) answer = null;
       if (phase === 'unasked') {
         let settled = false;
         if (answer && answer.older) { phase = 'older'; settled = true; }
@@ -374,31 +500,97 @@ const House = (() => {
           if (decided) { id = answer.id; phase = 'known'; set(lastKey(), id); settled = true; }
         }
         if (!settled) retryLater();
-        // The page rendered without an answer: start it again with one.
-        else if (renderedUnanswered) { restarting = true; reload(); }
-        else settleListeners.forEach((fn) => { try { fn(); } catch { /* one listener */ } });
+        else {
+          confirmedAt = Date.now();
+          settleListeners.forEach((fn) => { try { fn(); } catch { /* one listener */ } });
+        }
       } else if (answer) {
+        // Any other id, or none at all, is not this page's house.
         const same = phase === 'known' ? answer.id === id : !!answer.older;
         if (seq === staleSeq) stale = false;       // said again meanwhile: ask again
-        foreign = !same;
-        if (foreign) reload();
+        if (same) confirmedAt = Date.now();
+        setForeign(!same);
+        if (foreign) retryLater();
+      } else {
+        stale = true;                              // can't reach the house: hold
+        if (foreign) retryLater();
+      }
+      // The other house's card outranks this one.
+      if (!foreign) {
+        if (turned) showCard('turned');
+        else if (answer) hideCard();
       }
       inflight = null;
+      // Heard again after holding (the card, or no answer): what could not
+      // be sent or read meanwhile is tried again.
+      if (!answer || foreign || phase === 'unasked') missed = true;
+      // (Only where the house has an id: elsewhere any answer looks alike.)
+      else if (missed && !stale && phase === 'known') {
+        missed = false;
+        backListeners.forEach((fn) => { try { fn(); } catch { /* one listener */ } });
+      }
     })();
     return inflight;
   };
 
-  const blocked = () => asks && (phase === 'unasked' || stale || foreign || restarting);
-  // True once something may be sent. A stale tab asks again first (twice
-  // when it was said stale while a question was already out).
-  const ensure = () => (blocked()
-    ? probe().then(() => (stale && !foreign && phase !== 'unasked' ? probe() : null)).then(() => !blocked())
-    : Promise.resolve(true));
+  const blocked = () => asks && (phase === 'unasked' || stale || foreign || opening);
+  const aged = () => asks && phase !== 'unasked' && Date.now() - confirmedAt > MAX_AGE_MS;
+  // May something go out this instant, without asking?
+  const safe = () => !blocked() && !aged();
+  // Must the house be asked before this send? (Always before a write.)
+  const needs = (writes) => asks && (!!writes || !safe());
+  // Resolves true once it may go out. A send made ready for one house is
+  // not sent to another that turns out to answer.
+  const check = (writes) => {
+    if (!needs(writes)) return Promise.resolve(true);
+    if (opening) return Promise.resolve(false);    // the page is leaving
+    const assumed = current();
+    return probe()
+      .then(() => (stale && !foreign && phase !== 'unasked' ? probe() : null))
+      .then(() => !blocked() && (assumed === null || current() === assumed));
+  };
+
+  // For the page's plain scripts (index.html's version check).
+  if (asks) window.DomovoiHouseSafe = safe;
+
+  // Every socket this page opens (the state socket, co-editing, the support
+  // terminal, plugins') goes through here: none opens while held, and all
+  // are closed when something else answers.
+  if (asks) {
+    try {
+      const Native = globalThis.WebSocket;
+      if (typeof Native === 'function') {
+        const Guarded = function WebSocket(url, protocols) {
+          if (!safe()) {
+            const refused = new Native(url);        // no token offered, and
+            try { refused.close(); } catch { /* */ } // closed before it opens
+            check(false);
+            return refused;
+          }
+          const ws = protocols === undefined ? new Native(url) : new Native(url, protocols);
+          sockets.add(ws);
+          try { ws.addEventListener('close', () => sockets.delete(ws)); } catch { /* a stub */ }
+          return ws;
+        };
+        Guarded.prototype = Native.prototype;
+        Object.assign(Guarded, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
+        globalThis.WebSocket = Guarded;
+      }
+    } catch { /* no sockets here */ }
+    try {
+      const beat = setInterval(() => {
+        if (phase !== 'unasked' && !opening
+            && (typeof document === 'undefined' || document.visibilityState !== 'hidden'
+              || busy.some((fn) => { try { return fn(); } catch { return false; } }))) probe();
+      }, BEAT_MS);
+      if (beat && typeof beat.unref === 'function') beat.unref();
+    } catch { /* no timers: sends still ask by age */ }
+  }
 
   if (asks) {
     try {
       const again = () => { if (phase !== 'unasked') { stale = true; staleSeq += 1; } };
-      const back = () => { again(); ensure(); };
+      const back = () => { again(); probe(); };
       window.addEventListener('offline', again);
       window.addEventListener('online', back);
       document.addEventListener('visibilitychange', () => {
@@ -410,31 +602,54 @@ const House = (() => {
   return {
     key,
     suffixed,
-    ensure,
+    server: base,
+    check,
+    needs,
+    safe,
     blocked,
     // Nothing naming this person may be put on a request.
-    hold: () => asks && (phase === 'unasked' || foreign || restarting),
+    hold: () => blocked(),
+    // Not known yet, or something else answering.
+    away: () => asks && (phase === 'unasked' || foreign || opening),
+    foreign: () => foreign,
+    onState(fn) { stateListeners.push(fn); },
+    // `fn()` once the house is heard again after a hold. Returns the undo.
+    onBack(fn) {
+      backListeners.add(fn);
+      return () => { backListeners.delete(fn); };
+    },
+    // `fn()` true: ask by itself even while the tab is out of view.
+    keepAsking(fn) { busy.push(fn); },
+    // A random tag of this browser's own for a house it started fresh, to
+    // cache its audio apart. Never the house id: it goes out in addresses.
+    cacheTag() {
+      const h = current();
+      const mark = h ? get(markerKey(h)) : null;
+      if (!mark || mark === 'adopted') return null;
+      const at = `domovoi-cache-tag#${h}`;
+      let tag = get(at) || tags[at];
+      if (!tag || !/^[0-9a-f]{16}$/.test(tag)) {
+        tag = '';
+        while (tag.length < 16) tag += Math.floor(Math.random() * 16).toString(16);
+        tags[at] = tag;
+        set(at, tag);
+      }
+      return tag;
+    },
     // Resolves after the first answer, or the first silence.
     ready() {
       if (!asks) return Promise.resolve();
-      if (!readyPromise) {
-        readyPromise = probe().then(() => { if (phase === 'unasked') renderedUnanswered = true; });
-      }
+      if (!readyPromise) readyPromise = probe();
       return readyPromise;
     },
-    markStale() { if (asks && phase !== 'unasked') { stale = true; staleSeq += 1; } },
+    // A send that got no answer (or a socket that closed): asked again, and
+    // what was not sent or read is tried again once the house is heard.
+    markStale() { if (asks && phase !== 'unasked') { stale = true; staleSeq += 1; missed = true; } },
     // This house accepted `token`: see rescue.
     accepted(token) {
       return asks && phase === 'known' ? rescue(id, token).catch(() => {}) : Promise.resolve();
     },
     onSettle(fn) { settleListeners.push(fn); },
-    // The house's id when it started fresh in this browser (its audio is
-    // cached apart), else null.
-    freshId() {
-      const h = current();
-      const mark = h ? get(markerKey(h)) : null;
-      return mark && mark !== 'adopted' ? h : null;
-    },
     // This browser holds another house's pairing for this address. (A bare
     // token this house refused is not proof of another house.)
     otherRemembered() {
@@ -452,10 +667,11 @@ const House = (() => {
   };
 })();
 
-// A request that waits for the house to be known, and fails like an
-// unreachable server when it is not answering. No extra tick otherwise.
-const houseGated = (send) => (House.blocked()
-  ? House.ensure().then((ok) => {
+// A request that waits until this house has answered (asked again before a
+// write), and fails like an unreachable server otherwise. No extra tick
+// when nothing has to be asked.
+const houseGated = (send, writes) => (House.needs(writes)
+  ? House.check(writes).then((ok) => {
     if (!ok) throw new TypeError('Failed to fetch');
     return send();
   })
@@ -469,6 +685,11 @@ const Auth = (() => {
   // back never shows the password or the error of the one before it.
   let modalSeq = 0;
   let pairModalOpen = false;
+  // The server said this browser is outside the home network and not yet
+  // signed in or paired: the pair prompt says so, and opens once by itself.
+  // Cleared by an answer that shows otherwise; the opening is not repeated.
+  let outsideHome = false;
+  let outsideAsked = false;
   // Why the login modal is up, when it is not the usual "an admin action
   // needs you": 'sign-out' (logout, below). The modal says so.
   let loginReason = null;
@@ -556,9 +777,9 @@ const Auth = (() => {
     String(value == null ? '' : value).trim().toLowerCase()
       .replace(/[\s_-]+/g, '-').replace(/^-+|-+$/g, '');
 
-  const base = () => {
-    try { return localStorage.getItem('domovoi-server') || ''; } catch { return ''; }
-  };
+  // The same server House asks about: a sign-in or a token never goes to one
+  // this tab has not asked (another tab may have picked a different one).
+  const base = () => House.server();
 
   // One stored token per server: the household token of the box that
   // served the page (same-origin, '') and, separately, of each selected
@@ -637,12 +858,13 @@ const Auth = (() => {
   const waitLeftMs = () => Math.max(0, readWaitUntil() - Date.now());
   // The token that may go out now: the stored one, unless the server
   // refused it or asked this address to wait.
-  const usableDeviceToken = () => {
-    if (House.hold()) return null;
+  const pairedToken = () => {
     const stored = readDeviceToken();
     if (!stored || readRefused() === stored || waitLeftMs() > 0) return null;
     return stored;
   };
+  // ... and only while this house is the one known to be answering.
+  const usableDeviceToken = () => (House.hold() ? null : pairedToken());
 
   // The core's and the web's own device-tier refusals, word for word
   // (domovoi/admin_auth.py): the only bodies that mean "this household token
@@ -656,6 +878,9 @@ const Auth = (() => {
     if (status !== 401 && status !== 403) return false;
     try {
       const j = JSON.parse(String(text || ''));
+      // From outside the home the server answers a token it doesn't take
+      // with its sign-in-or-pair refusal instead (domovoi/outside_gate.py).
+      if (status === 401 && j.code === 'outside_home') return true;
       return typeof j.detail === 'string' && SERVER_DEVICE_REFUSALS.indexOf(j.detail) !== -1;
     } catch { return false; }
   };
@@ -726,7 +951,7 @@ const Auth = (() => {
                    ...(extraHeaders || {}) },
         credentials: 'include', // receive/carry the GET-state cookie
         body: JSON.stringify(body || {}),
-      }));
+      }), true);
     } catch (e) {
       const err = new Error('the Domovoi server did not answer');
       err.status = 0;
@@ -755,7 +980,7 @@ const Auth = (() => {
       const r = await houseGated(() => fetch(`${base()}/api/auth/device-token`, {
         headers: { Authorization: `Bearer ${token}` },
         credentials: 'include',
-      }));
+      }), true);
       if (!r.ok) return false;
       const data = await r.json();
       if (data && data.token) {
@@ -843,7 +1068,7 @@ const Auth = (() => {
         const r = await houseGated(() => fetch(`${base()}/api/auth/status`, {
           credentials: 'include', cache: 'no-store',
           headers: { Authorization: `Bearer ${held}` },
-        }));
+        }), true);
         if (r.ok) data = await r.json();
       } catch { /* no answer */ }
       idleCheck = null;
@@ -1012,7 +1237,12 @@ const Auth = (() => {
     notify();
   };
 
-  House.onSettle(() => { credentialVersion += 1; notify(); });
+  House.onSettle(() => {
+    credentialVersion += 1;
+    notify();
+    // A page drawn before the house answered never got its sign-in status.
+    if (!status) { try { Promise.resolve(Auth.refreshStatus()).catch(() => {}); } catch { /* */ } }
+  });
 
   return {
     get token() { return token; },
@@ -1021,6 +1251,20 @@ const Auth = (() => {
     get modalSeq() { return modalSeq; },
     get loginReason() { return loginReason; },
     get pairModalOpen() { return pairModalOpen; },
+    get outsideHome() { return outsideHome; },
+    noteOutsideHome() {
+      if (!outsideHome) { outsideHome = true; notify(); }
+      if (outsideAsked) return;
+      outsideAsked = true;
+      this.requestPairing();
+    },
+    // A change got an answer other than the outside refusal: this browser is
+    // home again, or signed in or paired.
+    noteHomeAnswer() {
+      if (!outsideHome) return;
+      outsideHome = false;
+      notify();
+    },
     get status() { return status; },
     get credentialVersion() { return credentialVersion; },
     // Why the last sign-out did not go through, or null (logout()).
@@ -1101,13 +1345,17 @@ const Auth = (() => {
     // The token that goes out now (header, socket, media URLs): null when
     // none is stored, when the server refused it, or while it asked this
     // address to wait.
-    deviceToken: () => usableDeviceToken(),
+    // (Kept while the house is only being asked again: a page that rebuilds
+    // its socket when the token changes must not. No socket opens meanwhile,
+    // House guards that.)
+    deviceToken: () => (House.away() ? null : pairedToken()),
     // This page uses `token` and keeps it in memory only (see memoryToken).
     holdDeviceTokenInMemory: (token) => {
       memoryToken = storableDeviceToken(token);
       memoryRefused = null;
     },
-    isPaired: () => !!usableDeviceToken(),
+    // Still paired while the house is only being asked again.
+    isPaired: () => !House.away() && !!pairedToken(),
     // This browser remembers another house at this address (the pair prompt).
     otherHouseRemembered: () => House.otherRemembered(),
     // A localStorage key for the current server, as the household token's
@@ -1182,7 +1430,7 @@ const Auth = (() => {
         r = await houseGated(() => fetch(`${base()}${TOKEN_CHECK_PATH}`, {
           credentials: 'omit', cache: 'no-store',
           headers: { [DEVICE_TOKEN_HEADER]: clean, 'X-Requested-With': 'XMLHttpRequest' },
-        }));
+        }), true);
         text = await r.text().catch(() => '');
       } catch { return { kind: 'unavailable' }; }
       if (r.ok || r.status === 404) return { kind: 'accepted' };
@@ -1429,7 +1677,7 @@ const Auth = (() => {
           method: 'POST',
           headers: { ...this.headers(), 'X-Requested-With': 'XMLHttpRequest' },
           credentials: 'include',
-        }));
+        }), true);
       } catch { answer = null; }
       // Signed out only when the server says so (2xx), or says there was
       // nothing left to end (401: the session had already gone). Anything

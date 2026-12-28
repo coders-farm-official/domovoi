@@ -242,8 +242,9 @@ async def test_sdk_http_refuses_a_model_request_with_ai_off(env_file) -> None:
             # httpx errors sees "the model isn't reachable", not a 500.
             assert isinstance(e.value, httpx.ConnectError)
             assert isinstance(e.value, ai_features.AITurnedOffConnectError)
-            # Asking what is installed, and every other host, stay open.
-            assert (await c.get("http://127.0.0.1:11434/api/tags")).status_code == 200
+            # Asking what is installed is refused too; every other host stays open.
+            with pytest.raises(ai_features.AITurnedOff):
+                await c.get("http://127.0.0.1:11434/api/tags")
             assert (await c.get("http://127.0.0.1:6370/v1/health")).status_code == 200
 
 

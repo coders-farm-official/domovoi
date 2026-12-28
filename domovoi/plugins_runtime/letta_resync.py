@@ -56,12 +56,15 @@ async def resync_tools() -> dict[str, Any]:
     the stub Letta client has no tool surface and a deployment that never
     enabled chat has no agents to resync.
     """
+    from domovoi import ai_features
     from domovoi.clients.letta import get_letta_client
     from domovoi.config import settings
     from domovoi.letta_tools import build_chat_tool_sources
 
     if settings.use_stubs or not settings.chat_mode_enabled:
         return {"skipped": True, "reason": "stubs or chat mode disabled"}
+    if ai_features.turned_off():
+        return {"skipped": True, "reason": "AI features are off"}
 
     client = get_letta_client()
     sources = sanitize_sources(build_chat_tool_sources())

@@ -406,11 +406,14 @@ async def test_friend_reply_keeps_its_own_history_line(cards_handler, db_session
     assert logged == f"Sam played {sdk.STAND_IN}." and "jarvis" not in r.text.lower()
 
 
-async def test_a_plugin_without_the_permission_is_untouched(cards_handler, db_session) -> None:
+async def test_a_plugin_without_the_permission_keeps_its_own_words(cards_handler, db_session) -> None:
+    """Its history is its words as written; only what a room hears is
+    without the wake phrase, like any plugin's."""
     make, Response = cards_handler
     make(lambda: Response(text="Sam played as Hey Jarvis."), permitted=False)
     r, logged, _ = await _turn(db_session)
-    assert r.text == "Sam played as Hey Jarvis." and logged == r.text and r.history_text is None
+    assert "jarvis" not in r.text.lower() and r.text.startswith("Sam played as")
+    assert logged == "Sam played as Hey Jarvis." and r.history_text is None
 
 
 async def test_the_chat_model_gets_the_stand_in(monkeypatch) -> None:

@@ -566,9 +566,12 @@ def _fan_out(app: Any, response: Response, room: str, thread_id: int | None = No
     sessions = getattr(getattr(app, "state", None), "active_sessions", None) or {}
 
     async def _announce(target: Any, target_room: str) -> None:
+        from domovoi.friend_houses.messages import say_saved
+
         try:
+            # Said in other rooms: without a wake word one of them listens for.
             await target.announce(
-                message, kind="user",
+                await say_saved(message) or ".", kind="user",
                 origin=held_announcements.Origin("chat", ask_room=room, thread_id=thread_id))
         except Exception as e:  # noqa: BLE001
             log.warning("phone voice: intercom from %s to %s failed: %s", room, target_room, e)

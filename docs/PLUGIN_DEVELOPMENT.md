@@ -2029,8 +2029,8 @@ is `auto`, which the core resolves to its current LAN address.
   questions are off (Settings → Chat & AI → Models, `AI_FEATURES=false`), every request
   to this box's Ollama (any host on port 11434, or the core's `OLLAMA_URL`)
   raises `ai_features.AITurnedOffConnectError` (an `AITurnedOff` and an
-  `httpx.ConnectError`) before anything is sent, except its read-only
-  listings `/api/tags`, `/api/ps` and `/api/version`: the native API and
+  `httpx.ConnectError`) before anything is sent, its read-only
+  listings `/api/tags`, `/api/ps` and `/api/version` included: the native API and
   the OpenAI-compatible `/v1/chat/completions`, `/v1/completions`,
   `/v1/embeddings` alike. Every other host stays open. Treat it like Ollama being down: skip the
   step (a summary, a generated answer) and keep what works without it.
@@ -2133,6 +2133,12 @@ async def bulk_import(...): ...
 | admin (default, no decorator) | an admin Bearer | code-adjacent or physical-effect actions, long server-side jobs, deleting what the household cannot get back | library reindex / enrich, `git pull`, satellite restart, deleting a person or an audio file |
 | `@device_endpoint` | the household `X-Device-Token` (every paired browser, phone and satellite sends it) or an admin Bearer | daily household actions — playing, favoriting, saving and editing the household's own lists, making the server fetch a URL the caller chose (the outbound-URL check still applies) | playback and the room queue, podcast subscribe / unsubscribe / poll, news feeds, playlists, saving a document |
 | `@open_endpoint` | anyone who can reach the port | only what must work with no credential at all | the kiosk transport row |
+
+A caller from outside the home network (a household's own proxy or tunnel)
+needs the household token or an admin session before any route, an
+`@open_endpoint` one included: a webhook that arrives from the internet with
+neither is refused `401` with `code: "outside_home"`
+([SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#reaching-your-house-from-outside)).
 
 `@device_endpoint` answers exactly like the core's device-tier routes: `401`
 with nothing, `403` on the dashboard cookie alone (rendering a page is not
@@ -2801,8 +2807,9 @@ await ctx.sdk.speech.announce("kitchen", line)   # filtered the same way
 For a plugin with the `friend_houses` permission, `sdk.speech.announce` and
 `render` filter **every** line, a plain `str` too, in case a friend's
 words reached it some other way, with the same rules as a friend's
-message read aloud: wake phrases and anything that sounds like the
-assistant's name are taken out, and the line stops at 400 characters
+message read aloud: whole wake phrases are taken out (a name that only
+sounds close stays; every plugin's replies and spoken lines lose the wake
+words the house listens for), and the line stops at 400 characters
 (ending "…"). **The same goes for every reply your voice handlers give**:
 the room hears `Response.text` filtered, and unless you set
 `history_text` the chat history, the conversation log and the chat model

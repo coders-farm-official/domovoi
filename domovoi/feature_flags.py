@@ -51,6 +51,15 @@ _WEB = "web/backend/api/"
 _FH = "domovoi/friend_houses/"
 
 FLAGS: tuple[Flag, ...] = (
+    Flag("house_check_speech",
+         "GET /api/house-check carries the speech watchdog's timeouts; the open "
+         "health answer no longer does.",
+         code=(("domovoi/house_check.py", '"speech": _speech_detail()'),)),
+    # ── Sign-in from outside the home ───────────────────────────────
+    Flag("outside_signin",
+         "A caller from outside the home network must be paired or signed in; "
+         "the refusal carries code outside_home.",
+         code=(("domovoi/outside_gate.py", 'CODE = "outside_home"'),)),
     # ── Photos and people ───────────────────────────────────────────
     Flag("face_thumbs", "The server's own picture of one face.",
          routes=("GET /api/faces/face/{face_id}/thumb",)),
@@ -71,6 +80,9 @@ FLAGS: tuple[Flag, ...] = (
     Flag("held_announcements", "Announcements held for a call: after_call, held and their state.",
          routes=("GET /api/satellites/announcements/held",),
          code=(("domovoi/main.py", '"after_call"'), ("domovoi/main.py", '"held"'))),
+    Flag("muted_refusal",
+         "A drop-in or listen-in to a muted microphone is refused with code target_muted.",
+         code=(("domovoi/mic_state.py", 'CODE = "target_muted"'),)),
     Flag("ringing_person", "Satellites say when a room is ringing someone's phone.",
          code=(("web/backend/schemas.py", "ringing_person"),)),
     Flag("admin_adds_self",
@@ -108,6 +120,8 @@ FLAGS: tuple[Flag, ...] = (
          routes=("GET /api/satellites/{satellite_id}/problems",)),
     Flag("house_id", "Which house this is, asked openly before anything is sent.",
          routes=("GET /api/house",)),
+    Flag("settings_problem", "Health says when the settings file couldn't be read.",
+         code=(("web/backend/schemas.py", "settings_problem"),)),
     Flag("build_info", "The build's commit and channel.",
          routes=("GET /api/capabilities/build",)),
     # ── Models ──────────────────────────────────────────────────────
@@ -121,6 +135,9 @@ FLAGS: tuple[Flag, ...] = (
                ("web/backend/schemas.py", "confirm_internet_model"),
                ("domovoi/main.py", "model_agreement_withdraw"), ("domovoi/main.py", "server_note"),
                ("domovoi/main.py", "model_agreement_give"))),
+    Flag("model_agreement_keys", "An agreement names the model and server its card showed.",
+         code=(("domovoi/main.py", "model_agreement_give_keys"),
+               (_WEB + "models.py", "model_agreement_keys"))),
     # ── Room socket (ready.features) ────────────────────────────────
     Flag("hang_up_while_opening",
          "A wake while a call is still opening is heard, and only \"hang up\" is acted on.",
