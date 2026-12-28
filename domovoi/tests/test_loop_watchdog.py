@@ -1210,13 +1210,13 @@ def test_a_probe_dropped_on_a_stalled_loop_is_never_awaited_twice(tmp_path, behi
     with Gated(tmp_path, probe=probe) as g:
         g.loop.set_exception_handler(lambda _loop, ctx: errors.append(ctx))
         g.wd._probe_last = None
-        g.wd._check_probe(g.loop, 0.0)              # sent to a loop not running yet
+        g.wd._check_probe(g.loop, 1.0)              # sent to a loop not running yet
         assert g.wd._probe_fut is not None
         g.wd._probe_last = 1000.0
         if behind:
             g.loop.call_soon(g.wd._drop_probe)      # after the task is made
         else:
-            g.wd._check_probe(g.loop, 11.0)         # no answer in time: dropped
+            g.wd._check_probe(g.loop, 12.0)         # no answer in time: dropped
             assert g.wd._probe_fut is None
         g.loop.run_until_complete(asyncio.sleep(0.05))
         gc.collect()
