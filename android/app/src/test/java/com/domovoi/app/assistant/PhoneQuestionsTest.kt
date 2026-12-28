@@ -19,7 +19,7 @@ class PhoneQuestionsTest {
     private val nowMs = now.toInstant().toEpochMilli()
     private val style = ClockStyle(la, Locale.US, is24Hour = false)
 
-    private fun inputs(phone: PhoneContext) = PhoneAnswerInputs(now, style, phone, "Gemma 4 E2B", LlmBackend.CPU)
+    private fun inputs(phone: PhoneContext) = PhoneAnswerInputs(now, style, phone, LlmBackend.CPU)
 
     private fun say(q: PhoneQuestion, phone: PhoneContext): String = runBlocking {
         (PhoneQuestions.answer(q, inputs(phone)) as PhoneAnswer.Said).text
@@ -118,7 +118,7 @@ class PhoneQuestionsTest {
         val which = say(PhoneQuestion.WHICH_MODEL, phone)
         // A model's name is shown only in a reply's details, and in the phone's model settings.
         assertFalse(which, which.contains("Gemma"))
-        assertEquals("I'm Domovoi, running on this phone's CPU, with no internet. The model's name is under \"model settings\" at the top of this chat.", which)
+        assertEquals("I'm Domovoi, running on this phone's CPU, with no internet.", which)
         phone.reader.device = DeviceReading("samsung", "SM-F946B", "16", 36, 11_500_000_000)
         assertEquals("This is a Samsung SM-F946B on Android 16, with 12 GB of memory.", say(PhoneQuestion.PHONE_MODEL, phone))
     }

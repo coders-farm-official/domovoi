@@ -116,7 +116,7 @@ class PhoneChatControllerTest {
         assertNotNull(a.firstTextMs)
         val which = c.ask("which model are you").text
         assertFalse("no model name in the answer", which.contains("Test LLM"))
-        assertEquals("which model", "I'm Domovoi, running on this phone's CPU, with no internet. The model's name is under \"model settings\" at the top of this chat.", which)
+        assertEquals("which model", "I'm Domovoi, running on this phone's CPU, with no internet.", which)
         assertTrue("no model was loaded for them", engines.isEmpty())
         assertNull("a phone reading is never reported", c.draftReport(c.state.value.conversation, 1))
     }
