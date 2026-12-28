@@ -32,6 +32,7 @@ Stdlib, :mod:`domovoi.config_env_writer`, :mod:`domovoi.egress` and
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 import os
@@ -41,7 +42,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
-from domovoi import config_env_writer, egress, net_safety
+from domovoi import config_env_writer, egress, net_safety, settings_file
 
 log = logging.getLogger(__name__)
 
@@ -153,18 +154,25 @@ def _from(values: Mapping[str, str]) -> Endpoint:
     )
 
 
-def _file_values(path: Path) -> dict[str, str]:
+def _file_values(path: Path) -> tuple[dict[str, str], bool]:
+    """The server choice as the file has it. A file that can't be read, or
+    that was there and is now empty or gone, leaves the last one standing."""
+    last = settings_file.kept.get(str(path))
     try:
-        if not path.is_file():
-            return {}
+        if not path.is_file() or (last is not None and path.stat().st_size == 0):
+            return dict(last or {}), last is None and not path.exists()
         from dotenv import dotenv_values
 
-        return {
+        if "\0" in path.read_text(encoding="utf-8-sig"):  # what a power cut leaves
+            return dict(last or {}), False
+        values = {
             k.upper(): v for k, v in dotenv_values(path).items()
             if k.upper() in FIELDS.values() and v is not None
         }
     except (OSError, ValueError, UnicodeDecodeError):
-        return {}
+        return dict(last or {}), False
+    settings_file.kept[str(path)] = values
+    return dict(values), True
 
 
 def current() -> Endpoint:
@@ -183,8 +191,10 @@ def current() -> Endpoint:
     cached = _cache
     if cached is not None and cached[0] == key:
         return cached[1]
-    value = _from({**_file_values(Path(path)), **env})
-    _cache = (key, value)
+    values, read = _file_values(Path(path))
+    value = _from({**values, **env})
+    if read:  # a failed read is tried again at the next call
+        _cache = (key, value)
     return value
 
 
@@ -389,6 +399,35 @@ def confirmations(url: str, where: str) -> list[dict[str, str]]:
     return out
 
 
+def online_by_name(url: object) -> bool:
+    """Whether the consent gate takes ``url``'s host for the internet on the
+    name alone (a dotted name), whatever address it resolves to
+    (``model_place.placement``)."""
+    host = urlsplit(str(url or "")).hostname
+    return bool(host) and not egress.is_local_host(host)
+
+
+def agreeing_keys(changes: Mapping[str, str]) -> list[str]:
+    """The ``model@server`` keys a save of ``changes`` agrees to: every model
+    in it that the gate will take for the internet. Its cards name these."""
+    from domovoi import model_place
+
+    if changes.get("llm_kind") != OPENAI:
+        return []
+    url = changes.get("llm_openai_url") or ""
+    online = bool(changes.get("llm_internet_ok")) or (
+        online_by_name(url) and not egress.internet_turned_off())
+    models = {changes.get(f"llm_openai_{n}") for n in ("model", "tool_model", "vision_model")}
+    return sorted(f"{model_place.model_name(m, exact=True)}@{model_place.server_id(url)}"
+                  for m in models if m and (online or model_place.cloud_name(m)))
+
+
+def confirm_mark(keys: list[str]) -> str:
+    """What ties a card's code to the keys it showed, so that a "yes" sent
+    back after the model or the server changed counts for nothing."""
+    return hashlib.sha256("\n".join(keys).encode("utf-8")).hexdigest()[:16]
+
+
 def check_key(key: str) -> str:
     key = str(key or "").strip()
     if len(key) > MAX_KEY_CHARS or (key and not _KEY_RE.fullmatch(key)):
@@ -424,8 +463,12 @@ def view() -> dict[str, Any]:
 
 
 def _restricted() -> bool:
-    from domovoi import model_place
+    from domovoi import ai_features, model_place
 
+    # With AI off Ollama isn't asked where its models run, so it says nothing
+    # about limits rather than showing another server's.
+    if ai_features.turned_off() and current().kind == OLLAMA:
+        return False
     return model_place.is_remote("tool") or model_place.is_remote("qa")
 
 
@@ -507,20 +550,26 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
         not internet_before or (url.startswith("http://") and plain_ok != origin(url))
     ):
         needed = confirmations(url, target.where)
-    needed += [model_place.consent(m) for m in new_cloud[:1]]
+    # What the gate will say: a dotted name counts as the internet even when
+    # it resolves at home, so that is what is agreed to here.
+    by_name = online_by_name(url) and not egress.internet_turned_off()
+    online = target.where == INTERNET or by_name
+    ask = new_cloud[:1]
+    if not ask and added and by_name and target.where != INTERNET:
+        ask = [changes["llm_openai_model"]]
+    needed += [model_place.consent(m) for m in ask]
     if not needed and not added:
         # The same server over the internet with another model: asked again.
         swapped = [m for m in sorted({m for m in changes.values() if m})
-                   if (target.where == INTERNET or model_place.cloud_name(m))
+                   if (online or model_place.cloud_name(m))
                    and m not in (saved.model, saved.tool_model, saved.vision_model)
                    and not model_place.agreed(m, url)]
         needed += [model_place.consent(m) for m in swapped]
     agreeing = sorted({m for m in changes.values()
-                       if m and (target.where == INTERNET or model_place.cloud_name(m))})
+                       if m and (online or model_place.cloud_name(m))})
     if needed and agreeing:
         needed = [{**needed[0], "text": needed[0]["text"] + "\n\nThis agrees to: "
                    + ", ".join(agreeing) + f" at {url}."}, *needed[1:]]
-    needed = [c for c in needed if c["code"] not in confirmed]
     changes.update({
         "llm_kind": OPENAI,
         "llm_openai_url": url,
@@ -528,4 +577,9 @@ def plan_save(body: Mapping[str, Any]) -> tuple[dict[str, str], list[dict[str, s
         "llm_plain_http_ok": plain_ok if url.startswith("http://") else "",
         "llm_internet_ok": origin(url) if target.where == INTERNET else "",
     })
+    keys = agreeing_keys(changes)
+    if keys:
+        mark = confirm_mark(keys)
+        needed = [c if c["code"] == "plain-http" else {**c, "code": f"{c['code']}:{mark}"} for c in needed]
+    needed = [c for c in needed if c["code"] not in confirmed]
     return changes, needed

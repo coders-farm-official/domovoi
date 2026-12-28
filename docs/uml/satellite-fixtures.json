@@ -11,6 +11,11 @@
   "fixture_version": 1,
   "protocol_version": "0.1",
   "abilities": {
+    "mic_state": {
+      "unlocks": "the `mic_state` frame: the device has a software Mute and says when it changes, so no drop-in or listen-in opens a muted microphone; never assumed without `supports`",
+      "assumed_without_supports": false,
+      "hello_key": null
+    },
     "restart": {
       "unlocks": "`restart` frame; the dashboard's Restart satellite",
       "assumed_without_supports": true,
@@ -333,6 +338,7 @@
         "not_allowed": [
           "full_duplex",
           "mic_dsp",
+          "mic_state",
           "room_audio",
           "room_display",
           "support_shell",
@@ -566,6 +572,7 @@
           "wifi"
         ],
         "not_allowed": [
+          "mic_state",
           "room_audio",
           "room_display",
           "wake_claim"
@@ -820,6 +827,7 @@
           "listen_light",
           "mic_dsp",
           "mic_gain",
+          "mic_state",
           "plugin_payloads",
           "room_audio",
           "room_display",
@@ -1068,6 +1076,7 @@
           "listen_light",
           "mic_dsp",
           "mic_gain",
+          "mic_state",
           "plugin_payloads",
           "room_audio",
           "room_display",
@@ -1299,6 +1308,7 @@
           "logs",
           "mic_dsp",
           "mic_gain",
+          "mic_state",
           "plugin_payloads",
           "restart",
           "room_audio",

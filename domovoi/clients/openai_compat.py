@@ -124,6 +124,9 @@ class _Call:
         self.transport = transport
 
     async def __aenter__(self) -> "_Call":
+        from domovoi import model_place
+
+        model_place.refuse_ai_off()
         try:
             target = await asyncio.to_thread(
                 llm_endpoint.check, self.dial, plain_http_ok=self.endpoint.plain_http_ok,
@@ -155,6 +158,11 @@ class _Call:
         await self.client.aclose()
 
     def stream(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        from domovoi import model_place
+
+        # Again at each send: AI may have been switched off since, during the
+        # address lookup or between a refusal and its retry.
+        model_place.refuse_ai_off()
         url = self.base.copy_with(path=self.base.path.rstrip("/") + path)
         return self.client.stream(
             method, url, json=body, headers=self.headers, extensions=self.extensions

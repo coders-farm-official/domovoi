@@ -1592,6 +1592,9 @@ class HealthResponse(BaseModel):
     # likely), which restarting it won't fix; false is a core that is
     # stopped or frozen (incident 2026-10-14).
     core_alive: bool | None = None
+    # A sentence when the settings file couldn't be read, so a switch is
+    # being answered carefully (domovoi/settings_file.py); None otherwise.
+    settings_problem: str | None = None
 
 
 class ConfigResponse(BaseModel):

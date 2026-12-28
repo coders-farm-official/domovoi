@@ -126,7 +126,7 @@ async def test_docker_run_publishes_the_control_port_on_the_address_the_core_dia
 
     # OPS-1's other half, unchanged: the stream port stays LAN-published
     # because the satellites fetch the audio over the LAN.
-    assert "8050:8001" in _pairs(run, "-p")
+    assert "0.0.0.0:8050:8001" in _pairs(run, "-p")
 
 
 # ─── the shipped example file ─────────────────────────────────────────────

@@ -1478,6 +1478,10 @@ const OverviewBody = ({ s, sats, fire, onClose, refresh }) => {
         fire(kidsRoomRefusal(kidsNames, [peer, s.room_id]), { tone: 'warn' });
         return;
       }
+      if (e && e.detail && e.detail.detail === 'target_muted' && e.detail.message) {
+        fire(e.detail.message, { tone: 'warn' });
+        return;
+      }
       if (e && e.detail && e.detail.detail === 'log_unavailable') {
         fire('The call didn’t connect, because it couldn’t be saved in the call log.', { tone: 'warn' });
         return;

@@ -108,6 +108,7 @@ def signal_quality(dbm: float) -> str:
 
 
 class WifiHandler(Handler):
+    own_words = True            # a password said with a word missing is wrong
     name = "wifi"
     # band rationale: "fix the wifi" wins over any future handler that could grab "fix";
     #   tightly anchored regexes mean it still won't poach unrelated phrases.

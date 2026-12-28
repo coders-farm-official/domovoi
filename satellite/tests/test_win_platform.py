@@ -78,8 +78,9 @@ def test_the_windows_hello_is_the_fixtures_windows_pc_hello():
         assert got[key] == want[key], key
     # 1.5.0 adds wake_claim to the fixtures' (pre-1.5.0) laptop.
     adds = FIXTURES["room_turns"]["hello_supports_adds"]
-    assert got["supports"] == [*want["supports"], adds]
-    assert not set(got["supports"]) & (set(FIXTURES["devices"]["windows_pc"]["expect"]["not_allowed"]) - {adds})
+    # mic_state: a software Mute, said to the house.
+    assert got["supports"] == [*want["supports"], adds, "mic_state"]
+    assert not set(got["supports"]) & (set(FIXTURES["devices"]["windows_pc"]["expect"]["not_allowed"]) - {adds, "mic_state"})
     assert not set(got["supports"]) & {"plugin_payloads", "wifi", "leds", "mic_gain", "time_sync", "display"}
 
 

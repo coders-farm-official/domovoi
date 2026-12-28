@@ -249,7 +249,7 @@ const MediaFoldersPanel = () => {
     : 'The folders on the Domovoi server that Domovoi reads your media from.';
   let where = null;
   if (windows && !data.on_this_pc) {
-    where = `These folders are on ${data.place}, not on this device. Open them there in File Explorer, or open this page in a browser on that PC to get an “open” button.`;
+    where = `These folders are on ${data.place}, not on this device. Open them there in File Explorer, or open Domovoi on that PC itself, at http://localhost:6369 (not through another address or a proxy), to get an “open” button.`;
   } else if (windows && data.open && !data.open.available) {
     where = `Opening them from here: ${data.open.why}.`;
   }

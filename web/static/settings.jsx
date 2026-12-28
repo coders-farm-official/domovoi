@@ -1433,6 +1433,8 @@ const SAT_ALL_STOPPED = {
   house_changed: 'Stopped: the house started updating again, so the rest were left alone.',
   house_update_failed: 'The house update didn’t go through, so no satellite was upgraded.',
   expired: 'The house didn’t restart within a day, so the satellites weren’t upgraded.',
+  clock_changed: 'The computer’s clock changed, so the satellites weren’t upgraded. '
+    + 'Press Upgrade all satellites to upgrade them.',
   frozen: 'Stopped: updates are paused (Settings → Health).',
   stopped_after_failures: 'Stopped after two satellites failed, so the rest were left on their old software. '
     + 'Press Upgrade all satellites again: the ones that failed are tried last.',
@@ -2429,7 +2431,8 @@ const VersionSection = () => {
           </Button>
         )}
         {mode === 'restart' && restartCapable && (
-          <Button variant="primary" icon="refresh-cw" onClick={() => restart(false)} disabled={!!restarting}>
+          <Button variant="primary" icon="refresh-cw" onClick={() => restart(false)} disabled={!!restarting || satsRunning}
+                  title={satsRunning ? 'the room satellites are being upgraded; this waits until they are done' : undefined}>
             {restarting ? (updateUnit && !plainRunning ? 'Updating…' : 'Restarting…') : 'Restart to apply changes'}
           </Button>
         )}
@@ -2474,8 +2477,9 @@ const VersionSection = () => {
         {plainRestart && restartCapable && (
           // Its own end of the row: a restart, not a step of the update.
           <span className="version-restart" style={{ marginLeft: 'auto' }}>
-            <Button variant="secondary" icon="rotate-cw" onClick={() => restart(true)} disabled={!!restarting || pulling}
-                    title="Restart the Domovoi services, so changes to domovoi/.env take effect">
+            <Button variant="secondary" icon="rotate-cw" onClick={() => restart(true)} disabled={!!restarting || pulling || satsRunning}
+                    title={satsRunning ? 'the room satellites are being upgraded; this waits until they are done'
+                      : 'Restart the Domovoi services, so changes to domovoi/.env take effect'}>
               {plainRunning ? (runs && runs.updating ? 'Updating…' : 'Restarting…') : 'Restart Domovoi'}
             </Button>
           </span>
@@ -2872,7 +2876,10 @@ const ConfigPanel = ({ setupAsked = false, mark = null, startFolded = false }) =
           if (!agreed) break;
         }
         if (agreed) {
-          res = await apiPatch('/api/config/editable', { changes: edits, confirm_internet_model: true });
+          res = await apiPatch('/api/config/editable', {
+            changes: { ...edits, model_agreement_keys: res.confirm.map((w) => w.key) },
+            confirm_internet_model: true,
+          });
         }
       }
       setResult(res);

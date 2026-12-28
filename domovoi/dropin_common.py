@@ -358,6 +358,19 @@ def dropin_feasibility(
         return "target_no_aec"
     # A room ringing a person (1.6.0 calls, domovoi/calls.py) is busy too.
     ringing = getattr(state, "calls_ringing", None) or {}
+    from domovoi import mic_state
+
+    # A muted microphone is never opened: the asking satellite's own, or with
+    # none named, every one of the initiating room's.
+    speaker = sessions.get(initiator_room)
+    if initiator_satellite:
+        asker = (getattr(state, "active_satellites", None) or {}).get(initiator_satellite, speaker)
+        if mic_state.is_muted(asker):
+            return "initiator_muted"
+    elif mic_state.refusal(app, initiator_room) is not None:
+        return "initiator_muted"
+    if mic_state.refusal(app, target_room) is not None:
+        return mic_state.CODE
     if initiator_room in active or initiator_room in ringing:
         return "initiator_busy"
     if target_room in active or target_room in ringing:

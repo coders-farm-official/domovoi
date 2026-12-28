@@ -17,6 +17,8 @@ _home_isolation.isolate()
 # the real /run or account home; on Linux the latter isn't read from $HOME.
 os.environ["DOMOVOI_HELD_OFF_HOME"] = os.path.expanduser("~")
 os.environ["DOMOVOI_HELD_OFF_RUN"] = os.path.join(os.path.expanduser("~"), "no-run-dir")
+# Nor does the remembered copy of the settings (domovoi/remembered_settings.py).
+os.environ["DOMOVOI_REMEMBERED_DIR"] = os.path.join(os.path.expanduser("~"), "remembered")
 
 # Force stub clients for the entire test run — BEFORE any domovoi import.
 # Real clients would try to load Whisper models, connect to Ollama, etc., which
@@ -413,6 +415,24 @@ _FH_BASELINE: list = []
 
 
 @pytest.fixture(autouse=True)
+def _test_client_is_at_home(monkeypatch):
+    """Starlette's TestClient gives its peer as a word, not an address, which
+    the outside gate rightly treats as outside (domovoi/outside_gate.py).
+    Tests stand at home unless they give an address of their own. Only here:
+    the server has no such exception."""
+    from domovoi import outside_gate
+
+    real = outside_gate.peer_address
+
+    def peer_address(conn):
+        host = real(conn)
+        return "127.0.0.1" if host == "testclient" else host
+
+    monkeypatch.setattr(outside_gate, "peer_address", peer_address)
+    outside_gate.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_friend_houses_state():
     """Every module-level container, lock and stateful object of
     domovoi.friend_houses goes back to how it stood at import after each
@@ -426,6 +446,18 @@ def _reset_friend_houses_state():
         _FH_BASELINE.append(Baseline())
     yield
     _FH_BASELINE[0].restore()
+
+
+@pytest.fixture(autouse=True)
+def _no_remembered_settings(monkeypatch, tmp_path_factory):
+    """The last values read from a settings file (domovoi/settings_file.py)
+    and the copy a house keeps (domovoi/remembered_settings.py) are one
+    test's own."""
+    from domovoi import remembered_settings, settings_file
+
+    settings_file.forget()
+    remembered_settings.forget()
+    monkeypatch.setenv("DOMOVOI_REMEMBERED_DIR", str(tmp_path_factory.mktemp("remembered")))
 
 
 @pytest.fixture(autouse=True)
@@ -469,6 +501,14 @@ def _isolate_update_state(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(self_restart, "_UNIT_DIRS", (str(tmp_path / "no-systemd-units"),))
     monkeypatch.setattr(self_restart, "_REQUEST", None)
+    # Nor the wake phrases one test's house had.
+    ollama = sys.modules.get("domovoi.clients.ollama")
+    if ollama is not None:
+        monkeypatch.setattr(ollama, "_WAKE_PHRASES", None)
+    # Nor is one room's upgrade, which would hold the next test's pull.
+    main = sys.modules.get("domovoi.main")
+    if main is not None:
+        monkeypatch.setattr(main.app.state, "satellite_upgrades", {}, raising=False)
 
 
 @pytest.fixture(autouse=True)
