@@ -134,6 +134,20 @@ class AwayCallUiTest {
         assertFalse(internetWorks(hasInternet = false, validated = true))
     }
 
+    @Test fun losingAnOldNetworkDoesNotHideTheButtonsOnTheNewOne() {
+        val t = InternetTracker()
+        t.onCapabilities("wifi", true)
+        t.onCapabilities("cell", true) // moved to mobile data
+        t.onLost("wifi")               // the old one's loss arrives late
+        assertTrue(t.works)
+        t.onLost("cell")
+        assertFalse(t.works)
+        t.onCapabilities("wifi", false) // connected, not validated
+        assertFalse(t.works)
+        t.onCapabilities("wifi", true)  // validated: back
+        assertTrue(t.works)
+    }
+
     @Test fun aLinkFailureIsSaidPlainly() {
         assertEquals("The call couldn't connect in time.", AwayCallText.linkFailed("timeout"))
         // The phone's own link heard nothing: never "no address".

@@ -109,3 +109,23 @@ fun awayCallsNeedInternetLine(internet: Boolean, rooms: List<CallRoom>): Boolean
 fun internetWorks(hasInternet: Boolean, validated: Boolean): Boolean = hasInternet && validated
 
 private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+/** Whether the phone has internet, from the default network's callbacks.
+ *  [onLost] for a network that is no longer the default (the phone moved to
+ *  another one, whose capabilities have already arrived) changes nothing. */
+class InternetTracker(initial: Boolean = true) {
+    var works: Boolean = initial
+        private set
+    private var current: Any? = null
+
+    fun onCapabilities(network: Any, works: Boolean) {
+        current = network
+        this.works = works
+    }
+
+    fun onLost(network: Any) {
+        if (network != current) return
+        current = null
+        works = false
+    }
+}

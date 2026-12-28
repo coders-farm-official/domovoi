@@ -24,17 +24,20 @@ private fun NetworkCapabilities?.works(): Boolean =
 internal fun rememberInternetWorks(): State<Boolean> {
     val context = LocalContext.current
     val cm = remember(context) { context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager }
+    val tracker = remember(cm) { InternetTracker() }
     val state = remember(cm) {
         mutableStateOf(cm?.let { runCatching { it.getNetworkCapabilities(it.activeNetwork).works() }.getOrDefault(true) } ?: true)
     }
     DisposableEffect(cm) {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                state.value = caps.works()
+                tracker.onCapabilities(network, caps.works())
+                state.value = tracker.works
             }
 
             override fun onLost(network: Network) {
-                state.value = false
+                tracker.onLost(network)
+                state.value = tracker.works
             }
         }
         val registered = cm != null && runCatching { cm.registerDefaultNetworkCallback(callback) }.isSuccess
