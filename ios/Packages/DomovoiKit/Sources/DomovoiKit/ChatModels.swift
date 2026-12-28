@@ -237,9 +237,9 @@ public struct ChatImageRef: Equatable, Sendable, Decodable {
 /// A reply's figures, as the server keeps them in `chat_messages.stats`
 /// (`ChatMessageActions.kt:41`).
 ///
-/// **Two fields of twenty-three.** Android's `ChatStats` decodes the lot
-/// because its details dialog draws them; this port has no details sheet, so
-/// the rest would be twenty-one dead properties with a doc comment apiece.
+/// **A few fields of twenty-three.** Android's `ChatStats` decodes the lot
+/// because its details dialog draws them all; this port's details sheet
+/// draws fewer, so only the fields something here reads are decoded.
 /// ``errorCode`` words a failed reply (``chatErrorView(error:code:)``)
 /// and ``windowFromId`` places the window divider. Unknown keys are ignored
 /// rather than refused, so the batch that draws the figures adds properties
