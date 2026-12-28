@@ -3685,7 +3685,8 @@ these is true:
 | The yes (claim approval) came from a device of that person that is itself confirmed when the asker collects | the person consented |
 | A live admin links it (never the pre-setup window) and the person has no other confirmed device | recovery for a lost phone |
 
-Otherwise the device is linked (listening history and so on) but not
+Before first-run setup (and after `--reset-admin`) only the second row
+confirms anything. Otherwise the device is linked (listening history and so on) but not
 confirmed, and it reads and writes exactly what it did before. A keyless
 device or a shared screen is never confirmed. Confirmation ends on sign-out,
 a switch, an admin change, marking the device shared, deleting the person, and
@@ -3694,12 +3695,13 @@ hands over followed chats). To confirm a device that is linked but not
 confirmed: sign out there, sign in again and ask the person's devices, or an
 admin sets the person again once no other device of theirs is confirmed.
 Sign-ins that existed at the update (made by the device or approved, not set by
-an admin) count as confirmed.
+an admin, and with no device key an admin placed since) count as confirmed.
 
 **What follows.** Only text chats made from then on, on a confirmed device:
 `chat_threads.follow_person_id`, set in the same INSERT. Older chats, chats
 made with nobody signed in, chats made on an unconfirmed device and chats made
-by voice (a "Photos: …" delivery, a letter) never follow, and nothing guesses
+by voice (a "Photos: …" delivery, a letter, or a chat whose first words were
+spoken with the chat's mic) never follow, and nothing guesses
 a person for an old chat. A follower is the chat's owner: it reads, sends,
 renames, shares and deletes. Signing out, or an unlink, stops it on the next
 request. A shared screen never shows followed chats.
@@ -3707,8 +3709,9 @@ request. A shared screen never shows followed chats.
 **Admins.** Admins read, share and delete every chat already, and cannot write
 in another person's private chat. An admin who first unlinks **all** of a
 person's devices can then confirm their own, and so read and write as that
-person; that is visible under People and signs the person out. After
-`--reset-admin` the pre-setup window never confirms anything.
+person; that is visible under People and signs the person out. An admin who
+says yes to a request from one of the person's own confirmed devices counts as
+that device's yes.
 
 * **Room voice** (a letter taken by voice) makes a shared chat with no
   owner: it was said aloud in a shared room and saved into household
