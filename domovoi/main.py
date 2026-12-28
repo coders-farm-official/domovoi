@@ -10879,10 +10879,10 @@ async def _log_model_agreement(what: str, keys: list[str]) -> None:
 async def _record_model_agreements(request: Request | None, remember: Any, *args: Any, **kwargs: Any) -> None:
     """Run ``remember`` with the admin's name and log what it added. Raises
     when the settings file can't be written."""
-    before = {r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)}
+    before = await asyncio.to_thread(model_place.agreement_marks)
     who = await _admin_session_name(request)
     await asyncio.to_thread(partial(remember, *args, who=who, **kwargs))
-    added = [r["key"] for r in await asyncio.to_thread(model_place.agreement_rows) if r["key"] not in before]
+    added = sorted({key for key, _ in await asyncio.to_thread(model_place.agreement_marks) - before})
     if added:
         await _log_model_agreement("agreed to a model on the internet", added)
 
@@ -11058,14 +11058,13 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
 
         # A model (or Ollama address) that would newly send words to the
         # internet is agreed to first, and never under internet No.
-        kept_before = {r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)}
+        kept_before = await asyncio.to_thread(model_place.agreement_marks)
         model_refused, model_confirm = await asyncio.to_thread(
             model_place.config_consent, dict(persist), body.confirm_internet_model,
             await _admin_session_name(request) if body.confirm_internet_model else "",
             shown,
         )
-        added = [r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)
-                 if r["key"] not in kept_before]
+        added = sorted({key for key, _ in await asyncio.to_thread(model_place.agreement_marks) - kept_before})
         if added:
             await _log_model_agreement("agreed to a model on the internet", added)
         # The Models page's "send attachments there too": the agreement
@@ -11792,7 +11791,7 @@ async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> di
         mark = llm_endpoint.confirm_mark(keys)
         agreed_keys = keys if any(c.endswith(f":{mark}") for c in body.confirm) else []
         who = await _admin_session_name(request) if agreed_keys else ""
-        kept_before = {r["key"] for r in model_place.agreement_rows()}
+        kept_before = model_place.agreement_marks()
         def _write() -> None:
             with config_env_writer.LOCK:
                 write_env_values(changes)
@@ -11805,7 +11804,7 @@ async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> di
         except Exception as e:  # noqa: BLE001
             log.warning("model server save: .env write failed: %s", type(e).__name__)
             raise HTTPException(status_code=500, detail=_env_write_refusal(e))
-        added = [r["key"] for r in model_place.agreement_rows() if r["key"] not in kept_before]
+        added = sorted({key for key, _ in model_place.agreement_marks() - kept_before})
         if added:
             await _log_model_agreement("agreed to a model on the internet", added)
         for name, value in changes.items():

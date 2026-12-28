@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
+  If you agreed to a model while Domovoi couldn't reach its server, nothing is
+  sent on that yes until the server answers. If it then says the model runs on
+  the internet, as the question said, your yes stands. If the model turns out to
+  run at home, no yes is needed. If the server answers but can't say where the
+  model runs, it asks you once more, and not again after that; so too if it
+  otherwise works but fails every time it is asked (errors 500 or 502, for a
+  minute or more). While it can't be reached, is busy or starting, or won't let
+  Domovoi in, the AI waits. Until then the model can show in the list of what
+  you have agreed to.
 * **A broken or emptied settings file no longer switches these back on.** <!-- manual: none (a fix; Health says it) -->
   Drop-in, calls from away, USB room adoption, guests changing the music, who
   sees problems, the memory extractor and the update check keep what you chose
