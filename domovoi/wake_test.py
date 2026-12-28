@@ -465,6 +465,31 @@ def next_step(verdict_key: str, *, synthetic_only: bool, can_train: bool, can_re
     return "Record a few clips from the people it misses, then train again."
 
 
+def imported_view(report: dict, *, threshold: float, sensitivity: float | None,
+                  can_train: bool) -> dict:
+    """A reported result: the same figures, labelled as the sender's, with
+    nothing to do about them here but ask or train one's own."""
+    now = summarize(report, threshold)
+    notes = [ADULTS + "."]
+    if not report["held_out"]["voices"]:
+        notes.append(PARTLY_HEARD)
+    weak = now["verdict"] in ("weak_women", "weak_men", "weak")
+    return {
+        **now,
+        "reported": REPORTED,
+        "false_wakes_missing": None if report["false_wakes"] else FALSE_WAKES_UNTESTED,
+        "verdict_text": VERDICT_TEXT[now["verdict"]] if now["verdict"] != "false_wakes"
+        or percent(threshold) < 95 else "Wakes by mistake too often.",
+        "next_step": None if not weak else (
+            IMPORTED_NEXT_STEP if can_train else IMPORTED_NEXT_STEP_NO_TRAINING),
+        "notes": notes,
+        "held_out_voices": report["held_out"]["voices"],
+        "tested_at": report["tested_at"],
+        "at": None if sensitivity is None or percent(sensitivity) == percent(threshold)
+        else summarize(report, sensitivity),
+    }
+
+
 def result_view(report: dict, *, threshold: float, sensitivity: float | None,
                 synthetic_only: bool, can_train: bool, has_score: bool, can_record: bool,
                 selected: int, min_clips: int, retrain_holds_out: bool) -> dict:
@@ -528,7 +553,7 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
               imported: bool, supported: bool, trainer_on: bool, refusals: list[str],
               setting_up: bool, updating: bool, image: str | None, internet_off: bool,
               has_model: bool, speech_state: str | None = None, data_refreshed: bool = False,
-              **result_args: Any) -> dict:
+              unreadable: bool = False, **result_args: Any) -> dict:
     """One word's test block: ``shown``; ``message`` (the state's words);
     ``can_test`` / ``can_stop`` (a button only where it can work); ``result``.
 
@@ -543,7 +568,13 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
     if status != "ready":
         return view
     if imported:
-        return {**view, "shown": True, "message": NO_IMPORTED}
+        # Figures someone else reports, or that there are none: never a
+        # button (its recordings and server aren't here).
+        if report is None:
+            return {**view, "shown": True,
+                    "message": UNREADABLE if unreadable else NO_IMPORTED}
+        return {**view, "shown": True, "result": imported_view(
+            report, **{k: result_args[k] for k in ("threshold", "sensitivity", "can_train")})}
     if report is not None:
         view["result"] = result_view(report, **result_args)
         # "Test again" and the trainer card's button are named only where
@@ -757,3 +788,77 @@ def card_section(report: dict, threshold: float, *, respelled: bool = False) -> 
         "```",
         "",
     ])
+
+
+# ── a report that came with someone else's word ──────────────────────────
+# A stranger's text: anyone can write a block with the right hash, so the
+# figures are shown as their claim, never as ours. The parser's job is that
+# nothing in the block can do anything but be a few numbers.
+
+REPORTED = "Reported by the house that made it, not checked here."
+UNREADABLE = "The test results in this file couldn't be read."
+IMPORTED_NEXT_STEP = "Ask whoever made it, or train your own."
+IMPORTED_NEXT_STEP_NO_TRAINING = "Ask whoever made it."
+TEST_VOICES_EACH = 50
+
+
+def _unique_keys(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise _bad("a key twice")
+    return out
+
+
+def _no_constants(name: str) -> None:
+    raise _bad(f"{name} is not a number")
+
+
+def _plausible(report: dict) -> bool:
+    """The limits a report made here always meets, past parse_report's
+    types and ranges."""
+    voices = report["voices"]
+    if len({v["voice"] for v in voices}) != len(voices):
+        return False
+    if any(sum(v["type"] == t for v in voices) != TEST_VOICES_EACH for t in ("f", "m")):
+        return False
+    gate = report["gate"]
+    if not (0 <= gate["threshold"] <= 1 and 1 <= gate["patience"] <= 5
+            and 0 <= gate["cooldown_s"] <= 10):
+        return False
+    fw = report["false_wakes"]
+    if fw is not None:
+        if fw["hours"] < 0.1 or set(fw["count"]) != {f"{k / 100:.2f}" for k in FALSE_WAKE_STEPS}:
+            return False
+        # A room can't wake more often than its cooldown allows.
+        most = fw["hours"] * 3600 / COOLDOWN_SEC_DEFAULT + 1
+        if any(n > most for n in fw["count"].values()):
+            return False
+    return report["complete"] is True
+
+
+def parse_card(card: Any, model_sha256: str) -> tuple[dict | None, bool]:
+    """(the report in a model card, whether there is one that can't be
+    read). (None, False): the card claims nothing. Never raises.
+
+    One block, at the very end of the card, at most
+    :data:`CARD_BLOCK_MAX_BYTES`; strict JSON (no key twice, no NaN or
+    Infinity, no unknown key); the report of exactly the model in the zip."""
+    if type(card) is not str:
+        return None, False
+    lines = card.replace("\r\n", "\n").rstrip().split("\n")
+    fences = sum(1 for line in lines if line.rstrip() == CARD_FENCE)
+    if not fences:
+        return None, False
+    if fences != 1 or len(lines) < 3 or lines[-1] != "```" or lines[-3].rstrip() != CARD_FENCE:
+        return None, True
+    data = lines[-2]
+    try:
+        if len(data.encode("utf-8")) > CARD_BLOCK_MAX_BYTES:
+            return None, True
+        report = parse_report(json.loads(
+            data, object_pairs_hook=_unique_keys, parse_constant=_no_constants))
+        if report is None or report["model_sha256"] != model_sha256 or not _plausible(report):
+            return None, True
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        return None, True
+    return report, False

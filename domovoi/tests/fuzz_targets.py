@@ -688,6 +688,53 @@ def _away_samples() -> list[bytes]:
     ]
 
 
+# ─── A wake word's test results in a stranger's model card ──────────────
+
+_CARD_SHA = "a" * 64
+
+
+def _card_samples() -> list[bytes]:
+    from domovoi import wake_test
+
+    conditions = [{"noise": "none", "snr_db": None, "level": "normal", "speed": 1.0,
+                   "echo": False} for _ in range(12)]
+    report = {
+        "schema": 1, "model_sha256": _CARD_SHA, "tested_at": "2026-12-28", "test_set": 1,
+        "gate": {"threshold": 0.7, "patience": 2, "cooldown_s": 2.0},
+        "held_out": {"voices": True, "noise": True, "rooms": True},
+        "conditions": conditions,
+        "voices": [{"voice": 200 + i, "type": "f" if i % 2 else "m", "echo_flip": False,
+                    "top": [80] * 12} for i in range(100)],
+        "sound_alikes": {"top": [0, 50]},
+        "false_wakes": {"source": "librispeech-test", "hours": 10.7,
+                        "count": {f"{k / 100:.2f}": 0 for k in wake_test.FALSE_WAKE_STEPS}},
+        "complete": True,
+    }
+    body = json.dumps(report, separators=(",", ":"))
+    fence = wake_test.CARD_FENCE
+    return [f"# card\n\n{fence}\n{body}\n```\n".encode(),
+            f"{fence}\n{'[' * 5000}\n```".encode()]
+
+
+def wake_card(data: bytes) -> None:
+    """``wake_test.parse_card``: (report, False), (None, True) or
+    (None, False), and a report it accepts can be shown at any
+    sensitivity."""
+    from domovoi import wake_test
+
+    with Timer("wake card"):
+        report, unreadable = wake_test.parse_card(_text(data), _CARD_SHA)
+        assert not (report is not None and unreadable), "both a report and unreadable"
+        if report is None:
+            return
+        for threshold in (0.0, 0.3, 0.7, 0.99, 1.0):
+            view = wake_test.imported_view(report, threshold=threshold, sensitivity=0.5,
+                                           can_train=True)
+            assert view["verdict"] in wake_test.VERDICT_TEXT
+            for part in view["headline"].values():
+                assert 0 <= part["woke"] <= part["total"] <= 100, "a figure out of range"
+
+
 TARGETS: dict[str, Target] = {t.name: t for t in (
     Target("media_tags", media_tags, _files("media_tags/*.mp3", "media_tags/*.flac", "media_tags/*.ogg",
                                             "media_tags/*.opus", "media_tags/*.oga", "media_tags/*.m4a",
@@ -711,4 +758,6 @@ TARGETS: dict[str, Target] = {t.name: t for t in (
            samples=_text_samples),
     Target("away_wire", away_wire, about="away chat's wire: hello, header, strict JSON requests, pieces, pictures",
            samples=_away_samples),
+    Target("wake_card", wake_card, about="wake-word test results in a stranger's model card",
+           samples=_card_samples),
 )}

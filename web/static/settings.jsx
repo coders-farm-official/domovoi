@@ -3862,7 +3862,7 @@ const WakeTestVoices = ({ w, fire }) => {
       </div>
       {!all.samples.length && (
         <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
-          No clips were kept from this test, so there is nothing to play.
+          There are no clips of this test to play.
         </div>
       )}
       {!rows.length && missedOnly && !kind && !level && !noise && (
@@ -3923,6 +3923,7 @@ const WakeTest = ({ w, fire, trainerState }) => {
                   border: '1px solid var(--border-soft)', borderRadius: 'var(--r-sm)' }}>
       {r && (
         <React.Fragment>
+          {r.reported && <div style={{ fontSize: 12, fontWeight: 600 }}>{r.reported}</div>}
           <WakeTestFigures result={r}/>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600 }}>
             <StatusDot tone={r.verdict === 'works' ? 'ok' : 'warn'}/>
@@ -4539,6 +4540,11 @@ const AddWakeWordFromFile = ({ onAdded }) => {
           </div>
           <div style={{ fontSize: 12, fontWeight: 600 }}>About this model</div>
           <pre data-wake-card="" style={_wakeDocStyle}>{found.info.card}</pre>
+          {found.info.test_problem && (
+            <div role="status" style={{ fontSize: 12, color: 'var(--warn-ink)' }}>
+              {found.info.test_problem}
+            </div>
+          )}
           <div style={{ fontSize: 12, fontWeight: 600 }}>Licence notice</div>
           <pre data-wake-notice="" style={_wakeDocStyle}>{found.info.notice}</pre>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
