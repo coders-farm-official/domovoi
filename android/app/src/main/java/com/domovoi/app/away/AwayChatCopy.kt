@@ -19,8 +19,8 @@ import javax.crypto.AEADBadTagException
  * the unsent outbox, AwayKeptStore, which never sends by itself).
  *
  *  - Kept only while chat from away is set up for the house, and only from a
- *    successful away read. Each list read replaces the whole copy
- *    (nothing is merged into the old one); a chat's
+ *    successful away read. Each list read replaces the list (never merged;
+ *    a chat no longer listed goes with its messages); a chat's
  *    messages (the newest [MAX_MESSAGES_PER_CHAT] of each chat opened, at most
  *    [MAX_CHATS_WITH_MESSAGES] chats) are replaced whenever that chat is read.
  *    The home chat's reads never fill it: the home list is the household
@@ -98,10 +98,12 @@ class AwayChatCopy(
         if (wipesSeen != null && wipes(clean) != wipesSeen) return false
         val now = clock()
         val kept = threads.take(MAX_THREADS)
-        // Replaced outright, never merged into the old copy: a chat deleted at
-        // the house is gone from it, and so are its messages. A chat's messages
-        // are saved again as it is opened.
-        return write(clean, CopyDoc(clean, tag, now, kept, emptyList()))
+        // The list is replaced, never merged: a chat missing from it goes with
+        // its messages. A chat still listed keeps the messages saved for it
+        // (replaced when it is read again), within the same bounds.
+        val ids = kept.mapNotNull { idOf(it) }.toSet()
+        val old = load(clean, tag)?.chats.orEmpty().filter { it.id in ids && now - it.savedAt < KEEP_MS }
+        return write(clean, CopyDoc(clean, tag, now, kept, old))
     }
 
     /** The newest messages of [chatId], read over the away link: replace that

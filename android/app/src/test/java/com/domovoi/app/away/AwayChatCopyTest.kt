@@ -111,8 +111,8 @@ class AwayChatCopyTest {
         val snap = c.read(house)!!
         assertEquals(listOf("renamed", "shopping"), snap.threads.map { (it["title"] as kotlinx.serialization.json.JsonPrimitive).content })
         assertEquals(clock, snap.savedAt)
-        // Replaced outright: nothing of the old copy is merged in.
-        assertNull(snap.messagesOf(7))
+        // A chat still listed keeps its messages; one no longer listed is gone with them.
+        assertEquals(1, snap.messagesOf(7)!!.second.size)
         assertNull(snap.messagesOf(8))
     }
 
@@ -232,5 +232,20 @@ class AwayChatCopyTest {
         person = 2L
         assertNull(c.read(house))
         assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun aNewListKeepsMessagesOfChatsStillListedAndDropsTheRest() {
+        val c = copy()
+        c.saveList(house, listOf(thread(1), thread(2)))
+        c.saveHistory(house, 1, listOf(message(1, "in A")))
+        c.saveHistory(house, 2, listOf(message(2, "in B")))
+        c.saveList(house, listOf(thread(1)))
+        val snap = c.read(house)!!
+        assertEquals(1, snap.threads.size)
+        assertEquals(1, snap.messagesOf(1)!!.second.size)
+        assertNull(snap.messagesOf(2))
+        // B coming back in a later list does not bring its old messages back.
+        c.saveList(house, listOf(thread(1), thread(2)))
+        assertNull(c.read(house)!!.messagesOf(2))
     }
 }
