@@ -481,6 +481,49 @@ def train_timeout_sec() -> int:
     return v if v > 0 else auto_timeout_sec()
 
 
+# The wake-word test is a run of its own, with its own limit (it never adds
+# to the training's).
+TEST_TIMEOUT_GPU_SEC = 30 * 60
+TEST_TIMEOUT_CPU_SEC = 60 * 60
+# An image that can run entrypoint.py --test says so (Dockerfile).
+LABEL_TEST = "org.domovoi.wake-trainer.test"
+_CAN_TEST: tuple[float, bool] | None = None
+
+
+def test_timeout_sec() -> int:
+    return TEST_TIMEOUT_GPU_SEC if recorded_gpu() else TEST_TIMEOUT_CPU_SEC
+
+
+def test_argv(cmd_template: str, *, slug: str, phrase: str, models: str,
+              out: str) -> list[str] | None:
+    """The repo wrapper's ``--test`` for this word, None when the configured
+    command isn't the repo's wrapper (it can't test)."""
+    stop = wrapper_stop_argv(cmd_template)
+    if not stop:
+        return None
+    return [*stop[:-1], "--test", "--phrase", phrase, "--slug", slug,
+            "--models", models, "--out", out]
+
+
+def image_can_test() -> bool:
+    """Blocking. The trainer image is there and has the test (an image from
+    before it gets it with the next update's rebuild). Asked at most every
+    few seconds."""
+    global _CAN_TEST
+    now = time.monotonic()
+    if _CAN_TEST is not None and now - _CAN_TEST[0] < _REQ_TTL_SEC:
+        return _CAN_TEST[1]
+    try:
+        r = _run(["docker", "image", "inspect", "-f",
+                  '{{ index .Config.Labels "' + LABEL_TEST + '" }}',
+                  settings.wake_trainer_image], 30)
+        ok = r.returncode == 0 and (r.stdout or "").strip() == "1"
+    except (OSError, subprocess.SubprocessError):
+        ok = False
+    _CAN_TEST = (now, ok)
+    return ok
+
+
 # ── what the page shows ──────────────────────────────────────────────────
 
 def enabled() -> bool:
@@ -1159,6 +1202,8 @@ async def turn_off() -> dict[str, Any]:
         raise Refused("Training is being set up; wait for it to finish.")
     if wwt.training_active():
         raise Refused("A wake word is training; stop it first.")
+    if wwt.testing_active():
+        raise Refused("A wake word is being tested; stop the test first.")
     _STARTING = True
     try:
         before = await asyncio.to_thread(footprint)
