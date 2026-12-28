@@ -30,6 +30,29 @@ final class ChatMessageDetailsTests: XCTestCase {
         XCTAssertEqual(rows.first(where: { $0.label == "length" })?.value, "32 characters · 7 words · 1 line")
     }
 
+    /// Android's `detailRows` (`ChatMessageActions.kt:150`): the model with
+    /// why it was used, for a reply about pictures too.
+    func testTheModelRowSaysWhyItWasUsed() {
+        let cases: [(String?, String)] = [
+            ("chat", " (chat model)"),
+            ("vision", " (vision model: images attached)"),
+            ("override", " (chosen for this message)"),
+            ("lookup", ""),
+            (nil, ""),
+        ]
+        for (role, why) in cases {
+            var m = reply(model: "llava:7b")
+            m.stats = ChatStats(modelRole: role)
+            let value = ChatMessageDetails.rows(for: m, threadID: 7).first(where: { $0.label == "model" })?.value
+            XCTAssertEqual(value, "llava:7b" + why, "model_role \(role ?? "nil")")
+        }
+    }
+
+    func testModelRoleIsReadFromTheServersStats() throws {
+        let stats = try JSONDecoder().decode(ChatStats.self, from: Data(#"{"model_role":"vision"}"#.utf8))
+        XCTAssertEqual(stats.modelRole, "vision")
+    }
+
     func testAPersonsOwnMessageHasNoModelRowButHasItsDevice() {
         let mine = ChatLiveMessage(role: "user", content: "Hi", model: "llama", device: "this phone")
         let rows = ChatMessageDetails.rows(for: mine, threadID: nil)

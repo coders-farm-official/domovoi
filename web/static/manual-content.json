@@ -4798,7 +4798,7 @@
        "text": "**search chats** finds words in titles and messages, in both kinds of chat."
       },
       {
-       "text": "Long-press a reply to **copy**, **share**, **try again**, see its **details**, or **report this reply**."
+       "text": "Long-press a reply to **copy**, **share**, **try again**, see its **details**, or **report this reply**. **details** is the one place the chat names the AI model that answered, and says why it was used (for example, a vision model when pictures were attached). Errors under a reply never name a model."
       },
       {
        "text": "A line saying **earlier messages are beyond what Domovoi can keep in mind** marks where the model stops seeing the older part of a long chat."

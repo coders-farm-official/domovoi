@@ -245,11 +245,9 @@ public struct ChatImageRef: Equatable, Sendable, Decodable {
 /// rather than refused, so the batch that draws the figures adds properties
 /// here and changes nothing else.
 ///
-/// `model_role` was the third, with a doc comment saying it "is what the error
-/// wording keys on when the model name is absent" — and nothing passed it to
-/// ``chatErrorView(error:code:model:)``, here or in the Kotlin. It decoded for
-/// one assertion in `ChatModelsTests` and no reader, so it is gone; the key
-/// still arrives and is still ignored, like the other twenty-one.
+/// ``modelRole`` is the third: why that model answered, which the details
+/// sheet words next to its name (``ChatMessageDetails``). The rest of the keys
+/// still arrive and are still ignored.
 public struct ChatStats: Equatable, Sendable, Decodable {
 
     /// Why a reply has an error, for this app's own wording
@@ -259,6 +257,11 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     /// The oldest message the model was given (`chat.py:1574`). Everything
     /// before it is still shown, under ``ChatStrings/windowNote``.
     public let windowFromId: Int64?
+
+    /// Why the model that answered was used: `chat`, `vision` (images were
+    /// attached) or `override` (chosen for this message); other roles
+    /// (`voice`, `lookup`, `video` …) say nothing in the details.
+    public let modelRole: String?
 
     /// The reply asks a yes/no question and the house waits for the answer
     /// (core-0104/0106: `stats.yes_no` AND `stats.expect_followup`, both
@@ -277,10 +280,11 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     /// line itself (core-0103): shown as it is, never added again.
     public let aiOffNotice: Bool
 
-    public init(errorCode: String? = nil, windowFromId: Int64? = nil, yesNo: Bool = false,
+    public init(errorCode: String? = nil, windowFromId: Int64? = nil, modelRole: String? = nil, yesNo: Bool = false,
                 hasLookupCard: Bool = false, aiOffNotice: Bool = false, lookupCard: ChatMoreLookupCard? = nil) {
         self.errorCode = errorCode
         self.windowFromId = windowFromId
+        self.modelRole = modelRole
         self.yesNo = yesNo
         self.hasLookupCard = hasLookupCard || lookupCard != nil
         self.lookupCard = lookupCard
@@ -290,6 +294,7 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     enum CodingKeys: String, CodingKey {
         case errorCode = "error_code"
         case windowFromId = "window_from_id"
+        case modelRole = "model_role"
         case yesNo = "yes_no"
         case expectFollowup = "expect_followup"
         case lookupCard = "lookup_card"
@@ -300,6 +305,7 @@ public struct ChatStats: Equatable, Sendable, Decodable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         errorCode = try values.decodeIfPresent(String.self, forKey: .errorCode)
         windowFromId = try values.decodeIfPresent(Int64.self, forKey: .windowFromId)
+        modelRole = try? values.decodeIfPresent(String.self, forKey: .modelRole)
         yesNo = (try? values.decodeIfPresent(Bool.self, forKey: .yesNo)) == true
             && (try? values.decodeIfPresent(Bool.self, forKey: .expectFollowup)) == true
         hasLookupCard = values.contains(.lookupCard) && (try? values.decodeNil(forKey: .lookupCard)) == false

@@ -49,7 +49,14 @@ public enum ChatMessageDetails {
             rows.append(Row("device", device))
         }
         if !mine, let model = message.model?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-            rows.append(Row("model", model))
+            let why: String
+            switch message.stats?.modelRole {
+            case "chat": why = " (chat model)"
+            case "vision": why = " (vision model: images attached)"
+            case "override": why = " (chosen for this message)"
+            default: why = ""
+            }
+            rows.append(Row("model", model + why))
         }
         rows.append(Row("length", lengthLine(message.content)))
         if let error = message.error?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {

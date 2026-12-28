@@ -24,6 +24,27 @@ public enum ChatErrors {
 
     /// The code whose sentence this app words itself.
     public static let visionModelMissing = "vision_model_missing"
+
+    /// Why a picture cannot be read here (`visionMissingText`,
+    /// `ChatErrors.kt:64`), **without the model's name**. Drawn where a
+    /// picture's refusal belongs: a reply about a picture somebody sent from
+    /// the dashboard or from Android still has to say why it failed.
+    public static let visionMissingWords =
+        "Pictures need a vision model that isn't installed on this Domovoi. "
+        + "An admin can install one in Settings → Models."
+
+    /// What a reply that failed on a model says, with **no model name** in it.
+    /// The server's own sentences for these codes name the model; the owner's
+    /// rule keeps a name in a reply's details only.
+    public static let plainWords: [String: String] = [
+        visionModelMissing: visionMissingWords,
+        "model_missing": "The AI model isn't installed on this Domovoi. "
+            + "An admin can install it in Settings → Models.",
+        "vision_unsupported": "The picture model can't read pictures. "
+            + "An admin can pick one that does in Settings → Models.",
+        "model_memory": "The AI needs more memory than this Domovoi has free right now. "
+            + "Try again in a few minutes; if it keeps happening, an admin can pick a smaller one in Settings → Models.",
+    ]
 }
 
 /// How a reply's error reads (`ChatErrorView`, `ChatErrors.kt:109`).
@@ -43,30 +64,17 @@ public struct ChatErrorView: Equatable, Sendable {
 /// The error under a reply, or nil (`chatErrorView`, `ChatErrors.kt:117`).
 ///
 /// `code` is the row's `stats.error_code`, or the live stream's `error` event.
-/// The vision refusal is worded here; everything else is the server's own
-/// plain sentence. An error with **no** code is one the server never made —
-/// this app's own "send failed (offline?)".
-public func chatErrorView(error: String?, code: String?, model: String?) -> ChatErrorView? {
+/// **No model name is worded here** (the owner's rule, 2026-12-28: a model's
+/// name lives in a reply's details and nowhere else). The four codes whose
+/// server sentence names a model (``ChatErrors/modelCodes``) are worded by
+/// this app without it; the server's own sentence still shows in the details
+/// sheet's `error` row. Everything else is the server's own plain sentence.
+/// An error with **no** code is one the server never made — this app's own
+/// "send failed (offline?)".
+public func chatErrorView(error: String?, code: String?) -> ChatErrorView? {
     guard let error, !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-    let text = code == ChatErrors.visionModelMissing ? visionMissingText(model) : error
+    let text = code.flatMap { ChatErrors.plainWords[$0] } ?? error
     return ChatErrorView(text: text, code: code, models: code.map(ChatErrors.modelCodes.contains) ?? false)
-}
-
-/// Why a picture cannot be read here (`visionMissingText`, `ChatErrors.kt:64`).
-///
-/// Drawn where the paperclip would be rather than beside a paperclip that
-/// cannot work — which is why this sentence survives into a port that has no
-/// photo picker at all: **the refusal is the honest half of the feature**, and
-/// a reply about a picture somebody sent from the dashboard or from Android
-/// still has to say why it failed.
-public func visionMissingText(_ model: String?) -> String {
-    let name = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if name.isEmpty {
-        return "Pictures need a vision model, and none is set on this Domovoi. "
-            + "An admin can pick one in Settings → Models."
-    }
-    return "Pictures need the vision model \(name), which isn't installed on this Domovoi. "
-        + "An admin can install it in Settings → Models, or pick another vision model there."
 }
 
 /// Is a picture **sure** to be refused? (`visionMissing`, `ChatErrors.kt:81`.)

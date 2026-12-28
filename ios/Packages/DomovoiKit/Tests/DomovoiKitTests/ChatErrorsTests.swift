@@ -10,41 +10,45 @@ final class ChatErrorsTests: XCTestCase {
     // MARK: - a reply's own error
 
     func testNoErrorIsNoNote() {
-        XCTAssertNil(chatErrorView(error: nil, code: nil, model: nil))
-        XCTAssertNil(chatErrorView(error: "", code: "model_missing", model: nil))
-        XCTAssertNil(chatErrorView(error: "   ", code: "model_missing", model: nil))
+        XCTAssertNil(chatErrorView(error: nil, code: nil))
+        XCTAssertNil(chatErrorView(error: "", code: "model_missing"))
+        XCTAssertNil(chatErrorView(error: "   ", code: "model_missing"))
     }
 
     /// Everything but the vision refusal is the **server's own sentence**,
     /// passed through untouched.
     func testTheServersSentenceIsPassedThroughUntouched() {
-        let view = chatErrorView(error: "the model is not installed", code: "model_missing", model: "llama3.2")
-        XCTAssertEqual("the model is not installed", view?.text)
-        XCTAssertEqual("model_missing", view?.code)
-        XCTAssertTrue(view?.models ?? false, "a model to install is fixed in Settings → Models")
+        let view = chatErrorView(error: "the engine is busy", code: "busy")
+        XCTAssertEqual("the engine is busy", view?.text)
     }
 
-    /// The vision refusal is worded here, and it names the model when the
-    /// server named one.
-    func testTheVisionRefusalIsWordedByTheApp() {
-        let named = chatErrorView(
-            error: "whatever the server said",
-            code: "vision_model_missing",
-            model: "llava:7b"
-        )
-        XCTAssertEqual(visionMissingText("llava:7b"), named?.text)
-        XCTAssertTrue(named?.text.contains("llava:7b") ?? false)
-        let unnamed = chatErrorView(error: "x", code: "vision_model_missing", model: nil)
-        XCTAssertEqual(visionMissingText(nil), unnamed?.text)
-        XCTAssertTrue(unnamed?.text.contains("none is set") ?? false)
-        // A blank name is treated as none.
-        XCTAssertEqual(visionMissingText(nil), visionMissingText("   "))
+    /// The owner's rule (2026-12-28): a model's name is in a reply's details
+    /// and nowhere else, so the four codes whose server sentence names a model
+    /// are worded without it.
+    func testNoModelErrorNamesTheModel() {
+        let named = [
+            "vision_model_missing": "Pictures need the vision model llava:7b, which isn't installed on this Domovoi.",
+            "model_missing": "The model llama3.2:3b isn't installed on this Domovoi.",
+            "vision_unsupported": "The vision model llama3.2:3b can't read pictures.",
+            "model_memory": "The model llama3.2:3b needs more memory than this Domovoi has free right now.",
+        ]
+        XCTAssertEqual(Set(named.keys), ChatErrors.modelCodes)
+        for (code, said) in named {
+            let view = chatErrorView(error: said, code: code)
+            XCTAssertNotNil(view)
+            XCTAssertNotEqual(said, view?.text, "\(code): the app words this one itself")
+            for name in ["llava", "llama", ":7b", ":3b"] {
+                XCTAssertFalse(view?.text.contains(name) ?? true, "\(code) must not name the model")
+            }
+            XCTAssertTrue(view?.models ?? false, "\(code): fixed in Settings → Models")
+        }
+        XCTAssertEqual(chatErrorView(error: "x", code: "vision_model_missing")?.text, ChatErrors.visionMissingWords)
     }
 
     /// An error with **no code** is one the server never made — this phone's
     /// own "send failed (offline?)" — and it points at no setting.
     func testAnErrorWithNoCodePointsAtNoSetting() {
-        let view = chatErrorView(error: "send failed (offline?)", code: nil, model: nil)
+        let view = chatErrorView(error: "send failed (offline?)", code: nil)
         XCTAssertEqual("send failed (offline?)", view?.text)
         XCTAssertNil(view?.code)
         XCTAssertFalse(view?.models ?? true)
@@ -59,7 +63,7 @@ final class ChatErrorsTests: XCTestCase {
             ChatErrors.modelCodes
         )
         XCTAssertFalse(
-            chatErrorView(error: "still answering the last one", code: "busy", model: nil)?.models ?? true
+            chatErrorView(error: "still answering the last one", code: "busy")?.models ?? true
         )
     }
 

@@ -890,7 +890,7 @@ public final class ChatModel {
     /// reason rather than a code.
     public var visionRefusal: String? {
         guard visionMissing(models.data) else { return nil }
-        return visionMissingText(models.data?.visionModel)
+        return ChatErrors.visionMissingWords
     }
 
     private func loadMessages(_ id: Int64, resume: Bool = false) {

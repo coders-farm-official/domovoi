@@ -1592,37 +1592,18 @@ struct ChatBubbleView: View {
         }
     }
 
-    /// Why the reply stopped, in the server's own words.
-    ///
-    /// ``chatErrorView(error:code:model:)`` is the wording, and the one thing
-    /// this view chooses is **which model name the vision refusal names**. An
-    /// `error` event for `vision_model_missing` need not carry one
-    /// (`ChatStreamError.model` is optional), and with no name the sentence
-    /// falls back to "none is set on this Domovoi" — which is wrong about a
-    /// house that has one configured and not installed.
-    /// ``ChatModel/react(to:)`` re-reads `/models` on exactly that code so
-    /// that ``ChatModel/visionRefusal`` can say which model it is, and this is
-    /// where that re-read reaches a person.
-    ///
-    /// **Nothing points at Settings → Models**, although
-    /// ``ChatErrorView/models`` says where the fix lives: this app has no
-    /// Models panel to send anybody to. The sentence itself names it, which
-    /// is a direction rather than a dead control.
+    /// Why the reply stopped. ``chatErrorView(error:code:)`` is the wording;
+    /// it names no model (the name is in the details), so there is nothing
+    /// here to look up.
     @ViewBuilder
     private var failure: some View {
-        if let view = chatErrorView(error: message.error, code: message.errorCode, model: message.model) {
-            Text(houseWorded(view))
+        if let view = chatErrorView(error: message.error, code: message.errorCode) {
+            Text(view.text)
                 .font(.caption)
                 .foregroundStyle(Color.errInk)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
         }
-    }
-
-    private func houseWorded(_ view: ChatErrorView) -> String {
-        guard view.code == ChatErrors.visionModelMissing, message.model == nil,
-              let refusal = chat.visionRefusal else { return view.text }
-        return refusal
     }
 }
 
