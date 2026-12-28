@@ -1088,7 +1088,9 @@ async def wake_word_test_sample(
     target = await asyncio.to_thread(find)
     if target is None:
         raise HTTPException(status_code=404, detail="no such clip (a newer test replaced it)")
-    return FileResponse(target, media_type="audio/wav", filename=name)
+    # The names are used again by the next test: never from a cache.
+    return FileResponse(target, media_type="audio/wav", filename=name,
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get(

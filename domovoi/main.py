@@ -6823,8 +6823,7 @@ async def _wake_test_view(row: dict, sensitivity: float | None = None,
 
         said = await asyncio.to_thread(wake_model_card.spoken_as, row["slug"])
         if said and said["phrase"] != row["phrase"]:
-            view["result"]["notes"].append(
-                f"A test says the word as it was trained: “{said['phrase']}”.")
+            view["result"]["notes"].append(wake_test.spelling_note(said))
         if all_voices:
             samples = await asyncio.to_thread(wake_model_card.read_test_samples, row["slug"])
             view["all_voices"] = wake_test.voices_view(

@@ -3781,7 +3781,7 @@ const _wakeCellStyle = { padding: '3px 10px 3px 0', fontSize: 12, textAlign: 'le
 const WAKE_VOICES_STEP = 100;
 
 const WakeTestVoices = ({ w, fire }) => {
-  const { data } = useApiObject(`/api/wake-words/${w.id}/test?all_voices=true`,
+  const { data, error } = useApiObject(`/api/wake-words/${w.id}/test?all_voices=true`,
     { quiet: true, refetchOnAuth: true, eventTypes: ['wake_words.changed'] });
   const [missedOnly, setMissedOnly] = React.useState(true);
   const [kind, setKind] = React.useState('');
@@ -3792,7 +3792,13 @@ const WakeTestVoices = ({ w, fire }) => {
   const audioRef = React.useRef(null);
   React.useEffect(() => () => { if (audioRef.current) audioRef.current.pause(); }, []);
   const all = data && data.all_voices;
-  if (!all) return <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>loading…</div>;
+  if (!all) {
+    return (
+      <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+        {error || data ? 'The test voices couldn’t be loaded.' : 'loading…'}
+      </div>
+    );
+  }
   const kept = {};
   all.samples.forEach((s) => { kept[`${s.voice}:${s.cond}`] = s.name; });
   const rows = [];
@@ -3816,10 +3822,16 @@ const WakeTestVoices = ({ w, fire }) => {
       `${API_BASE}/api/wake-words/${w.id}/test/samples/${encodeURIComponent(name)}/audio`));
     audioRef.current = a;
     setPlaying(name);
-    const done = () => { setPlaying(null); if (audioRef.current === a) audioRef.current = null; };
-    a.onended = done;
-    a.onerror = () => { fire('playback failed'); done(); };
-    a.play().catch(() => { fire('playback failed'); done(); });
+    // A clip stopped or swapped for another isn't a failure.
+    const done = (failed) => {
+      if (audioRef.current !== a) return;
+      audioRef.current = null;
+      setPlaying(null);
+      if (failed) fire('playback failed');
+    };
+    a.onended = () => done(false);
+    a.onerror = () => done(true);
+    a.play().catch(() => done(true));
   };
   const pick = (label, value, set, options) => (
     <select value={value} aria-label={label} style={_wakeFieldStyle}
@@ -3842,15 +3854,24 @@ const WakeTestVoices = ({ w, fire }) => {
         {pick('noise', noise, setNoise,
               [['', 'any background'], ['none', 'quiet room'], ['noise', 'noise'],
                ['music', 'music'], ['talk', 'TV-like talk']])}
-        <span style={{ color: 'var(--fg-muted)' }}>{rows.length} test clips</span>
+        <span style={{ color: 'var(--fg-muted)' }}>{rows.length} shown</span>
       </div>
+      {!all.samples.length && (
+        <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+          No clips were kept from this test, so there is nothing to play.
+        </div>
+      )}
+      {!rows.length && missedOnly && !kind && !level && !noise && (
+        <div style={{ fontSize: 12 }}>No test clip was missed.</div>
+      )}
       {rows.slice(0, shown).map((r) => (
         <div key={r.key} data-wake-voice=""
              style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
           <StatusDot tone={r.woke ? 'ok' : 'warn'}/>
           <span>{r.text}</span>
           {r.sample && (
-            <IconButton name={playing === r.sample ? 'square' : 'play'} title={`hear: ${r.text}`}
+            <IconButton name={playing === r.sample ? 'square' : 'play'}
+                        title={playing === r.sample ? 'stop' : `hear: ${r.text}`}
                         onClick={() => play(r.sample)}/>
           )}
         </div>

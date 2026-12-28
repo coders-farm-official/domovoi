@@ -362,6 +362,15 @@ PARTLY_HEARD = ("Some of these voices were partly heard in training, so this may
 TRAIN_AGAIN = " Train again for a fairer test."
 
 
+def spelling_note(said: dict) -> str:
+    """For a word respelled since: which spelling a test says. A word
+    trained before the spelling was recorded only has the one it had before
+    its last change."""
+    if said["source"] == "training":
+        return f"A test says the word as it was trained: “{said['phrase']}”."
+    return f"A test says “{said['phrase']}”, the spelling it had before it was last changed."
+
+
 def next_step(verdict_key: str, *, synthetic_only: bool, can_train: bool, can_record: bool,
               selected: int, min_clips: int) -> str | None:
     """What to do about a weak result: only what can be done now.
@@ -585,8 +594,8 @@ def condition_words(c: dict) -> str:
     words = [place]
     if c["level"] == "quiet":
         words.append("quiet voice")
-    if c["speed"] != 1.0:
-        words.append("slow" if c["speed"] < 1 else "fast")
+    if c["speed"] != 1.0:             # a length scale: longer is slower
+        words.append("slow" if c["speed"] > 1 else "fast")
     return " · ".join(words)
 
 

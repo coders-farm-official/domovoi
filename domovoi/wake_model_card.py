@@ -231,18 +231,20 @@ def read_test_samples(slug: str) -> list[dict]:
 # what the model learned, not the new spelling.
 
 def spoken_as(slug: str) -> dict[str, str] | None:
-    """Blocking. {phrase, synth_ipa, pronunciations} the model of ``slug``
-    was trained on, as far as it is known."""
+    """Blocking. {phrase, synth_ipa, pronunciations, source} the model of
+    ``slug`` was trained on, as far as it is known. ``source``: "training"
+    (recorded by the run) or "respelled" (the spelling before a change)."""
     digest = model_sha256(slug)
     if digest is None:
         return None
     data = read_record(slug)
     training = data.get("training")
-    for held in (training, data.get("trained_as")):
+    for source, held in (("training", training), ("respelled", data.get("trained_as"))):
         if (isinstance(held, dict) and held.get("model_sha256") == digest
                 and isinstance(held.get("phrase"), str) and held["phrase"]):
-            return {k: str(held.get(k) or "")
-                    for k in ("phrase", "synth_ipa", "pronunciations")}
+            return {"source": source,
+                    **{k: str(held.get(k) or "")
+                       for k in ("phrase", "synth_ipa", "pronunciations")}}
     return None
 
 

@@ -19,8 +19,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   the word works while it runs. The trainer needs rebuilding for this (updates
   do it where Domovoi manages the trainer and internet access is on), and the
   next training of each word speaks its practice clips again, so it takes as
-  long as a first one. **All test voices** lists every test, and lets you hear
-  a few of the computer voices.
+  long as a first one. **All test voices** lists every test clip, and a
+  new test keeps a few you can play.
 * **A stalled disk is waited out instead of restarted into.** <!-- manual: restart -->
   When the server's disk is so busy that Domovoi stops answering, it now waits
   for the disk, usually up to about three minutes, before restarting itself (a

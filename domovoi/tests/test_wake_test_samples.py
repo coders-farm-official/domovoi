@@ -70,7 +70,8 @@ def test_every_test_voice_in_plain_words():
     view = wake_test.voices_view(_report(), [], 0.7)
     assert len(view["voices"]) == 100 and len(view["conditions"]) == 12
     words = [c["words"] for c in view["conditions"]]
-    assert words[0] == "quiet room · slow" and words[1] == "quiet room"
+    assert words[0] == "quiet room · fast" and words[1] == "quiet room"   # length 0.75
+    assert words[2] == "quiet room · slow"
     assert "loud music" in words and "TV-like talk · quiet voice" in words
     assert all(view["voices"][0]["woke"])
     assert not any(wake_test.voices_view(_report(), [], 0.95)["voices"][0]["woke"])
@@ -101,14 +102,16 @@ def test_a_respelled_word_is_still_said_as_it_was_trained(models):
     card.note_respelled("hey_alex", "hey alex")        # trained before this was kept
     card.note_respelled("hey_alex", "hey al ex")       # a second respelling changes nothing
     assert card.spoken_as("hey_alex")["phrase"] == "hey alex"
+    assert "before it was last changed" in wake_test.spelling_note(card.spoken_as("hey_alex"))
     (models / "hey_alex.onnx").write_bytes(b"model two")
     assert card.spoken_as("hey_alex") is None
     card.record_training("hey_alex", synthetic_only=True, recordings=0,
                          env={"WAKE_SYNTH_IPA": "alex=x"}, gpu=None, trainer_source=None,
                          domovoi_version=None, phrase="hey alix")
     card.note_respelled("hey_alex", "something else")
-    assert card.spoken_as("hey_alex") == {"phrase": "hey alix", "synth_ipa": "alex=x",
-                                          "pronunciations": ""}
+    assert card.spoken_as("hey_alex") == {"source": "training", "phrase": "hey alix",
+                                          "synth_ipa": "alex=x", "pronunciations": ""}
+    assert "as it was trained" in wake_test.spelling_note(card.spoken_as("hey_alex"))
 
 
 def test_a_clip_is_for_paired_devices():
