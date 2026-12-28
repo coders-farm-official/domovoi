@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
+  If you agreed to a model while Domovoi couldn't reach its server, nothing is
+  sent on that yes until the server answers. If it then says the model runs on
+  the internet, as the question said, your yes stands. If the model turns out to
+  run at home, no yes is needed. If the server answers but can't say where the
+  model runs, it asks you once more, and not again after that; so too if it
+  otherwise works but fails every time it is asked (errors 500 or 502, for a
+  minute or more). While it can't be reached, is busy or starting, or won't let
+  Domovoi in, the AI waits. Until then the model can show in the list of what
+  you have agreed to.
 * **Android: a muted phone or tablet used as a room says so at once** (next <!-- manual: none (nothing new to do; Mute is used as before) -->
   Android app release). With the matching server update, the house hears of its
   Mute right away, instead of up to a minute later, so nobody can drop in on it
@@ -238,8 +248,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   only sounds like a wake word is now said, and might wake a speaker. A name
   that is exactly a wake word one of your rooms uses, such as a dog called
   Jarvis where a room wakes on "Hey Jarvis", is still left out.
-  A wake word you respelled for the training voices is matched as you
-  respelled it, so its usual spelling is now said.
+  A wake word you respelled for the training voices is also left out as its
+  name, when the name is its usual spelling ("Hey Colin" for "hey ko lin"),
+  words trained before this included. If a word's name isn't that, rename it
+  under Settings → Voice → Wake words. A respelling that looks very unlike
+  the name may still be said in its usual spelling.
 * **Reminders and calendar titles don't say the wake word either.** A whole <!-- manual: talk, updates -->
   wake word is left out when Domovoi says a reminder, a calendar event, a
   saved note or an earlier answer; names that only sound close, such as

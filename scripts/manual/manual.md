@@ -149,7 +149,9 @@ an admin agrees, even one the house was using before an update. Until then
 rooms and chat say an admin needs to agree on the dashboard; timers, music
 and other direct commands keep working. Agree on Home, Health or the Models
 page, or pick a model that runs at home. What you have agreed to is listed
-there, with **stop using this** to take it back. While the model that works
+there, with **stop using this** to take it back. If you agreed while the model's
+server didn't answer, Domovoi checks again when it does, and asks once more if
+the server can't say where the model runs. While the model that works
 out commands is waiting, say the usual phrases: a loosely worded request is
 answered with "an admin needs to agree". Chat voice mode never uses a model
 on the internet, and needs a local Ollama memory model (the default).
@@ -2712,6 +2714,10 @@ listens.
   then **Push to room**. The button
   shows the wake sensitivity the room gets with the word; the room's
   Settings tab shows it after the push, and you can change it there.
+- Name the word as it is normally written ("Hey Colin"). The spoken phrase may
+  be spelled out so the training voices say it right ("hey ko lin"); Domovoi
+  then leaves the name out of what it says aloud as well, when it clearly reads
+  as a spelling of the phrase.
 - Each **Record** adds to the clips already there, from any room, until
   you train; each clip shows the room it came from. **Delete all clips**
   starts over.
