@@ -2712,6 +2712,10 @@ listens.
   then **Push to room**. The button
   shows the wake sensitivity the room gets with the word; the room's
   Settings tab shows it after the push, and you can change it there.
+- Name the word as it is normally written ("Hey Colin"). The spoken phrase may
+  be spelled out so the training voices say it right ("hey ko lin"); Domovoi
+  then leaves the name out of what it says aloud as well, when it clearly reads
+  as a spelling of the phrase.
 - Each **Record** adds to the clips already there, from any room, until
   you train; each clip shows the room it came from. **Delete all clips**
   starts over.
