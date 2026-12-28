@@ -731,6 +731,10 @@ def _reap(proc: subprocess.Popen) -> None:
 
 # An image with entrypoint.py --test says so with this label (Dockerfile).
 TEST_IMAGE_LABEL = "org.domovoi.wake-trainer.test"
+# Left of the test's time limit for the rest: starting up, the test voices,
+# writing the result.
+TEST_MARGIN_SEC = 600
+
 # The test container's value of LABEL: --stop takes it with every other
 # training container; its own clean-up takes only it.
 TEST_LABEL_VALUE = "wake-test"   # a "-", so never a wake word's slug
@@ -755,7 +759,8 @@ def image_can_test() -> bool:
 
 def build_test_argv(models_src: str, out_src: str, phrase: str, slug: str,
                     gpu_flag: list[str], cuda_visible: str = "",
-                    limits: list[str] | tuple[str, ...] = ()) -> list[str]:
+                    limits: list[str] | tuple[str, ...] = (),
+                    budget: int | None = None) -> list[str]:
     """The ``docker run`` of the image's ``--test``: the trained model read
     only, the trace written to ``out_src``, the cache volume for the noise
     and room files, no network, and never a clips folder. The training's
@@ -779,6 +784,9 @@ def build_test_argv(models_src: str, out_src: str, phrase: str, slug: str,
         "-e", f"WAKE_TEST_PHRASE={phrase}",
         "-e", f"WAKE_TEST_SLUG={slug}",
     ]
+    if budget is not None:
+        # What the false-wake part may use: it saves its place and stops.
+        argv += ["-e", f"WAKE_TEST_BUDGET_SEC={int(budget)}"]
     if cuda_visible:
         argv += ["-e", f"CUDA_VISIBLE_DEVICES={cuda_visible}"]
     if PRONUNCIATIONS and _PRON_RE.match(PRONUNCIATIONS):
@@ -836,8 +844,9 @@ def run_test(phrase: str, slug: str, models: str, out: str, deadline: float | No
         ncpu, mem = docker_host_resources()
         limits = resource_limits(ncpu, mem, cpus=CPUS, cpu_shares=CPU_SHARES,
                                  cpuset=CPUSET, memory=MEMORY)
+        budget = None if deadline is None else max(0, int(deadline) - TEST_MARGIN_SEC)
         argv = build_test_argv(to_docker_mount_source(models), to_docker_mount_source(out),
-                               phrase, slug, gpu_flag, cuda_visible, limits)
+                               phrase, slug, gpu_flag, cuda_visible, limits, budget)
         log(f"backend = {backend}")
         log("running: " + " ".join(argv))
         remaining = None if deadline is None else deadline - (time.monotonic() - started)

@@ -101,7 +101,8 @@ Measured 2026-10-13: 7.8 min fresh inside WSL (the 3.2 GB base pull
 included), about 3 min with the base image cached; 12.4 GB on disk. The
 whole "Turn on" job (build, GPU check, data download) took 12.8 min in the
 end-to-end test, and about 22.5 GB came over the network: the dashboard
-says "about 22 GB, once".
+says "about 23 GB, once" (the false-wake test's 0.68 GB of speech
+included).
 
 ### Build by hand (a development PC)
 

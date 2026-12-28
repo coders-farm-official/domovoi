@@ -67,7 +67,8 @@ log = logging.getLogger(__name__)
 
 # ── Measured 2026-10-13 (design-notes/WAKE-TRAINING-SPIKE.md §2) ──────────
 IMAGE_GB = 12.4            # the trainer image on disk
-DATA_GB = 17.9             # the three datasets in the cache volume
+DATA_GB = 18.1             # the datasets in the cache volume (the false-wake
+                           # test's speech features included)
 PER_WORD_GB = 0.5          # one word's synthetic clips and features
 HEADROOM_GB = 5.0          # what must still be free afterwards
 # On the Windows install the free space of C: can't be seen from the
@@ -76,7 +77,7 @@ WSL_CONFIRM_GB = 40
 # The one-time download, measured in the 2026-10-13 end-to-end run: the
 # 3.2 GB base image, the packages and models the build fetches, and the
 # 17.9 GB of training data (about 22.5 GB came in over the network).
-DOWNLOAD_GB = 22
+DOWNLOAD_GB = 23
 GPU_MIN_PER_WORD = 20      # RTX 4070 Ti SUPER, warm cache
 GPU_FIRST_MIN = 26         # the first word, with the download
 CPU_MIN_PER_WORD_8 = 75    # 8 cores, warm cache
@@ -87,7 +88,7 @@ CPU_MIN_PER_WORD_8 = 75    # 8 cores, warm cache
 MIN_MEM_MIB = 22528
 # What the warm job's progress is measured against: the datasets plus the
 # impulse responses and background clips the entrypoint also fetches.
-DATA_BYTES = int(18.6e9)
+DATA_BYTES = int(19.3e9)
 
 LABEL_SRC = "org.domovoi.wake-trainer.src"
 WARM_CONTAINER = "domovoi-wake-warm"
@@ -239,6 +240,19 @@ def job_running() -> bool:
 def recorded_gpu() -> bool | None:
     with _LOCK:
         return _load().get("gpu")
+
+
+def data_fetched_since(when: str) -> bool:
+    """A "Turn on" or "Check again" finished after ``when`` (ISO): the
+    training data it fetches may be here now."""
+    with _LOCK:
+        st = _load()
+        state, finished = st.get("state"), st.get("finished_at")
+    try:
+        return state == "done" and (datetime.fromisoformat(finished)
+                                    > datetime.fromisoformat(when))
+    except (TypeError, ValueError):
+        return False
 
 
 def recorded_image_src() -> str | None:

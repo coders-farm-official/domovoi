@@ -2707,7 +2707,7 @@ listens.
 
 - Where: [Settings → Voice → Wake words](#settings/wake-words). The admin
   turns training on once, with **Turn on wake-word training**.
-- What it needs: a server with 24 GB of memory, about 22 GB of downloads
+- What it needs: a server with 24 GB of memory, about 23 GB of downloads
   and about 32 GB of disk. A word takes about 20 minutes to train with an
   NVIDIA graphics card, and over an hour on the processor.
 - The steps: **Create** the word, **Record** 15 or more clips on the
@@ -2732,8 +2732,10 @@ listens.
   a few that were kept can be played. It takes a few extra minutes; you can use the word
   meanwhile. **Test this word** tests a word you trained here before (some of its
   test voices were partly heard in training, and the row says so). These are
-  computer voices of adults, not people in your rooms: no children or accents,
-  and false wakes are not tested yet.
+  computer voices of adults, not people in your rooms: no children or accents.
+  The test also counts false wakes over about 11 hours of people reading
+  aloud; TV and music aren't covered. If the figure is missing the row says
+  why, and **Test again** appears when it can add it.
 - **Download** (on a ready word) gives a zip with the model, `SHA256SUMS`, `MODEL_CARD.md` and `LICENSE-NOTICE.md`. You may share it non-commercially, under CC BY-NC-SA 4.0 with that notice ([why](docs/LICENSES.md#the-wake-word-trainer)). A word trained on your household's voices is your call to share: the model card says whether they went in.
 - **Add a wake word from a file** takes that zip (leave it zipped), from this house or another. It shows the model card and licence notice first, then you name it and push it to a room. Only add files from people you trust: Domovoi can't check what really wakes a model.
 

@@ -1074,6 +1074,7 @@ def warm() -> int:
         ensure_dataset()
         ensure_rirs()
         ensure_background()
+        ensure_speech()
     finally:
         stop.set()
     print(f"[entrypoint] warm: {cache_bytes()} bytes in the cache", flush=True)
@@ -1302,13 +1303,104 @@ def save_candidate(voice: int, condition: int, pcm) -> None:
         log(f"could not keep a test clip to listen to: {e}")
 
 
+# ── false wakes: hours of speech no word was trained on (wake_speech.py) ──
+
+def speech_module():
+    return _load_module("_wake_speech", _sibling("wake_speech.py"))
+
+
+def ensure_speech() -> None:
+    """Fetch the speech the false-wake test listens to, where there is a
+    network. Never fails a setup or a training; a test without it says
+    false wakes weren't tested."""
+    if not BACKGROUND_SENTINEL.is_file():
+        return                          # only beside the training data
+    try:
+        speech = speech_module()
+        if speech.downloaded(CACHE):
+            return
+        speech.download(CACHE, say=log)
+    except Exception as e:  # noqa: BLE001
+        log(f"speech for the false-wake test not fetched: {e}")
+
+
+def _read_flac(data: bytes):
+    import io
+
+    import numpy as np
+    import soundfile as sf
+
+    audio, rate = sf.read(io.BytesIO(data), dtype="int16")
+    if rate != 16000 or audio.ndim != 1:
+        raise ValueError("speech that is not mono 16 kHz")
+    return np.asarray(audio, dtype=np.int16)
+
+
+def false_wake_runs(model_path: Path, deadline: float) -> tuple[dict | None, str]:
+    """(what the model scored over the speech, "done"), else (None,
+    "no_data" or "partial"). Never fails the test."""
+    try:
+        import fcntl
+
+        import numpy as np
+        import onnxruntime as ort
+        from openwakeword.utils import AudioFeatures
+
+        speech = speech_module()
+        if not (speech.ready(CACHE) or speech.downloaded(CACHE)):
+            log("speech: not downloaded; false wakes are not tested")
+            return None, "no_data"
+        speech.folder(CACHE).mkdir(parents=True, exist_ok=True)
+        # The cache volume is shared between houses: one builds at a time.
+        with open(speech.folder(CACHE) / ".lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                log("speech: another test is preparing it")
+                return None, "partial"
+            if not speech.ready(CACHE):
+                features = AudioFeatures(inference_framework="onnx")
+
+                def embed(chunk):
+                    features(chunk)
+                    return np.array(features.feature_buffer[-1], dtype=np.float32)
+
+                if not speech.build_features(CACHE, embed=embed, decode=_read_flac,
+                                             deadline=deadline, say=log):
+                    return None, "partial"
+        session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        name = session.get_inputs()[0].name
+
+        def head(window):
+            return session.run(None, {name: window[None]})[0].ravel()[0]
+
+        got = speech.score(CACHE, head=head, frames=session.get_inputs()[0].shape[1],
+                           deadline=deadline)
+        return (got, "done") if got is not None else (None, "partial")
+    except Exception as e:  # noqa: BLE001 - recognition is measured either way
+        log(f"speech: false wakes not tested: {e}")
+        return None, "no_data"
+
+
+def _test_budget() -> float:
+    """Seconds the false-wake part may use, from the wrapper (what is left
+    of the run's time limit)."""
+    try:
+        return max(0.0, float(os.environ.get("WAKE_TEST_BUDGET_SEC", "") or 1500))
+    except ValueError:
+        return 1500.0
+
+
 def run_test() -> int:
     """``--test``: speak WAKE_TEST_PHRASE in the 100 test voices, mix each
     with noise, music, talk and room echo, and write what the model in
     /data/models scored on every chunk to /data/test/trace.json. Writes
     nothing into the models folder; needs no network."""
+    import time
+
     import numpy as np
 
+    deadline = time.monotonic() + _test_budget()
     slug = os.environ.get("WAKE_TEST_SLUG", "").strip()
     phrase = os.environ.get("WAKE_TEST_PHRASE", "").strip()
     if not re.fullmatch(r"[a-z0-9_]{1,80}", slug) or not phrase:
@@ -1374,6 +1466,7 @@ def run_test() -> int:
         speak=speak, talk_voices=[v for v in range(0, 200, 25) if v not in testing],
         noises=noises, music=music, rirs=rirs, predict=predict, reset=wake.reset,
         model_sha256=digest, held_out=held_out, say=log, save=save_candidate)
+    result["speech"], result["speech_state"] = false_wake_runs(model_path, deadline)
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(result, separators=(",", ":")), encoding="utf-8")
     tmp.replace(out)
@@ -1405,6 +1498,7 @@ def main() -> int:
     else:
         ensure_rirs()      # MIT impulse-response WAVs for augmentation
     ensure_background()    # background-noise WAVs for augmentation
+    ensure_speech()        # for the word's false-wake test; never fails this
 
     # Copies a stopped or killed earlier run (of any word) left behind.
     scrub_real_copies(CACHE / "runs")

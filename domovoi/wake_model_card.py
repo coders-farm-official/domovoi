@@ -203,7 +203,7 @@ def record_test_run(slug: str, state: str, digest: str) -> None:
 
 
 def record_test(slug: str, report: dict[str, Any],
-                samples: list[dict] | None = None) -> bool:
+                samples: list[dict] | None = None, speech_state: str | None = None) -> bool:
     """Blocking. Keep a finished test's report, if it is of the model that
     is there now. A run that fails leaves the previous report."""
     with _RECORD_LOCK:
@@ -213,9 +213,16 @@ def record_test(slug: str, report: dict[str, Any],
         data["test"] = report
         # Which clip is which: beside the report, never part of it.
         data["test_samples"] = samples or []
+        data["test_speech"] = speech_state
         data["test_run"] = {"model_sha256": report["model_sha256"], "state": "done"}
         _write_record(slug, data)
         return True
+
+
+def read_test_speech(slug: str) -> str | None:
+    """Blocking. How far the report's false-wake part got."""
+    state = read_record(slug).get("test_speech")
+    return state if state in wake_test.SPEECH_STATES else None
 
 
 def read_test_samples(slug: str) -> list[dict]:

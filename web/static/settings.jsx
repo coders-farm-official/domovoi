@@ -3764,9 +3764,10 @@ const WakeTestFigures = ({ result }) => {
       </div>
       <div style={{ fontSize: 13 }}>
         {fw ? (
-          <React.Fragment><strong>{fw.count}</strong> false wakes in <strong>{fw.hours} hours</strong> of
-            people reading aloud (at sensitivity {fw.sensitivity.toFixed(2)}).</React.Fragment>
-        ) : 'False wakes: not tested.'}
+          <React.Fragment><strong>{fw.count}</strong> false wake{fw.count === 1 ? '' : 's'} in
+            {' '}<strong>{fw.hours} hours</strong> of people reading aloud (at sensitivity
+            {' '}{fw.sensitivity.toFixed(2)}). TV and music aren’t covered.</React.Fragment>
+        ) : (result.false_wakes_missing || 'False wakes: not tested.')}
       </div>
     </React.Fragment>
   );

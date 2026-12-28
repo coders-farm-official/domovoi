@@ -15,7 +15,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   it, women's and men's apart, in a quiet room and with noise or music, with a
   plain verdict. A word you trained here before gets **Test this word**. These are
   computer voices of adults, not real people: children and accents aren't
-  tested, and false wakes aren't measured yet. The test adds a few minutes and
+  tested. It also counts false wakes over about 11 hours of people reading aloud
+  (TV and music aren't covered), after a one-time 0.68 GB download that comes
+  with the next training or **Check the GPU and trainer again**. The test adds a few minutes and
   the word works while it runs. The trainer needs rebuilding for this (updates
   do it where Domovoi manages the trainer and internet access is on), and the
   next training of each word speaks its practice clips again, so it takes as

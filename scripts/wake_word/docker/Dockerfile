@@ -224,6 +224,7 @@ COPY train_config.template.yaml /opt/train_config.template.yaml
 # The wake-word test (entrypoint.py --test): its clip plan, what training
 # holds back for it, and the voice table (F/M per speaker, CC BY 4.0).
 COPY wake_testset.py /opt/wake_testset.py
+COPY wake_speech.py /opt/wake_speech.py
 COPY wake_holdout.py voices.json /opt/piper-sample-generator/
 
 # Training walks every pair of the generator's voices; ask wake_holdout.py

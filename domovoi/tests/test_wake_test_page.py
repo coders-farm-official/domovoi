@@ -101,7 +101,8 @@ def test_nothing_is_shown_where_nothing_can_be_done_or_said():
 
 def test_a_result_says_what_it_is_and_no_more():
     got = _view(report=_report())
-    assert got["message"] is None and got["can_test"] is False
+    # No false-wake figure yet: "Test again" can add it.
+    assert got["message"] is None and got["can_test"] and got["test_again"]
     r = got["result"]
     assert r["verdict_text"] == "Works well for the computer voices."
     assert r["next_step"] is None and r["at"] is None and r["false_wakes"] is None

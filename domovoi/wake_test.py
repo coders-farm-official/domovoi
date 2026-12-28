@@ -42,6 +42,10 @@ _NOISES = ("none", "noise", "music", "talk")
 _LEVELS = ("normal", "quiet")
 _SPEEDS = (0.75, 1.0, 1.25)
 _HELD = ("voices", "noise", "rooms")
+SPEECH_STATES = ("done", "partial", "no_data")
+MAX_SPEECH_CHUNKS = 5_000_000
+#: The sensitivities false wakes are counted at, in hundredths.
+FALSE_WAKE_STEPS = tuple(range(30, 100, 5))
 
 
 # ── reading the trace and the report (both strict) ────────────────────────
@@ -105,10 +109,31 @@ def _common(obj: dict) -> tuple[list[dict], dict]:
     return conditions, dict(held)
 
 
+def _speech(v: Any) -> None:
+    v = _keys(v, ("chunks", "runs"))
+    chunks = _int(v["chunks"], 1, MAX_SPEECH_CHUNKS)
+    end = 0
+    for run in _list(v["runs"], chunks):
+        run = _list(run, 2, 2)
+        start = _int(run[0], end, chunks - 1)
+        scores = _list(run[1], chunks - start, 1)
+        for s in scores:
+            _int(s, 0, 1000)
+        end = start + len(scores)
+
+
 def parse_trace(obj: Any) -> dict:
     """The container's trace.json, checked. Raises ValueError."""
-    obj = _keys(obj, ("schema", "test_set", "model_sha256", "held_out", "conditions",
-                      "voices", "sound_alikes"))
+    keys = ("schema", "test_set", "model_sha256", "held_out", "conditions",
+            "voices", "sound_alikes")
+    if type(obj) is dict and "speech_state" in obj:
+        keys += ("speech", "speech_state")
+    obj = _keys(obj, keys)
+    if "speech_state" in obj:
+        if obj["speech_state"] not in SPEECH_STATES:
+            raise _bad("unknown speech state")
+        if obj["speech"] is not None:
+            _speech(obj["speech"])
     if obj["schema"] != TRACE_SCHEMA or type(obj["schema"]) is not int:
         raise _bad("another trace format")
     _common(obj)
@@ -204,6 +229,33 @@ def percent(sensitivity: float) -> int:
     return min(99, max(1, int(round(value * 100))))
 
 
+def count_wakes(runs: list, threshold: float) -> int:
+    """How often the room's gate wakes over the speech, with its cooldown
+    after each wake. ``runs``: the chunks that could matter; everything
+    between them is far too low to."""
+    gate = WakeGate(threshold, PATIENCE_DEFAULT, COOLDOWN_SEC_DEFAULT)
+    woke = 0
+    for start, scores in runs:
+        for i, s in enumerate(scores):
+            now = (start + i) * CHUNK_SEC
+            if gate.feed(s / 1000, now):
+                woke += 1
+                gate.quiet_for(now)
+        gate.reset()
+    return woke
+
+
+def false_wakes(speech: dict | None) -> dict | None:
+    if not speech:
+        return None
+    hours = round(speech["chunks"] * CHUNK_SEC / 3600, 1)
+    if not 0 < hours <= 1000:
+        return None
+    return {"source": "librispeech-test", "hours": hours,
+            "count": {f"{k / 100:.2f}": count_wakes(speech["runs"], k / 100)
+                      for k in FALSE_WAKE_STEPS}}
+
+
 def build_report(trace: dict, threshold: float, tested_at: datetime | None = None) -> dict:
     """The report of a checked trace (:func:`parse_trace`). ``threshold``:
     the word's sensitivity when it was tested."""
@@ -220,7 +272,7 @@ def build_report(trace: dict, threshold: float, tested_at: datetime | None = Non
                     "top": [top_sensitivity(s) for s in v["scores"]]}
                    for v in trace["voices"]],
         "sound_alikes": {"top": [top_sensitivity(s) for s in trace["sound_alikes"]]},
-        "false_wakes": None,              # not measured yet
+        "false_wakes": false_wakes(trace.get("speech")),
         "complete": True,
     }
 
@@ -347,7 +399,15 @@ OLD_TRAINER = "Not tested. The trainer on this server can't test words yet."
 OLD_TRAINER_OFFLINE = ("Not tested. The trainer on this server needs an update to test words, "
                        "and internet access is turned off.")
 NO_MODEL = "Not tested. This word's model file is missing from the server."
-TESTING = "Testing the word. This usually takes a few minutes; you can use it already."
+FALSE_WAKES_UNTESTED = "False wakes: not tested."
+FALSE_WAKES_PARTIAL = ("False wakes: not tested yet. Getting the speech recordings ready takes "
+                       "a while the first time; Test again carries on where it stopped.")
+FALSE_WAKES_NO_DATA = ("False wakes: not tested. The speech recordings for it aren't here yet: "
+                       "training a word, or Check the GPU and trainer again above, fetches them.")
+FALSE_WAKES_OFFLINE = ("False wakes: not tested. The speech recordings for it need a download, "
+                       "and internet access is turned off.")
+TESTING = ("Testing the word. This usually takes a few minutes, the first one longer; "
+           "you can use it already.")
 TESTING_BEFORE_TRAINING = ("The last model is still being tested. Training waits until the "
                            "test ends.")
 WAITING = "Waiting to test this word. It starts when the trainer is free; you can use it already."
@@ -368,6 +428,15 @@ def spelling_note(said: dict) -> str:
     if said["source"] == "training":
         return f"A test says the word as it was trained: “{said['phrase']}”."
     return f"A test says “{said['phrase']}”, an earlier spelling of it."
+
+
+def false_wakes_missing(speech_state: str | None, internet_off: bool) -> str:
+    """Why a finished test has no false-wake figure."""
+    if speech_state == "partial":
+        return FALSE_WAKES_PARTIAL
+    if speech_state == "no_data":
+        return FALSE_WAKES_OFFLINE if internet_off else FALSE_WAKES_NO_DATA
+    return FALSE_WAKES_UNTESTED
 
 
 def next_step(verdict_key: str, *, synthetic_only: bool, can_train: bool, can_record: bool,
@@ -407,7 +476,9 @@ def result_view(report: dict, *, threshold: float, sensitivity: float | None,
         notes.append(f"Figures shown at today's wake sensitivity, {now['sensitivity']:.2f}.")
     return {
         **now,
-        "verdict_text": VERDICT_TEXT[now["verdict"]],
+        # No "higher" to try at the top of the dial.
+        "verdict_text": VERDICT_TEXT[now["verdict"]] if now["verdict"] != "false_wakes"
+        or percent(threshold) < 95 else "Wakes by mistake too often.",
         "next_step": next_step(now["verdict"], synthetic_only=synthetic_only,
                                can_train=can_train, can_record=can_record,
                                selected=selected, min_clips=min_clips),
@@ -450,7 +521,8 @@ def why_not_testable(*, trainer_on: bool, refusals: list[str], setting_up: bool,
 def page_view(*, status: str, report: dict | None, run_state: str | None, pending: str | None,
               imported: bool, supported: bool, trainer_on: bool, refusals: list[str],
               setting_up: bool, updating: bool, image: str | None, internet_off: bool,
-              has_model: bool, **result_args: Any) -> dict:
+              has_model: bool, speech_state: str | None = None, data_refreshed: bool = False,
+              **result_args: Any) -> dict:
     """One word's test block: ``shown``; ``message`` (the state's words);
     ``can_test`` / ``can_stop`` (a button only where it can work); ``result``.
 
@@ -468,6 +540,15 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
         return {**view, "shown": True, "message": NO_IMPORTED}
     if report is not None:
         view["result"] = result_view(report, **result_args)
+        # "Test again" and the trainer card's button are named only where
+        # they are there to press.
+        can_again = supported and why_not_testable(
+            trainer_on=trainer_on, refusals=refusals, setting_up=setting_up,
+            updating=updating, image=image, internet_off=internet_off,
+            has_model=has_model) is None
+        view["result"]["false_wakes_missing"] = None if report["false_wakes"] else (
+            false_wakes_missing(speech_state, internet_off) if can_again
+            else FALSE_WAKES_UNTESTED)
     # A waiting test never starts while training is off.
     if pending == "running" or (pending == "waiting" and trainer_on):
         return {**view, "shown": True, "can_stop": True, "poll": True,
@@ -484,7 +565,11 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
         return {**view, "shown": True, "message": DID_NOT_FINISH, "can_test": able,
                 "test_again": True, "poll": why in (SETTING_UP, UPDATING)}
     if report is not None:
-        return {**view, "shown": True}
+        # "Test again" only where it can add the false-wake figure: it
+        # carries on preparing the speech, or the speech may be here now.
+        more = report["false_wakes"] is None and (speech_state != "no_data" or data_refreshed)
+        return {**view, "shown": True, "can_test": able and more, "test_again": able and more,
+                "poll": report["false_wakes"] is None and why in (SETTING_UP, UPDATING)}
     if not supported:
         return view
     # Nothing announces the end of a setup or a rebuild: the page asks again.

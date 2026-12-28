@@ -6782,6 +6782,9 @@ async def _wake_test_facts(row: dict) -> dict[str, Any]:
             "updating": image not in (None, "yes")
             and wake_trainer_setup.background_rebuild_running(),
             "selected": selected,
+            "speech_state": wake_model_card.read_test_speech(slug),
+            "data_refreshed": report is not None
+            and wake_trainer_setup.data_fetched_since(report["tested_at"]),
             # A trainer that already records what it holds back, and still
             # held no voices back, would do the same again.
             "retrain_holds_out": image == "yes" and not wake_model_card.trained_with_split(slug),
