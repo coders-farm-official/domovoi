@@ -212,4 +212,43 @@ final class ChatModelsTests: XCTestCase {
         )
         XCTAssertEqual(["content"], Array(blank.keys))
     }
+
+    /// `heads_up` is `{off, skip}` with `skip` sorted (`headsUpBody`,
+    /// `ChatDocsApi.kt:105`), sent with the switch on and with it off; left
+    /// out only when the caller passes none (a chat from away, which Android
+    /// does not send it in either).
+    func testTheSendBodyCarriesTheHeadsUpAnswerWhenGiven() throws {
+        func body(_ prefs: ChatMoreHeadsUpPrefs?) throws -> [String: Any] {
+            try XCTUnwrap(
+                try JSONSerialization.jsonObject(
+                    with: ChatPath.sendBody(content: "hi", deviceID: "ios-1", headsUp: prefs)
+                ) as? [String: Any]
+            )
+        }
+        let on = try XCTUnwrap(try body(ChatMoreHeadsUpPrefs())["heads_up"] as? [String: Any])
+        XCTAssertEqual(false, on["off"] as? Bool)
+        XCTAssertEqual([String](), on["skip"] as? [String])
+        let off = try XCTUnwrap(
+            try body(ChatMoreHeadsUpPrefs(off: true, skip: ["scanned", "calc", "long"]))["heads_up"] as? [String: Any]
+        )
+        XCTAssertEqual(true, off["off"] as? Bool)
+        XCTAssertEqual(["calc", "long", "scanned"], off["skip"] as? [String])
+        XCTAssertNil(try body(nil)["heads_up"])
+    }
+
+    /// Settings' switch and the chat's store are one answer, not two
+    /// (`AppContainer.kt:912`): what Settings writes is what the next send
+    /// and pick read.
+    func testSettingsAndTheChatShareOneHeadsUpAnswer() {
+        let book = AiSettingsHeadsUpBook(place: SavedStateBox())
+        let store = ChatMoreHeadsUpStore(book: book)
+        book.setOff(true)
+        book.neverWarn("rewrite")
+        XCTAssertEqual(true, store.prefs.off)
+        XCTAssertEqual(["rewrite"], store.prefs.skip)
+        store.silence("calc")
+        XCTAssertEqual(["calc", "rewrite"], book.prefs.skip.sorted(), "a card's never-again shows in Settings")
+        book.warnAgain("calc")
+        XCTAssertEqual(["rewrite"], store.prefs.skip)
+    }
 }

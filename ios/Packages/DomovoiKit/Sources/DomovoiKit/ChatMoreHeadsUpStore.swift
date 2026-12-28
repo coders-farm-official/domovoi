@@ -27,74 +27,58 @@ public struct ChatMoreHeadsUpPrefs: Equatable, Sendable, Codable {
 
 /// Where that switch rests between launches.
 ///
+/// **There is one answer on this phone, and Settings owns it.** Settings →
+/// Chat's switch and "warn again" list write ``AiSettingsHeadsUpBook``; this
+/// store is the chat's window onto that same book, so a switch flipped in
+/// Settings is what the next message and the next pick carry. (Until
+/// 2026-12-28 this kept its own copy under its own key, so the switch changed
+/// nothing the chat sent: the owner's phone test.) Android has the same one
+/// `HeadsUpStore` for both (`AppContainer.kt:912`).
+///
 /// **There is no route that stores it.** `HeadsUpBody`
 /// (`chat_documents.py:567`) rides on a send or a pick and the server keeps
-/// nothing, so this is the device's own preference — the one piece of the
-/// heads-up feature that is not the household's, exactly as a chat pin is
-/// (``ChatPinBook``).
-///
-/// It goes through ``SavedState`` for the reason ``ChatPinBook`` gives at
-/// length: a model reaching `UserDefaults.standard` would be a third place
-/// that knows where saved state lives, and the first one a test could not
-/// drive.
-///
-/// `@unchecked Sendable` with the reason the house rule asks for: the one
-/// stored mutable value is behind `Mutex`, no method here is `async` so
-/// nothing is held across a suspension, and ``SavedState`` is itself
-/// `Sendable`.
-public final class ChatMoreHeadsUpStore: @unchecked Sendable {
+/// nothing, so this is the device's own preference.
+public final class ChatMoreHeadsUpStore: Sendable {
 
-    private let state: Mutex<ChatMoreHeadsUpPrefs>
-    private let place: any SavedState
+    private let book: AiSettingsHeadsUpBook
 
-    public init(place: any SavedState = UserDefaultsSavedState(key: UserDefaultsSavedState.chatHeadsUpKey)) {
-        self.place = place
-        var loaded = ChatMoreHeadsUpPrefs()
-        if let blob = place.read(),
-           let saved = try? JSONDecoder().decode(ChatMoreHeadsUpPrefs.self, from: blob) {
-            loaded = saved
-        }
-        // A blob this build cannot read starts blank, as the pins do: losing a
-        // silenced kind is one more heads-up card, and refusing to launch is a
-        // phone nobody can clear.
-        state = Mutex(loaded)
+    /// The phone's one book by default; tests hand their own.
+    public init(book: AiSettingsHeadsUpBook = .shared) {
+        self.book = book
     }
 
-    public var prefs: ChatMoreHeadsUpPrefs { state.withLock { $0 } }
+    /// A book of its own over `place`: for tests, which must not share the
+    /// process's one.
+    public convenience init(place: any SavedState) {
+        self.init(book: AiSettingsHeadsUpBook(place: place))
+    }
+
+    public var prefs: ChatMoreHeadsUpPrefs {
+        let now = book.prefs
+        return ChatMoreHeadsUpPrefs(off: now.off, skip: now.skip)
+    }
 
     /// Whether this phone has silenced `kind` — which is what the card draws
     /// in place of its "never again" button (`ChatDocsUi.kt:414`).
     public func silenced(_ kind: String) -> Bool {
-        state.withLock { $0.off || $0.skip.contains(kind) }
+        let now = book.prefs
+        return now.off || now.skip.contains(kind)
     }
 
     /// "don't warn me about this again": the kind goes into `skip`, and the
-    /// **next** pick carries it (`ChatDocsApi.kt:105`).
+    /// **next** send or pick carries it (`ChatDocsApi.kt:105`).
     @discardableResult
     public func silence(_ kind: String) -> ChatMoreHeadsUpPrefs {
-        let next = state.withLock { prefs -> ChatMoreHeadsUpPrefs in
-            if !kind.isEmpty { prefs.skip.insert(kind) }
-            return prefs
-        }
-        save(next)
-        return next
+        guard !kind.isEmpty else { return prefs }
+        let next = book.neverWarn(kind)
+        return ChatMoreHeadsUpPrefs(off: next.off, skip: next.skip)
     }
 
-    /// Heads-ups off, or back on, altogether (Settings → Chat on Android;
-    /// nothing in this app draws it yet, and the field is sent either way).
+    /// Heads-ups off, or back on, altogether (Settings → Chat).
     @discardableResult
     public func setOff(_ off: Bool) -> ChatMoreHeadsUpPrefs {
-        let next = state.withLock { prefs -> ChatMoreHeadsUpPrefs in
-            prefs.off = off
-            return prefs
-        }
-        save(next)
-        return next
-    }
-
-    private func save(_ prefs: ChatMoreHeadsUpPrefs) {
-        guard let blob = try? JSONEncoder().encode(prefs) else { return }
-        place.write(blob)
+        let next = book.setOff(off)
+        return ChatMoreHeadsUpPrefs(off: next.off, skip: next.skip)
     }
 }
 

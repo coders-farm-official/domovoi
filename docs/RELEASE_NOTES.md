@@ -9,6 +9,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: "Heads-up before shaky results" now works in chat** <!-- manual: chat -->
+  (next iPhone app release). The switch in Settings → Chat & AI → Chat, and
+  the kinds you silenced with "don't warn me about this again", now go to your
+  house with every message you send from home, as on Android. Before, the
+  phone only sent them with a pick on a card, and the Settings switch didn't
+  change what chat sent. Chat from away is unchanged.
+
 * **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
   (next iPhone app release). A phone set up as a room now tells the house
   whenever its Mute changes, including after the app restarts or reconnects

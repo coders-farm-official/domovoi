@@ -202,7 +202,8 @@ final class ChatModelTests: XCTestCase {
         waits: Waits = Waits(),
         /// The model's own clock, which only ``timeText(_:)`` reads. Defaulted
         /// so that every case written before it is untouched.
-        nowMs: @Sendable @escaping () -> Int64 = { 1_762_110_000_000 }
+        nowMs: @Sendable @escaping () -> Int64 = { 1_762_110_000_000 },
+        headsUp: ChatMoreHeadsUpStore = ChatMoreHeadsUpStore(place: SavedStateBox())
     ) -> (ChatModel, House, Waits) {
         house.install()
         let address = server ?? self.server
@@ -221,7 +222,8 @@ final class ChatModelTests: XCTestCase {
             pins: pins,
             wait: waits.sleeper,
             nowMs: nowMs,
-            nowISO: { "2026-11-02T19:00:00+00:00" }
+            nowISO: { "2026-11-02T19:00:00+00:00" },
+            headsUp: headsUp
         )
         return (model, house, waits)
     }
@@ -687,12 +689,55 @@ final class ChatModelTests: XCTestCase {
         )
         XCTAssertEqual(11, model.transcript.messages.last?.id, "the done row replaced the live guess")
         XCTAssertFalse(model.transcript.streaming)
-        // The send body carries this phone's id and the words, nothing else.
+        // The send body carries the words, this phone's id and its heads-up
+        // answer (`messageSendBody`, `ChatScreen.kt:355`), nothing else.
         let body = StubURLProtocol.recorded.last { $0.url?.path.hasSuffix("/messages") == true }?.httpBody ?? Data()
         let sent = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
-        XCTAssertEqual(Set(["content", "device_id"]), Set(sent.keys))
+        XCTAssertEqual(Set(["content", "device_id", "heads_up"]), Set(sent.keys))
         XCTAssertEqual("how long do lentils take?", sent["content"] as? String)
         XCTAssertEqual("ios-1", sent["device_id"] as? String)
+    }
+
+    /// The owner's phone test (2026-12-28): Settings → Chat's heads-up switch
+    /// changed nothing the chat sent. Android puts `{off, skip}` into **every**
+    /// home-server message (`ChatScreen.kt:364`, `:417`), switch on or off,
+    /// and the kinds silenced go with it, sorted.
+    func testEveryHomeMessageCarriesTheHeadsUpAnswer() async throws {
+        let book = AiSettingsHeadsUpBook(place: SavedStateBox())
+        let (model, _, _) = rig(headsUp: ChatMoreHeadsUpStore(book: book))
+        model.start()
+        await settleUntil({ model.threads.data != nil })
+        model.startNewChat()
+
+        // On (the default), nothing silenced: `{off: false, skip: []}`.
+        XCTAssertTrue(model.send("first"))
+        await settleUntil({ !model.sending }, "the first reply")
+        var heads = try sentHeadsUp()
+        XCTAssertEqual(heads["off"] as? Bool, false)
+        XCTAssertEqual(heads["skip"] as? [String], [])
+
+        // Switched off in Settings, two kinds silenced: both ride the next one.
+        book.setOff(true)
+        book.neverWarn("scanned")
+        book.neverWarn("calc")
+        XCTAssertTrue(model.send("second"))
+        await settleUntil({ !model.sending }, "the second reply")
+        heads = try sentHeadsUp()
+        XCTAssertEqual(heads["off"] as? Bool, true, "off is sent as off, not left out (Android sends it always)")
+        XCTAssertEqual(heads["skip"] as? [String], ["calc", "scanned"])
+
+        // A "yes" button's word goes the same road (`send(answer:)`).
+        book.setOff(false)
+        XCTAssertTrue(model.send("third"))
+        await settleUntil({ !model.sending }, "the third reply")
+        XCTAssertEqual(try sentHeadsUp()["off"] as? Bool, false)
+    }
+
+    private func sentHeadsUp() throws -> [String: Any] {
+        let body = StubURLProtocol.recorded
+            .last { $0.url?.path.hasSuffix("/messages") == true && $0.httpMethod == "POST" }?.httpBody ?? Data()
+        let sent = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        return try XCTUnwrap(sent["heads_up"] as? [String: Any], "the send carried no heads_up")
     }
 
     /// Nothing goes out for a blank message, for a second send while one is
