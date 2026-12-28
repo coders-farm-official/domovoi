@@ -5,7 +5,7 @@
  * composer. Sending POSTs the message and reads the reply as an SSE stream
  * (fetch + ReadableStream — the assistant bubble fills in live). Attach up
  * to 4 images per message; a message with images is answered by the vision
- * model (server-side switch), surfaced with a small pill in the composer.
+ * model (server-side switch); which model answered is in the reply's details.
  * When that model isn't installed (/api/chat/models `vision_installed:
  * false`) the paperclip says so instead of opening the picker, and a
  * reply's error reads as a plain sentence (ChatDetails.errorView), with
@@ -1237,10 +1237,6 @@ const ChatPageMain = ({ ai = true }) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
   };
 
-  const visionPill = attachments.length > 0 && modelsInfo && !visionMissing && (
-    <Pill tone="idle">answers with {modelsInfo.vision_model}</Pill>
-  );
-
   // The paperclip: the picker, or — when a picture would be refused —
   // the note saying why (and a fresh read, in case an admin has since
   // installed the model; the note goes once the read says so).
@@ -1354,9 +1350,6 @@ const ChatPageMain = ({ ai = true }) => {
                        onShare={setShared}/>
           <ChatLookups.Chip info={internetInfo} thread={threads.find((t) => t.id === threadId)}
                             onToggle={setChatInternet}/>
-          {modelsInfo && (
-            <span className="mono chat-head-model">{modelsInfo.default_model}</span>
-          )}
         </div>
 
         {canvas && Drafts && !wideCanvas && (
@@ -1432,7 +1425,6 @@ const ChatPageMain = ({ ai = true }) => {
                               onClick={() => setAttachments((cur) => cur.filter((x) => x.token !== a.token))}/>
                 </span>
               ))}
-              {visionPill}
             </div>
           )}
           {(docAttachments.length > 0 || docBusy > 0) && (
