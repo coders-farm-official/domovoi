@@ -768,14 +768,17 @@ class LoopWatchdog:
 
     def _spell_over(self, now: float) -> None:
         """A look that held nothing: say a hold ended without a restart, and
-        after a while of this forget the spell."""
+        after a while of this forget the spell. Not while the database is
+        still slow or probes are unanswered: a "slow" verdict ends a hold,
+        but the same trouble must not get a fresh allowance after it."""
         if self._held_look:
             return
         if self._hold_from is not None:
             self._say("INFO", "loop watchdog: no restart is due any more, after waiting "
                       f"{now - self._hold_from:.0f} s for a stalled disk")
             self._hold_from = None
-        if self._spell_since is not None and now - self._spell_last >= DISK_HOLD_FORGET_SEC:
+        if (self._spell_since is not None and not self._hung and not self._db_slow_said
+                and now - self._spell_last >= DISK_HOLD_FORGET_SEC):
             self._spell_since = None
 
     def _no_answer_reason(self) -> str:
@@ -833,7 +836,7 @@ class LoopWatchdog:
             "WARNING",
             f"loop watchdog: database probe got no answer within "
             f"{self.limits.probe_timeout_sec:.0f} s ({self._hung} of "
-            f"{self.limits.probe_failures} in a row){why}",
+            f"{max(self._hung, self.limits.probe_failures)} in a row){why}",
         )
         if self._hung >= self.limits.probe_failures:
             return self._no_answer_reason()
@@ -923,15 +926,24 @@ class LoopWatchdog:
             if (self._speech_restarted_at is not None
                     and now - self._speech_restarted_at < SPEECH_RESTART_EVERY_SEC):
                 return None
+            # While a hold for a stalled disk is under way, what else would
+            # hold the restart is asked only once the disk lets it through:
+            # asking reads that disk, every second.
+            holding = self._hold_from is not None
+            if holding:
+                reason = self._disk_gate(reason, now)
+                if reason is None:
+                    return None
             held = self._speech_hold()
             if held is not None:
                 if held != self._speech_hold_said:
                     self._speech_hold_said = held
                     self._say("WARNING", f"loop watchdog: {reason}; not restarting: {held}")
                 return None
-            reason = self._disk_gate(reason, now)
-            if reason is None:
-                return None
+            if not holding:
+                reason = self._disk_gate(reason, now)
+                if reason is None:
+                    return None
             self._speech_restarted_at = now
             report = self.report(reason)
             self._retain(report)

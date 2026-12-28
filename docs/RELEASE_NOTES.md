@@ -11,8 +11,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 * **A stalled disk is waited out instead of restarted into.** <!-- manual: restart -->
   When the server's disk is so busy that Domovoi stops answering, it now waits
-  for the disk, up to about three minutes, before restarting itself (a restart
-  then only froze it again). A house that is truly hung still restarts, and
+  for the disk, usually up to about three minutes, before restarting itself (a
+  restart then only froze it again). A house that is truly hung still restarts, and
   Health says how long it waited.
 * **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
   If you agreed to a model while Domovoi couldn't reach its server, nothing is

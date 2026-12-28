@@ -814,7 +814,7 @@ _CHILD = textwrap.dedent("""
         (tmp / "proc" / "pressure").mkdir(parents=True)
         (tmp / "proc" / "pressure" / "io").write_text("full avg10=99.00 avg60=1 avg300=0 total=1\\n")
         loop_watchdog.DISK_HOLD_MAX_SEC = 3.0
-        loop_watchdog.DISK_HOLD_FROZEN_MAX_SEC = 5.0
+        loop_watchdog.DISK_HOLD_FROZEN_MAX_SEC = 5.0 if mode == "held-to-cap" else 20.0
 
     def hold_once_and_die(wd):
         while wd._hold_from is None:
@@ -850,7 +850,7 @@ _CHILD = textwrap.dedent("""
                                             backstop_extra_sec=1.0)
             wd._probe = ok_probe
         else:
-            extra = {"gil": 2.0, "held-thread-dies": 1.0}.get(mode, 30.0)
+            extra = {"gil": 2.0, "held-thread-dies": 5.0}.get(mode, 30.0)
             wd = LoopWatchdog(
                 Limits(stall_sec=2.0, heartbeat_sec=0.2, check_sec=0.1, probe_interval_sec=60,
                        backstop_extra_sec=extra, startup_sec=0),
@@ -1162,15 +1162,33 @@ def test_unanswered_probes_are_held_until_one_answers(tmp_path) -> None:
         assert "no restart is due any more" in g.out() and g.backstops == []
 
 
+def test_a_slow_database_verdict_does_not_renew_the_allowance(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        g.wd._hung = 3
+        g.wd._beat_at = 1.0
+        assert g.look(1.0) is None
+        g.wd._hung, g.wd._db_slow_said = 0, True    # the control probe: "slow"
+        for t in (2.0, 100.0):
+            g.wd._beat_at = t
+            assert g.look(t) is None
+        g.wd._hung, g.wd._db_slow_said = 3, False
+        g.wd._beat_at = 151.0
+        assert g.look(151.0) == "3 database probes in a row got no answer within 10 s"
+
+
 def test_a_stuck_speech_restart_is_held_too(tmp_path) -> None:
     _psi(tmp_path, "95.00")
-    with Gated(tmp_path, speech_check=lambda: STUCK, speech_hold=lambda: None) as g:
+    asked: list[int] = []
+    with Gated(tmp_path, speech_check=lambda: STUCK,
+               speech_hold=lambda: asked.append(1)) as g:
         for t in (1.0, 100.0, 150.0):
             g.wd._beat_at = t
             assert g.look(t) is None
         assert not (tmp_path / "l.json").exists()     # nothing noted while held
         g.wd._beat_at = 151.0
         assert g.look(151.0) == f"{STUCK} (waited 150 {WAITED})"
+        assert len(asked) == 2      # as the hold began and as it ended
         assert "no restart is due" not in g.out()
 
 
@@ -1235,4 +1253,5 @@ def test_a_real_process_held_for_a_stalled_disk_still_ends(tmp_path, mode, code)
     if mode == "held-to-cap":
         assert "for a stalled disk before restarting" in proc.stderr
     else:
-        assert "Timeout (0:00:0" in proc.stderr and "blocking_worker" in proc.stderr
+        # The hold's timer (3 s of hold + 5), not the heartbeat's (2 + 5).
+        assert "Timeout (0:00:08)!" in proc.stderr and "blocking_worker" in proc.stderr

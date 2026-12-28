@@ -3196,7 +3196,7 @@ updates](#settings/about) → **Restart Domovoi** *(admin)*.
 **If every satellite is offline but the dashboard opens**, the server's core
 has stopped answering. It restarts itself within about a minute. While the
 server's disk is stalled (too busy to answer) it waits for the disk first,
-up to about three minutes, because a restart would only freeze again. If it
+usually up to about three minutes, because a restart would only freeze again. If it
 doesn't come back, an admin presses **Restart the core**. It's on [Home](#home), on
 [Settings → Household → Rooms](#settings/rooms), on [Settings →
 System → About & updates](#settings/about), and on the Domovoi server row

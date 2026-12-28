@@ -1331,7 +1331,9 @@ more, the watchdog holds it and keeps looking. If the core recovers, nothing
 is restarted. It restarts anyway once the pressure has stayed below 80% for
 15 s with the trouble still there, once a frozen loop has not run for 180 s,
 or 150 s after the first hold, whichever comes first (a minute without trouble
-ends that allowance's spell). The freeze record says how long it waited. A
+ends that allowance's spell; unanswered database probes take longer to add
+up, so there it can be nearer four minutes in all). The freeze record says how
+long it waited. A
 startup, memory pressure and a kernel without PSI hold nothing. A freeze that
 stops the watchdog's own thread can't be held: faulthandler or systemd ends it
 as below. An admin's **Restart the core** still works meanwhile.
