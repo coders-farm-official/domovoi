@@ -56,6 +56,19 @@ def test_a_real_report_is_read_back(tmp_path: Path) -> None:
     assert any(m.startswith("thread pools:") for m in one["machine"])
 
 
+def test_a_restart_held_for_a_stalled_disk_says_so(tmp_path: Path) -> None:
+    log = tmp_path / "core-watchdog.log"
+    held = ("the event loop has not run for 180 s "
+            "(waited 150 s for a stalled disk before restarting)")
+    log.write_text(_entry(_iso(600), "the event loop has not run for 31 s") + _entry(_iso(60), held),
+                   encoding="utf-8")
+    new, old = freeze_report.payload(report=log, last=tmp_path / "none.json")["freezes"]
+    assert (new["kind"], new["seconds"], new["waited_sec"]) == ("frozen", 180, 150)
+    assert new["title"] == ("Domovoi stopped responding for 180 seconds and restarted itself. "
+                            "It waited 150 seconds for a stalled disk before restarting.")
+    assert old["waited_sec"] is None and "stalled disk" not in old["title"]
+
+
 def test_older_freezes_come_from_the_log_and_both_copies(tmp_path: Path) -> None:
     now = time.time()
     log, last = tmp_path / "core-watchdog.log", tmp_path / "core-watchdog-last.json"

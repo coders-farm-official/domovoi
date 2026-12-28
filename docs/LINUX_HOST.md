@@ -1322,7 +1322,21 @@ thread's stack to the journal and to `~/.domovoi/logs/core-watchdog.log`
 (1 MB, one older copy, flushed to disk before it goes on), and exits with
 status **70**. A database that *refuses* (down, restarting) is logged, not
 counted: restarting the core can't fix that. A startup still unfinished
-after `LOOP_WATCHDOG_STARTUP_SEC` (900) counts too. For a freeze so deep
+after `LOOP_WATCHDOG_STARTUP_SEC` (900) counts too.
+
+**A stalled disk is waited out.** A restart reads the core back from disk, so
+on a disk that has stalled it only freezes again. When a restart is due and
+the machine's I/O pressure (`full avg10` in `/proc/pressure/io`) is 80% or
+more, the watchdog holds it and keeps looking. If the core recovers, nothing
+is restarted. It restarts anyway once the pressure has stayed below 80% for
+15 s with the trouble still there, once a frozen loop has not run for 180 s,
+or 150 s after the first hold, whichever comes first (a minute without trouble
+ends that allowance's spell). The freeze record says how long it waited. A
+startup, memory pressure and a kernel without PSI hold nothing. A freeze that
+stops the watchdog's own thread can't be held: faulthandler or systemd ends it
+as below. An admin's **Restart the core** still works meanwhile.
+
+For a freeze so deep
 the thread can't run either (C code holding the interpreter), Python's
 faulthandler dumps every stack and exits (status 1) 30 s after the stall
 time; what it writes goes to `~/.domovoi/logs/core-faulthandler.log`, and
