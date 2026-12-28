@@ -537,13 +537,20 @@ public final class AwayCallsModel {
 
     /// Whether to show the Call button: calls are on at the house, as this
     /// phone last heard (the signed status's `"calls"`), in a build that
-    /// carries them, and this phone has internet. Then a tap says why it
+    /// carries them, and this phone has internet. (`.satisfied` on iPhone is not
+    /// Android's VALIDATED check: Wi-Fi with no WAN, or a captive portal, still
+    /// shows Call. Kept on purpose.) Then a tap says why it
     /// can't call, if the house can't take it.
     public var showsCallButton: Bool { deps.carriesAudio && statusCalls == 1 && internetUp }
 
     /// The "Call a room" card has nothing to offer because this phone has no
-    /// internet: it shows one muted line instead of rooms and buttons.
-    public var callsNeedInternet: Bool { !internetUp }
+    /// internet: it shows one muted line instead of rooms and buttons. Only
+    /// where Call buttons would otherwise have shown (calls on at the house,
+    /// a build with audio, rooms to call), as Android does; anything else
+    /// keeps the card and its own explanation.
+    public var callsNeedInternet: Bool { !internetUp && showsCallButtonIgnoringInternet && !rooms.isEmpty }
+
+    private var showsCallButtonIgnoringInternet: Bool { deps.carriesAudio && statusCalls == 1 }
 
     /// This phone is in a call, or something else on it is (``dial``'s own
     /// guards).

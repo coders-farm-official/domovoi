@@ -42,7 +42,8 @@ struct AwayCallRoomsCard: View {
                     Text(verbatim: room.label)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    // Always there; a tap that can't call says why.
+                    // Shown while this phone has internet (else the card shows one line
+                    // instead); a tap that can't call says why.
                     Button {
                         if let why = calls.whyNotCall { cantCall = why } else { Task { await calls.dial(room) } }
                     } label: {

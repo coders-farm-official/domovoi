@@ -1644,6 +1644,7 @@ final class AwayCallsModelTests: XCTestCase {
     }
 
     func testTheCallButtonsNeedThePhonesOwnInternetAndNothingElse() {
+        memory.setRooms([kitchen], for: server)
         let m = model()
         XCTAssertTrue(m.internetUp, "up until the app says otherwise")
         XCTAssertTrue(m.showsCallButton)
@@ -1659,6 +1660,39 @@ final class AwayCallsModelTests: XCTestCase {
         m.noteReach(.unreachable)
         XCTAssertTrue(m.showsCallButton, "an unreachable house is a tap's explanation, not a hidden button")
         XCTAssertNotNil(m.whyNotCall)
+    }
+
+    func testTheInternetLineShowsOnlyWhereCallButtonsWouldHave() {
+        // Offline, calls on, rooms known: the line.
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        m.noteInternet(false)
+        XCTAssertTrue(m.callsNeedInternet)
+        // Offline with no rooms: no line, the card's own words stay.
+        setUpFresh()
+        memory.setCalls(1, for: server)
+        let empty = model()
+        empty.noteInternet(false)
+        XCTAssertFalse(empty.callsNeedInternet, "no rooms: no line")
+        // Offline with calls off at the house: no line, the old explanation stays.
+        setUpFresh()
+        memory.setRooms([kitchen], for: server)
+        memory.setCalls(0, for: server)
+        let off = model()
+        off.noteInternet(false)
+        XCTAssertFalse(off.callsNeedInternet, "calls off: no line")
+        XCTAssertNotNil(off.unavailable, "the card keeps its own explanation")
+    }
+
+    func testALateInternetUpdateAfterStopIsDropped() {
+        var g = PhoneInternetGuard()
+        let a = g.begin()
+        XCTAssertTrue(g.accepts(a))
+        g.end()
+        XCTAssertFalse(g.accepts(a), "after stop")
+        let b = g.begin()
+        XCTAssertFalse(g.accepts(a), "after a restart, the old watch's update")
+        XCTAssertTrue(g.accepts(b))
     }
 
     private func setUpFresh() {
