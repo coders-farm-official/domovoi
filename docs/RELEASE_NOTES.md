@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A new wake word now comes with a test result.** <!-- manual: wake-word -->
+  After training, Domovoi has computer voices it kept out of training say the
+  word, and the word's row on Settings → Voice → Wake words shows how many woke
+  it, women's and men's apart, in a quiet room and with noise or music, with a
+  plain verdict. Words you already have get **Test this word**. These are
+  computer voices of adults, not real people: children and accents aren't
+  tested, and false wakes aren't measured yet. The test adds a few minutes and
+  the word works while it runs. The trainer is rebuilt with this update, and the
+  next training of each word speaks its practice clips again, so it takes as
+  long as a first one.
 * **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
   If you agreed to a model while Domovoi couldn't reach its server, nothing is
   sent on that yes until the server answers. If it then says the model runs on

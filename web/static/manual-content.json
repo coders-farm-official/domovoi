@@ -5724,6 +5724,9 @@
        "text": "A trained word can record more: its row counts the new clips, and **Train again** uses them. The rooms keep the current model until then."
       },
       {
+       "text": "**Test results** (on a ready word): after training, computer voices that were kept out of training say the word, and the word's row shows how many woke it, women's and men's voices apart, with noise, music and other talk under **Show details**. It takes a few extra minutes; you can use the word meanwhile. **Test this word** tests a word you already have (some of its test voices were partly heard in training, and the row says so). These are computer voices of adults, not people in your rooms: no children or accents, and false wakes are not tested yet."
+      },
+      {
        "text": "**Download** (on a ready word) gives a zip with the model, `SHA256SUMS`, `MODEL_CARD.md` and `LICENSE-NOTICE.md`. You may share it non-commercially, under CC BY-NC-SA 4.0 with that notice ([why](doc:docs/LICENSES.md#the-wake-word-trainer)). A word trained on your household's voices is your call to share: the model card says whether they went in."
       },
       {

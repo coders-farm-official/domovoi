@@ -321,3 +321,95 @@ def verdict(headline: dict, rows: dict, false_wakes: dict | None) -> str:
     if quiet >= 0.90 and women >= 0.85 and men >= 0.85 and (rate is None or rate <= 0.5):
         return "works"
     return "most"
+
+
+# ── what the Wake words page shows ────────────────────────────────────────
+
+VERDICT_TEXT = {
+    "false_wakes": "Wakes by mistake too often. Try a higher wake sensitivity.",
+    "weak_women": "Weak for women's voices.",
+    "weak_men": "Weak for men's voices.",
+    "weak": "Weak: it often misses the word, even in a quiet room.",
+    "weak_in_noise": "Good in a quiet room. Weak when there is noise or music.",
+    "works": "Works well for the computer voices.",
+    "most": "Works for most of the computer voices, not all.",
+}
+NOT_TESTED = "Not tested."
+TRAINING_OFF = "Not tested. Turn on wake-word training above to test it."
+OLD_TRAINER = "Not tested. The next update makes testing available."
+TESTING = "Testing the word. This takes a few minutes; you can use it already."
+DID_NOT_FINISH = "The test didn't finish. The word is trained and ready."
+NO_IMPORTED = "No test results came with this file."
+ADULTS = ("These are computer voices of adults. No children or accents are tested. "
+          "Real people in your rooms can differ")
+SCORE_CLIPS = "; Score clips shows how it does on your own recordings"
+PARTLY_HEARD = ("Some of these voices were partly heard in training, so this may read better "
+                "than it is. Train again for a fairer test.")
+
+
+def next_step(verdict_key: str, *, synthetic_only: bool, can_train: bool) -> str | None:
+    """What to do about a weak result, only where the control exists."""
+    if verdict_key not in ("weak_women", "weak_men", "weak") or not can_train:
+        return None
+    if synthetic_only:
+        return ("To help it, make a second word with this phrase and record the people "
+                "it misses.")
+    return "Record a few clips from the people it misses, then train again."
+
+
+def result_view(report: dict, *, threshold: float, sensitivity: float | None,
+                synthetic_only: bool, can_train: bool, has_score: bool) -> dict:
+    """The figures at today's sensitivity, with the words that go with them.
+    ``sensitivity``: another one asked about ("At 0.60 it would be")."""
+    now = summarize(report, threshold)
+    notes = [ADULTS + (SCORE_CLIPS if has_score else "") + "."]
+    if not report["held_out"]["voices"]:
+        notes.append(PARTLY_HEARD)
+    if percent(report["gate"]["threshold"]) != percent(threshold):
+        notes.append(f"Figures shown at today's wake sensitivity, {now['sensitivity']:.2f}.")
+    return {
+        **now,
+        "verdict_text": VERDICT_TEXT[now["verdict"]],
+        "next_step": next_step(now["verdict"], synthetic_only=synthetic_only,
+                               can_train=can_train),
+        "notes": notes,
+        "tested_at": report["tested_at"],
+        "at": None if sensitivity is None or percent(sensitivity) == percent(threshold)
+        else summarize(report, sensitivity),
+    }
+
+
+def page_view(*, status: str, report: dict | None, run_state: str | None, pending: bool,
+              imported: bool, supported: bool, trainer_on: bool, image_can_test: bool | None,
+              **result_args: Any) -> dict:
+    """One word's test block: ``shown``; ``message`` (the state's words);
+    ``can_test`` / ``can_stop`` (a button only where it can work); ``result``.
+
+    ``supported``: this server can train and test at all. ``trainer_on``:
+    training is switched on. ``image_can_test``: None when the server can't
+    say (Docker down), so nothing is promised."""
+    view = {"shown": False, "message": None, "can_test": False, "can_stop": False,
+            "test_again": False, "result": None}
+    if status != "ready":
+        return view
+    if imported:
+        return {**view, "shown": True, "message": NO_IMPORTED}
+    if report is not None:
+        view["result"] = result_view(report, **result_args)
+    if pending:
+        return {**view, "shown": True, "message": TESTING, "can_stop": True}
+    able = supported and trainer_on and image_can_test is True
+    # "running" or "waiting" with nothing pending: the server restarted.
+    unfinished = run_state in ("running", "waiting", "failed", "timed_out", "stopped")
+    if unfinished:
+        return {**view, "shown": True, "message": DID_NOT_FINISH, "can_test": able,
+                "test_again": True}
+    if report is not None:
+        return {**view, "shown": True}
+    if not supported:
+        return view
+    if not trainer_on:
+        return {**view, "shown": True, "message": TRAINING_OFF}
+    if image_can_test is False:
+        return {**view, "shown": True, "message": OLD_TRAINER}
+    return {**view, "shown": True, "message": NOT_TESTED, "can_test": able}

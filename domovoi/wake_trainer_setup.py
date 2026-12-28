@@ -487,7 +487,7 @@ TEST_TIMEOUT_GPU_SEC = 30 * 60
 TEST_TIMEOUT_CPU_SEC = 60 * 60
 # An image that can run entrypoint.py --test says so (Dockerfile).
 LABEL_TEST = "org.domovoi.wake-trainer.test"
-_CAN_TEST: tuple[float, bool] | None = None
+_CAN_TEST: tuple[float, bool | None] | None = None
 
 
 def test_timeout_sec() -> int:
@@ -505,10 +505,10 @@ def test_argv(cmd_template: str, *, slug: str, phrase: str, models: str,
             "--models", models, "--out", out]
 
 
-def image_can_test() -> bool:
-    """Blocking. The trainer image is there and has the test (an image from
-    before it gets it with the next update's rebuild). Asked at most every
-    few seconds."""
+def image_can_test() -> bool | None:
+    """Blocking. Whether the trainer image has the test: False for an image
+    from before it (the next update rebuilds it), None when Docker can't
+    say (no image, Docker down). Asked at most every few seconds."""
     global _CAN_TEST
     now = time.monotonic()
     if _CAN_TEST is not None and now - _CAN_TEST[0] < _REQ_TTL_SEC:
@@ -517,9 +517,9 @@ def image_can_test() -> bool:
         r = _run(["docker", "image", "inspect", "-f",
                   '{{ index .Config.Labels "' + LABEL_TEST + '" }}',
                   settings.wake_trainer_image], 30)
-        ok = r.returncode == 0 and (r.stdout or "").strip() == "1"
+        ok = (r.stdout or "").strip() == "1" if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
-        ok = False
+        ok = None
     _CAN_TEST = (now, ok)
     return ok
 

@@ -6727,6 +6727,126 @@ async def admin_wake_use(body: _AdminWakeUseBody) -> dict[str, Any]:
     return {"pushed": True, "room_id": body.room_id, "slug": slug}
 
 
+# ─── The wake-word test (domovoi/wake_test.py) ───────────────────────────
+
+
+async def _wake_test_row(wake_word_id: int) -> dict:
+    from domovoi.db.repositories import WakeWordsRepository
+
+    async with session_scope() as s:
+        row = await WakeWordsRepository(s).get(wake_word_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"wake word {wake_word_id} not found")
+    return row
+
+
+async def _wake_test_facts(row: dict) -> dict[str, Any]:
+    """What decides which of the page's test states a word is in."""
+    from domovoi import wake_model_card, wake_trainer_setup
+    from domovoi.workers import wake_word_trainer as wwt
+
+    def read() -> dict[str, Any]:
+        report, run_state = wake_model_card.read_test(row["slug"])
+        cmd = (settings.wake_word_train_command or "").strip()
+        trainer_on = wake_trainer_setup.enabled()
+        # A hand-written command trains, but only the repo's wrapper tests.
+        own_command = bool(cmd) and wake_trainer_setup.wrapper_stop_argv(cmd) is None
+        return {
+            "report": report,
+            "run_state": run_state,
+            "imported": wake_model_card.imported(row["slug"]) is not None,
+            "supported": wake_trainer_setup.unsupported_reason() is None and not own_command,
+            "trainer_on": trainer_on,
+            "image_can_test": wake_trainer_setup.image_can_test() if trainer_on else None,
+        }
+
+    facts = await asyncio.to_thread(read)
+    facts["pending"] = wwt.test_pending(int(row["id"])) is not None
+    facts["status"] = row["status"]
+    return facts
+
+
+async def _wake_test_view(row: dict, sensitivity: float | None = None) -> dict[str, Any]:
+    from domovoi import wake_test
+
+    facts = await _wake_test_facts(row)
+    return wake_test.page_view(
+        **facts,
+        threshold=float(row["threshold"]),
+        sensitivity=sensitivity,
+        synthetic_only=bool(row.get("synthetic_only")),
+        can_train=facts["supported"] and facts["trainer_on"],
+        has_score=not row.get("synthetic_only") and int(row.get("clip_count") or 0) > 0,
+    )
+
+
+@app.get("/v1/admin/wake/test/{wake_word_id}", dependencies=[Depends(require_admin_read)])
+async def admin_wake_test(
+    wake_word_id: int, sensitivity: float | None = Query(None, ge=0.0, le=1.0),
+) -> dict[str, Any]:
+    """A word's test: the state, the words that go with it, and the figures
+    at its wake sensitivity (and at ``sensitivity``, when asked)."""
+    return await _wake_test_view(await _wake_test_row(wake_word_id), sensitivity)
+
+
+@app.post("/v1/admin/wake/test/{wake_word_id}", dependencies=[Depends(require_admin_mutation)])
+async def admin_wake_test_start(wake_word_id: int) -> dict[str, Any]:
+    """"Test this word": queue it for the trainer worker. 404 no such word,
+    409 when it can't be tested here and now."""
+    from domovoi import wake_model_card
+    from domovoi.workers import wake_word_trainer as wwt
+
+    row = await _wake_test_row(wake_word_id)
+    facts = await _wake_test_facts(row)
+    if facts["pending"]:
+        return await _wake_test_view(row)
+    why = None
+    if row["status"] != "ready":
+        why = "This word isn't ready yet."
+    elif facts["imported"]:
+        why = "A word added from a file can't be tested here."
+    elif not facts["supported"]:
+        why = "This server can't test wake words."
+    elif not facts["trainer_on"]:
+        why = "Turn on wake-word training first."
+    elif facts["image_can_test"] is not True:
+        why = "The trainer can't test yet: the next update makes testing available."
+    digest = None if why else await asyncio.to_thread(wake_model_card.model_sha256, row["slug"])
+    if why is None and digest is None:
+        why = "This word's model file is missing."
+    if why:
+        raise HTTPException(status_code=409, detail=why)
+    # Kept, so a restart before it ran reads "didn't finish".
+    await asyncio.to_thread(wake_model_card.record_test_run, row["slug"], "waiting", digest)
+    wwt.request_test(wake_word_id)
+    async with session_scope() as s:
+        await s.execute(text("SELECT pg_notify('wake_words_changed', :p)"),
+                        {"p": str(wake_word_id)})
+    return await _wake_test_view(row)
+
+
+@app.post("/v1/admin/wake/test/{wake_word_id}/stop",
+          dependencies=[Depends(require_admin_mutation)])
+async def admin_wake_test_stop(wake_word_id: int) -> dict[str, Any]:
+    """Stop a word's test, running or waiting. The word isn't touched."""
+    from domovoi import wake_model_card
+    from domovoi.workers import wake_word_trainer as wwt
+
+    row = await _wake_test_row(wake_word_id)
+    waiting = wwt.test_pending(wake_word_id) == "waiting"
+    if not wwt.request_stop_test(wake_word_id):
+        raise HTTPException(status_code=409, detail="This word isn't being tested.")
+    if waiting:
+        digest = await asyncio.to_thread(wake_model_card.model_sha256, row["slug"])
+        if digest is not None:
+            await asyncio.to_thread(wake_model_card.record_test_run, row["slug"], "stopped",
+                                    digest)
+        async with session_scope() as s:
+            await s.execute(text("SELECT pg_notify('wake_words_changed', :p)"),
+                            {"p": str(wake_word_id)})
+    return await _wake_test_view(row)
+
+
 # ─── "Tune Domovoi to your household" (domovoi/wake_tuning.py) ───────────
 # A household copy of the published Domovoi word, trained with the house's
 # own recordings, used only in this house. Same tier as the trainer's own
