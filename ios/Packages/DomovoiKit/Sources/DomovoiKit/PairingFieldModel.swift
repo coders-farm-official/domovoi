@@ -109,8 +109,8 @@ public final class PairingFieldModel {
     public convenience init(
         container: AppContainer,
         label: String = ShellStrings.pair,
-        onSaved: @MainActor @escaping (String) -> Void = { _ in },
-        onChecking: @MainActor @escaping (Bool) -> Void = { _ in }
+        onChecking: @MainActor @escaping (Bool) -> Void = { _ in },
+        onSaved: @MainActor @escaping (String) -> Void = { _ in }
     ) {
         let client = container.client
         self.init(
