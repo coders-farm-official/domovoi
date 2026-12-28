@@ -213,6 +213,39 @@ final class FirstConnectShellTests: XCTestCase {
         XCTAssertNil(model.tokenNeededServer)
     }
 
+    /// The way back: after the core answers unavailable and the prompt is
+    /// withdrawn, the core answering verified again and the next "answered"
+    /// event bring the pairing screen back.
+    func testThePromptComesBackWhenTheCoreRecovers() async {
+        let (model, container, _) = make(token: nil)
+        defer { model.stop() }
+        await proveIdentity(container)
+        model.refresh()
+        XCTAssertEqual(.pairing, model.screen)
+
+        StubURLProtocol.dispatch { request in
+            request.url?.path == "/api/health" ? .json(TestIdentity.coreDownBody) : .json("{}", status: 404)
+        }
+        guard let base = TokenScope.baseOf(server) else { return XCTFail("the server did not parse") }
+        _ = await container.identity.renew(base)
+        model.refresh()
+        XCTAssertNotEqual(.pairing, model.screen, "withdrawn while the core is down")
+        XCTAssertNil(model.tokenNeededServer)
+
+        StubURLProtocol.dispatch { request in
+            guard request.url?.path == "/api/health" else { return .json("{}", status: 404) }
+            let challenge = request.url?.query?
+                .split(separator: "&").first { $0.hasPrefix("challenge=") }
+                .map { String($0.dropFirst("challenge=".count)) }
+            return .json((try? TestIdentity.real.healthBody(challenge: challenge)) ?? "{}")
+        }
+        _ = await container.identity.renew(base)
+        XCTAssertEqual(.yes, container.client.automaticPairingPrompt())
+        model.reachEventArrived(.answered(server: server))
+        XCTAssertEqual(.pairing, model.screen, "back once the core is verified again")
+        XCTAssertTrue(model.tokenNeeded)
+    }
+
     /// The same house, not proven: nothing invites a paste into it (A6-03).
     func testAHouseThatHasNotProvedItselfIsNotAskedForTheToken() async {
         let (model, _, _) = make(token: nil)
