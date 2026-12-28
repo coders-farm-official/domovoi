@@ -752,10 +752,96 @@ public final class AwayModel {
     /// A token was just accepted at home (``offer(after:)``).
     public func paired() async { await offer(after: .paired) }
 
+    /// The person answered the offer. A Yes is **carried out and said**, never
+    /// dropped: see ``carryOutOffer()``.
     public func offerAnswered(_ yes: Bool) {
         offerUp = false
-        if yes { Task { await turnOn() } }
+        guard yes else { return }
+        offerTask?.cancel()
+        offerTask = Task { @MainActor [weak self] in await self?.carryOutOffer() }
     }
+
+    /// Says something where the Yes was tapped (the shell raises a toast). The
+    /// default says nothing, which only a model with no screen has.
+    public var say: @MainActor (String) -> Void = { _ in }
+
+    /// Whether the phone has what the enrolment needs: the connection up and
+    /// the token held (the shell's ``ShellModel/connectionStatus`` is
+    /// connected). Default true: a model with no shell has nothing to wait for.
+    public var connectionReady: @MainActor () -> Bool = { true }
+
+    /// How long a Yes waits between tries, and how many tries it makes
+    /// (about three minutes at the defaults: a house that is still starting
+    /// says `starting` for up to a minute or two).
+    public var offerRetryEvery: Double = 5
+    public var offerTries = 36
+
+    /// A Yes is being carried out (waiting for the connection, or trying
+    /// again after a house that is starting). Settings reads it as busy.
+    public private(set) var offerWorking = false
+    private var offerTask: Task<Void, Never>?
+
+    /// What a Yes does: wait for the connection and the token, set the house
+    /// up, **try again by itself** when the house says `starting` (or is busy,
+    /// or the device key is not registered yet) and say the result.
+    ///
+    /// This used to call ``turnOn()`` once and drop the answer into Settings'
+    /// ``line``: a Yes tapped right after pairing, before the connection or
+    /// the device key was ready (or while the house was starting), failed with
+    /// nothing said anywhere the person was looking (owner's finding 4,
+    /// 2026-12-28). Android toasts the result of a Yes and offers "Try again"
+    /// for a house that is still starting; this retries by itself, which is
+    /// what the owner asked for.
+    ///
+    /// Said, in order: "waiting" once if the connection is not ready; "getting
+    /// ready, trying again" once if the house is starting; then exactly one
+    /// result, "chat from away is on" or the reason. A refusal that waiting
+    /// cannot change (not on the home network, away chat off, a guest phone)
+    /// is said at once and not retried.
+    public func carryOutOffer() async {
+        let at = server()
+        guard !ServerCredentials.isBlank(at) else { return }
+        offerWorking = true
+        defer { offerWorking = false }
+        var toldWaiting = false
+        var toldStarting = false
+        var last: String?
+        for _ in 0..<max(1, offerTries) {
+            if Task.isCancelled { return }
+            // Another house, or a house forgotten, meanwhile: not this Yes.
+            guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
+            if enrolled { say(AwayStrings.offerOn); return }
+            if !connectionReady() {
+                if !toldWaiting { toldWaiting = true; say(AwayStrings.offerWaitingForConnection) }
+            } else if !busy {
+                busy = true
+                line = nil
+                let done = await enrol(at: at)
+                busy = false
+                if done { say(AwayStrings.offerOn); return }
+                last = line
+                if let why = lastRefusal {
+                    switch why {
+                    case .starting:
+                        if !toldStarting { toldStarting = true; say(AwayStrings.offerHouseStarting) }
+                    case .houseBusy, .deviceKey, .trouble:
+                        break
+                    default:
+                        // Waiting does not change this one: said now.
+                        say(why.line)
+                        return
+                    }
+                } else {
+                    return
+                }
+            }
+            do { try await clock.sleep(offerRetryEvery) } catch { return }
+        }
+        say(AwayStrings.offerGaveUp(last ?? AwayStrings.somethingWrong))
+    }
+
+    /// The last enrolment's refusal, for ``carryOutOffer()``.
+    private var lastRefusal: AwayEnrolRefusal?
 
     // MARK: on and off
 
@@ -797,6 +883,7 @@ public final class AwayModel {
     /// the keys while it was on its way. True when it was kept.
     private func enrol(at: String) async -> Bool {
         retryOffered = false
+        lastRefusal = nil
         enrolling = true
         defer { enrolling = false }
         // Read BEFORE the request (R7-TOR-1 delta item 5): the token going,
@@ -833,6 +920,7 @@ public final class AwayModel {
             line = statusLine(s)
             return true
         } catch {
+            lastRefusal = error
             line = error.line
             if case .notOurKeys = error { retryOffered = true }
             // A house still starting stored nothing: said plainly, and "Try
@@ -1065,6 +1153,7 @@ public final class AwayModel {
 
     /// The active server changed or was forgotten.
     public func serverChanged() {
+        offerTask?.cancel()
         line = nil
         status = nil
         offerUp = false

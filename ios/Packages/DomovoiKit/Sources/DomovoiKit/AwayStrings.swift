@@ -90,6 +90,16 @@ public enum AwayStrings {
     public static let offerYes = "Yes"
     public static let offerNo = "Not now"
 
+    /// What a Yes says where it was tapped (Android's toast for a setup is
+    /// "chat from away is on").
+    public static let offerOn = "chat from away is on"
+    public static let offerWaitingForConnection = "Setting up chat from away\u{2026} waiting for your house."
+    public static let offerHouseStarting = "Your house is getting ready. Trying again in a few seconds\u{2026}"
+    /// After the tries ran out: the reason, then where to try by hand.
+    public static func offerGaveUp(_ reason: String) -> String {
+        "\(reason) Turn it on in Settings \u{203A} Chat from away."
+    }
+
     // MARK: this app's own
 
     /// The marker in the chat's header on the away path.

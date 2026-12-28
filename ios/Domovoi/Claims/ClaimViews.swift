@@ -330,6 +330,19 @@ struct WhoIsUsingCard: View {
     }
 
     @ViewBuilder private var choices: some View {
+        // A household that could not be read says so and offers the read
+        // again, rather than drawing a card with nobody on it.
+        if claims.people == nil, claims.peopleFailed {
+            HStack(spacing: 8) {
+                Text(ClaimStrings.peopleNotRead)
+                    .font(.footnote)
+                    .foregroundStyle(Color.errInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(ClaimStrings.peopleTryAgain) { claims.retryPeople() }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+            }
+        }
         FlowRow {
             ForEach(claims.people ?? []) { person in
                 Button { Task { await claims.pick(person) } } label: {
