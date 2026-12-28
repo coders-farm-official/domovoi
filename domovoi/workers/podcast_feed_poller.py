@@ -492,6 +492,12 @@ async def enqueue_newest(session, subscription_id: int, keep_n: int) -> int:
     return result.rowcount or 0
 
 
+def _remove_if_there(path: Path) -> None:
+    """Delete ``path`` if it exists. Blocking; raises OSError."""
+    if path.exists():
+        path.unlink()
+
+
 async def enforce_keep_n(session, subscription_id: int, keep_n: int) -> int:
     """LRU-evict downloaded episodes beyond the newest-N window.
 
@@ -522,9 +528,7 @@ async def enforce_keep_n(session, subscription_id: int, keep_n: int) -> int:
         # Delete the file (best-effort) then flip the row.
         if file_path:
             try:
-                p = Path(file_path)
-                if p.exists():
-                    p.unlink()
+                await asyncio.to_thread(_remove_if_there, Path(file_path))
             except OSError as e:
                 log.warning("keep-N: couldn't delete %s: %s", file_path, e)
         await session.execute(
@@ -660,7 +664,7 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
 
     sub_slug = _slug(episode.get("sub_title") or f"sub-{episode['subscription_id']}")
     dest_dir = Path(settings.podcasts_dir).expanduser() / sub_slug
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(dest_dir.mkdir, parents=True, exist_ok=True)
     ext = Path(url.split("?")[0]).suffix.lower() or ".mp3"
     if ext not in (".mp3", ".m4a", ".ogg", ".opus", ".aac", ".flac"):
         ext = ".mp3"
@@ -684,7 +688,10 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
                 r.raise_for_status()
                 head = b""
                 sniffed = False
-                with part.open("wb") as fh:
+                # Opened, written and closed off the event loop: a slow
+                # drive must not stall the house.
+                fh = await asyncio.to_thread(part.open, "wb")
+                try:
                     async for chunk in net_safety.iter_capped(
                         r, MAX_ENCLOSURE_BYTES
                     ):
@@ -696,12 +703,14 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
                             if len(head) >= media_sniff.wanted_bytes(head):
                                 _check_enclosure(head)
                                 sniffed = True
-                        fh.write(chunk)
+                        await asyncio.to_thread(fh.write, chunk)
+                finally:
+                    await asyncio.to_thread(fh.close)
                 if not sniffed:
                     _check_enclosure(head)
             finally:
                 await r.aclose()
-        part.replace(dest)
+        await asyncio.to_thread(part.replace, dest)
     except Exception as e:
         transient = is_transient_fetch_error(e)
         log.warning(
@@ -713,8 +722,7 @@ async def download_episode(session, episode: dict[str, Any]) -> bool | None:
         # left behind looking like an episode.
         for leftover in (part, dest):
             try:
-                if leftover.exists():
-                    leftover.unlink()
+                await asyncio.to_thread(_remove_if_there, leftover)
             except OSError:
                 pass
         if transient:

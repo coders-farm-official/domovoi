@@ -172,7 +172,8 @@ async def apply(groups: dict[str, set[Path]], runner: _Runner | None = None) -> 
     runner = runner or _runner
     done: dict[str, Any] = {}
     for name, paths in sorted(groups.items()):
-        whole = _is_whole(name, paths)
+        # Every look at the disk here is off the event loop.
+        whole = await asyncio.to_thread(_is_whole, name, paths)
         if name == "music_dir":
             from domovoi.workers import library_indexer
 
@@ -181,7 +182,7 @@ async def apply(groups: dict[str, set[Path]], runner: _Runner | None = None) -> 
                 counts = await library_indexer.index_music_dir()
                 rooms = await mpd_library_sync.update_rooms_for(tops=[""], reason="host media watcher")
             else:
-                files = [p for p in paths if p.is_file()]
+                files = await asyncio.to_thread(lambda ps=paths: [p for p in ps if p.is_file()])
                 counts = await library_indexer.index_paths(files) if files else {"scanned": 0, "inserted": 0}
                 # Every path, the removed ones too: MPD reading the folder
                 # drops what is gone. (index_paths already asked for the
@@ -194,7 +195,8 @@ async def apply(groups: dict[str, set[Path]], runner: _Runner | None = None) -> 
 
                 if whole:
                     await _wait_for_full(name, runner)
-                removed = [str(p) for p in paths if not p.exists()]
+                removed = await asyncio.to_thread(
+                    lambda ps=paths: [str(p) for p in ps if not p.exists()])
                 counts = await index_audiobooks_dir(removed=removed)
             else:
                 counts = {}
@@ -237,12 +239,26 @@ async def _tell_web(names: list[str]) -> None:
         log.debug("host media: could not tell the web: %s", e)
 
 
-def accept(paths: list[str]) -> dict[str, Any]:
-    """The route's work: refuse what isn't a library path, queue the rest.
-    Needs a running event loop. Returns ``{"queued": N, "refused": M}``."""
+def _check_count(paths: list[str]) -> None:
     if len(paths) > MAX_PATHS:
         raise ValueError(f"at most {MAX_PATHS} paths at once: send the folder instead")
-    groups, refused = classify(paths)
+
+
+async def accept_off_loop(paths: list[str]) -> dict[str, Any]:
+    """:func:`accept` for the route: the paths are resolved in a thread, so
+    a stalled drive doesn't stall the event loop."""
+    _check_count(paths)
+    return accept(paths, await asyncio.to_thread(classify, paths))
+
+
+def accept(
+    paths: list[str], classified: tuple[dict[str, set[Path]], int] | None = None,
+) -> dict[str, Any]:
+    """The route's work: refuse what isn't a library path, queue the rest.
+    Needs a running event loop. Returns ``{"queued": N, "refused": M}``.
+    ``classified``: what :func:`classify` already said about ``paths``."""
+    _check_count(paths)
+    groups, refused = classified if classified is not None else classify(paths)
     if refused:
         log.warning("host media: refused %d path(s) outside the library folders", refused)
     if groups:
