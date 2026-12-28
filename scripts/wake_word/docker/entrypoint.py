@@ -20,6 +20,10 @@ accordingly. Steps:
      <slug>.onnx present at the host {out}, which is /data/models/<slug>.onnx
      via the bind mount).
 
+``--test`` (the wake-word test) speaks the word in voices and noise the
+training never used, scores every chunk with the trained model and writes
+``/data/test/trace.json``; see :func:`run_test`.
+
 ``--warm`` (no WAKE_SLUG needed) does step 2 only and exits: the
 dashboard's "Turn on wake-word training" runs it once, so the first Train
 doesn't start with an 18 GB download. Either way the process lowers its
@@ -410,16 +414,23 @@ def _wav_dirs(root: Path) -> list[str]:
     return found
 
 
+#: The folders a training augments from instead of the whole cache ones
+#: ("rirs" / "background"), set by :func:`prepare_split`.
+TRAIN_DIRS: dict[str, Path] = {}
+
+
 def augmentation_dirs() -> tuple[list[str], list[str]]:
     """(rir_paths, background_paths) for the config: the cache's own, then
     the extra mounts'. The MIT impulse responses are left out only when
     WAKE_SKIP_MIT_RIRS=1 and extra impulse responses are there."""
+    rir_dir = TRAIN_DIRS.get("rirs", RIR_DIR)
+    background_dir = TRAIN_DIRS.get("background", BACKGROUND_DIR)
     rirs: list[str] = []
     extra_rirs = _wav_dirs(EXTRA_RIRS_IN) if _has_wavs(EXTRA_RIRS_IN) else []
     if not (skip_mit_rirs() and extra_rirs):
-        rirs.append(str(RIR_DIR))
+        rirs.append(str(rir_dir))
     rirs += extra_rirs
-    background = [str(BACKGROUND_DIR)]
+    background = [str(background_dir)]
     if _has_wavs(EXTRA_BACKGROUND_IN):
         background += _wav_dirs(EXTRA_BACKGROUND_IN)
     return rirs, background
@@ -622,12 +633,16 @@ SPOKEN_FINGERPRINT = ".spoken_as.sha256"
 SYNTH_DIRS = ("positive_train", "positive_test", "negative_train", "negative_test")
 
 
-def spoken_fingerprint(phrase: str, synth_ipa: str, pronunciations: str = "") -> str:
+def spoken_fingerprint(phrase: str, synth_ipa: str, pronunciations: str = "",
+                       test_split: str = "") -> str:
+    """``test_split`` names what was held back (:func:`split_tag`), so clips
+    cached from another split are spoken again; "" keeps the old digest."""
     import hashlib
 
-    return hashlib.sha256(
-        "\0".join((phrase.strip().lower(), synth_ipa.strip(), pronunciations.strip())
-                  ).encode("utf-8")).hexdigest()
+    parts = [phrase.strip().lower(), synth_ipa.strip(), pronunciations.strip()]
+    if test_split:
+        parts.append(test_split)
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
 
 
 def reset_for_spoken_phrase(model_dir: Path, fingerprint: str) -> bool:
@@ -682,6 +697,107 @@ def reset_for_real_clips(model_dir: Path, wavs: list[Path]) -> bool:
     if stamp.is_file():
         stamp.unlink()
     return dropped
+
+
+# ── what the wake-word test holds back (wake_holdout.py) ─────────────────
+#
+# Every step here may fail without failing the training: what can't be held
+# back is trained on as before, and the test then says so.
+
+PSG_DIR = Path("/opt/piper-sample-generator")
+SPLIT_DIR = CACHE / "split1"
+#: Beside <slug>.onnx: what its training held back (read by the test run and
+#: by the core). Not .json: rooms download wake_models' .onnx and .json.
+SPLIT_SUFFIX = ".split"
+
+
+def _sibling(name: str, *, or_in: Path | None = None) -> Path:
+    here = Path(__file__).with_name(name)
+    return here if here.is_file() or or_in is None else or_in / name
+
+
+def holdout_module():
+    return _load_module("_wake_holdout", _sibling("wake_holdout.py", or_in=PSG_DIR))
+
+
+def voices_can_be_held_out() -> bool:
+    """The generator was patched to ask which voices it may use (the image
+    build checks that), the table matches its voices, and no other
+    synthetic positives are mounted (whose voices nobody knows)."""
+    try:
+        patched = "_wake_allowed(" in (PSG_DIR / "generate_samples.py").read_text(
+            encoding="utf-8")
+        config = json.loads((PSG_DIR / "models" / "en-us-libritts-high.pt.json").read_text(
+            encoding="utf-8"))
+        table = holdout_module().load_voices()
+        return bool(patched and table and table["num_speakers"] == config["num_speakers"]
+                    and not extra_clips()[0])
+    except Exception as e:  # noqa: BLE001 - never stops a training
+        log(f"no voices can be held out for the test: {e}")
+        return False
+
+
+def held_back_dirs(src: Path, name: str) -> tuple[Path, Path] | None:
+    """(train, heldout) hard-linked folders of ``src``, or None."""
+    try:
+        return holdout_module().split_folder(src, SPLIT_DIR / name)
+    except Exception as e:  # noqa: BLE001 - never stops a training
+        log(f"no {name} files can be held out for the test: {e}")
+        return None
+
+
+def prepare_split() -> dict:
+    """What this training holds back. Sets WAKE_HOLDOUT for the generator
+    (run by train.py in a child process) and TRAIN_DIRS for augmentation."""
+    voices = voices_can_be_held_out()
+    if voices:
+        os.environ["WAKE_HOLDOUT"] = "1"
+    else:
+        os.environ.pop("WAKE_HOLDOUT", None)
+    background = held_back_dirs(BACKGROUND_DIR, "background")
+    skipped = skip_mit_rirs()
+    rirs = None if skipped else held_back_dirs(RIR_DIR, "rirs")
+    TRAIN_DIRS.clear()
+    if background:
+        TRAIN_DIRS["background"] = background[0]
+    if rirs:
+        TRAIN_DIRS["rirs"] = rirs[0]
+    return {"voices": voices, "noise": background is not None,
+            "rooms": skipped or rirs is not None}
+
+
+def split_tag(split: dict) -> str:
+    if not (split["voices"] or split["noise"] or split["rooms"]):
+        return ""
+    return "split1:" + "".join(str(int(split[k])) for k in ("voices", "noise", "rooms"))
+
+
+def write_split(slug: str, split: dict) -> None:
+    """Record what the exported model never heard, tied to its SHA-256, so
+    an older or replaced model never claims it. Best effort."""
+    try:
+        record = {
+            "schema": 1,
+            "test_split": 1,
+            "model_sha256": sha256_file(MODELS_OUT / f"{slug}.onnx"),
+            **{k: bool(split[k]) for k in ("voices", "noise", "rooms")},
+        }
+        tmp = MODELS_OUT / f"{slug}{SPLIT_SUFFIX}.tmp"
+        tmp.write_text(json.dumps(record), encoding="utf-8")
+        tmp.replace(MODELS_OUT / f"{slug}{SPLIT_SUFFIX}")
+    except Exception as e:  # noqa: BLE001 - the model is trained either way
+        log(f"could not record what was held out for the test: {e}")
+
+
+def read_split(slug: str, model_sha256: str) -> dict:
+    """What the training of exactly this model held back ({} if unknown)."""
+    try:
+        data = json.loads((MODELS_OUT / f"{slug}{SPLIT_SUFFIX}").read_text(encoding="utf-8"))
+        if data["test_split"] != 1 or data["model_sha256"] != model_sha256:
+            return {}
+        return {k: data[k] is True for k in ("voices", "noise", "rooms")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
 
 
 IN_USE = ".in-use"
@@ -927,7 +1043,9 @@ def lower_priority() -> None:
 
 def cache_bytes() -> int:
     total = 0
-    for root, _dirs, files in os.walk(CACHE):
+    for root, dirs, files in os.walk(CACHE):
+        if Path(root) == CACHE and SPLIT_DIR.name in dirs:
+            dirs.remove(SPLIT_DIR.name)    # hard links: no extra space
         for f in files:
             try:
                 total += os.path.getsize(os.path.join(root, f))
@@ -974,7 +1092,6 @@ def warm() -> int:
 # order, the preview picks a few of the same pairs at random so each clip
 # is another voice. Nothing else speaks here: no Domovoi voice, ever.
 
-PSG_DIR = Path("/opt/piper-sample-generator")
 PREVIEW_OUT = Path("/data/preview")
 # What train.py passes generate_samples for the training positives.
 POSITIVE_SLERP = 0.5
@@ -994,13 +1111,15 @@ def preview_count(raw: str | None) -> int:
 
 
 def preview_voices(num_speakers: int, n_samples: int, batch: int, count: int,
-                   rng) -> list[tuple[int, int, float]]:
+                   rng, allowed: list[int] | None = None) -> list[tuple[int, int, float]]:
     """``count`` (speaker_1, speaker_2, length_scale) the training's
     positives use: generate_samples walks product(range(S), range(S)) in
     order for the first ``n_samples`` clips, in batches of ``batch``, each
     batch at the next length scale. Picks clips with different first
-    speakers where it can, so each sounds like another voice."""
-    num_speakers = max(1, int(num_speakers))
+    speakers where it can, so each sounds like another voice. ``allowed``:
+    the voices the walk uses (the test's held-back ones are left out)."""
+    ids = allowed or list(range(max(1, int(num_speakers))))
+    num_speakers = len(ids)
     n_samples = max(1, int(n_samples))
     batch = max(1, int(batch))
     picks: list[int] = []
@@ -1018,7 +1137,7 @@ def preview_voices(num_speakers: int, n_samples: int, batch: int, count: int,
             break
         if k not in picks:
             picks.append(k)
-    return [(k // num_speakers % num_speakers, k % num_speakers,
+    return [(ids[k // num_speakers % num_speakers], ids[k % num_speakers],
              POSITIVE_LENGTHS[(k // batch) % len(POSITIVE_LENGTHS)]) for k in picks]
 
 
@@ -1029,6 +1148,40 @@ def _load_module(name: str, path: Path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def load_generator(device: str):
+    """(module, model, config, phonemizer, resampler) of the training's
+    voice generator, for speaking outside train.py. Call after installing
+    the household's pronunciations."""
+    sys.path.insert(0, str(PSG_DIR))
+    import generate_samples as gs  # noqa: E402 - the trainer's own generator
+    import torch
+    import torchaudio
+
+    model_path = PSG_DIR / "models" / "en-us-libritts-high.pt"
+    config = json.loads(Path(f"{model_path}.json").read_text(encoding="utf-8"))
+    # A whole pickled model, its SHA-256 checked when the image was built.
+    model = torch.load(model_path, weights_only=False)
+    model.eval()
+    if device == "cuda":
+        model.cuda()
+    phonemizer = gs.Phonemizer(config["espeak"]["voice"])
+    # The resampler generate_samples builds (22.05 kHz -> 16 kHz, kaiser).
+    resampler = torchaudio.transforms.Resample(
+        22050, 16000, lowpass_filter_width=64, rolloff=0.9475937167399596,
+        resampling_method="kaiser_window", beta=14.769656459379492)
+    return gs, model, config, phonemizer, resampler
+
+
+def install_pronunciations() -> None:
+    """The household's pronunciations, exactly as the training applies them."""
+    runner = _load_module("_train_runner", TRAIN_RUNNER)
+    synth, dropped = runner.usable_overrides(
+        runner.parse_synth_ipa(os.environ.get("WAKE_SYNTH_IPA", "")), runner.voice_symbols())
+    for word, missing in dropped.items():
+        log(f"{word!r} left to espeak-ng: the voice has no symbol {missing!r}")
+    runner.install_synthesis_overrides(synth, say=lambda s: print(s, flush=True))
 
 
 def preview() -> int:
@@ -1048,34 +1201,19 @@ def preview() -> int:
     device = detect_device()
     log(f"preview: {count} clip(s) of {phrase!r} from the training voices")
 
-    # The household's pronunciations, exactly as the training applies them.
-    runner = _load_module("_train_runner", TRAIN_RUNNER)
-    synth, dropped = runner.usable_overrides(
-        runner.parse_synth_ipa(os.environ.get("WAKE_SYNTH_IPA", "")), runner.voice_symbols())
-    for word, missing in dropped.items():
-        log(f"preview: {word!r} left to espeak-ng: the voice has no symbol {missing!r}")
-    runner.install_synthesis_overrides(synth, say=lambda s: print(s, flush=True))
-
-    sys.path.insert(0, str(PSG_DIR))
-    import generate_samples as gs  # noqa: E402 - the trainer's own generator
+    install_pronunciations()
+    gs, model, config, phonemizer, resampler = load_generator(device)
     import torch
-    import torchaudio
-
-    model_path = PSG_DIR / "models" / "en-us-libritts-high.pt"
-    config = json.loads(Path(f"{model_path}.json").read_text(encoding="utf-8"))
-    model = torch.load(model_path)
-    model.eval()
-    if device == "cuda":
-        model.cuda()
-    phonemizer = gs.Phonemizer(config["espeak"]["voice"])
-    # The resampler generate_samples builds (22.05 kHz -> 16 kHz, kaiser).
-    resampler = torchaudio.transforms.Resample(
-        22050, 16000, lowpass_filter_width=64, rolloff=0.9475937167399596,
-        resampling_method="kaiser_window", beta=14.769656459379492)
     n_samples = int(os.environ.get("WAKE_N_SAMPLES", "5000") or "5000")
     batch = int(os.environ.get("WAKE_TTS_BATCH", "50" if device == "cuda" else "16"))
+    # The voices a training uses now: not the ones held back for its test.
+    env = {"WAKE_HOLDOUT": "1"} if voices_can_be_held_out() else {}
+    try:
+        allowed = holdout_module().allowed_ids(config["num_speakers"], env)
+    except Exception:  # noqa: BLE001 - any voice will do for a preview
+        allowed = None
     voices = preview_voices(config["num_speakers"], n_samples, batch, count,
-                            random.Random())
+                            random.Random(), allowed)
     phoneme_ids = gs.get_phonemes(phonemizer, config, phrase, False)
     spoken = phonemizer.phonemize(phrase)
     log(f"preview: spoken as {spoken}")
@@ -1102,6 +1240,127 @@ def preview() -> int:
     return 0
 
 
+# ── --test: the wake-word test (wake_testset.py) ──────────────────────────
+
+TEST_OUT = Path("/data/test")
+TRACE_NAME = "trace.json"
+EXIT_NO_TEST_DATA = 4
+
+
+def read_16k(path: Path):
+    """A WAV as mono 16 kHz floats in -1..1."""
+    import numpy as np
+    import soundfile as sf
+
+    data, sr = sf.read(str(path), dtype="float64")
+    if data.ndim > 1:
+        data = data.mean(axis=1)
+    if sr != 16000:
+        from math import gcd
+
+        from scipy.signal import resample_poly
+        g = gcd(int(sr), 16000)
+        data = resample_poly(data, 16000 // g, int(sr) // g)
+    return np.asarray(data, dtype="float64")
+
+
+def test_material(testset) -> tuple[list, list, list, dict]:
+    """(noise, music, room) loaders for the test, and which of them are
+    files training never used. The held-back tenth where it can be made,
+    else the whole folder."""
+    found = {}
+    for name, src in (("background", BACKGROUND_DIR), ("rirs", RIR_DIR)):
+        dirs = held_back_dirs(src, name)
+        folder = dirs[1] if dirs else src
+        found[name] = (sorted(folder.glob("*.wav")) if folder.is_dir() else [], dirs is not None)
+    background, split_noise = found["background"]
+    rirs, split_rooms = found["rirs"]
+
+    def loaders(files):
+        return [lambda f=f: read_16k(f) for f in files]
+
+    return (loaders([f for f in background if not testset.is_music(f.name)]),
+            loaders([f for f in background if testset.is_music(f.name)]),
+            loaders(rirs), {"noise": split_noise, "rooms": split_rooms})
+
+
+def run_test() -> int:
+    """``--test``: speak WAKE_TEST_PHRASE in the 100 test voices, mix each
+    with noise, music, talk and room echo, and write what the model in
+    /data/models scored on every chunk to /data/test/trace.json. Writes
+    nothing into the models folder; needs no network."""
+    import numpy as np
+
+    slug = os.environ.get("WAKE_TEST_SLUG", "").strip()
+    phrase = os.environ.get("WAKE_TEST_PHRASE", "").strip()
+    if not re.fullmatch(r"[a-z0-9_]{1,80}", slug) or not phrase:
+        die("WAKE_TEST_SLUG and WAKE_TEST_PHRASE are needed (host wrapper passes them).", 2)
+    model_path = MODELS_OUT / f"{slug}.onnx"
+    if not model_path.is_file():
+        die(f"no trained model {slug}.onnx to test.", 2)
+    out = TEST_OUT / TRACE_NAME
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+
+    testset = _load_module("_wake_testset", _sibling("wake_testset.py"))
+    holdout = holdout_module()
+    table = holdout.load_voices()
+    if table is None:
+        die("the table of test voices can't be read.", EXIT_NO_TEST_DATA)
+    noises, music, rirs, fresh = test_material(testset)
+    if not noises or not music:
+        die("the training data has no background noise or music to test with.",
+            EXIT_NO_TEST_DATA)
+    digest = sha256_file(model_path)
+    trained = read_split(slug, digest)
+    held_out = {
+        "voices": trained.get("voices", False),
+        "noise": trained.get("noise", False) and fresh["noise"],
+        "rooms": trained.get("rooms", False) and fresh["rooms"],
+    }
+
+    device = detect_device()
+    install_pronunciations()
+    gs, generator, config, phonemizer, resampler = load_generator(device)
+    import torch
+
+    # The same model gives the same figures again (the voice generator and
+    # openWakeWord's reset both draw random numbers).
+    torch.manual_seed(1)
+    np.random.seed(1)
+
+    def speak(voice: int, text: str, speed: float):
+        ids = gs.get_phonemes(phonemizer, config, text, False)
+        with torch.no_grad():
+            audio = gs.generate_audio(
+                generator, torch.LongTensor([voice]), torch.LongTensor([voice]), [ids],
+                POSITIVE_SLERP, POSITIVE_NOISE, POSITIVE_NOISE_W, speed, None)
+            audio = resampler(audio.cpu()).numpy()
+        pcm = gs.remove_silence(gs.audio_float_to_int16(audio)[0].flatten())
+        return np.asarray(pcm, dtype="float64") / 32768.0
+
+    from openwakeword.model import Model
+
+    wake = Model(wakeword_models=[str(model_path)], inference_framework="onnx")
+
+    def predict(chunk):
+        return wake.predict(chunk)[slug]
+
+    test_voices = holdout.test_voices(table)
+    testing = {v for v, _ in test_voices}
+    log(f"test: {len(test_voices)} voices saying {phrase!r}")
+    result = testset.build_trace(
+        phrase=phrase, voices=test_voices, near_misses=custom_negatives(phrase),
+        speak=speak, talk_voices=[v for v in range(0, 200, 25) if v not in testing],
+        noises=noises, music=music, rirs=rirs, predict=predict, reset=wake.reset,
+        model_sha256=digest, held_out=held_out, say=log)
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(result, separators=(",", ":")), encoding="utf-8")
+    tmp.replace(out)
+    log("DONE: the test clips are scored.")
+    return 0
+
+
 def main() -> int:
     install_stop_handlers()
     lower_priority()
@@ -1109,6 +1368,8 @@ def main() -> int:
         return warm()
     if "--preview" in sys.argv[1:]:
         return preview()
+    if "--test" in sys.argv[1:]:
+        return run_test()
     slug = os.environ.get("WAKE_SLUG", "").strip()
     phrase = os.environ.get("WAKE_PHRASE", "").strip()
     if not slug:
@@ -1130,11 +1391,15 @@ def main() -> int:
     work = CACHE / "runs" / slug
     work.mkdir(parents=True, exist_ok=True)
     mark_in_use(work)
+    split = prepare_split()
+    log("held out for the wake-word test: " + ", ".join(
+        k for k in ("voices", "noise", "rooms") if split[k]) if split_tag(split)
+        else "nothing is held out for the wake-word test")
     if reset_for_spoken_phrase(work / slug, spoken_fingerprint(
             phrase, os.environ.get("WAKE_SYNTH_IPA", ""),
-            os.environ.get("WAKE_PRONUNCIATIONS", ""))):
-        log("the phrase (or how it is said) changed since the last run; dropped the "
-            "old synthetic clips so they are spoken again.")
+            os.environ.get("WAKE_PRONUNCIATIONS", ""), split_tag(split))):
+        log("the phrase, how it is said, or what is held out changed since the last "
+            "run; dropped the old synthetic clips so they are spoken again.")
 
     cfg = render_config(slug, phrase, device, work)
 
@@ -1153,6 +1418,7 @@ def main() -> int:
         run_stage(cfg, "--train_model", device)
         # 5) place <slug>.onnx where the host worker will find it.
         export_model(work, slug)
+        write_split(slug, split)
     finally:
         drop_real_copies(work / slug)
         drop_extra_copies(work / slug)

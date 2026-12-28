@@ -459,6 +459,28 @@ killed, so the wrapper and the worker take care of it:
   `~/.domovoi/wake_trainer/logs/<slug>.log`; the word's row shows the end of
   it.
 
+## The wake-word test (`--test`)
+
+```
+python train_wake_word.py --test --phrase "hey alex" --slug hey_alex --models <wake_models> --out <folder>
+```
+
+Runs the image's `entrypoint.py --test`: 100 voices (50 women's, 50 men's)
+say the word at three speeds, mixed at two loudness levels with noise,
+music, other talk and room echo, plus sound-alike phrases; the model in
+`<wake_models>` (mounted read-only) scores every 80 ms chunk into
+`<folder>/trace.json`. It has no network and no recordings, runs under the
+training container's name (so only one of the two at a time), and exits 76
+on an image too old to test.
+
+Training keeps the 100 test voices, and a tenth of the background clips and
+room impulse responses, out of what it learns from
+(`docker/wake_holdout.py`; hard links under `/data/cache/split1`, nothing is
+moved). When that can't be done, training goes on as before and the test
+says so. What was held back is recorded in `<slug>.split` beside the model.
+
+---
+
 ## Resource caps (live voice first)
 
 On a CPU-only server training competes with Whisper and Ollama for every

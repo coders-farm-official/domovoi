@@ -11,6 +11,8 @@ saves. Everything in it comes from what this server knows:
   (:func:`record_training`: when, which Domovoi, which trainer build, the
   trainer's knobs as the run got them). A model trained before that record
   existed falls back to the clips folder's training marker for the date;
+* the last wake-word test of THIS model file (:func:`record_test`,
+  ``domovoi/wake_test.py``), with how the last run ended;
 * the last "Score clips" result for THIS model file (:func:`record_score`,
   matched by SHA-256, so a later retrain never inherits an older score);
 * the trainer's own configuration in ``scripts/wake_word/docker`` (the
@@ -36,12 +38,14 @@ import io
 import json
 import logging
 import re
+import threading
 import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from domovoi import wake_test
 from domovoi.config import settings
 
 log = logging.getLogger(__name__)
@@ -51,6 +55,9 @@ MODEL_LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/"
 NOT_RECORDED = "not recorded"
 
 _SLUG_RE = re.compile(r"^[a-z0-9_]{1,80}\Z")
+# The record is read, changed and written back from worker threads (a
+# training, "Score clips", a test).
+_RECORD_LOCK = threading.RLock()
 
 
 # ── where things are ─────────────────────────────────────────────────────
@@ -128,18 +135,19 @@ def record_training(slug: str, *, synthetic_only: bool, recordings: int,
         digest = sha256_file(model)
     except OSError:
         digest = None
-    _write_record(slug, {
-        "training": {
-            "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "model_sha256": digest,
-            "synthetic_only": bool(synthetic_only),
-            "recordings": int(recordings),
-            "knobs": {k: env.get(k, "") for k in TRAINING_KNOBS},
-            "device": None if gpu is None else ("gpu" if gpu else "cpu"),
-            "trainer_source": trainer_source,
-            "domovoi_version": domovoi_version,
-        },
-    })
+    with _RECORD_LOCK:
+        _write_record(slug, {
+            "training": {
+                "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "model_sha256": digest,
+                "synthetic_only": bool(synthetic_only),
+                "recordings": int(recordings),
+                "knobs": {k: env.get(k, "") for k in TRAINING_KNOBS},
+                "device": None if gpu is None else ("gpu" if gpu else "cpu"),
+                "trainer_source": trainer_source,
+                "domovoi_version": domovoi_version,
+            },
+        })
 
 
 def record_score(slug: str, summary: dict[str, Any]) -> None:
@@ -153,13 +161,70 @@ def record_score(slug: str, summary: dict[str, Any]) -> None:
     keep = {k: summary.get(k) for k in (
         "threshold", "n_clips", "raw_recall", "raw_max", "trimmed_recall",
         "trimmed_max", "silence_score")}
+    with _RECORD_LOCK:
+        data = read_record(slug)
+        data["score"] = {
+            "model_sha256": digest,
+            "scored_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **keep,
+        }
+        _write_record(slug, data)
+
+
+# ── the wake-word test (domovoi/wake_test.py) ────────────────────────────
+# "test": the last finished report. "test_run": how the last run stands
+# (waiting, running, done, failed, timed_out, stopped), each with the
+# model's SHA-256. A retrain writes a new record, so both go.
+
+def model_sha256(slug: str) -> str | None:
+    """Blocking. None when there is no model."""
+    if not _SLUG_RE.match(slug or ""):
+        return None
+    try:
+        return sha256_file(models_dir() / f"{slug}.onnx")
+    except OSError:
+        return None
+
+
+def record_test_run(slug: str, state: str, digest: str) -> None:
+    """Blocking. How the test of the model ``digest`` stands. Only for the
+    model that is there now: a deleted or retrained word is left alone."""
+    with _RECORD_LOCK:
+        if model_sha256(slug) != digest:
+            return
+        data = read_record(slug)
+        data["test_run"] = {"model_sha256": digest, "state": state}
+        _write_record(slug, data)
+
+
+def record_test(slug: str, report: dict[str, Any]) -> bool:
+    """Blocking. Keep a finished test's report, if it is of the model that
+    is there now. A run that fails leaves the previous report."""
+    with _RECORD_LOCK:
+        if model_sha256(slug) != report.get("model_sha256"):
+            return False
+        data = read_record(slug)
+        data["test"] = report
+        data["test_run"] = {"model_sha256": report["model_sha256"], "state": "done"}
+        _write_record(slug, data)
+        return True
+
+
+def read_test(slug: str) -> tuple[dict | None, str | None]:
+    """Blocking. (the report, how the last run stands) for the model file
+    of ``slug`` as it is now; (None, None) when it was never tested."""
+    digest = model_sha256(slug)
+    if digest is None:
+        return None, None
     data = read_record(slug)
-    data["score"] = {
-        "model_sha256": digest,
-        "scored_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        **keep,
-    }
-    _write_record(slug, data)
+    report = wake_test.parse_report(data.get("test"))
+    if report is not None and report["model_sha256"] != digest:
+        report = None
+    run = data.get("test_run")
+    state = None
+    if isinstance(run, dict) and run.get("model_sha256") == digest:
+        state = run.get("state") if isinstance(run.get("state"), str) else None
+    return report, state
 
 
 # ── a word added from a file ─────────────────────────────────────────────
