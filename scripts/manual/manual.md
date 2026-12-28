@@ -1020,9 +1020,9 @@ online, and it answers questions about itself.
 ### Chat
 
 Type to Domovoi in [Chat](#chat). A chat on the dashboard runs on your
-home server, with its models. It is private: only the phone or browser
-that started it, and the house's admins, can see it. A chat you make while
-signed in also shows everywhere else you're signed in (see below). The app
+home server, with its models. It is private: the phone or browser that
+started it shows it, the house's admins can see it, and a chat you make
+while signed in also shows everywhere else you're signed in (see below). The app
 also has chats that run on the phone itself, which never leave the phone:
 see [Chat on the phone](#node:phone-chat).
 
@@ -1033,12 +1033,15 @@ device where you made them. Only chats you type follow you, not ones made
 by voice (a chat you start with the mic stays on that device).
 
 - A phone or browser shows your chats from elsewhere only once its sign-in
-  is confirmed: it was the only one signed in as you, one of your confirmed
-  phones or browsers said yes to it, or an admin set it and you had no other
-  confirmed one.
-- If a browser says it doesn't show your chats, press **this is not me**
-  there (if it won't, press **this is me** first), then **this is me** again and ask your other devices. If you have
-  none, an admin sets it to nobody and then to you again in
+  is confirmed: there was nothing of yours anywhere else to show (no other
+  phone or browser of yours, no followed chats), one of your confirmed phones
+  or browsers said yes to it, or an admin set it and you had no other
+  confirmed one. The house needs its admin password set first.
+- If a browser says it doesn't show your chats, open your name under People
+  and press **not me** (if the only button is **this is me**, press it
+  first), then **this is me** again, and get a yes from a phone or browser
+  that does show them. If none does, an admin sets it to nobody and then to
+  you again in
   [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
 - Signing out (**this is not me**) hides them at once. On a shared screen
   they never show. Anyone using a phone or browser you stay signed in on can
@@ -2838,7 +2841,9 @@ are personal.
   devices** on the second one: a card asks on Sam's other phones and
   browsers ("A phone wants to be Sam's too … Is it yours?", with a code
   to check) and the first **yes** adds it; an admin can say yes too, or
-  sign in as admin on the new one and pick the name there. A **no** makes it wait an hour. **Someone new?
+  sign in as admin on the new one and pick the name there (if Sam already
+  has a confirmed phone or browser, an admin adding this one doesn't show
+  Sam's chats on it). A **no** makes it wait an hour. **Someone new?
   Welcome!** on Home asks an admin to add a new person by name (signed in as
   admin, it adds them at once); with
   several waiting, an admin can say **no to all** of them at once on

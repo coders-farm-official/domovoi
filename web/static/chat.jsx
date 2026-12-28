@@ -263,8 +263,10 @@ const ChatPrivacy = ({ thread, sharedScreen, onShare }) => {
 const CHAT_FOLLOW_ON = (name) => `Chats you make while signed in as ${name} show up wherever you're `
   + `signed in as ${name}. Chats made without signing in stay on that device.`;
 const CHAT_FOLLOW_OFF = (name) => `This browser doesn't show ${name}'s chats from other devices. To change `
-  + `that, sign out here, sign in again and ask ${name}'s devices. If ${name} has no other device, an admin `
-  + 'can set it again.';
+  + `that, sign out here, sign in again and ask ${name}'s devices. On ${name}'s page under People that is `
+  + '“not me” (press “this is me” first if it is the only button), then “this is me”, and a yes from a phone '
+  + `or browser that shows these chats. If none does, an admin can set this browser to nobody, then to ${name}, `
+  + 'in Settings → Phones & browsers.';
 
 const ChatFollowNote = ({ sharedScreen }) => {
   const read = () => { try { return DeviceIdentity.owner(); } catch { return null; } };
@@ -275,7 +277,9 @@ const ChatFollowNote = ({ sharedScreen }) => {
   const personId = me && me.chatsFollow ? me.id : null;
   // The other places this person's new chats show, told once per browser.
   const [others, setOthers] = React.useState([]);
-  const seenKey = personId == null ? null : `domovoi-chats-follow-seen:${personId}`;
+  const seenName = personId == null ? null : `domovoi-chats-follow-seen:${personId}`;
+  // Per house: person ids repeat between houses one browser visits.
+  const seenKey = seenName && typeof House !== 'undefined' ? House.key(seenName) : seenName;
   React.useEffect(() => {
     setOthers([]);
     if (personId == null) return undefined;
@@ -283,11 +287,17 @@ const ChatFollowNote = ({ sharedScreen }) => {
     let gone = false;
     apiFetch(`/api/people/${personId}/devices`, { noPrompt: true }).then((rows) => {
       if (gone || !Array.isArray(rows)) return;
-      setOthers(rows.filter((r) => r.chats_follow && !r.this_device).map((r) => r.name));
+      // An admin's read marks no row as this device, so compare the id too.
+      let here = null;
+      try { here = DeviceIdentity.id(); } catch { /* none */ }
+      setOthers(rows.filter((r) => r.chats_follow && !r.this_device && r.device_id !== here).map((r) => r.name));
     }).catch(() => { /* not readable now: asked again next time */ });
     return () => { gone = true; };
   }, [personId, seenKey]);
   if (sharedScreen || !me || !me.name || typeof me.chatsFollow !== 'boolean') return null;
+  // Before first-run setup nothing can be confirmed, so there is nothing to do.
+  const unclaimed = typeof Auth !== 'undefined' && !!Auth.status && Auth.status.setup_complete === false;
+  if (!me.chatsFollow && unclaimed) return null;
   // A browser still waiting for its key says so itself (claim_approval.jsx).
   if (!me.chatsFollow && (() => { try { return !!DeviceIdentity.keyPending(); } catch { return false; } })()) {
     return null;
