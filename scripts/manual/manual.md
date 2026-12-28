@@ -1043,9 +1043,18 @@ by voice (a chat you start with the mic stays on that device).
   that does show them. If none does, an admin sets it to nobody and then to
   you again in
   [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
+- Saying **yes** on the card lets that phone or browser see and write in
+  the chats you make while signed in.
 - Signing out (**this is not me**) hides them at once. On a shared screen
   they never show. Anyone using a phone or browser you stay signed in on can
   read them.
+- **Lost or stolen?** It keeps getting your new chats until it is unlinked.
+  An admin sets it to nobody under
+  [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
+  If you still have it, press **not me** on it.
+- Just after updating, if you were signed in on more than one phone or
+  browser, some may need confirming again, as above. Your chats on them are
+  still there.
 
 **How to**
 
