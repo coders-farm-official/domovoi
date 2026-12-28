@@ -221,6 +221,15 @@ public final class DomovoiClient: Sendable {
         return gate.admitsPairingPrompt(TokenScope.baseOf(baseURL))
     }
 
+    /// Whether the active server has already proved itself to this phone, so
+    /// that a request of its own may ask for the household token. Reads the
+    /// identity gate's cache and sends nothing; the reachability probe warms
+    /// it (``prepareIdentity(for:wsUpgrade:)``). The shell uses it to ask for
+    /// the token on its own when the house answers and none is held.
+    public func serverAdmitsAPairingPrompt() -> Bool {
+        gate.admitsPairingPrompt(TokenScope.baseOf(baseURL))
+    }
+
     public func absolute(_ path: String) -> String {
         if path.hasPrefix("http://") || path.hasPrefix("https://") { return path }
         return baseURL + path

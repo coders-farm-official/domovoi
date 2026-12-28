@@ -376,12 +376,17 @@ struct PhonesAndBrowsersPanel: View {
     private var serverCard: some View {
         PanelCard(title: ShellStrings.serverCard, sub: ShellStrings.serverCardSub) {
             HStack(spacing: 6) {
+                // What the phone is doing now, not only whether the socket is
+                // up: "connecting…" and "pairing…" while a try is under way
+                // (``ShellModel/connectionStatus``).
+                let status = model.connectionStatus
                 Circle()
-                    .fill(model.connected ? Color.green : Color.red)
+                    .fill(status == .connected ? Color.green : (status.isTrying ? Color.orange : Color.red))
                     .frame(width: 8, height: 8)
-                Text(model.connected ? ShellStrings.connected : ShellStrings.notConnected)
+                Text(status.serverWord)
                     .font(.caption)
-                    .foregroundStyle(model.connected ? AnyShapeStyle(Color.okInk) : AnyShapeStyle(Color.errInk))
+                    .foregroundStyle(status == .connected ? AnyShapeStyle(Color.okInk)
+                                     : (status.isTrying ? AnyShapeStyle(Color.fgMuted) : AnyShapeStyle(Color.errInk)))
             }
             // **`axis: .vertical`, so the whole address is on screen.**
             // Apple's audit named this field for "Text of this element may be
@@ -569,7 +574,8 @@ struct PhonesAndBrowsersPanel: View {
             // that the label follows the state.
             CheckedPairingFieldView(field: PairingFieldModel(
                 container: model.container,
-                label: paired ? ShellStrings.replace : ShellStrings.pair
+                label: paired ? ShellStrings.replace : ShellStrings.pair,
+                onChecking: { model.pairingCheckChanged($0) }
             ) { _ in
                 model.showToast(ShellStrings.pairedToast)
                 model.pairingDone()

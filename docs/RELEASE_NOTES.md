@@ -9,6 +9,18 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: a fresh install asks for the household token on its own, and says what it is doing** <!-- manual: pair-phone, iphone -->
+  (next iPhone app release). Once the house answers and proves itself, a phone
+  with no token goes straight to the pairing screen; nobody has to find the
+  "pair" link. Settings → Server and the Home live pill now say "connecting…"
+  while a try is under way and "pairing…" while a pasted token is checked;
+  "not connected" shows only when nothing is being tried and the last try
+  failed. Saying Yes to "Chat with your house when you're away?" now waits for
+  the connection, tries again by itself while the house is starting, and says
+  the result where it was tapped. "Who's using this phone?" no longer stays
+  empty after a read that failed before the token existed: it says "Couldn't
+  load the names. Try again." and reads again when the token arrives.
+
 * **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
   (next iPhone app release). A phone set up as a room now tells the house
   whenever its Mute changes, including after the app restarts or reconnects

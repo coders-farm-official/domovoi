@@ -1381,7 +1381,7 @@ public final class AppContainer: Sendable {
     /// `unreachable` is passed in, not read from the container: it is the
     /// ``Reachability`` verdict, and the container does not own the loop that
     /// produces it.
-    public func serverChoice(_ inputs: ShellInputs, label: String, unreachable: Bool, looking: Bool = false) -> ServerChoice {
+    public func serverChoice(_ inputs: ShellInputs, label: String, unreachable: Bool, looking: Bool = false, tokenNeeded: Bool = false) -> ServerChoice {
         let needsToken: Bool
         if case .notRecognised = inputs.trouble { needsToken = true } else { needsToken = false }
         return DomovoiKit.serverChoice(
@@ -1389,7 +1389,7 @@ public final class AppContainer: Sendable {
             label: label,
             unreachable: unreachable,
             notOurs: inputs.notOurs,
-            pairingRequired: inputs.pairingRequired || needsToken,
+            pairingRequired: inputs.pairingRequired || needsToken || tokenNeeded,
             coreDown: inputs.coreDown,
             looking: looking
         )

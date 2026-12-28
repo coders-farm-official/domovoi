@@ -59,14 +59,23 @@ public struct HomeHeaderState: Equatable, Sendable {
     /// Whether this phone holds a token for the saved server.
     public let paired: Bool
 
+    /// What the phone is doing about its connection, when the caller knows
+    /// (``ShellModel/connectionStatus``). Nil reads from ``live``, which is
+    /// all a caller without a shell has. It only changes what the pill and
+    /// its explanation say while a try is under way: ``live`` stays the
+    /// socket's.
+    public let status: ConnectionStatus?
+
     public init(
         name: String,
         date: String,
         counts: [String] = [],
         countsReady: Bool = false,
         live: Bool,
-        paired: Bool
+        paired: Bool,
+        status: ConnectionStatus? = nil
     ) {
+        self.status = status
         self.name = name
         self.date = date
         self.counts = counts
@@ -80,7 +89,12 @@ public struct HomeHeaderState: Equatable, Sendable {
     /// label there — a bare coloured circle with no label is not a status
     /// anybody can read.
     public var liveLabel: String {
-        live ? HomeHeaderStrings.live : HomeHeaderStrings.notLive
+        if live { return HomeHeaderStrings.live }
+        switch status {
+        case .connecting?: return ConnectionStatusStrings.connecting
+        case .pairing?: return ConnectionStatusStrings.pairing
+        default: return HomeHeaderStrings.notLive
+        }
     }
 
     /// The sentence the dot reveals when it is tapped — **the only place in
@@ -93,6 +107,11 @@ public struct HomeHeaderState: Equatable, Sendable {
     /// happening, not about why it might not be.
     public var explanation: String {
         if live { return HomeHeaderStrings.explainLive }
+        switch status {
+        case .connecting?: return ConnectionStatusStrings.explainConnecting
+        case .pairing?: return ConnectionStatusStrings.explainPairing
+        default: break
+        }
         if !paired { return HomeHeaderStrings.explainUnpaired }
         return HomeHeaderStrings.explainDown
     }
