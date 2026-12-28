@@ -568,6 +568,28 @@ public final class IdentityGate: TokenGate {
         }
     }
 
+    /// The latest identity answer for `base` on this network and epoch, **a
+    /// non-verdict included**, for the shell's automatic token prompt. A
+    /// non-verdict (``IdentityVerdict/unavailable(expected:reason:)``: the web
+    /// backend answers, its core does not) is never cached as a verdict, but
+    /// when it is newer than the cached verdict it is the latest word, and the
+    /// prompt must not keep standing on the older one. Nil: nothing usable.
+    public func cachedVerdictForPrompt(_ base: ServerURL) -> IdentityVerdict? {
+        let key = Self.pinKey(base)
+        let now = clock()
+        let net = network()
+        return state.withLock { state -> IdentityVerdict? in
+            let stood = state.verdicts[key].flatMap {
+                Self.holds($0, state.epoch, net, now, ttlMs: ttlMs, retryAfterMs: retryAfterMs) ? $0 : nil
+            }
+            let lately = state.lastNonVerdict[key].flatMap {
+                $0.epoch == state.epoch && $0.network == net && now - $0.atMs < retryAfterMs ? $0 : nil
+            }
+            if let lately, lately.atMs >= (stood?.atMs ?? Int64.min) { return lately.verdict }
+            return stood?.verdict
+        }
+    }
+
     /// Whether a `401`/`403` from `base` may send the phone to the pairing
     /// screen: only from a server that proved itself (or has nothing to
     /// prove). A rogue's refusal must not invite a fresh paste of the token.
@@ -595,8 +617,6 @@ public final class IdentityGate: TokenGate {
     /// might have been. The cost of answering yes without a verdict is a
     /// rogue asking a person to paste the household token into it. So no
     /// verdict stays a no.
-    public func cachedVerdictForPrompt(_ base: ServerURL) -> IdentityVerdict? { cachedVerdict(base) }
-
     public func admitsPairingPrompt(_ base: ServerURL?) -> Bool {
         guard let base else { return false }
         return cachedVerdict(base)?.admitsToken == true

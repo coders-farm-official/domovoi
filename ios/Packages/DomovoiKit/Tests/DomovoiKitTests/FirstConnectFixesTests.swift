@@ -190,6 +190,29 @@ final class FirstConnectShellTests: XCTestCase {
         XCTAssertEqual(.no, container.client.automaticPairingPrompt())
     }
 
+    /// An `unavailable` answer (the web backend up, its core down) is never
+    /// cached as a verdict, but it is the latest word: it withdraws a prompt
+    /// that was standing on an older verified one.
+    func testThePromptIsWithdrawnWhenTheHouseAnswersUnavailable() async {
+        let (model, container, _) = make(token: nil)
+        defer { model.stop() }
+        await proveIdentity(container)
+        model.refresh()
+        XCTAssertEqual(.pairing, model.screen)
+        StubURLProtocol.dispatch { request in
+            request.url?.path == "/api/health" ? .json(TestIdentity.coreDownBody) : .json("{}", status: 404)
+        }
+        guard let base = TokenScope.baseOf(server) else { return XCTFail("the server did not parse") }
+        _ = await container.identity.renew(base)
+        guard case .unavailable = container.identity.status?.verdict else {
+            return XCTFail("not unavailable: \(String(describing: container.identity.status?.verdict))")
+        }
+        XCTAssertEqual(.no, container.client.automaticPairingPrompt())
+        model.refresh()
+        XCTAssertNotEqual(.pairing, model.screen)
+        XCTAssertNil(model.tokenNeededServer)
+    }
+
     /// The same house, not proven: nothing invites a paste into it (A6-03).
     func testAHouseThatHasNotProvedItselfIsNotAskedForTheToken() async {
         let (model, _, _) = make(token: nil)
