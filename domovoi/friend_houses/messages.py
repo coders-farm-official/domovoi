@@ -767,9 +767,12 @@ _GREETINGS = frozenset({"hey", "hi", "hello", "ok", "okay"})
 
 
 def _spelled_words(text: str) -> list[str]:
-    """The words of a wake word's name or phrase, for comparing them."""
-    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", text).lower())
-    return ["ok" if w == "okay" else w for w in words]
+    """The words of a wake word's name or phrase."""
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFC", text).lower())
+
+
+def _greeting(word: str) -> str:
+    return "ok" if word == "okay" else word
 
 
 def _usual_spelling(name: str, phrase: str) -> str | None:
@@ -788,11 +791,11 @@ def _usual_spelling(name: str, phrase: str) -> str | None:
     if not named or not said or len("".join(named)) < 3:
         return None
     if said[0] in _GREETINGS:
-        if len(named) < 2 or named[0] != said[0]:
+        if len(named) < 2 or _greeting(named[0]) != _greeting(said[0]):
             return None
         ours, theirs, least = "".join(named[1:]), "".join(said[1:]), 0.4
     else:
-        ours, theirs, least = "".join(named), "".join(said), 0.7
+        ours, theirs, least = "".join(named), "".join(said), 0.75
     if ours == theirs:
         return None if named == said else " ".join(named)
     if ours in theirs or theirs in ours:

@@ -185,7 +185,8 @@ def test_a_reply_keeps_only_its_own_fixed_line() -> None:
     ("Hey, Colin!", "hey ko lin", "hey colin"),
     ("Hey Colin 2", "hey ko lin", "hey colin"),
     ("Hey Colin (synthet", "hey ko lin", "hey colin"),
-    ("Okay Colin", "ok ko lin", "ok colin"),
+    ("Okay Colin", "ok ko lin", "okay colin"),       # said as the name writes it
+    ("Alexis", "alexa", None),
 ])
 def test_the_usual_spelling_of_a_respelled_word(name, phrase, usual) -> None:
     assert fm._usual_spelling(name, phrase) == usual
