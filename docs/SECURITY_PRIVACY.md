@@ -5058,10 +5058,12 @@ notes about a news article that couldn't be read, a model still waiting).
 - A word broken by two or more invisible joiners in a row may be read as two.
 - A trained word is matched as its phrase is written in Settings and, if you
   respelled that for the training voices ("hey ko lin"), as its name too
-  ("Hey Colin"), when the name clearly reads as a spelling of that phrase. A
-  label ("Kitchen"), or a piece of the phrase ("Alex" for "alexa"), is never
-  cut out. A phrase starting with "hey" (or "hi", "hello", "ok") takes a name
-  starting the same way. A respelling that looks very unlike the name ("neev"
+  ("Hey Colin"), when the name reads as a spelling of that phrase. A plain
+  label ("Kitchen"), or a piece of the phrase ("Alex" for "alexa"), is not cut
+  out. A phrase starting with "hey" (or "hi", "hello", "ok") takes a name
+  starting the same way; there a label that happens to look like the rest
+  ("Hey Kevin" for "hey ko lin") is taken too, and only that whole name is
+  left out. A respelling that looks very unlike the name ("neev"
   for "Niamh") is not matched by it, and then only the phrase is left out.
 - A saved name that is exactly a wake word in use is left out too: where a
   room wakes on "Hey Jarvis", a dog called Jarvis is not named aloud.
