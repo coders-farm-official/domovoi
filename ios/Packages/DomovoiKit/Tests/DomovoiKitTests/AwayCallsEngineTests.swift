@@ -1643,6 +1643,24 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertFalse(model().showsCallButton)
     }
 
+    func testTheCallButtonsNeedThePhonesOwnInternetAndNothingElse() {
+        let m = model()
+        XCTAssertTrue(m.internetUp, "up until the app says otherwise")
+        XCTAssertTrue(m.showsCallButton)
+        XCTAssertFalse(m.callsNeedInternet)
+        m.noteInternet(false)
+        XCTAssertFalse(m.showsCallButton, "no internet: no Call button")
+        XCTAssertTrue(m.callsNeedInternet, "the card says so in one line")
+        XCTAssertEqual(AwayCallStrings.needsInternet, "Calls need an internet connection.")
+        // The house's own state doesn't hide the button; only the phone's internet does.
+        m.noteInternet(true)
+        XCTAssertTrue(m.showsCallButton, "back: the button returns without reopening anything")
+        XCTAssertFalse(m.callsNeedInternet)
+        m.noteReach(.unreachable)
+        XCTAssertTrue(m.showsCallButton, "an unreachable house is a tap's explanation, not a hidden button")
+        XCTAssertNotNil(m.whyNotCall)
+    }
+
     private func setUpFresh() {
         memory = InMemoryAwayCallMemory()
         link = ScriptedCallSignalling()
