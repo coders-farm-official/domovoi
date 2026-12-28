@@ -338,6 +338,8 @@ NOT_TESTED = "Not tested."
 TRAINING_OFF = "Not tested. Turn on wake-word training above to test it."
 OLD_TRAINER = "Not tested. The next update makes testing available."
 TESTING = "Testing the word. This takes a few minutes; you can use it already."
+WAITING = "Waiting to test this word. It starts when the trainer is free; you can use it already."
+EARLIER = "The figures shown are from an earlier test."
 DID_NOT_FINISH = "The test didn't finish. The word is trained and ready."
 NO_IMPORTED = "No test results came with this file."
 ADULTS = ("These are computer voices of adults. No children or accents are tested. "
@@ -379,15 +381,16 @@ def result_view(report: dict, *, threshold: float, sensitivity: float | None,
     }
 
 
-def page_view(*, status: str, report: dict | None, run_state: str | None, pending: bool,
+def page_view(*, status: str, report: dict | None, run_state: str | None, pending: str | None,
               imported: bool, supported: bool, trainer_on: bool, image_can_test: bool | None,
-              **result_args: Any) -> dict:
+              has_model: bool, **result_args: Any) -> dict:
     """One word's test block: ``shown``; ``message`` (the state's words);
     ``can_test`` / ``can_stop`` (a button only where it can work); ``result``.
 
     ``supported``: this server can train and test at all. ``trainer_on``:
     training is switched on. ``image_can_test``: None when the server can't
-    say (Docker down), so nothing is promised."""
+    say (Docker down), so nothing is promised. ``pending``: "running",
+    "waiting" or None."""
     view = {"shown": False, "message": None, "can_test": False, "can_stop": False,
             "test_again": False, "result": None}
     if status != "ready":
@@ -397,11 +400,14 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
     if report is not None:
         view["result"] = result_view(report, **result_args)
     if pending:
-        return {**view, "shown": True, "message": TESTING, "can_stop": True}
-    able = supported and trainer_on and image_can_test is True
+        return {**view, "shown": True, "can_stop": True,
+                "message": WAITING if pending == "waiting" else TESTING}
+    able = supported and trainer_on and image_can_test is True and has_model
     # "running" or "waiting" with nothing pending: the server restarted.
     unfinished = run_state in ("running", "waiting", "failed", "timed_out", "stopped")
     if unfinished:
+        if view["result"] is not None:
+            view["result"]["notes"].append(EARLIER)
         return {**view, "shown": True, "message": DID_NOT_FINISH, "can_test": able,
                 "test_again": True}
     if report is not None:

@@ -3783,11 +3783,7 @@ const WakeTest = ({ w, fire }) => {
   const { data, refresh } = useApiObject(
     `/api/wake-words/${w.id}/test${asked ? `?sensitivity=${asked}` : ''}`,
     { quiet: true, refetchOnAuth: true, eventTypes: ['wake_words.changed'] });
-  // The address changes with the sensitivity asked about: keep what's on
-  // screen until the answer is here.
-  const last = React.useRef(null);
-  if (data) last.current = data;
-  const st = data || last.current;
+  const st = data;
   const testing = !!(st && st.can_stop);
   React.useEffect(() => {
     if (!testing) return undefined;
@@ -3871,7 +3867,8 @@ const WakeTest = ({ w, fire }) => {
             At another wake sensitivity
             <select value={asked} onChange={(e) => setAsked(e.target.value)} style={_wakeFieldStyle}>
               <option value="">choose…</option>
-              {WAKE_TEST_SENSITIVITIES.map((v) => (
+              {/* Today's is the figures above already. */}
+              {WAKE_TEST_SENSITIVITIES.filter((v) => Math.abs(v - r.sensitivity) > 0.004).map((v) => (
                 <option key={v} value={v.toFixed(2)}>{v.toFixed(2)}</option>
               ))}
             </select>

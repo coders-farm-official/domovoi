@@ -1221,6 +1221,7 @@ async def turn_off() -> dict[str, Any]:
             not_saved = off_switches.words("wake_word_trainer_enabled", False)
         settings.wake_word_trainer_enabled = False
         settings.wake_word_train_command = ""
+        wwt.drop_waiting_tests()
         steps = []
         if before["image_present"]:
             steps.append(["docker", "image", "rm", "-f", before["image"]])

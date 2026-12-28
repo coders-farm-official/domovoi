@@ -22,7 +22,8 @@ HARNESS = Path(__file__).with_name("jsx_interact_harness.js")
 
 
 def _view(**kw) -> dict:
-    args = dict(status="ready", report=None, run_state=None, pending=False, imported=False,
+    args = dict(status="ready", report=None, run_state=None, pending=None, imported=False,
+                has_model=True,
                 supported=True, trainer_on=True, image_can_test=True, threshold=0.7,
                 sensitivity=None, synthetic_only=False, can_train=True, has_score=True)
     args.update(kw)
@@ -38,8 +39,12 @@ def _view(**kw) -> dict:
     ({"image_can_test": False},
      "Not tested. The next update makes testing available.", False, False),
     ({"image_can_test": None}, "Not tested.", False, False),
-    ({"pending": True},
+    ({"pending": "running"},
      "Testing the word. This takes a few minutes; you can use it already.", False, True),
+    ({"pending": "waiting"},
+     "Waiting to test this word. It starts when the trainer is free; you can use it already.",
+     False, True),
+    ({"has_model": False}, "Not tested.", False, False),
     ({"run_state": "failed"},
      "The test didn't finish. The word is trained and ready.", True, False),
     ({"run_state": "running"},
@@ -92,6 +97,11 @@ def test_the_next_step_only_where_it_can_be_taken():
     assert _view(report=weak, can_train=False)["result"]["next_step"] is None
 
 
+def test_old_figures_say_so_after_a_run_that_did_not_finish():
+    r = _view(report=_report(), run_state="failed")["result"]
+    assert "The figures shown are from an earlier test." in r["notes"]
+
+
 # ── the routes ────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("app, path, stop", [
@@ -136,7 +146,7 @@ def driven() -> dict:
           return { texts: h.text(), calls: h.calls.map((c) => `${c.method} ${c.path}`) };
         """),
         "off": _scenario(_view(trainer_on=False), _LOOK),
-        "testing": _scenario(_view(pending=True), _LOOK),
+        "testing": _scenario(_view(pending="running"), _LOOK),
         "hidden": _scenario(_view(supported=False), _LOOK),
         "done": _scenario(_view(report=_report()), """
           h.render(); await h.settle();

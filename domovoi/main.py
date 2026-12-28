@@ -6754,6 +6754,7 @@ async def _wake_test_facts(row: dict) -> dict[str, Any]:
         return {
             "report": report,
             "run_state": run_state,
+            "has_model": wake_model_card.model_sha256(row["slug"]) is not None,
             "imported": wake_model_card.imported(row["slug"]) is not None,
             "supported": wake_trainer_setup.unsupported_reason() is None and not own_command,
             "trainer_on": trainer_on,
@@ -6761,13 +6762,13 @@ async def _wake_test_facts(row: dict) -> dict[str, Any]:
         }
 
     facts = await asyncio.to_thread(read)
-    facts["pending"] = wwt.test_pending(int(row["id"])) is not None
+    facts["pending"] = wwt.test_pending(int(row["id"]))
     facts["status"] = row["status"]
     return facts
 
 
 async def _wake_test_view(row: dict, sensitivity: float | None = None) -> dict[str, Any]:
-    from domovoi import wake_test
+    from domovoi import egress, wake_test
 
     facts = await _wake_test_facts(row)
     return wake_test.page_view(
@@ -6775,7 +6776,9 @@ async def _wake_test_view(row: dict, sensitivity: float | None = None) -> dict[s
         threshold=float(row["threshold"]),
         sensitivity=sensitivity,
         synthetic_only=bool(row.get("synthetic_only")),
-        can_train=facts["supported"] and facts["trainer_on"],
+        # "Train again" is greyed under internet "No".
+        can_train=(facts["supported"] and facts["trainer_on"]
+                   and not egress.internet_turned_off()),
         has_score=not row.get("synthetic_only") and int(row.get("clip_count") or 0) > 0,
     )
 
@@ -6809,8 +6812,10 @@ async def admin_wake_test_start(wake_word_id: int) -> dict[str, Any]:
         why = "This server can't test wake words."
     elif not facts["trainer_on"]:
         why = "Turn on wake-word training first."
-    elif facts["image_can_test"] is not True:
-        why = "The trainer can't test yet: the next update makes testing available."
+    elif facts["image_can_test"] is None:
+        why = "The trainer didn't answer. Check the trainer card above, then try again."
+    elif facts["image_can_test"] is False:
+        why = "The trainer on this server can't test words yet."
     digest = None if why else await asyncio.to_thread(wake_model_card.model_sha256, row["slug"])
     if why is None and digest is None:
         why = "This word's model file is missing."

@@ -210,6 +210,11 @@ def request_test(wake_word_id: int) -> None:
         _TEST_QUEUE.append(wake_word_id)
 
 
+def drop_waiting_tests() -> None:
+    """Training was turned off: nothing will run them."""
+    _TEST_QUEUE.clear()
+
+
 def request_stop_test(wake_word_id: int) -> bool:
     """Stop the test of this word, running or waiting."""
     if wake_word_id in _TEST_QUEUE:
