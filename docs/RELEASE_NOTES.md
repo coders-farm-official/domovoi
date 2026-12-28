@@ -19,6 +19,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   the word works while it runs. The trainer is rebuilt with this update, and the
   next training of each word speaks its practice clips again, so it takes as
   long as a first one.
+* **A stalled disk is waited out instead of restarted into.** <!-- manual: restart -->
+  When the server's disk is so busy that Domovoi stops answering, it now waits
+  for the disk, usually up to about three minutes, before restarting itself (a
+  restart then only froze it again). A house that is truly hung still restarts, and
+  Health says how long it waited.
 * **The dashboard's chat no longer shows a model name under each reply.** <!-- manual: chat -->
   It is still in the reply's **details**: press the **…** under it, or
   right-click it.
