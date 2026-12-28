@@ -23,10 +23,13 @@ class ChatMessageActionsTest {
     }
 
     @Test fun stampLineNeverCarriesTheModel() {
-        val line = messageStampLine("2026-09-30T17:29:10Z", now, zone)
-        assertEquals("12:29", line)
-        assertFalse(line!!.contains("llama"))
-        assertNull(messageStampLine(null, now, zone))
+        // A whole reply goes in, model and all: only its time comes out.
+        val reply = LiveMessage(
+            role = "assistant", content = "Hello!", model = "llama3.2:3b-instruct-q4_K_M",
+            createdAt = "2026-09-30T17:29:10Z",
+        )
+        assertEquals("12:29", messageStampLine(reply, now, zone))
+        assertNull(messageStampLine(LiveMessage(role = "assistant", content = "", model = "llama3.2:3b"), now, zone))
     }
 
     @Test fun modelStaysInDetailsForAReplyNotForTheUser() {

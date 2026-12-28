@@ -126,8 +126,8 @@ internal fun chatStamp(iso: String?, now: Instant = Instant.now(), zone: ZoneId 
 
 /** The line under every message: its time and nothing else. The model that
  *  wrote a reply is shown only in the details dialog (owner's rule 2026-12-28). */
-internal fun messageStampLine(iso: String?, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String? =
-    chatStamp(iso, now, zone)
+internal fun messageStampLine(m: LiveMessage, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String? =
+    chatStamp(m.createdAt, now, zone)
 
 /** The details dialog's rows, in order; a fact the message lacks is left out. */
 internal fun detailRows(f: MessageFacts, zone: ZoneId = ZoneId.systemDefault()): List<Pair<String, String>> {

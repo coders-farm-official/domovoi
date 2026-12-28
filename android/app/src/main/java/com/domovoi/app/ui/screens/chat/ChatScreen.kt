@@ -853,7 +853,7 @@ internal fun ConversationPane(
         snapshotFlow { Triple(tail.content.length, tail.error, tail.pending) }
             .takeWhile { (_, _, pending) -> pending }
             .collect { if (following) listState.scrollBy(FOLLOW_STEP_PX) }
-        // Done. The stamp line (time and model) appears under the reply only
+        // Done. The stamp line (the time) appears under the reply only
         // now, a layout after `pending` drops, and nothing above followed it:
         // a reply taller than the list ended with that line under the fold
         // until the reader scrolled (2026-10-12, emulator, a streamed
@@ -1926,8 +1926,7 @@ internal fun MessageBubble(
             ?.takeIf { !m.pending }
             ?.let { SpeakerMarker(it, Modifier.padding(end = 2.dp)) }
         // Stamp line: the time only. A reply's model is in "details" (owner's rule, 2026-12-28).
-        val line = messageStampLine(m.createdAt) ?: ""
-        if (line.isNotEmpty()) {
+        messageStampLine(m)?.let { line ->
             Text(
                 line,
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFamily),
