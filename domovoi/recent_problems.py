@@ -35,12 +35,11 @@ from __future__ import annotations
 
 import logging
 import threading
-import traceback
 from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
 
-from domovoi.log_privacy import scrub
+from domovoi.log_privacy import exception_line, scrub
 
 #: How many distinct lines each process keeps.
 MAX_LINES = 200
@@ -78,8 +77,10 @@ class ProblemBuffer(logging.Handler):
         except Exception:  # noqa: BLE001 — a bad format string still says something
             message = str(record.msg)
         if record.exc_info and record.exc_info[0] is not None:
+            # Not traceback.format_exception_only: for a chained exception
+            # it reads source files, and this runs on the event loop.
             try:
-                last = traceback.format_exception_only(record.exc_info[0], record.exc_info[1])[-1].strip()
+                last = exception_line(record.exc_info[0], record.exc_info[1]).strip()
             except Exception:  # noqa: BLE001
                 last = record.exc_info[0].__name__
             message = f"{message} | {last}" if message else last

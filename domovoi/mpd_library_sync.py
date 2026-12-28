@@ -24,6 +24,7 @@ the web asks the core instead (``POST /v1/admin/music/mpd-rescan``).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path, PurePath
 from typing import Iterable
@@ -105,7 +106,8 @@ async def update_rooms_for(
 ) -> int:
     """Ask every room's MPD to read the folders of ``paths`` (and the whole
     ``tops``). Returns how many rooms took the request. Never raises."""
-    uris = folders_to_update(paths, tops=tops)
+    # It resolves every path: off the event loop.
+    uris = await asyncio.to_thread(folders_to_update, paths, tops=tops)
     if not uris:
         return 0
     try:
