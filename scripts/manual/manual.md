@@ -529,7 +529,10 @@ narrow screen shows only the mark, and a tap on it says the words). The
 ringing goes over the house's private away link; the sound goes directly
 between the phone and the house, so it needs **fast transfer** on in
 [Settings → Household → Friend Houses](#settings/friend-houses), and works best when your router has UPnP on or a
-port forward. A call that can't connect says why. When the call's connection also has the
+port forward. A call that can't connect says why. The **Call** buttons show only while the
+phone has a working internet connection; without one they are hidden and a line says
+"Calls need an internet connection.", and they come back by themselves when the
+internet does. When the call's connection also has the
 newer post-quantum protection, the phone shows **Future-proof**. Ringing a
 phone, and being rung, needs the 1.6.0 app or later on that phone. Turn it off in
 [Settings → System → Advanced](#settings/advanced), **show the settings**,
