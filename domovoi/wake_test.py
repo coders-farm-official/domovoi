@@ -17,6 +17,7 @@ again.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from datetime import datetime, timezone
@@ -701,3 +702,51 @@ def voices_view(report: dict, samples: list[dict], sensitivity: float) -> dict:
                    for v in report["voices"]],
         "samples": samples,
     }
+
+
+# ── the results inside a download's model card ────────────────────────────
+# One fenced block at the very end of MODEL_CARD.md, not a file of its own:
+# a house from before 1.6.2 refuses a zip with a file it doesn't know, and
+# shows the block as text.
+
+CARD_FENCE = "```domovoi-wake-test"
+CARD_BLOCK_MAX_BYTES = 32 * 1024
+
+
+def card_section(report: dict, threshold: float) -> str:
+    """The "Test results" part of a model card: a table for people, then the
+    report for Domovoi. "" when it wouldn't fit."""
+    now = summarize(report, threshold)
+    h = now["headline"]
+    fw = now["false_wakes"]
+    false_line = "not tested" if fw is None else (
+        f"{fw['count']} in {fw['hours']} hours (at sensitivity {fw['sensitivity']:.2f}); "
+        "TV and music are not covered")
+    fresh = "yes" if report["held_out"]["voices"] else (
+        "no: some were partly heard in training, so these figures may read better than it is")
+    data = json.dumps(report, separators=(",", ":"), allow_nan=False)
+    if len(data.encode("utf-8")) > CARD_BLOCK_MAX_BYTES:
+        return ""
+    return "\n".join([
+        "## Test results",
+        "",
+        "Computer voices of adults said the phrase. No children or accents are tested, and "
+        "real people in a room can differ.",
+        "",
+        "| | |",
+        "|---|---|",
+        f"| Women's voices it woke for, quiet room | {h['women']['woke']} of "
+        f"{h['women']['total']} |",
+        f"| Men's voices it woke for, quiet room | {h['men']['woke']} of "
+        f"{h['men']['total']} |",
+        f"| False wakes, people reading aloud | {false_line} |",
+        f"| Wake sensitivity these figures are for | {now['sensitivity']:.2f} |",
+        f"| Test voices kept out of training | {fresh} |",
+        "",
+        "The same results, for Domovoi to read:",
+        "",
+        CARD_FENCE,
+        data,
+        "```",
+        "",
+    ])

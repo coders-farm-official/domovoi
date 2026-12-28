@@ -24,7 +24,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   do it where Domovoi manages the trainer and internet access is on), and the
   next training of each word speaks its practice clips again, so it takes as
   long as a first one. **All test voices** lists every test clip, and a
-  new test keeps a few you can play.
+  new test keeps a few you can play. **Download** puts the test results in the
+  model card.
 * **A stalled disk is waited out instead of restarted into.** <!-- manual: restart -->
   When the server's disk is so busy that Domovoi stops answering, it now waits
   for the disk, usually up to about three minutes, before restarting itself (a
