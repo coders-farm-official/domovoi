@@ -588,7 +588,7 @@ def synthesis_ipa(phrase: str) -> str:
 
 
 def _record_for_card(slug: str, *, synthetic_only: bool, recordings: int,
-                     env: dict[str, str]) -> None:
+                     env: dict[str, str], phrase: str = "") -> None:
     """Blocking. Keep the finished run's facts for the model card."""
     from domovoi import wake_model_card, wake_trainer_setup
     from domovoi.git_version import version_label
@@ -597,7 +597,7 @@ def _record_for_card(slug: str, *, synthetic_only: bool, recordings: int,
         slug, synthetic_only=synthetic_only, recordings=recordings, env=env,
         gpu=wake_trainer_setup.recorded_gpu(),
         trainer_source=wake_trainer_setup.recorded_image_src(),
-        domovoi_version=version_label(),
+        domovoi_version=version_label(), phrase=phrase,
     )
 
 
@@ -616,6 +616,17 @@ def _read_report(trace_file: Path, digest: str, threshold: float) -> dict:
     if trace["model_sha256"] != digest:
         raise ValueError("the trace is of another model")
     return wake_test.build_report(trace, threshold)
+
+
+def _keep_samples(out_dir: Path, report: dict) -> list[dict]:
+    """Blocking. The clips to listen to; a report is kept without them."""
+    from domovoi import wake_test
+
+    try:
+        return wake_test.keep_samples(out_dir, report)
+    except OSError as e:
+        log.warning("wake-word test: no clips to listen to (%s)", e)
+        return []
 
 
 def _log_dir() -> Path:
@@ -952,7 +963,7 @@ class WakeWordTrainer(Worker):
             try:
                 await asyncio.to_thread(
                     _record_for_card, slug, synthetic_only=synthetic_only,
-                    recordings=n_used, env=env,
+                    recordings=n_used, env=env, phrase=phrase,
                 )
             except Exception as e:  # noqa: BLE001 - never fails a trained word
                 log.warning("wake-word trainer: no model-card record for slug=%s (%s)", slug, e)
@@ -1054,14 +1065,23 @@ class WakeWordTrainer(Worker):
         failed, timed_out, stopped, or None for a shutdown."""
         from domovoi import wake_model_card, wake_trainer_setup, wake_tuning
 
-        slug, phrase = row["slug"], row["phrase"]
+        slug = row["slug"]
+        # Said as the model learned it, even if respelled since.
+        spoken = await asyncio.to_thread(wake_model_card.spoken_as, slug)
+        phrase = spoken["phrase"] if spoken else row["phrase"]
+        if not phrase_is_speakable(phrase):
+            return "failed"
         cmd_template = (settings.wake_word_train_command or "").strip()
         await self._begin_borrow()
         trace_file = out_dir / "trace.json"
         await asyncio.to_thread(trace_file.unlink, missing_ok=True)
         timeout = wake_trainer_setup.test_timeout_sec()
-        pron = await asyncio.to_thread(phrase_pronunciations, phrase)
-        synth = await asyncio.to_thread(synthesis_ipa, phrase)
+        pron = (spoken or {}).get("pronunciations") or await asyncio.to_thread(
+            phrase_pronunciations, phrase)
+        synth = (spoken or {}).get("synth_ipa") or await asyncio.to_thread(synthesis_ipa, phrase)
+        argv = wake_trainer_setup.test_argv(
+            cmd_template, slug=slug, phrase=phrase,
+            models=str(Path(settings.wake_models_dir)), out=str(out_dir))
         env = trainer_env(timeout, pron, synth,
                           extra_negatives=wake_tuning.extra_negatives_env(slug))
         if cancel.is_set():
@@ -1097,13 +1117,17 @@ class WakeWordTrainer(Worker):
             if result.returncode == 0:
                 report = await asyncio.to_thread(
                     _read_report, trace_file, digest, float(row["threshold"]))
-                if await asyncio.to_thread(wake_model_card.record_test, slug, report):
+                samples = await asyncio.to_thread(_keep_samples, out_dir, report)
+                if await asyncio.to_thread(wake_model_card.record_test, slug, report, samples):
                     return "done"
                 return "failed"
             log.warning("wake-word test: slug=%s: %s", slug, error_tail(result.output, 300))
             return "failed"
         finally:
             await asyncio.to_thread(trace_file.unlink, missing_ok=True)
+            from domovoi import wake_test
+
+            await asyncio.to_thread(wake_test.discard_candidates, out_dir)
 
     async def _notify(self, wake_word_id: int) -> None:
         async with session_scope() as s:

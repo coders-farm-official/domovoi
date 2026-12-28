@@ -125,7 +125,8 @@ TRAINING_KNOBS = (
 
 def record_training(slug: str, *, synthetic_only: bool, recordings: int,
                     env: dict[str, str], gpu: bool | None,
-                    trainer_source: str | None, domovoi_version: str | None) -> None:
+                    trainer_source: str | None, domovoi_version: str | None,
+                    phrase: str = "") -> None:
     """Blocking. A training of ``slug`` succeeded: keep what the card needs
     about it. The model file's SHA-256 ties the record to that file, so a
     model replaced by hand never shows another run's settings. A new
@@ -146,6 +147,10 @@ def record_training(slug: str, *, synthetic_only: bool, recordings: int,
                 "device": None if gpu is None else ("gpu" if gpu else "cpu"),
                 "trainer_source": trainer_source,
                 "domovoi_version": domovoi_version,
+                # What the voices said (a test says the same).
+                "phrase": phrase,
+                "synth_ipa": env.get("WAKE_SYNTH_IPA", ""),
+                "pronunciations": env.get("WAKE_PRONUNCIATIONS", ""),
             },
         })
 
@@ -197,7 +202,8 @@ def record_test_run(slug: str, state: str, digest: str) -> None:
         _write_record(slug, data)
 
 
-def record_test(slug: str, report: dict[str, Any]) -> bool:
+def record_test(slug: str, report: dict[str, Any],
+                samples: list[dict] | None = None) -> bool:
     """Blocking. Keep a finished test's report, if it is of the model that
     is there now. A run that fails leaves the previous report."""
     with _RECORD_LOCK:
@@ -205,9 +211,51 @@ def record_test(slug: str, report: dict[str, Any]) -> bool:
             return False
         data = read_record(slug)
         data["test"] = report
+        # Which clip is which: beside the report, never part of it.
+        data["test_samples"] = samples or []
         data["test_run"] = {"model_sha256": report["model_sha256"], "state": "done"}
         _write_record(slug, data)
         return True
+
+
+def read_test_samples(slug: str) -> list[dict]:
+    """Blocking. The kept clips of the report of the model that is there."""
+    report, _state = read_test(slug)
+    if report is None:
+        return []
+    return wake_test.parse_samples(read_record(slug).get("test_samples"))
+
+
+# ── how the word was spoken when it was trained ──────────────────────────
+# A word can be respelled without training again: a test then has to say
+# what the model learned, not the new spelling.
+
+def spoken_as(slug: str) -> dict[str, str] | None:
+    """Blocking. {phrase, synth_ipa, pronunciations} the model of ``slug``
+    was trained on, as far as it is known."""
+    digest = model_sha256(slug)
+    if digest is None:
+        return None
+    data = read_record(slug)
+    training = data.get("training")
+    for held in (training, data.get("trained_as")):
+        if (isinstance(held, dict) and held.get("model_sha256") == digest
+                and isinstance(held.get("phrase"), str) and held["phrase"]):
+            return {k: str(held.get(k) or "")
+                    for k in ("phrase", "synth_ipa", "pronunciations")}
+    return None
+
+
+def note_respelled(slug: str, old_phrase: str) -> None:
+    """Blocking. ``slug`` is about to be respelled: for a model trained
+    before the phrase was recorded, the old spelling is what it learned."""
+    with _RECORD_LOCK:
+        digest = model_sha256(slug)
+        if digest is None or spoken_as(slug) is not None:
+            return
+        data = read_record(slug)
+        data["trained_as"] = {"model_sha256": digest, "phrase": old_phrase}
+        _write_record(slug, data)
 
 
 def trained_with_split(slug: str) -> bool:
@@ -408,15 +456,15 @@ DATASETS: dict[str, dict[str, str]] = {
             "its uploader's Freesound licence."),
     },
     "voice": {
-        "what": "Synthetic voices: piper-sample-generator's LibriTTS-R voice model",
+        "what": "Synthetic voices: piper-sample-generator's LibriTTS voice model",
         "role": "making the spoken wake-word clips",
         "licence": "the generator's code is MIT; the voice model states no licence of its own "
-                   "and was trained on LibriTTS-R (CC BY 4.0)",
+                   "and was trained on LibriTTS (CC BY 4.0)",
         "attribution": (
             "Synthetic clips made with piper-sample-generator (MIT), "
             "https://github.com/dscripka/piper-sample-generator, voice model trained on "
-            "LibriTTS-R: Koizumi et al., \"LibriTTS-R: A Restored Multi-Speaker "
-            "Text-to-Speech Corpus\", Interspeech 2023, https://www.openslr.org/141/ "
+            "LibriTTS: Zen et al., \"LibriTTS: A Corpus Derived from LibriSpeech for "
+            "Text-to-Speech\", Interspeech 2019, https://www.openslr.org/60/ "
             "(CC BY 4.0)."),
     },
     "openwakeword": {

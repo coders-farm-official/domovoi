@@ -19742,7 +19742,7 @@
           "wake-words"
         ],
         "summary": "Wake Word Test",
-        "description": "A word's test: its state and words, the buttons that can work, and\nthe figures at its wake sensitivity (``at``: at ``sensitivity`` too).",
+        "description": "A word's test: its state and words, the buttons that can work, and\nthe figures at its wake sensitivity (``at``: at ``sensitivity`` too).\n``all_voices``: every test clip as well, with the ones kept to hear.",
         "operationId": "wake_word_test_api_wake_words__wake_word_id__test_get",
         "parameters": [
           {
@@ -19770,6 +19770,16 @@
                 }
               ],
               "title": "Sensitivity"
+            }
+          },
+          {
+            "name": "all_voices",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "All Voices"
             }
           }
         ],
@@ -19850,6 +19860,56 @@
             "schema": {
               "type": "integer",
               "title": "Wake Word Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/wake-words/{wake_word_id}/test/samples/{name}/audio": {
+      "get": {
+        "tags": [
+          "wake-words"
+        ],
+        "summary": "Wake Word Test Sample",
+        "operationId": "wake_word_test_sample_api_wake_words__wake_word_id__test_samples__name__audio_get",
+        "parameters": [
+          {
+            "name": "wake_word_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Wake Word Id"
+            }
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^s(0[1-9]|1[0-2])\\.wav$",
+              "title": "Name"
             }
           }
         ],

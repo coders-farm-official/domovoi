@@ -344,6 +344,24 @@ async def test_a_test_that_goes_wrong_leaves_the_word_alone(house, monkeypatch, 
 
 
 @pytest.mark.asyncio
+async def test_a_test_says_the_trained_spelling_and_keeps_a_few_clips(house, monkeypatch):
+    digest = card.model_sha256("hey_alex")
+    card.note_respelled("hey_alex", "hey al ex")         # the row now says "hey alex"
+    out = wwt._test_dir("hey_alex")
+
+    def clips():
+        (out / "c200_0.wav").write_bytes(b"x" * 100)
+        (out / "c201_0.wav").write_bytes(b"x" * 100)
+
+    seen = _command(monkeypatch, trace=_trace(sha=digest), during=clips)
+    wwt.request_test(3)
+    await wwt.WakeWordTrainer().tick()
+    assert seen["argv"][seen["argv"].index("--phrase") + 1] == "hey al ex"
+    assert [s["name"] for s in card.read_test_samples("hey_alex")] == ["s01.wav", "s02.wav"]
+    assert sorted(p.name for p in out.iterdir()) == ["s01.wav", "s02.wav"]
+
+
+@pytest.mark.asyncio
 async def test_a_command_that_cannot_start_does_not_block_the_queue(house, monkeypatch):
     def broken(argv, **kw):
         raise OSError("no such program")

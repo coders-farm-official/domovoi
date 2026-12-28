@@ -2728,7 +2728,8 @@ listens.
 - **Test results** (on a ready word): after training, computer voices that
   were kept out of training say the word, and the word's row shows how many
   woke it, women's and men's voices apart, with noise, music and other talk
-  under **Show details**. It takes a few extra minutes; you can use the word
+  under **Show details**, and **All test voices** lists each test and lets
+  you hear a few of the computer voices. It takes a few extra minutes; you can use the word
   meanwhile. **Test this word** tests a word you trained here before (some of its
   test voices were partly heard in training, and the row says so). These are
   computer voices of adults, not people in your rooms: no children or accents,

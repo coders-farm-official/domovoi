@@ -20,6 +20,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from satellite.wake_gate import COOLDOWN_SEC_DEFAULT, PATIENCE_DEFAULT, WakeGate
@@ -480,3 +481,125 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
     # Nothing announces the end of a setup or a rebuild: the page asks again.
     return {**view, "shown": True, "message": why or NOT_TESTED, "can_test": able,
             "poll": why in (SETTING_UP, UPDATING)}
+
+
+# ── the clips to listen to, and every test voice ──────────────────────────
+
+SAMPLE_NAME = r"^s(0[1-9]|1[0-2])\.wav$"
+SAMPLE_MAX_BYTES = 1024 * 1024
+_CANDIDATE = re.compile(r"^c([0-9]{1,6})_([0-9]{1,2})\.wav\Z")
+MISSES_PER_TYPE = 4
+CATCHES_PER_TYPE = 2
+
+
+def _plain_file(path: Path) -> bool:
+    """A real file of a clip's size: never a link or a pipe."""
+    try:
+        return (not path.is_symlink() and path.is_file()
+                and 44 < path.stat().st_size <= SAMPLE_MAX_BYTES)
+    except OSError:
+        return False
+
+
+def pick_samples(report: dict, available: set[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Up to 12 (voice, condition): up to 4 misses and 2 catches for each
+    voice type, at the sensitivity the word was tested at, different voices
+    first."""
+    k = percent(report["gate"]["threshold"])
+    out: list[tuple[int, int]] = []
+    for kind in ("f", "m"):
+        clips = [(top, v["voice"], j) for v in report["voices"] if v["type"] == kind
+                 for j, top in enumerate(v["top"]) if (v["voice"], j) in available]
+        for most, pool in ((MISSES_PER_TYPE, sorted(c for c in clips if c[0] < k)),
+                           (CATCHES_PER_TYPE, sorted((c for c in clips if c[0] >= k),
+                                                     key=lambda c: (-c[0], c[1], c[2])))):
+            seen: set[int] = set()
+            chosen = []
+            for _top, voice, j in pool:
+                if voice not in seen and len(chosen) < most:
+                    seen.add(voice)
+                    chosen.append((voice, j))
+            for _top, voice, j in pool:
+                if len(chosen) < most and (voice, j) not in chosen:
+                    chosen.append((voice, j))
+            out += chosen
+    return out
+
+
+def keep_samples(folder: Path, report: dict) -> list[dict]:
+    """Blocking. Turn the run's clips (c<voice>_<condition>.wav) into the
+    few that are kept (s01.wav ...) and remove the rest. Returns what each
+    is. Raises OSError."""
+    found: dict[tuple[int, int], Path] = {}
+    for path in folder.glob("c*_*.wav"):
+        m = _CANDIDATE.match(path.name)
+        if m and _plain_file(path):
+            found[(int(m.group(1)), int(m.group(2)))] = path
+    picks = pick_samples(report, set(found))
+    for old in folder.glob("s[0-9][0-9].wav"):
+        old.unlink(missing_ok=True)
+    kept = []
+    for n, (voice, j) in enumerate(picks, 1):
+        name = f"s{n:02d}.wav"
+        found[(voice, j)].replace(folder / name)
+        kept.append({"name": name, "voice": voice, "cond": j})
+    discard_candidates(folder)
+    return kept
+
+
+def discard_candidates(folder: Path) -> None:
+    """Blocking. The run's clips that weren't kept."""
+    for path in folder.glob("c*_*.wav"):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def parse_samples(value: Any) -> list[dict]:
+    """The stored list, checked ([] when it isn't one)."""
+    out = []
+    if type(value) is not list or len(value) > 12:
+        return []
+    for s in value:
+        if not (type(s) is dict and set(s) == {"name", "voice", "cond"}
+                and type(s["name"]) is str and re.match(SAMPLE_NAME, s["name"])
+                and type(s["voice"]) is int and type(s["cond"]) is int
+                and 0 <= s["cond"] < 12):
+            return []
+        out.append(dict(s))
+    return out
+
+
+def condition_words(c: dict) -> str:
+    """One test condition in plain words."""
+    noise = c["noise"]
+    if noise == "none":
+        place = "quiet room"
+    elif noise == "talk":
+        place = "TV-like talk"
+    else:
+        amount = "some" if c["snr_db"] == 10 else "loud"
+        place = f"{amount} {noise}"
+    words = [place]
+    if c["level"] == "quiet":
+        words.append("quiet voice")
+    if c["speed"] != 1.0:
+        words.append("slow" if c["speed"] < 1 else "fast")
+    return " · ".join(words)
+
+
+def voices_view(report: dict, samples: list[dict], sensitivity: float) -> dict:
+    """Every test clip at ``sensitivity``, for "All test voices"."""
+    k = percent(sensitivity)
+    echoes = any(c["echo"] for c in report["conditions"])
+    return {
+        "conditions": [{"noise": c["noise"], "level": c["level"],
+                        "words": condition_words(c)} for c in report["conditions"]],
+        "voices": [{"voice": v["voice"], "type": v["type"],
+                    "echo": [echoes and c["echo"] != v["echo_flip"]
+                             for c in report["conditions"]],
+                    "woke": [top >= k for top in v["top"]]}
+                   for v in report["voices"]],
+        "samples": samples,
+    }

@@ -173,7 +173,7 @@ those voices shaped it; **Synthetic voices only** avoids that.
 |---|---|
 | openWakeWord's training code | Apache-2.0 |
 | piper-sample-generator's code | MIT |
-| Its LibriTTS-R voice generator (`en-us-libritts-high.pt`), which makes the synthetic clips | No licence of its own stated; trained on LibriTTS-R ([CC BY 4.0](https://www.openslr.org/141/)) |
+| Its LibriTTS voice generator (`en-us-libritts-high.pt`), which makes the synthetic clips | No licence of its own stated; trained on LibriTTS ([CC BY 4.0](https://www.openslr.org/60/)) |
 | The negative features, ACAV100M (`davidscripka/openwakeword_features`) | CC BY-NC-SA 4.0 (non-commercial, share-alike) |
 | The validation features | Include MUSDB18, which is for educational use only |
 | MIT's room impulse responses (`davidscripka/MIT_environmental_impulse_responses`) | No licence stated at all |
@@ -485,8 +485,8 @@ licence. For ordinary use, pick another model.
 - Gemma 4 (`gemma4:e2b-it`, and the phone's assistant) is Apache-2.0
   instead.
 
-**CC BY 4.0:** the fast lane's NVIDIA model, and LibriTTS-R. Use them for
-anything, but credit the author (NVIDIA; LibriTTS-R's authors) when you
+**CC BY 4.0:** the fast lane's NVIDIA model, LibriTTS and LibriTTS-R. Use
+them for anything, but credit the author (NVIDIA; the corpora's authors) when you
 pass them on.
 
 **SIL Open Font License 1.1:** the dashboard's fonts and the Liberation

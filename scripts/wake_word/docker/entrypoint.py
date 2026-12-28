@@ -1284,6 +1284,24 @@ def test_material(testset) -> tuple[list, list, list, dict]:
             loaders(rirs), {"noise": split_noise, "rooms": split_rooms})
 
 
+#: A clip the core may keep to play: c<voice>_<condition>.wav.
+CANDIDATE_GLOB = "c*_*.wav"
+
+
+def save_candidate(voice: int, condition: int, pcm) -> None:
+    """One synthetic test clip beside the trace. Never fails the test."""
+    import wave
+
+    try:
+        with wave.open(str(TEST_OUT / f"c{int(voice)}_{int(condition)}.wav"), "wb") as w:
+            w.setframerate(16000)
+            w.setsampwidth(2)
+            w.setnchannels(1)
+            w.writeframes(pcm.tobytes())
+    except OSError as e:
+        log(f"could not keep a test clip to listen to: {e}")
+
+
 def run_test() -> int:
     """``--test``: speak WAKE_TEST_PHRASE in the 100 test voices, mix each
     with noise, music, talk and room echo, and write what the model in
@@ -1301,6 +1319,8 @@ def run_test() -> int:
     out = TEST_OUT / TRACE_NAME
     out.parent.mkdir(parents=True, exist_ok=True)
     out.unlink(missing_ok=True)
+    for old in TEST_OUT.glob(CANDIDATE_GLOB):
+        old.unlink(missing_ok=True)
 
     testset = _load_module("_wake_testset", _sibling("wake_testset.py"))
     holdout = holdout_module()
@@ -1353,7 +1373,7 @@ def run_test() -> int:
         phrase=phrase, voices=test_voices, near_misses=custom_negatives(phrase),
         speak=speak, talk_voices=[v for v in range(0, 200, 25) if v not in testing],
         noises=noises, music=music, rirs=rirs, predict=predict, reset=wake.reset,
-        model_sha256=digest, held_out=held_out, say=log)
+        model_sha256=digest, held_out=held_out, say=log, save=save_candidate)
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(result, separators=(",", ":")), encoding="utf-8")
     tmp.replace(out)

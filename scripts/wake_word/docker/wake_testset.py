@@ -142,6 +142,29 @@ def trace(predict, reset, pcm: np.ndarray) -> list[int]:
     return out
 
 
+#: How many clips of each voice type the core gets to choose its samples
+#: from: the weakest (likely misses) and the strongest.
+CANDIDATES_WEAK = 40
+CANDIDATES_STRONG = 10
+
+
+def sample_candidates(positives: list[dict]) -> list[tuple[int, int]]:
+    """(voice position, condition) of the clips worth keeping to listen to,
+    for each voice type. A clip's strength is the best two chunks running,
+    close to what the room's gate needs; the core's gate decides."""
+    def strength(scores: list[int]) -> int:
+        return max((min(a, b) for a, b in zip(scores, scores[1:])), default=0)
+
+    out: list[tuple[int, int]] = []
+    for kind in ("f", "m"):
+        ranked = sorted((strength(scores), i, j)
+                        for i, v in enumerate(positives) if v["type"] == kind
+                        for j, scores in enumerate(v["scores"]))
+        picked = ranked[:CANDIDATES_WEAK] + ranked[-CANDIDATES_STRONG:]
+        out += sorted({(i, j) for _s, i, j in picked})
+    return out
+
+
 def pick_sound_alikes(phrases: list[str], phrase: str) -> list[str]:
     own = " ".join(phrase.lower().split())
     out: list[str] = []
@@ -156,11 +179,13 @@ def pick_sound_alikes(phrases: list[str], phrase: str) -> list[str]:
 def build_trace(*, phrase: str, voices: list[tuple[int, str]], near_misses: list[str],
                 speak, talk_voices: list[int], noises: list, music: list, rirs: list,
                 predict, reset, model_sha256: str, held_out: dict,
-                say=lambda line: None, seed: int = 1) -> dict:
+                say=lambda line: None, seed: int = 1, save=None) -> dict:
     """The whole test. ``speak(voice, text, speed)`` returns that voice
     saying ``text`` as floats in -1..1. ``noises``, ``music`` and ``rirs``
     are zero-argument loaders, one per held-back file. A kind with no file
     at all stops the test: a result without it would read better than it is.
+    ``save(voice, condition, pcm)`` keeps a few clips to listen to (the
+    test's synthetic voices only).
     """
     if not noises or not music:
         raise ValueError("no background noise or music to test against")
@@ -173,6 +198,7 @@ def build_trace(*, phrase: str, voices: list[tuple[int, str]], near_misses: list
     total = len(voices) * len(CONDITIONS)
     positives = []
     done = 0
+    clips: dict[tuple[int, int], np.ndarray] = {}
     for i, (voice, kind) in enumerate(voices):
         said: dict[float, np.ndarray] = {}
         scores = []
@@ -191,7 +217,10 @@ def build_trace(*, phrase: str, voices: list[tuple[int, str]], near_misses: list
             else:
                 pool = pools[c["noise"]]
                 bed = pool[(i * len(CONDITIONS) + j) % len(pool)]()
-            scores.append(trace(predict, reset, mix(speech, bed, c["snr_db"], c["level"], rng)))
+            pcm = mix(speech, bed, c["snr_db"], c["level"], rng)
+            if save is not None:
+                clips[(i, j)] = pcm
+            scores.append(trace(predict, reset, pcm))
             done += 1
         positives.append({"voice": voice, "type": kind, "echo_flip": flip and echo_on,
                           "scores": scores})
@@ -204,6 +233,9 @@ def build_trace(*, phrase: str, voices: list[tuple[int, str]], near_misses: list
             alikes.append(trace(predict, reset,
                                 mix(speak(voice, text, 1.0), None, None, "normal", rng)))
     say(f"test: {len(alikes)} sound-alike clips")
+    if save is not None:
+        for i, j in sample_candidates(positives):
+            save(positives[i]["voice"], j, clips[(i, j)])
     conditions = [dict(c, echo=c["echo"] and echo_on) for c in CONDITIONS]
     return {
         "schema": TRACE_SCHEMA,
