@@ -287,6 +287,8 @@ public final class AwayKeyStore: @unchecked Sendable {
         _ = try? items.remove(account: Self.pinAccount)
         lock.unlock()
         setFlags(Flags())
+        // New keys: what a copy was sealed for the old ones can't be read, and goes now.
+        keysRemoved?()
         changed?()
         return true
     }

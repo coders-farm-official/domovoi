@@ -625,6 +625,11 @@ public final class ChatModel {
     /// every paired device.
     public func setArchived(_ row: ChatRow, _ archived: Bool) {
         guard row.canWrite, let id = row.threadID else { return }
+        // The saved away copy moves the row between its lists (its messages stay).
+        let house = server
+        let copy = container.awayCopy
+        let seen = copy.wipes
+        copy.submit { $0.moveThread(house, id: id, archived: archived, wipesSeen: seen) }
         write(
             verb: archived ? ChatStrings.verbArchive : ChatStrings.verbMoveBack,
             method: "PATCH",
@@ -742,26 +747,30 @@ public final class ChatModel {
     }
 
     private var allKnownThreads: [ChatThread] {
-        ((threads.data ?? savedList(archived: false))?.threads ?? [])
-            + ((archivedThreads.data ?? savedList(archived: true))?.threads ?? [])
+        var known: [ChatThread] = []
+        if let open = threads.data ?? savedList(archived: false) { known.append(contentsOf: open.threads) }
+        if let archived = archivedThreads.data ?? savedList(archived: true) { known.append(contentsOf: archived.threads) }
+        return known
     }
 
     /// When the list now on screen was saved, if it is the saved copy and not the house's answer.
     public var savedCopyAt: Int64? {
-        guard threads.data == nil, savedList(archived: false) != nil else { return nil }
-        return savedCopy?.open?.savedAt
+        guard threads.data == nil, savedList(archived: false) != nil, let at = savedCopy?.open?.savedAt else { return nil }
+        return min(at, nowMs())
     }
 
-    /// The one plain line over the list while it is the saved copy; nil otherwise.
-    public var savedCopyLine: String? {
-        guard let at = savedCopyAt else { return nil }
+    /// The one plain line over the list while it is the saved copy and the
+    /// house is not answering: the away link isn't up (`linkUp` false) or the
+    /// live read failed. Not while the first online read is still loading.
+    public func savedCopyLine(linkUp: Bool) -> String? {
+        guard let at = savedCopyAt, !linkUp || threads.error != nil else { return nil }
         return AwayStrings.savedCopy(ago: relTimeMs(at, nowMs: nowMs()))
     }
 
     /// The line over a conversation that shows saved messages.
     public var savedChatLine: String? {
         guard savedChatShown, let id = openThread, let at = savedCopy?.chat(id)?.savedAt else { return nil }
-        return AwayStrings.savedCopy(ago: relTimeMs(at, nowMs: nowMs()))
+        return AwayStrings.savedCopy(ago: relTimeMs(min(at, nowMs()), nowMs: nowMs()))
     }
 
     /// Read the copy (on its queue) when the away link starts.
@@ -770,10 +779,12 @@ public final class ChatModel {
         let copy = container.awayCopy
         let epoch = houseEpoch
         guard !house.isEmpty else { savedCopy = nil; return }
+        let seen = copy.wipes
         let job = copy.submit { $0.load(house) }
         Task { @MainActor [weak self] in
             let snap = await job.value
-            guard let self, self.stillHome(epoch), self.awayBox.link != nil else { return }
+            // A wipe since the read began: what was read is not shown.
+            guard let self, self.stillHome(epoch), self.awayBox.link != nil, copy.wipes == seen else { return }
             self.savedCopy = snap
             // A chat opened before the copy was read shows what was saved of it.
             if let id = self.openThread { self.showSavedMessages(id) }

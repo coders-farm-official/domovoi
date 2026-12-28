@@ -352,7 +352,7 @@ struct AwayChatView: View {
                 .disabled(model.away.busy)
             }
             unsentLines(chat)
-            if let line = chat.savedCopyLine {
+            if let line = chat.savedCopyLine(linkUp: controller.phase == .ready) {
                 Text(line)
                     .font(.caption)
                     .foregroundStyle(Color.fgMuted)

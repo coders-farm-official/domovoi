@@ -173,6 +173,7 @@ public final class AwayChatCopy: @unchecked Sendable {
     public static let maxContent = 8_000
     /// All the JSON kept; the oldest-read chats go first (as Android's 600k).
     public static let maxJSONChars = 600_000
+    private let maxJSON: Int
     static let maxTitle = 200
     static let maxSnippet = 200
     /// A copy this old is dropped, unread. Every successful fetch renews it.
@@ -181,7 +182,7 @@ public final class AwayChatCopy: @unchecked Sendable {
 
     static let folderName = "away-chat-copy"
     static let fileName = "copy"
-    static let context = "away-chat-copy-v1"
+    static let context = "away-chat-copy-v2"
     /// Its own Keychain service, in the away keys' class (not the outbox's
     /// item, so wiping this one never touches the outbox's key).
     public static let keychainService = "org.codersfarm.domovoi.away-chat-copy"
@@ -189,12 +190,38 @@ public final class AwayChatCopy: @unchecked Sendable {
     /// What a copy is bound to: a hash of the enrolment's keys and the
     /// house's pinned identity. Never the keys.
     public static func binding(of e: AwayEnrolment, pin: String, person: String? = nil) -> String {
-        AwayKeptStore.sha256Hex(e.noisePrivate + e.torAuthPrivate + Data(e.onion.utf8) + Data([0x1f])
-                                + Data(pin.utf8) + Data([0x1f]) + Data((person ?? "none").utf8))
+        let separator = Data([0x1f])
+        var bytes = Data()
+        bytes.append(e.noisePrivate)
+        bytes.append(e.torAuthPrivate)
+        bytes.append(Data(e.onion.utf8))
+        bytes.append(separator)
+        bytes.append(Data(pin.utf8))
+        bytes.append(separator)
+        let who: String = person ?? "none"
+        bytes.append(Data(who.utf8))
+        return AwayKeptStore.sha256Hex(bytes)
     }
 
+    /// The sealed file's AAD: its kind, the house and the binding. A file made
+    /// for another house, enrolment or person fails to OPEN, so it is deleted
+    /// before any text is decoded.
+    static func sealContext(house: String, binding: String) -> Data {
+        var d = Data(context.utf8)
+        d.append(0x1f)
+        d.append(Data(house.utf8))
+        d.append(0x1f)
+        d.append(Data(binding.utf8))
+        return d
+    }
+
+    /// `s` cut to `limit` unicode scalars (never a count of Characters, which
+    /// one long grapheme cluster could stretch), with an ellipsis when cut.
     static func clip(_ s: String, _ limit: Int) -> String {
-        s.count <= limit ? s : String(s.prefix(limit)) + "…"
+        var scalars = s.unicodeScalars
+        guard scalars.count > limit else { return s }
+        scalars = String.UnicodeScalarView(scalars.prefix(limit))
+        return String(scalars) + "…"
     }
 
     // MARK: state
@@ -209,6 +236,8 @@ public final class AwayChatCopy: @unchecked Sendable {
     /// Held around every file call (never around Keychain work).
     private let lock = NSLock()
     private let wipeBox = Mutex(0)
+    /// Files written, under ``lock``.
+    private var writes = 0
     private let queue = DispatchQueue(label: "org.codersfarm.domovoi.away-chat-copy", qos: .utility)
 
     public init(
@@ -218,6 +247,7 @@ public final class AwayChatCopy: @unchecked Sendable {
         clock: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
         log: @escaping @Sendable (String) -> Void = { _ in },
         background: Bool = false,
+        maxJSONChars: Int = AwayChatCopy.maxJSONChars,
         createFile: @escaping @Sendable (String, Data, [FileAttributeKey: Any]) -> Bool = {
             FileManager.default.createFile(atPath: $0, contents: $1, attributes: $2)
         }
@@ -227,6 +257,7 @@ public final class AwayChatCopy: @unchecked Sendable {
         self.clock = clock
         self.log = log
         self.background = background
+        self.maxJSON = maxJSONChars
         self.createFile = createFile
         bindingBox.withLock { $0 = binding }
     }
@@ -285,32 +316,51 @@ public final class AwayChatCopy: @unchecked Sendable {
     public func load(_ house: String) -> AwayCopySnapshot? {
         let clean = ServerCredentials.normalize(house)
         let seen = wipes
-        guard let snap = read() else { return nil }
-        guard snap.house == clean, let now = bindingOf(clean), snap.binding == now, !expired(snap) else {
+        // No enrolment: nothing may be kept, and nothing is opened.
+        guard let binding = bindingOf(clean) else {
+            if lock.withLock({ FileManager.default.fileExists(atPath: fileURL.path) }) { discard(ifWipesIs: seen) }
+            return nil
+        }
+        guard let snap = read(house: clean, binding: binding) else { return nil }
+        let live = trimmed(snap)
+        guard live.open != nil || live.archived != nil else {
             discard(ifWipesIs: seen)
             return nil
         }
-        return snap
+        return live
     }
 
-    private func read() -> AwayCopySnapshot? {
+    /// Opens the file under the AAD of `house` and `binding`. One that fails
+    /// to open (another binding, another key, damaged) is deleted unread.
+    private func read(house: String, binding: String) -> AwayCopySnapshot? {
+        let seen = wipes
         let bytes: Data? = lock.withLock { try? Data(contentsOf: fileURL) }
         guard let bytes else { return nil }
         do {
-            let plain = try sealer.open(bytes, context: Self.context)
-            return try JSONDecoder().decode(AwayCopySnapshot.self, from: plain)
+            let plain = try sealer.open(bytes, context: Self.sealContext(house: house, binding: binding))
+            let snap = try JSONDecoder().decode(AwayCopySnapshot.self, from: plain)
+            return snap.house == house && snap.binding == binding ? snap : nil
         } catch AwayKeptSealError.unavailable {
             return nil   // a locked phone: try again later, nothing is deleted
         } catch {
-            // Not ours to read (another key, damaged): gone for good.
-            lock.withLock { try? FileManager.default.removeItem(at: fileURL) }
+            discard(ifWipesIs: seen)
             return nil
         }
     }
 
-    private func expired(_ s: AwayCopySnapshot) -> Bool {
-        let newest = ([s.open?.savedAt, s.archived?.savedAt] + s.chats.map { $0.savedAt }).compactMap { $0 }.max() ?? 0
-        return clock() - newest > Self.keepMs
+    /// `at`, never later than now (a clock set back, or a bad stamp, never makes a copy last longer).
+    private func clamped(_ at: Int64) -> Int64 { min(at, clock()) }
+
+    /// The snapshot without what has expired: each list 7 days after its
+    /// save, each chat's messages 7 days after that chat was last read. A
+    /// list read renews no chat.
+    private func trimmed(_ s: AwayCopySnapshot) -> AwayCopySnapshot {
+        var out = s
+        let now = clock()
+        if let o = out.open, now - clamped(o.savedAt) > Self.keepMs { out.open = nil }
+        if let a = out.archived, now - clamped(a.savedAt) > Self.keepMs { out.archived = nil }
+        out.chats.removeAll { now - clamped($0.savedAt) > Self.keepMs }
+        return out
     }
 
     // MARK: keeping
@@ -318,13 +368,51 @@ public final class AwayChatCopy: @unchecked Sendable {
     /// Replace the open or archived list. `wipesSeen` is ``wipes`` from before the fetch.
     @discardableResult
     public func saveList(_ house: String, archived: Bool, _ list: ChatThreadList, wipesSeen: Int) -> Bool {
-        let rows = list.threads.prefix(Self.maxThreadsPerList).map(AwayCopyThread.init)
-        let saved = AwayCopyList(savedAt: clock(), threads: Array(rows), aiOff: list.aiOff, aiOffNotice: list.aiOffNotice)
+        var rows: [AwayCopyThread] = []
+        for t in list.threads.prefix(Self.maxThreadsPerList) { rows.append(AwayCopyThread(t)) }
+        let stamp: Int64 = clock()
+        var saved = AwayCopyList(savedAt: stamp, threads: rows)
+        saved.aiOff = list.aiOff
+        saved.aiOffNotice = list.aiOffNotice
         return update(house, wipesSeen: wipesSeen) { snap in
             if archived { snap.archived = saved } else { snap.open = saved }
-            // A chat in no list any more (deleted at the house) is not kept.
-            let ids = Set((snap.open?.threads ?? []).map(\.id) + (snap.archived?.threads ?? []).map(\.id))
+            // A chat in neither list (deleted at the house) goes with its
+            // messages, but only once both lists come from the same pair of
+            // reads: a chat that was archived or unarchived is in the other
+            // list, which the second read of the pair is yet to bring.
+            guard let o = snap.open, let a = snap.archived,
+                  abs(o.savedAt - a.savedAt) <= Self.pairWindowMs else { return }
+            var ids = Set<Int64>()
+            for t in o.threads { ids.insert(t.id) }
+            for t in a.threads { ids.insert(t.id) }
             snap.chats.removeAll { !ids.contains($0.id) }
+        }
+    }
+
+    /// Two list reads this close are one refresh.
+    static let pairWindowMs: Int64 = 5 * 60 * 1000
+
+    /// The person archived or unarchived a chat: its row moves to the other
+    /// list now, and its saved messages stay.
+    @discardableResult
+    public func moveThread(_ house: String, id: Int64, archived: Bool, wipesSeen: Int) -> Bool {
+        update(house, wipesSeen: wipesSeen) { snap in
+            let from = archived ? snap.open : snap.archived
+            guard var row = from?.threads.first(where: { $0.id == id }) else { return }
+            row.archived = archived
+            if archived {
+                snap.open?.threads.removeAll { $0.id == id }
+                var list = snap.archived ?? AwayCopyList(savedAt: snap.open?.savedAt ?? 0, threads: [])
+                list.threads.removeAll { $0.id == id }
+                list.threads.insert(row, at: 0)
+                snap.archived = list
+            } else {
+                snap.archived?.threads.removeAll { $0.id == id }
+                var list = snap.open ?? AwayCopyList(savedAt: snap.archived?.savedAt ?? 0, threads: [])
+                list.threads.removeAll { $0.id == id }
+                list.threads.insert(row, at: 0)
+                snap.open = list
+            }
         }
     }
 
@@ -348,20 +436,29 @@ public final class AwayChatCopy: @unchecked Sendable {
         let clean = ServerCredentials.normalize(house)
         guard !clean.isEmpty, wipes == wipesSeen, let binding = bindingOf(clean) else { return false }
         var snap: AwayCopySnapshot
-        if let have = read(), have.house == clean, have.binding == binding, !expired(have) {
-            snap = have
+        if let have = read(house: clean, binding: binding) {
+            snap = trimmed(have)
         } else {
             snap = AwayCopySnapshot(house: clean, binding: binding)
         }
         change(&snap)
         do {
             var json = try JSONEncoder().encode(snap)
-            // Too big: the chats read longest ago go first (they are sorted newest-read first).
-            while json.count > Self.maxJSONChars, !snap.chats.isEmpty {
+            // Too big: the chats read longest ago go first (they are sorted
+            // newest-read first), then the oldest rows of the lists.
+            while json.count > maxJSON, !snap.chats.isEmpty {
                 snap.chats.removeLast()
                 json = try JSONEncoder().encode(snap)
             }
-            let sealed = try sealer.seal(json, context: Self.context)
+            while json.count > maxJSON {
+                let o = snap.open?.threads.count ?? 0
+                let a = snap.archived?.threads.count ?? 0
+                guard o + a > 0 else { break }
+                let drop = max(1, (o + a) / 10)
+                if o >= a { snap.open?.threads.removeLast(min(drop, o)) } else { snap.archived?.threads.removeLast(min(drop, a)) }
+                json = try JSONEncoder().encode(snap)
+            }
+            let sealed = try sealer.seal(json, context: Self.sealContext(house: clean, binding: binding))
             return try lock.withLock {
                 // Checked again inside the lock a wipe takes: never put back after one.
                 guard wipes == wipesSeen else { return false }
@@ -376,26 +473,32 @@ public final class AwayChatCopy: @unchecked Sendable {
 
     // MARK: wiping
 
-    /// The copy goes, and so does its key. Counts at once; the file is
-    /// removed here (one file, no Keychain work), the key on the queue.
+    /// The copy goes. Counts at once; the file is removed here (one file, no
+    /// Keychain work). Only if the file could NOT be removed is its key
+    /// dropped as well (on the queue), so what is left can't be read. Every
+    /// wipe empties the copy whatever house it was for: `houseGone` is
+    /// deliberately not narrowed to one house (one enrolment exists at a time,
+    /// and over-wiping only costs a refetch).
     public func forget() {
         wipeBox.withLock { $0 += 1 }
-        lock.withLock {
+        let after: Int = lock.withLock {
             try? FileManager.default.removeItem(at: fileURL)
             try? FileManager.default.removeItem(at: tempURL)
+            return writes
         }
-        if background { queue.async { [self] in finishWipe() } } else { finishWipe() }
+        if background { queue.async { [self] in finishWipe(writesThen: after) } } else { finishWipe(writesThen: after) }
     }
 
     /// Everything goes, whatever house it was for (the phone changed hands).
     public func forgetAll() { forget() }
 
-    private func finishWipe() {
-        // Whatever is left of a file that couldn't be removed can't be read
-        // again: its key goes, and a later save makes a new one.
-        if lock.withLock({ FileManager.default.fileExists(atPath: fileURL.path) }) == false { return }
+    /// Only when the file is still there after the wipe AND nothing was saved
+    /// since (a save made right after the wipe is never cut off from its key).
+    private func finishWipe(writesThen: Int) {
+        let stuck = lock.withLock { writes == writesThen && FileManager.default.fileExists(atPath: fileURL.path) }
+        guard stuck else { return }
         sealer.dropKey()
-        lock.withLock { try? FileManager.default.removeItem(at: fileURL) }
+        lock.withLock { if writes == writesThen { try? FileManager.default.removeItem(at: fileURL) } }
     }
 
     /// Drop a copy that does not match the current enrolment (at launch, or
@@ -434,6 +537,7 @@ public final class AwayChatCopy: @unchecked Sendable {
             try? FileManager.default.removeItem(at: tempURL)
             throw CocoaError(.fileWriteUnknown)
         }
+        writes += 1
     }
 }
 
@@ -445,4 +549,20 @@ public final class AwayCopyPersonSource: @unchecked Sendable {
     public init() {}
     func set(_ f: @escaping @Sendable (String) -> String?) { lock.lock(); source = f; lock.unlock() }
     func read(_ server: String) -> String? { lock.lock(); let f = source; lock.unlock(); return f(server) }
+}
+
+/// Notices a change of the signed-in person (not an admin sign-in or a shared
+/// screen turning on, which move the same identity part for other reasons).
+final class AwayCopyPersonWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last: (server: String, person: Int?, announcements: Int)?
+
+    /// True when the person at the same house is not the one last seen. The
+    /// first identity seen, and one at another house, only set the baseline.
+    func moved(to now: PersonIdentity) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        defer { last = (now.server, now.personID, now.ownerAnnouncements) }
+        guard let before = last, !before.server.isEmpty, before.server == now.server else { return false }
+        return before.person != now.personID || before.announcements != now.ownerAnnouncements
+    }
 }

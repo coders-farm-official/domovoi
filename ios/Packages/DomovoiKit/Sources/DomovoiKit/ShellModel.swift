@@ -334,6 +334,13 @@ public final class ShellModel {
         listenerStore.attach(book: owners, server: { store.serverURL })
         // The saved away-chat copy belongs to the person signed in on this phone.
         container.attachAwayCopyPerson { server in owners.deviceOwner(for: server).map { String($0.id) } }
+        // The signed-in person changed (another is picked, they sign out, the phone
+        // changes hands): the saved away copy goes at once, not only at its next use.
+        let copyWatch = AwayCopyPersonWatch()
+        let personScope = container.personScope
+        personScope.observe(container.awayCopy, on: .person) { copy in
+            if copyWatch.moved(to: personScope.current) { copy.forget() }
+        }
         self.listens = Self.listenLog(
             container: container, outbox: listenOutbox, listeners: listenerStore, owners: owners,
             deviceSelf: deviceSelf
