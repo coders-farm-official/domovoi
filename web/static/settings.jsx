@@ -3790,7 +3790,10 @@ const WakeTestVoices = ({ w, fire }) => {
   const [shown, setShown] = React.useState(WAKE_VOICES_STEP);
   const [playing, setPlaying] = React.useState(null);
   const audioRef = React.useRef(null);
-  React.useEffect(() => () => { if (audioRef.current) audioRef.current.pause(); }, []);
+  React.useEffect(() => () => {
+    if (audioRef.current) audioRef.current.pause();
+    audioRef.current = null;               // a clip still loading isn't a failure
+  }, []);
   const all = data && data.all_voices;
   if (!all) {
     return (

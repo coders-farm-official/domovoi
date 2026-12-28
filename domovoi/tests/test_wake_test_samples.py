@@ -102,7 +102,7 @@ def test_a_respelled_word_is_still_said_as_it_was_trained(models):
     card.note_respelled("hey_alex", "hey alex")        # trained before this was kept
     card.note_respelled("hey_alex", "hey al ex")       # a second respelling changes nothing
     assert card.spoken_as("hey_alex")["phrase"] == "hey alex"
-    assert "before it was last changed" in wake_test.spelling_note(card.spoken_as("hey_alex"))
+    assert "an earlier spelling" in wake_test.spelling_note(card.spoken_as("hey_alex"))
     (models / "hey_alex.onnx").write_bytes(b"model two")
     assert card.spoken_as("hey_alex") is None
     card.record_training("hey_alex", synthetic_only=True, recordings=0,
@@ -144,5 +144,5 @@ def test_the_page_lists_the_missed_and_plays_only_kept_clips():
     assert "__harness_error" not in out, out
     text = " ".join(str(t) for t in out["texts"]) if isinstance(out["texts"], list) \
         else out["texts"]
-    assert "missed" in text and "Man, voice" not in text
+    assert "· missed" in text and "Man, voice" not in text
     assert out["plays"] == 1

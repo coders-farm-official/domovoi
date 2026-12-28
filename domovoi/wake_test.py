@@ -364,11 +364,10 @@ TRAIN_AGAIN = " Train again for a fairer test."
 
 def spelling_note(said: dict) -> str:
     """For a word respelled since: which spelling a test says. A word
-    trained before the spelling was recorded only has the one it had before
-    its last change."""
+    trained before the spelling was recorded only has an earlier one."""
     if said["source"] == "training":
         return f"A test says the word as it was trained: “{said['phrase']}”."
-    return f"A test says “{said['phrase']}”, the spelling it had before it was last changed."
+    return f"A test says “{said['phrase']}”, an earlier spelling of it."
 
 
 def next_step(verdict_key: str, *, synthetic_only: bool, can_train: bool, can_record: bool,
