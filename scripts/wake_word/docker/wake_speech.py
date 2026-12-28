@@ -17,8 +17,10 @@ model are handed in as functions, so CI runs this with fakes.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import shutil
 import tarfile
 import time
 import urllib.request
@@ -44,6 +46,11 @@ MAX_MEMBER_BYTES = 6 * 1024 * 1024
 #: counts (the gate's floor is never below it).
 RUN_FLOOR = 300                   # thousandths
 DOWNLOAD_BUDGET_SEC = 600.0
+#: Left free after the download: a training needs room for its own files.
+DISK_HEADROOM = 3_000_000_000
+#: Scoring ready features takes a minute or so; it gets this even when
+#: preparing them used the budget.
+SCORE_GRACE_SEC = 240.0
 
 
 def folder(cache: Path) -> Path:
@@ -74,7 +81,8 @@ def _sha256(path: Path) -> str:
 
 
 def download(cache: Path, *, say=lambda line: None, opener=urllib.request.urlopen,
-             budget: float = DOWNLOAD_BUDGET_SEC, clock=time.monotonic) -> bool:
+             budget: float = DOWNLOAD_BUDGET_SEC, clock=time.monotonic,
+             free=shutil.disk_usage) -> bool:
     """Fetch what is missing, checked against its pin. A part-fetched file is
     kept and continued next time. False when something is still missing;
     never raises."""
@@ -91,6 +99,9 @@ def download(cache: Path, *, say=lambda line: None, opener=urllib.request.urlope
                 part.unlink()
                 have = 0
             if have < size:
+                if free(folder(cache)).free < size - have + DISK_HEADROOM:
+                    say("speech: not enough free disk; false wakes won't be tested")
+                    return False
                 say(f"speech: fetching {name} ({size / 1e6:.0f} MB, once)")
                 request = urllib.request.Request(BASE_URL + f"{name}.tar.gz")
                 if have:
@@ -104,7 +115,9 @@ def download(cache: Path, *, say=lambda line: None, opener=urllib.request.urlope
                             if clock() > deadline:
                                 say("speech: out of time; the download continues next time")
                                 return False
-                            chunk = response.read(1 << 20)
+                            # What has arrived, so a trickle can't outlast
+                            # the budget.
+                            chunk = getattr(response, "read1", response.read)(1 << 20)
                             if not chunk:
                                 break
                             f.write(chunk)
@@ -117,6 +130,9 @@ def download(cache: Path, *, say=lambda line: None, opener=urllib.request.urlope
                 return False
             part.replace(dest)
     except Exception as e:  # noqa: BLE001 - never fails a training or a setup
+        if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+            for left in folder(cache).glob("*.part"):
+                left.unlink(missing_ok=True)      # the training needs the room
         say(f"speech: not downloaded ({e})")
         return False
     return True
@@ -184,16 +200,24 @@ def build_features(cache: Path, *, embed, decode, deadline: float, say=lambda li
                     frames.append(embed(audio[i:i + FRAME]))
                 rest = audio[whole:]
                 files = seen
-                if files % PART_FILES == 0:
+                late = clock() > deadline
+                if late or files % PART_FILES == 0:
                     parts = _save_part(cache, name, frames, files, parts)
                     frames = []
                     say(f"speech: {name}: {files} recordings prepared")
-                    if clock() > deadline:
+                    if late:
                         return False
         parts = _save_part(cache, name, frames, files, parts)
         _write(_done(cache, name), json.dumps({"parts": parts}).encode())
         archive.unlink()
     return True
+
+
+def discard(cache: Path) -> None:
+    """Drop damaged features: the next download fetches the speech again."""
+    for name, _size, _digest in ARCHIVES:
+        for path in folder(cache).glob(f"{name}.*"):
+            path.unlink(missing_ok=True)
 
 
 def score(cache: Path, *, head, frames: int, deadline: float,
@@ -209,9 +233,16 @@ def score(cache: Path, *, head, frames: int, deadline: float,
     runs: list = []
     running = False
     for name, _size, _digest in ARCHIVES:
-        parts = json.loads(_done(cache, name).read_text("utf-8"))["parts"]
-        for k in range(parts):
-            block = np.load(folder(cache) / f"{name}.{k:04d}.npy", allow_pickle=False)
+        try:
+            parts = json.loads(_done(cache, name).read_text("utf-8"))["parts"]
+            blocks = [folder(cache) / f"{name}.{k:04d}.npy" for k in range(parts)]
+            if not all(b.is_file() for b in blocks):
+                raise ValueError("a part of the speech features is missing")
+        except (OSError, ValueError, KeyError, TypeError):
+            discard(cache)
+            raise
+        for path in blocks:
+            block = np.load(path, allow_pickle=False)
             joined = block if window is None else np.concatenate([window, block])
             first = len(joined) - len(block)
             for i in range(len(block)):

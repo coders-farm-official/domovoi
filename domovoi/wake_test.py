@@ -42,7 +42,7 @@ _NOISES = ("none", "noise", "music", "talk")
 _LEVELS = ("normal", "quiet")
 _SPEEDS = (0.75, 1.0, 1.25)
 _HELD = ("voices", "noise", "rooms")
-SPEECH_STATES = ("done", "partial", "no_data")
+SPEECH_STATES = ("done", "partial", "no_data", "failed")
 MAX_SPEECH_CHUNKS = 5_000_000
 #: The sensitivities false wakes are counted at, in hundredths.
 FALSE_WAKE_STEPS = tuple(range(30, 100, 5))
@@ -404,6 +404,8 @@ FALSE_WAKES_PARTIAL = ("False wakes: not tested yet. Getting the speech recordin
                        "a while the first time; Test again carries on where it stopped.")
 FALSE_WAKES_NO_DATA = ("False wakes: not tested. The speech recordings for it aren't here yet: "
                        "training a word, or Check the GPU and trainer again above, fetches them.")
+FALSE_WAKES_FAILED = ("False wakes: not tested. Measuring them failed on this server; Test again "
+                      "has another go.")
 FALSE_WAKES_OFFLINE = ("False wakes: not tested. The speech recordings for it need a download, "
                        "and internet access is turned off.")
 TESTING = ("Testing the word. This usually takes a few minutes, the first one longer; "
@@ -434,6 +436,8 @@ def false_wakes_missing(speech_state: str | None, internet_off: bool) -> str:
     """Why a finished test has no false-wake figure."""
     if speech_state == "partial":
         return FALSE_WAKES_PARTIAL
+    if speech_state == "failed":
+        return FALSE_WAKES_FAILED
     if speech_state == "no_data":
         return FALSE_WAKES_OFFLINE if internet_off else FALSE_WAKES_NO_DATA
     return FALSE_WAKES_UNTESTED

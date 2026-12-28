@@ -41,6 +41,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 OWW_REPO = Path("/opt/openWakeWord")
@@ -1316,10 +1317,16 @@ def ensure_speech() -> None:
     if not BACKGROUND_SENTINEL.is_file():
         return                          # only beside the training data
     try:
+        import fcntl
+
         speech = speech_module()
         if speech.downloaded(CACHE):
             return
-        speech.download(CACHE, say=log)
+        speech.folder(CACHE).mkdir(parents=True, exist_ok=True)
+        # The cache volume is shared between houses: one downloads at a time.
+        with open(speech.folder(CACHE) / ".download-lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            speech.download(CACHE, say=log)
     except Exception as e:  # noqa: BLE001
         log(f"speech for the false-wake test not fetched: {e}")
 
@@ -1338,7 +1345,7 @@ def _read_flac(data: bytes):
 
 def false_wake_runs(model_path: Path, deadline: float) -> tuple[dict | None, str]:
     """(what the model scored over the speech, "done"), else (None,
-    "no_data" or "partial"). Never fails the test."""
+    "no_data": it isn't here; "partial"; "failed"). Never fails the test."""
     try:
         import fcntl
 
@@ -1375,11 +1382,11 @@ def false_wake_runs(model_path: Path, deadline: float) -> tuple[dict | None, str
             return session.run(None, {name: window[None]})[0].ravel()[0]
 
         got = speech.score(CACHE, head=head, frames=session.get_inputs()[0].shape[1],
-                           deadline=deadline)
+                           deadline=max(deadline, time.monotonic() + speech.SCORE_GRACE_SEC))
         return (got, "done") if got is not None else (None, "partial")
     except Exception as e:  # noqa: BLE001 - recognition is measured either way
         log(f"speech: false wakes not tested: {e}")
-        return None, "no_data"
+        return None, "failed"
 
 
 def _test_budget() -> float:
@@ -1396,8 +1403,6 @@ def run_test() -> int:
     with noise, music, talk and room echo, and write what the model in
     /data/models scored on every chunk to /data/test/trace.json. Writes
     nothing into the models folder; needs no network."""
-    import time
-
     import numpy as np
 
     deadline = time.monotonic() + _test_budget()

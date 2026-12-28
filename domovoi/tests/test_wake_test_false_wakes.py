@@ -121,12 +121,27 @@ def test_features_are_built_in_parts_and_the_audio_goes(speech, monkeypatch, tmp
     speech.download(tmp_path, opener=_server(data, []))
     # Out of time after the first part: saved, and carried on from there.
     done, first = _built(speech, tmp_path, deadline=-1.0)
-    assert done is False and first == 2
+    assert done is False and first == 1
     done, rest = _built(speech, tmp_path)
     assert done is True and speech.ready(tmp_path)
     assert first + rest >= 9
     assert not list(speech.folder(tmp_path).glob("*.tar.gz"))
     assert not (tmp_path / "outside.sh").exists()            # nothing is unpacked
+
+
+def test_a_full_disk_is_left_alone_and_damaged_features_go(speech, monkeypatch, tmp_path):
+    data = _archive(3)
+    _pin(monkeypatch, speech, data, names=("one",))
+    asked: list = []
+    assert speech.download(tmp_path, opener=_server(data, asked),
+                           free=lambda p: type("U", (), {"free": 10})()) is False
+    assert not asked
+    speech.download(tmp_path, opener=_server(data, []))
+    _built(speech, tmp_path)
+    next(speech.folder(tmp_path).glob("one.*.npy")).unlink()
+    with pytest.raises(ValueError):
+        speech.score(tmp_path, head=lambda w: 0.0, frames=2, deadline=1.0, clock=lambda: 0.0)
+    assert not speech.ready(tmp_path) and not speech.downloaded(tmp_path)
 
 
 def test_the_score_keeps_only_what_could_wake(speech, monkeypatch, tmp_path):
@@ -185,6 +200,7 @@ def test_wrong_speech_scores_are_refused(speech_value):
     ({"speech_state": "no_data", "internet_off": True}, "internet access is turned off",
      False),
     ({}, "False wakes: not tested.", True),
+    ({"speech_state": "failed"}, "failed on this server", True),
     # No button to name: just that it wasn't tested.
     ({"speech_state": "partial", "image": "old"}, "False wakes: not tested.", False),
 ])

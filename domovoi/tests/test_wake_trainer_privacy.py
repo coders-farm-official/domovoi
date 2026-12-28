@@ -201,7 +201,7 @@ clips = Path("/tmp/clips"); clips.mkdir(parents=True, exist_ok=True)
 for i in range(3):
     sf.write(str(clips / f"clip_{i + 1:03d}.wav"), np.zeros(32000, dtype="float32"), 16000)
 ep.CLIPS_IN = clips
-ep.ensure_dataset = ep.ensure_rirs = ep.ensure_background = lambda: None
+ep.ensure_dataset = ep.ensure_rirs = ep.ensure_background = ep.ensure_speech = lambda: None
 ep.detect_device = lambda: "cpu"
 ep.lower_priority = lambda: None
 ep.render_config = lambda slug, phrase, device, work: work / "cfg.yaml"
