@@ -340,6 +340,9 @@ object CallsText {
     const val CALL_GONE = "That call has ended."
     const val AUDIO_FAILED = "The call couldn't open on this phone."
 
+    /** A call the house ended because the room was muted. */
+    const val MUTED_ENDED = "That room's microphone was muted, so the call ended."
+
     /** "Don't ring me" choices (the dashboard's words, web/static/calls.jsx). */
     val DND_CHOICES = listOf(
         "off" to "Off",
@@ -367,6 +370,7 @@ object CallsText {
     fun ended(reason: String?): String = when (reason) {
         null, "", "ended", "hangup", "closed", "bye" -> "Call ended."
         "call_gone" -> CALL_GONE
+        "target_muted" -> MUTED_ENDED
         "timed_out", "timeout" -> "The call timed out."
         else -> "Call ended."
     }
@@ -375,6 +379,7 @@ object CallsText {
     fun answerLost(code: String): String = when (code) {
         "already_answered" -> ANSWERED_ELSEWHERE
         "not_ringing", "call_gone", "no_such_call" -> CALL_GONE
+        "target_muted" -> com.domovoi.app.dropin.ROOM_MUTED
         else -> AUDIO_FAILED
     }
 }

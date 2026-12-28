@@ -50,7 +50,10 @@ class RoomProtocolTest {
         // The fixture's device is a phone from before claims; `room_turns`
         // says what a claiming one adds, at the end of `supports`.
         val adds = fixtures["room_turns"]!!.jsonObject["hello_supports_adds"]!!.jsonPrimitive.content
-        val claiming = JsonObject(want + ("supports" to JsonArray(want["supports"]!!.jsonArray + JsonPrimitive(adds))))
+        // ...and `mic_state`, which the fixture's older phone didn't have.
+        val claiming = JsonObject(
+            want + ("supports" to JsonArray(want["supports"]!!.jsonArray + JsonPrimitive(adds) + JsonPrimitive("mic_state"))),
+        )
         assertEquals(claiming, ours)
         assertEquals(want["room_id"], want["satellite_id"])
         assertFalse("requested_room" in ours)
@@ -64,7 +67,8 @@ class RoomProtocolTest {
         val supports = RoomProtocol.supports(echoCanceller = false)
         assertFalse("full_duplex" in supports)
         assertFalse("chat_mode" in RoomProtocol.supports(echoCanceller = true))
-        val known = fixtures["abilities"]!!.jsonObject.keys
+        // `mic_state` joins the shared fixture with the server's side of it.
+        val known = fixtures["abilities"]!!.jsonObject.keys + "mic_state"
         for (name in RoomProtocol.supports(true)) assertTrue("$name is not an ability the core knows", name in known)
     }
 
@@ -92,6 +96,16 @@ class RoomProtocolTest {
         for (frame in expect["frames_never"]!!.jsonArray.map { it.jsonPrimitive.content } - claimFrames) {
             assertTrue(frame, RoomProtocol.parse(buildJsonObject { put("type", frame) }.toString()) is RoomProtocol.ServerFrame.Other)
         }
+    }
+
+    @Test
+    fun muteIsSaidOnlyToAHouseThatListsIt() {
+        assertEquals("""{"type":"mic_state","muted":true}""", RoomProtocol.micState(true).toString())
+        assertEquals("""{"type":"mic_state","muted":false}""", RoomProtocol.micState(false).toString())
+        assertFalse(RoomProtocol.maySend(RoomProtocol.micState(true), emptySet()))
+        assertFalse(RoomProtocol.maySend(RoomProtocol.micState(true), setOf("health", "capture_cancel")))
+        assertTrue(RoomProtocol.maySend(RoomProtocol.micState(true), setOf("mic_state")))
+        assertTrue("mic_state" in RoomProtocol.supports(echoCanceller = false))
     }
 
     @Test

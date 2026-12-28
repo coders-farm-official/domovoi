@@ -58,6 +58,19 @@ object RoomProtocol {
         add(RoomDisplayFeed.ABILITY)
         // One turn per wake word (1.5.0, [WakeClaim]).
         add(WakeClaim.ABILITY)
+        // This phone says when its Mute changes ([micState]).
+        add(MIC_STATE)
+    }
+
+    /** The hello ability, the `ready.features` name and the frame's type: the
+     *  house never opens a muted microphone for a drop-in or listen-in, and
+     *  a phone that declares this is believed over its health samples. */
+    const val MIC_STATE = "mic_state"
+
+    /** Room mode's Mute as it stands now. */
+    fun micState(muted: Boolean): JsonObject = buildJsonObject {
+        put("type", MIC_STATE)
+        put("muted", muted)
     }
 
     /**
@@ -233,6 +246,7 @@ object RoomProtocol {
         "wake_claim" to WakeClaim.ABILITY,
         "quiet_end" to WakeClaim.ABILITY,
         "capture_cancel" to "capture_cancel",
+        MIC_STATE to MIC_STATE,
     )
 
     /** Whether [frame] may go to a core whose `ready` listed [features]. */

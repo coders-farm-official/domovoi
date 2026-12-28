@@ -144,6 +144,7 @@ private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClo
     val ring by calls.incoming.collectAsState()
     val call by calls.audio.state.collectAsState()
     val muted by calls.audio.muted.collectAsState()
+    val peerNote by calls.audio.peerNote.collectAsState()
     val notice by calls.notice.collectAsState()
     val status by calls.status.collectAsState()
     val awayState by calls.away.state.collectAsState()
@@ -169,6 +170,7 @@ private fun CallScreen(calls: CallsController, onAnswer: (String) -> Unit, onClo
                 }
                 call is CallState.Live -> {
                     Title("In a call with ${(call as CallState.Live).peerRoom}")
+                    peerNote?.let { Line(it) }
                     if (!CallNotifier.canShowLive(LocalContext.current)) Line(LEAVING_ENDS_CALL)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(onClick = { calls.audio.setMuted(!muted) }) { Text(if (muted) "Unmute" else "Mute") }
