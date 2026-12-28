@@ -9,10 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
-* **A slow disk no longer freezes the house.** <!-- manual: none (internal reliability, nothing to do differently) -->
+* **A slow disk is much less likely to freeze the house.** <!-- manual: none (internal reliability, nothing to do differently) -->
   While Domovoi checked your audiobooks and other files, or wrote down an
-  error, a disk that paused could stop everything until it woke up. That work
-  now happens to the side, so the house keeps answering.
+  error, a disk that paused could stop everything until it woke up. Much of
+  that work now happens to the side, so the house can keep answering.
 
 * **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
   If you agreed to a model while Domovoi couldn't reach its server, nothing is

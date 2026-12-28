@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from domovoi import log_privacy, recent_problems
+from domovoi import host_media, log_privacy, mpd_library_sync, recent_problems
 from domovoi.config import settings
 from domovoi.friend_houses import received_files
 from domovoi.workers import audiobook_indexer
@@ -108,6 +108,50 @@ def test_the_audiobook_indexer_never_touches_the_disk_on_the_loop(monkeypatch, t
     (root / "Folder Book").rmdir()
     counts = asyncio.run(walk(removed=[root / "Gone.m4b"]))
     assert counts["pruned"] == 1
+    assert on_loop == []
+
+
+def test_the_hosts_changed_paths_are_looked_at_off_the_loop(monkeypatch, tmp_path) -> None:
+    for name in host_media.LIBRARY_SETTINGS:
+        monkeypatch.setattr(settings, name, str(tmp_path / name))
+        (tmp_path / name).mkdir()
+    song = tmp_path / "music_dir" / "a.mp3"
+    song.write_bytes(b"ID3")
+
+    async def nothing(*_a, **_k):
+        return 0
+
+    async def indexed(*_a, **_k):
+        return {"inserted": 0}
+
+    monkeypatch.setattr(mpd_library_sync, "update_rooms_for", nothing)
+    monkeypatch.setattr(host_media, "_tell_web", nothing)
+    monkeypatch.setattr("domovoi.workers.library_indexer.index_paths", indexed)
+    monkeypatch.setattr(audiobook_indexer, "index_audiobooks_dir", indexed)
+    monkeypatch.setattr(settings, "audiobook_indexer_enabled", True)
+    monkeypatch.setattr(host_media, "_runner", host_media._Runner())
+
+    loop_thread: list[int] = []
+    on_loop: list[str] = []
+    for name in ("exists", "is_dir", "is_file", "stat", "resolve"):
+        real = getattr(Path, name)
+
+        def call(path, *args, _real=real, _name=name, **kwargs):
+            if loop_thread and threading.get_ident() == loop_thread[0]:
+                on_loop.append(f"{_name} {path}")
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, call)
+
+    async def go():
+        loop_thread.append(threading.get_ident())
+        out = await host_media.accept_off_loop(
+            [str(song), str(tmp_path / "audiobooks_dir" / "gone.m4b")])
+        await host_media._runner.task
+        loop_thread.clear()
+        return out
+
+    assert asyncio.run(go())["queued"] == 2
     assert on_loop == []
 
 
@@ -205,3 +249,14 @@ def test_grouped_exceptions_are_printed_without_source(monkeypatch) -> None:
     text = asyncio.run(run())
     for part in ("ExceptionGroup: several", "Sub-exception 1:", "Sub-exception 2:", "OSError: disk"):
         assert part in text
+
+
+def test_a_very_long_chain_says_that_it_was_cut() -> None:
+    error: BaseException = KeyError("the root")
+    for n in range(60):
+        newer = ValueError(f"link {n}")
+        newer.__cause__ = error
+        error = newer
+    text = log_privacy._traceback_without_source(type(error), error, None)
+    assert text.startswith("[older exceptions left out]")
+    assert text.endswith("ValueError: link 59") and "the root" not in text

@@ -260,10 +260,11 @@ def _traceback_without_source(
         # Newest first, following __cause__ / __context__; printed oldest first.
         links: list[tuple[type, BaseException | None, Any, str | None]] = []
         link: str | None = None
+        cut = False
         while True:
             seen.add(id(value))
             links.append((exc_type, value, tb, link))
-            if value is None or len(seen) >= _MAX_EXCEPTIONS:
+            if value is None:
                 break
             if value.__cause__ is not None:
                 older, link = value.__cause__, _CAUSE
@@ -273,14 +274,20 @@ def _traceback_without_source(
                 break
             if id(older) in seen:
                 break
+            if len(seen) >= _MAX_EXCEPTIONS:
+                cut = True
+                break
             exc_type, value, tb = type(older), older, older.__traceback__
-        lines: list[str] = []
+        lines: list[str] = ["[older exceptions left out]"] if cut else []
         for exc_type, value, tb, link in reversed(links):
             lines.extend(one(exc_type, value, tb))
             if isinstance(value, BaseExceptionGroup) and depth < 10:
                 for n, sub in enumerate(value.exceptions, 1):
-                    if id(sub) in seen or len(seen) >= _MAX_EXCEPTIONS:
+                    if id(sub) in seen:
                         continue
+                    if len(seen) >= _MAX_EXCEPTIONS:
+                        lines.append("  [more exceptions left out]")
+                        break
                     lines.append(f"  Sub-exception {n}:")
                     inner = chain(type(sub), sub, sub.__traceback__, depth + 1)
                     lines.extend("    " + ln for ln in "\n".join(inner).split("\n"))
