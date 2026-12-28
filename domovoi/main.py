@@ -5022,7 +5022,7 @@ async def host_media_changed(body: _HostMediaBody, request: Request) -> JSONResp
     if not local_peer.from_this_pc(request):
         return JSONResponse(_NOT_LOCAL_HOST, status_code=403, headers={"Cache-Control": "no-store"})
     try:
-        out = host_media.accept(body.paths)
+        out = await host_media.accept_off_loop(body.paths)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     return JSONResponse(out, status_code=202, headers={"Cache-Control": "no-store"})

@@ -606,7 +606,7 @@ async def index_paths(paths: Iterable[Path | str]) -> dict[str, int]:
     wanted: list[Path] = []
     errors = 0
     for raw in paths:
-        resolved = _under_music_dir(Path(raw))
+        resolved = await asyncio.to_thread(_under_music_dir, Path(raw))
         if resolved is None:
             errors += 1
             log.warning("library indexer: refusing to index %s", raw)
@@ -717,16 +717,20 @@ async def _not_received(paths: list[Path], music_dir: Path) -> list[Path]:
         return []
     if not raw:
         return paths
-    root = music_dir.expanduser().resolve(strict=False)
-    out = []
-    for p in paths:
-        try:
-            rel = Path(p).resolve(strict=False).relative_to(root).as_posix()
-        except ValueError:
-            rel = None
-        if rel is None or received_files.key(rel) not in raw:
-            out.append(p)
-    return out
+
+    def _unmarked() -> list[Path]:     # resolves every path: a worker thread
+        root = music_dir.expanduser().resolve(strict=False)
+        out = []
+        for p in paths:
+            try:
+                rel = Path(p).resolve(strict=False).relative_to(root).as_posix()
+            except ValueError:
+                rel = None
+            if rel is None or received_files.key(rel) not in raw:
+                out.append(p)
+        return out
+
+    return await asyncio.to_thread(_unmarked)
 
 
 async def index_music_dir() -> dict[str, int]:
@@ -741,7 +745,7 @@ async def index_music_dir() -> dict[str, int]:
     are non-fatal so a single corrupt MP3 doesn't stop the sweep.
     """
     music_dir = Path(settings.music_dir).expanduser()
-    if not music_dir.exists() or not music_dir.is_dir():
+    if not await asyncio.to_thread(music_dir.is_dir):
         log.warning(
             "library indexer: MUSIC_DIR=%s does not exist or is not a "
             "directory; skipping",
