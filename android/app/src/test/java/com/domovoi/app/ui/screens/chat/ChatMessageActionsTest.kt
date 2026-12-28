@@ -22,6 +22,22 @@ class ChatMessageActionsTest {
         assertNull(chatStamp("not a time", now, zone))
     }
 
+    @Test fun stampLineNeverCarriesTheModel() {
+        val line = messageStampLine("2026-09-30T17:29:10Z", now, zone)
+        assertEquals("12:29", line)
+        assertFalse(line!!.contains("llama"))
+        assertNull(messageStampLine(null, now, zone))
+    }
+
+    @Test fun modelStaysInDetailsForAReplyNotForTheUser() {
+        fun facts(role: String) = MessageFacts(
+            id = 1, threadId = 1, role = role, content = "hi", createdAt = "2026-09-30T17:37:05Z",
+            model = "llama3.2:3b-instruct-q4_K_M", error = null, imageNames = emptyList(),
+        )
+        assertEquals("llama3.2:3b-instruct-q4_K_M", detailRows(facts("assistant"), zone).toMap()["model"])
+        assertFalse(detailRows(facts("user"), zone).toMap().containsKey("model"))
+    }
+
     @Test fun detailsForAStreamedReply() {
         val rows = detailRows(
             MessageFacts(

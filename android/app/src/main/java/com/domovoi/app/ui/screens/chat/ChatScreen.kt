@@ -1925,10 +1925,8 @@ internal fun MessageBubble(
         speakerMark(m.source, m.role, m.speakerPersonId, m.speakerName, m.speakerConfident, owner)
             ?.takeIf { !m.pending }
             ?.let { SpeakerMarker(it, Modifier.padding(end = 2.dp)) }
-        // Stamp line: when, and (for a reply) which model answered.
-        val stamp = chatStamp(m.createdAt)
-        val model = m.model.takeIf { !isUser && !m.pending }
-        val line = listOfNotNull(stamp, model).joinToString(" · ")
+        // Stamp line: the time only. A reply's model is in "details" (owner's rule, 2026-12-28).
+        val line = messageStampLine(m.createdAt) ?: ""
         if (line.isNotEmpty()) {
             Text(
                 line,
