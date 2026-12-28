@@ -3,9 +3,14 @@ package com.domovoi.app.away
 import com.domovoi.app.data.AtomicFiles
 import com.domovoi.app.data.ServerCredentials
 import com.domovoi.app.data.TokenVault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -16,27 +21,34 @@ import javax.crypto.AEADBadTagException
  * The saved copy of the away chat list (1.6.0): what the phone last read of
  * the house's chats over the away link, kept so that with no connection the
  * list still shows them, and a message can be written into one (it goes to
- * the unsent outbox, AwayKeptStore, which never sends by itself).
+ * the unsent outbox, AwayKeptStore).
  *
  *  - Kept only while chat from away is set up for the house, and only from a
- *    successful away read. Each list read replaces the list (never merged;
- *    a chat no longer listed goes with its messages); a chat's
- *    messages (the newest [MAX_MESSAGES_PER_CHAT] of each chat opened, at most
- *    [MAX_CHATS_WITH_MESSAGES] chats) are replaced whenever that chat is read.
- *    The home chat's reads never fill it: the home list is the household
- *    token's or an admin's wider view, not always this device's own set.
+ *    successful away read. Each list read replaces the list (never merged: a
+ *    chat no longer listed goes with its messages); a chat still listed
+ *    keeps the messages saved for it until that chat is read again. A chat's
+ *    messages are the newest [MAX_MESSAGES_PER_CHAT] of each chat opened, at
+ *    most [MAX_CHATS_WITH_MESSAGES] chats, each message clipped to
+ *    [MAX_MESSAGE_CHARS], all of it within [MAX_TOTAL_CHARS]. The home chat's
+ *    reads never fill it: the home list is the household token's or an
+ *    admin's wider view, not always this device's own set.
  *  - Sealed (AES-GCM) with the same Keystore key as the unsent outbox
  *    (AwayKeptStore.KEY_ALIAS) under its own associated data, in the app's
  *    private files (filesDir/away-chats), which every backup and device
  *    transfer leaves out. One file per house, named by a hash.
- *  - Bound to its house, to the enrolment it was read under and to the
- *    signed-in person on this phone (a hash of the enrolment's keys, the
- *    house's key and the person's id, inside the sealed blob): after another
- *    enrolment or another person it is not shown, and is deleted. A change of
- *    person also wipes it at once ([followPerson]).
- *  - Wiped with the outbox's triggers (AwayLinks.onHouseGone, Prefs.onOwnerLeft)
- *    and also when the enrolment ends or the house turns chat off
- *    (AwayLinks.onEnrolmentEnded). Expires after [KEEP_DAYS] like the outbox.
+ *  - Bound to its house, the enrolment it was read under and the signed-in
+ *    person: a tag of those (see [enrolmentTag]) is part of the cipher's
+ *    associated data, so a copy of another enrolment or person fails at the
+ *    cipher, before any of it is parsed, and is deleted. A change of person on
+ *    the same house also wipes it at once ([followPerson]).
+ *  - Wiped with the outbox's triggers and when the enrolment ends or the
+ *    house turns chat off. A wipe never waits: it counts at once and the
+ *    delete runs in the background, and every read or save applies a wipe
+ *    still waiting first. Expires after [KEEP_DAYS] like the outbox; a time
+ *    in the future never counts as fresh.
+ *  - Deleted only when the copy can be known to be useless (it fails the
+ *    cipher or the tag, is cut off, or is expired). A Keystore that
+ *    doesn't answer just now keeps the file and shows nothing this time.
  *  - The words are never logged: a log line names an exception class at most.
  */
 
@@ -71,14 +83,20 @@ private class CopyDoc(
 
 class AwayChatCopy(
     private val dir: File,
-    private val sealer: TokenVault.Sealer,
-    /** A tag of the enrolment held for a server address now (null: none). */
+    private val sealer: TokenVault.BoundSealer,
+    /** A tag of the enrolment and person held for a server address now (null: none). */
     private val enrolment: (String) -> String?,
     private val clock: () -> Long = System::currentTimeMillis,
     private val log: (String) -> Unit = {},
+    /** Runs a wipe's file work off the caller's thread (the app: IO). */
+    private val background: ((() -> Unit) -> Unit) = { work -> ioScope.launch { work() } },
+    private val deleter: (File) -> Boolean = File::delete,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val wiped = ConcurrentHashMap<String, Int>()
+
+    /** Houses with a wipe asked for and not applied yet. */
+    private val pendingWipe = ConcurrentHashMap.newKeySet<String>()
 
     /** Houses whose file could not be deleted: not read until it is gone. */
     private val stuck = ConcurrentHashMap.newKeySet<String>()
@@ -87,8 +105,15 @@ class AwayChatCopy(
      *  a wipe passes this to [saveList] / [saveHistory] and is refused. */
     fun wipes(house: String): Int = wiped[ServerCredentials.normalize(house)] ?: 0
 
-    /** The list read from [house] over the away link: replaces the copy.
-     *  False when nothing was kept (not set up, a wipe since [wipesSeen],
+    private sealed interface Got {
+        data object None : Got
+        /** There, but not readable just now (the Keystore didn't answer): left alone. */
+        data object Later : Got
+        class Doc(val doc: CopyDoc) : Got
+    }
+
+    /** The list read from [house] over the away link. False when nothing was
+     *  kept (not set up, a wipe since [wipesSeen], the copy can't be read now,
      *  the write failed). */
     @Synchronized
     fun saveList(house: String, threads: List<JsonObject>, wipesSeen: Int? = null): Boolean {
@@ -97,13 +122,15 @@ class AwayChatCopy(
         val tag = enrolment(clean) ?: return false
         if (wipesSeen != null && wipes(clean) != wipesSeen) return false
         val now = clock()
-        val kept = threads.take(MAX_THREADS)
-        // The list is replaced, never merged: a chat missing from it goes with
-        // its messages. A chat still listed keeps the messages saved for it
-        // (replaced when it is read again), within the same bounds.
+        val kept = threads.take(MAX_THREADS).toMutableList()
+        while (kept.size > 1 && sizeOf(kept, emptyList()) > MAX_TOTAL_CHARS) kept.removeAt(kept.size - 1)
         val ids = kept.mapNotNull { idOf(it) }.toSet()
-        val old = load(clean, tag)?.chats.orEmpty().filter { it.id in ids && now - it.savedAt < KEEP_MS }
-        return write(clean, CopyDoc(clean, tag, now, kept, old))
+        val old = when (val got = load(clean, tag, now)) {
+            is Got.Doc -> got.doc.chats.filter { it.id in ids && fresh(it.savedAt, now) }
+            Got.None -> emptyList()
+            Got.Later -> return false
+        }
+        return write(clean, tag, CopyDoc(clean, tag, now, kept, fit(kept, old)))
     }
 
     /** The newest messages of [chatId], read over the away link: replace that
@@ -114,97 +141,124 @@ class AwayChatCopy(
         if (clean.isBlank()) return false
         val tag = enrolment(clean) ?: return false
         if (wipesSeen != null && wipes(clean) != wipesSeen) return false
-        val doc = load(clean, tag) ?: return false
+        val now = clock()
+        val doc = (load(clean, tag, now) as? Got.Doc)?.doc ?: return false
         if (doc.threads.none { idOf(it) == chatId }) return false
-        var chats = doc.chats.filter { it.id != chatId } +
-            SavedChat(chatId, clock(), messages.takeLast(MAX_MESSAGES_PER_CHAT))
-        // Oldest read first goes, by count and by size.
-        chats = chats.sortedBy { it.savedAt }
-        while (chats.size > MAX_CHATS_WITH_MESSAGES || (chats.size > 1 && size(chats) > MAX_TOTAL_CHARS)) {
-            chats = chats.drop(1)
-        }
-        return write(clean, CopyDoc(clean, tag, doc.savedAt, doc.threads, chats))
+        val mine = SavedChat(chatId, now, messages.takeLast(MAX_MESSAGES_PER_CHAT).map(::clip))
+        val chats = doc.chats.filter { it.id != chatId && fresh(it.savedAt, now) } + mine
+        return write(clean, tag, CopyDoc(clean, tag, doc.savedAt, doc.threads, fit(doc.threads, chats)))
     }
 
-    /** The copy for [house], or null: none, expired, another enrolment's
-     *  (deleted), or it can't be opened (deleted if it never can be). */
+    /** The copy for [house], or null: none, expired, another enrolment's or
+     *  person's (deleted), or it can't be opened just now. */
     @Synchronized
     fun read(house: String): AwayChatSnapshot? {
         val clean = ServerCredentials.normalize(house)
         if (clean.isBlank()) return null
-        val tag = enrolment(clean)
-        val doc = load(clean, tag) ?: return null
         val now = clock()
-        return AwayChatSnapshot(
-            doc.savedAt.coerceAtMost(now),
-            doc.threads,
-            doc.chats.filter { now - it.savedAt < KEEP_MS },
-        )
+        val doc = (load(clean, enrolment(clean), now) as? Got.Doc)?.doc ?: return null
+        return AwayChatSnapshot(doc.savedAt, doc.threads, doc.chats.filter { fresh(it.savedAt, now) })
     }
 
-    /** Everything kept for [house] goes, at once, on the caller's thread (a
-     *  file delete: no Keystore call). A file that can't be deleted is not
-     *  read again, and the next wipe or [purge] tries again. */
+    /** Everything kept for [house] goes. It counts at once (no lock, no file
+     *  work): the delete follows in the background, and any read or save
+     *  that comes first applies it before it looks. */
     fun forget(house: String) {
         val clean = ServerCredentials.normalize(house)
         wiped.merge(clean, 1, Int::plus)
-        synchronized(this) { delete(clean) }
+        pendingWipe.add(clean)
+        background { synchronized(this) { applyPending(clean) } }
     }
 
-    /** At app start: drops copies that expired, or whose enrolment is gone. */
+    /** At app start: drops copies past their age, and, for the [houses] it
+     *  can name, those that lost their enrolment or person. */
     @Synchronized
-    fun purge() {
+    fun purge(houses: Collection<String> = emptyList()) {
+        val now = clock()
         for (f in dir.listFiles().orEmpty()) {
-            if (f.name.endsWith(".tmp")) {
-                f.delete()
-                continue
-            }
-            if (!f.name.startsWith(PREFIX)) continue
-            val doc = openFile(f)
-            val tag = doc?.let { enrolment(it.house) }
-            if (doc == null || tag == null || tag != doc.enrolment || clock() - doc.savedAt >= KEEP_MS) f.delete()
+            if (f.name.endsWith(".tmp") || (f.name.startsWith(PREFIX) && now - f.lastModified() >= KEEP_MS)) deleter(f)
+        }
+        for (h in houses.map(ServerCredentials::normalize).filter { it.isNotBlank() }.toSet()) {
+            load(h, enrolment(h), now)
         }
     }
 
-    private fun idOf(o: JsonObject): Long? = (o["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+    private fun applyPending(house: String) {
+        if (pendingWipe.remove(house)) delete(house)
+    }
 
-    private fun size(chats: List<SavedChat>): Long = chats.sumOf { c -> c.messages.sumOf { it.toString().length.toLong() } }
+    private fun fresh(savedAt: Long, now: Long) = savedAt <= now && now - savedAt < KEEP_MS
 
-    /** The doc for [house] if it is this house's, this enrolment's [tag] and fresh. */
-    private fun load(house: String, tag: String?): CopyDoc? {
+    private fun idOf(o: JsonObject): Long? = (o["id"] as? JsonPrimitive)?.content?.toLongOrNull()
+
+    private fun sizeOf(threads: List<JsonObject>, chats: List<SavedChat>): Long =
+        threads.sumOf { it.toString().length.toLong() } + chats.sumOf { c -> c.messages.sumOf { it.toString().length.toLong() } }
+
+    /** A message's words are clipped (the iPhone's clip), so one can't be huge. */
+    private fun clip(o: JsonObject): JsonObject {
+        val c = (o["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return o
+        return if (c.length <= MAX_MESSAGE_CHARS) o else JsonObject(o + ("content" to JsonPrimitive(c.take(MAX_MESSAGE_CHARS - 1) + "…")))
+    }
+
+    /** [chats] within the bounds with [threads]: the chats read longest ago go
+     *  first; of the last one left, its oldest messages. */
+    private fun fit(threads: List<JsonObject>, chats: List<SavedChat>): List<SavedChat> {
+        var out = chats.sortedBy { it.savedAt }
+        while (out.size > MAX_CHATS_WITH_MESSAGES) out = out.drop(1)
+        while (out.isNotEmpty() && sizeOf(threads, out) > MAX_TOTAL_CHARS) {
+            val first = out.first()
+            out = if (out.size > 1) out.drop(1)
+            else if (first.messages.size > 1) listOf(SavedChat(first.id, first.savedAt, first.messages.drop(1)))
+            else emptyList()
+        }
+        return out
+    }
+
+    private fun bind(house: String, tag: String) = "$house|$tag".toByteArray(Charsets.UTF_8)
+
+    /** The doc for [house] if it is this house's, this [tag]'s and fresh. */
+    private fun load(house: String, tag: String?, now: Long): Got {
+        applyPending(house)
         if (house in stuck) {
             delete(house)
-            if (house in stuck) return null
+            if (house in stuck) return Got.None
         }
         val f = fileOf(house)
-        if (!f.exists()) return null
-        val doc = openFile(f)
-        val ok = doc != null && tag != null && doc.house == house && doc.enrolment == tag &&
-            clock() - doc.savedAt < KEEP_MS
-        if (!ok) f.delete()
-        return doc.takeIf { ok }
+        if (!f.exists()) return Got.None
+        if (tag == null) {
+            delete(house)
+            return Got.None
+        }
+        val doc = try {
+            json.decodeFromString(
+                CopyDoc.serializer(),
+                String(sealer.open(f.readBytes(), bind(house, tag)), Charsets.UTF_8),
+            )
+        } catch (e: AEADBadTagException) {
+            // Another enrolment's or person's, or not ours: no use to anyone.
+            delete(house)
+            return Got.None
+        } catch (e: IllegalArgumentException) {
+            // A cut-off blob or a record that isn't ours (SerializationException is one).
+            delete(house)
+            return Got.None
+        } catch (e: Exception) {
+            log("away chat copy: could not open it just now (${e.javaClass.simpleName})")
+            return Got.Later
+        }
+        if (doc.house != house || doc.enrolment != tag || !fresh(doc.savedAt, now)) {
+            delete(house)
+            return Got.None
+        }
+        return Got.Doc(doc)
     }
 
-    private fun openFile(f: File): CopyDoc? = try {
-        json.decodeFromString(CopyDoc.serializer(), String(sealer.open(f.readBytes()), Charsets.UTF_8))
-    } catch (e: AEADBadTagException) {
-        f.delete()
-        null
-    } catch (e: IllegalArgumentException) {
-        // A cut-off blob or one that isn't ours (SerializationException is one).
-        f.delete()
-        null
-    } catch (e: Exception) {
-        log("away chat copy: could not open it (${e.javaClass.simpleName})")
-        null
-    }
-
-    private fun write(house: String, doc: CopyDoc): Boolean = try {
+    private fun write(house: String, tag: String, doc: CopyDoc): Boolean = try {
         dir.mkdirs()
         val target = fileOf(house)
         val tmp = File(dir, target.name + ".tmp")
         FileOutputStream(tmp).use {
-            it.write(sealer.seal(json.encodeToString(CopyDoc.serializer(), doc).toByteArray(Charsets.UTF_8)))
+            it.write(sealer.seal(json.encodeToString(CopyDoc.serializer(), doc).toByteArray(Charsets.UTF_8), bind(house, tag)))
             it.fd.sync()
         }
         AtomicFiles.replace(tmp, target)
@@ -216,8 +270,8 @@ class AwayChatCopy(
 
     private fun delete(house: String) {
         val f = fileOf(house)
-        val gone = (!f.exists() || f.delete() || !f.exists()) &&
-            File(dir, f.name + ".tmp").let { !it.exists() || it.delete() }
+        val tmp = File(dir, f.name + ".tmp")
+        val gone = (!f.exists() || deleter(f) || !f.exists()) && (!tmp.exists() || deleter(tmp) || !tmp.exists())
         if (gone) stuck.remove(house) else {
             stuck.add(house)
             log("away chat copy: a wipe could not delete the file")
@@ -228,6 +282,8 @@ class AwayChatCopy(
         .digest(house.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) })
 
     companion object {
+        private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         /** As long as the unsent outbox keeps a message. */
         const val KEEP_DAYS = AwayKeptStore.KEEP_DAYS
         const val KEEP_MS = AwayKeptStore.KEEP_MS
@@ -241,28 +297,33 @@ class AwayChatCopy(
         /** The listed chats kept (the house's list is newest first). */
         const val MAX_THREADS = 200
 
-        /** All saved messages together, as JSON characters. */
+        /** One message's words: longer is clipped, ending in "…". */
+        const val MAX_MESSAGE_CHARS = 8_000
+
+        /** The list rows and all saved messages together, as JSON characters. */
         const val MAX_TOTAL_CHARS = 600_000L
 
         const val DIR = "away-chats"
         val AAD: ByteArray = "domovoi-away-chats-v1".toByteArray(Charsets.UTF_8)
         private const val PREFIX = "chats-"
 
-        /** What the copy is bound to: the enrolment's keys and the house's
-         *  key and the signed-in person, hashed. A new enrolment (any wipe of the old one) is another tag. */
+        /** What the copy is bound to: the enrolment's keys, the house's key
+         *  and the signed-in person, hashed. A new enrolment (any wipe of the
+         *  old one) or another person is another tag. */
         fun enrolmentTag(e: AwayEnrolment, personId: Long?): String = MessageDigest.getInstance("SHA-256")
             .digest("domovoi-away-chats-tag|${e.noisePrivate}|${e.torPrivate}|${e.houseNoisePub}|${e.onion}|${personId ?: "-"}".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }
 }
 
-/** Wipes [this] whenever the signed-in person on the phone changes: another
- *  person picked, signed out ("not me"), claimed for the first time, or the
- *  house moving or releasing the phone (net/PersonScope.kt: [PersonScope.Key.personId]). */
+/** Wipes [this] whenever the signed-in person on the phone changes on the same
+ *  house: another person picked, signed out ("not me"), claimed for the first
+ *  time, or the house moving or releasing the phone (net/PersonScope.kt:
+ *  [PersonScope.Key.personId]). A switch to another house is not that: the
+ *  binding tag already keeps one house's copy from another's. */
 fun AwayChatCopy.followPerson(scope: com.domovoi.app.net.PersonScope) {
     scope.onChange { old, new ->
-        if (old.personId != new.personId) {
-            forget(old.server)
+        if (old.personId != new.personId && ServerCredentials.normalize(old.server) == ServerCredentials.normalize(new.server)) {
             forget(new.server)
         }
     }

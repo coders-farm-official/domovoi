@@ -1119,8 +1119,10 @@ see [Chat on the phone](#node:phone-chat).
 - **App, from away: "Saved copy from …"**: with chat from away on, the app
   keeps a copy of your chat list and the newest 30 messages of the chats you
   opened last, locked on the phone. With no connection it shows them under
-  that line, and you can write into one: the message waits as "Not sent" with
-  **Send now**, and is never sent by itself. When the connection is back, the
+  that line, and you can write into one. The message is sealed on the phone
+  like any unsent one: the app keeps trying to send it for up to 5 minutes (and
+  again when the connection returns), and if it hasn't gone by then it waits as
+  "Not sent" until you tap **Send now**. When the connection is back, the
   live list replaces the copy. The copy is deleted when chat from away is
   turned off, set up again or turned off by the house, when the phone is
   unpaired or the house forgotten, and after 7 days.

@@ -1469,6 +1469,8 @@ class Prefs(
             if (e == null) com.domovoi.app.away.AwayLinks.stopAll()
             if (e == null) awayKeysGone(gone)
         }
+        // Wiped again now the record is gone: a read that started in between could have saved a copy.
+        if (e == null) com.domovoi.app.away.AwayLinks.enrolmentEnded(clean)
         // Set up again, or turned off here: what was said before is over.
         setAwayRecheck(clean, false)
         setAwayNote(clean, null)
@@ -1512,6 +1514,8 @@ class Prefs(
             awayWrites.submit { writeAwayVault() }
             awayKeysGone(gone)
         }
+        // Wiped again now the record is gone: a read that started in between could have saved a copy.
+        com.domovoi.app.away.AwayLinks.enrolmentEnded(clean)
         setAwayRecheck(clean, false)
         setAwayNote(clean, null)
     }

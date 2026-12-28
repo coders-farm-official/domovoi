@@ -65,6 +65,13 @@ class TokenVault(
         fun open(sealed: ByteArray): ByteArray
     }
 
+    /** A [Sealer] that also binds each blob to [bind] (extra associated data):
+     *  a blob opened with other bytes fails at the cipher, before anything is parsed. */
+    interface BoundSealer : Sealer {
+        fun seal(plain: ByteArray, bind: ByteArray): ByteArray
+        fun open(sealed: ByteArray, bind: ByteArray): ByteArray
+    }
+
     /** The tokens, by server. Empty — and said so — when there is nothing,
      *  or when what is there cannot be opened (a key the phone lost, a
      *  corrupt file): the phone then asks to pair again. */
@@ -162,23 +169,29 @@ class KeystoreSealer(
      *  (roommode/RoomStore.kt), never the household's. */
     private val alias: String = ALIAS,
     private val aad: ByteArray = AAD,
-) : TokenVault.Sealer {
+) : TokenVault.BoundSealer {
     private val key: SecretKey by lazy { loadOrCreateKey() }
 
-    override fun seal(plain: ByteArray): ByteArray {
+    override fun seal(plain: ByteArray): ByteArray = seal(plain, ByteArray(0))
+
+    override fun open(sealed: ByteArray): ByteArray = open(sealed, ByteArray(0))
+
+    override fun seal(plain: ByteArray, bind: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val iv = cipher.iv
         check(iv.size == IV_BYTES) { "unexpected GCM iv size ${iv.size}" }
         cipher.updateAAD(aad)
+        if (bind.isNotEmpty()) cipher.updateAAD(bind)
         return iv + cipher.doFinal(plain)
     }
 
-    override fun open(sealed: ByteArray): ByteArray {
+    override fun open(sealed: ByteArray, bind: ByteArray): ByteArray {
         require(sealed.size > IV_BYTES) { "sealed blob too short" }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
         cipher.updateAAD(aad)
+        if (bind.isNotEmpty()) cipher.updateAAD(bind)
         return cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
     }
 

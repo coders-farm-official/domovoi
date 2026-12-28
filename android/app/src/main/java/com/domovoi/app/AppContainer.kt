@@ -473,7 +473,9 @@ class AppContainer(context: Context) {
         // Another person on this phone: what was saved for the last one goes.
         awayChats.followPerson(prefs.personScope)
         awayKept.submit { purge() }
-        scope.launch(Dispatchers.IO) { runCatching { awayChats.purge() } }
+        scope.launch(Dispatchers.IO) {
+            runCatching { awayChats.purge(prefs.knownServers.value.map { it.url } + prefs.serverUrl.value) }
+        }
         // What the last person wrote and didn't send is not the next one's.
         prefs.onOwnerLeft { server ->
             awayKept.forget(server)

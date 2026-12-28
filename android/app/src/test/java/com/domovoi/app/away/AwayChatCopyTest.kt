@@ -1,6 +1,5 @@
 package com.domovoi.app.away
 
-import com.domovoi.app.data.TokenVault
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -12,10 +11,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /**
  * The saved copy of the away chat list: kept from a successful away read
@@ -26,27 +21,13 @@ import javax.crypto.spec.GCMParameterSpec
 class AwayChatCopyTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    private class SoftwareSealer : TokenVault.Sealer {
-        private val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        override fun seal(plain: ByteArray): ByteArray {
-            val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.ENCRYPT_MODE, key)
-            return c.iv + c.doFinal(plain)
-        }
-        override fun open(sealed: ByteArray): ByteArray {
-            val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 0, 12))
-            return c.doFinal(sealed, 12, sealed.size - 12)
-        }
-    }
-
     private val house = "http://a:6369"
     private var clock = 1_000_000_000_000L
     private val logs = mutableListOf<String>()
     private val tags = mutableMapOf("http://a:6369" to "enrol-1")
     private val dir: File by lazy { File(tmp.root, "away-chats") }
-    private val sealer = SoftwareSealer()
-    private fun copy() = AwayChatCopy(dir, sealer, { tags[it] }, { clock }, { logs += it })
+    private val sealer = SoftwareBoundSealer()
+    private fun copy() = AwayChatCopy(dir, sealer, { tags[it] }, { clock }, { logs += it }, background = { it() })
 
     private fun thread(id: Long, title: String = "shopping", snippet: String = "buy oat milk") = Json.parseToJsonElement(
         """{"id":$id,"title":"$title","updated_at":"2026-12-27T10:00:00Z","message_count":2,"last_snippet":"$snippet"}""",
@@ -195,7 +176,7 @@ class AwayChatCopyTest {
     @Test fun purgeDropsWhatLostItsEnrolment() {
         copy().saveList(house, listOf(thread(7)))
         tags.clear()
-        copy().purge()
+        copy().purge(listOf(house))
         assertTrue(dir.listFiles().orEmpty().isEmpty())
     }
 
@@ -206,12 +187,22 @@ class AwayChatCopyTest {
         assertTrue(dir.listFiles().orEmpty().isEmpty())
     }
 
-    private fun key(person: Long?) = com.domovoi.app.net.PersonScope.Key.of(house, "dev", "tok", false, "k", person, false, false)
+    // ---- the person binding, through the real tag and followPerson ----
+
+    private val enrol = AwayEnrolment("tor", "noise", "abc.onion", 80, "pub", 1)
+    private fun key(person: Long?, server: String = house) =
+        com.domovoi.app.net.PersonScope.Key.of(server, "dev", "tok", false, "k", person, false, false)
+
+    /** A copy whose tag is the app's: the enrolment and the scope's current person. */
+    private fun realCopy(scope: com.domovoi.app.net.PersonScope, deleter: (File) -> Boolean = File::delete) =
+        AwayChatCopy(
+            dir, sealer, { AwayChatCopy.enrolmentTag(enrol, scope.key.personId) }, { clock }, { logs += it },
+            background = { it() }, deleter = deleter,
+        ).also { it.followPerson(scope) }
 
     @Test fun anotherPersonSigningInOrOutWipesTheCopy() {
         val scope = com.domovoi.app.net.PersonScope(key(1))
-        val c = copy()
-        c.followPerson(scope)
+        val c = realCopy(scope)
         for (next in listOf<Long?>(2L, null, 3L)) {
             c.saveList(house, listOf(thread(7)))
             assertNotNull(c.read(house))
@@ -219,33 +210,167 @@ class AwayChatCopyTest {
             assertNull("copy survived a change to $next", c.read(house))
             assertTrue(dir.listFiles().orEmpty().isEmpty())
         }
-        // The same person again changes nothing.
         c.saveList(house, listOf(thread(7)))
         assertFalse(scope.update(key(3)))
         assertNotNull(c.read(house))
     }
 
-    @Test fun aCopyReadForOnePersonIsNotShownToAnother() {
+    @Test fun aSwitchToAnotherHouseDoesNotWipeTheCopyOfThisOne() {
+        val scope = com.domovoi.app.net.PersonScope(key(1))
+        val c = realCopy(scope)
+        c.saveList(house, listOf(thread(7)))
+        val before = c.wipes(house)
+        assertTrue(scope.update(key(2, server = "http://b:6369")))
+        assertEquals(before, c.wipes(house))
+        assertEquals(0, c.wipes("http://b:6369"))
+    }
+
+    @Test fun personAThenBThenAAgainNeverBringsTheFirstCopyBack() {
+        val scope = com.domovoi.app.net.PersonScope(key(1))
+        val c = realCopy(scope)
+        c.saveList(house, listOf(thread(7, "A's chat")))
+        scope.update(key(2))
+        scope.update(key(1))
+        assertNull(c.read(house))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun personAThenBThenAAgainWithAFileThatWontDeleteStillShowsNothingUntilItIsGone() {
+        val scope = com.domovoi.app.net.PersonScope(key(1))
+        var canDelete = false
+        val c = realCopy(scope, deleter = { f -> canDelete && f.delete() })
+        c.saveList(house, listOf(thread(7, "A's chat")))
+        scope.update(key(2))     // the wipe can't delete the file: it is stuck
+        scope.update(key(1))     // back to A: the old file would open again
+        assertNull("a stuck copy was shown", c.read(house))
+        assertFalse(dir.listFiles().orEmpty().isEmpty())
+        canDelete = true
+        assertNull(c.read(house))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+        assertTrue(c.saveList(house, listOf(thread(8))))
+        assertNotNull(c.read(house))
+    }
+
+    @Test fun aReadForOnePersonIsNotOpenedForAnother() {
         var person: Long? = 1L
-        val c = AwayChatCopy(dir, sealer, { "enrol|$person" }, { clock }, { logs += it })
+        val c = AwayChatCopy(dir, sealer, { AwayChatCopy.enrolmentTag(enrol, person) }, { clock }, { logs += it }, background = { it() })
         c.saveList(house, listOf(thread(7)))
         person = 2L
         assertNull(c.read(house))
         assertTrue(dir.listFiles().orEmpty().isEmpty())
     }
 
-    @Test fun aNewListKeepsMessagesOfChatsStillListedAndDropsTheRest() {
+    // ---- the binding is in the cipher ----
+
+    @Test fun aBlobOfAnotherTagFailsAtTheCipherBeforeAnyParsing() {
         val c = copy()
-        c.saveList(house, listOf(thread(1), thread(2)))
-        c.saveHistory(house, 1, listOf(message(1, "in A")))
-        c.saveHistory(house, 2, listOf(message(2, "in B")))
-        c.saveList(house, listOf(thread(1)))
+        c.saveList(house, listOf(thread(7)))
+        val blob = dir.listFiles()!!.single().readBytes()
+        assertTrue(sealer.open(blob, "$house|enrol-1".toByteArray()).isNotEmpty())
+        var failed = false
+        try { sealer.open(blob, "$house|enrol-2".toByteArray()) } catch (e: javax.crypto.AEADBadTagException) { failed = true }
+        assertTrue(failed)
+    }
+
+    // ---- future times, transient failures, caps, wipes in flight ----
+
+    @Test fun aTimeInTheFutureNeverCountsAsFresh() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        c.saveHistory(house, 7, listOf(message(1, "x")))
+        // The clock was wrong when it was saved: it now reads earlier than that.
+        clock -= 3 * 24 * 60 * 60 * 1000L
+        assertNull(c.read(house))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun aChatReadInTheFutureIsLeftOutOfTheSnapshot() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        clock += 60 * 60 * 1000L
+        c.saveHistory(house, 7, listOf(message(1, "x")))   // saved at +1h
+        clock -= 60 * 60 * 1000L
         val snap = c.read(house)!!
-        assertEquals(1, snap.threads.size)
-        assertEquals(1, snap.messagesOf(1)!!.second.size)
-        assertNull(snap.messagesOf(2))
-        // B coming back in a later list does not bring its old messages back.
-        c.saveList(house, listOf(thread(1), thread(2)))
-        assertNull(c.read(house)!!.messagesOf(2))
+        assertNull(snap.messagesOf(7))
+    }
+
+    @Test fun aKeystoreThatDoesNotAnswerKeepsTheFileAndShowsNothingThisTime() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        sealer.broken = true
+        assertNull(c.read(house))
+        assertFalse(c.saveList(house, listOf(thread(9))))
+        c.purge(listOf(house))
+        assertEquals(1, dir.listFiles().orEmpty().size)
+        assertTrue("no words in the log", logs.none { it.contains("oat") })
+        sealer.broken = false
+        assertEquals(7L, (c.read(house)!!.threads.single()["id"] as kotlinx.serialization.json.JsonPrimitive).content.toLong())
+    }
+
+    @Test fun aLongMessageIsClippedToEightThousandCharactersEndingInAnEllipsis() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        c.saveHistory(house, 7, listOf(message(1, "a".repeat(20_000))))
+        val text = (c.read(house)!!.messagesOf(7)!!.second.single()["content"] as kotlinx.serialization.json.JsonPrimitive).content
+        assertEquals(AwayChatCopy.MAX_MESSAGE_CHARS, text.length)
+        assertTrue(text.endsWith("…"))
+    }
+
+    @Test fun oneChatAloneStaysWithinTheTotalCapByDroppingItsOldestMessages() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        // 30 messages of 8,000 characters would be 240k: add many chats' worth to the one.
+        val big = (1L..30L).map { message(it, "m$it" + "b".repeat(7_990)) }
+        assertTrue(c.saveHistory(house, 7, big))
+        val kept = c.read(house)!!.messagesOf(7)!!.second
+        assertEquals(30, kept.size)   // 240k is under the 600k cap
+        // Rows count too: a list whose rows are huge leaves room for fewer messages.
+        val fat = (1L..200L).map { thread(it, "t$it", "s".repeat(2_500)) }
+        c.saveList(house, fat)
+        assertTrue(c.saveHistory(house, 1, big))
+        val total = c.read(house)!!.let { snap ->
+            snap.threads.sumOf { it.toString().length } + snap.messagesOf(1)!!.second.sumOf { it.toString().length }
+        }
+        assertTrue("total $total over the cap", total <= AwayChatCopy.MAX_TOTAL_CHARS)
+        assertTrue(c.read(house)!!.messagesOf(1)!!.second.size in 1..29)
+        assertEquals("m30", (c.read(house)!!.messagesOf(1)!!.second.last()["content"] as kotlinx.serialization.json.JsonPrimitive).content.take(3))
+    }
+
+    @Test fun aHistoryReadInFlightAcrossAWipeIsNotSaved() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        val seen = c.wipes(house)
+        c.forget(house)
+        c.saveList(house, listOf(thread(7)))
+        assertFalse(c.saveHistory(house, 7, listOf(message(1, "late")), seen))
+        assertNull(c.read(house)!!.messagesOf(7))
+        // A save that began after the wipe is kept.
+        assertTrue(c.saveHistory(house, 7, listOf(message(1, "fresh")), c.wipes(house)))
+    }
+
+    @Test(timeout = 20_000) fun aWipeDoesNotWaitForAReadHoldingTheLock() {
+        val lockHeld = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val ran = java.util.concurrent.CountDownLatch(1)
+        val c = AwayChatCopy(dir, sealer, { tags[it] }, { clock }, { logs += it }, background = { w -> Thread { w(); ran.countDown() }.start() })
+        c.saveList(house, listOf(thread(7)))
+        Thread { synchronized(c) { lockHeld.countDown(); release.await() } }.start()
+        lockHeld.await()
+        c.forget(house)                       // returns at once, though the lock is taken
+        assertEquals(1, c.wipes(house))
+        release.countDown()
+        ran.await()
+        assertNull(c.read(house))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun aSaveRightAfterAWipeIsNotDeletedByTheWipesLateDelete() {
+        val queued = mutableListOf<() -> Unit>()
+        val c = AwayChatCopy(dir, sealer, { tags[it] }, { clock }, { logs += it }, background = { queued += it })
+        c.saveList(house, listOf(thread(7)))
+        c.forget(house)
+        assertTrue(c.saveList(house, listOf(thread(8)), c.wipes(house)))
+        queued.forEach { it() }
+        assertEquals(8L, (c.read(house)!!.threads.single()["id"] as kotlinx.serialization.json.JsonPrimitive).content.toLong())
     }
 }

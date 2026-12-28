@@ -2,7 +2,6 @@ package com.domovoi.app.ui.screens.chat
 
 import com.domovoi.app.away.AwayChatCopy
 import com.domovoi.app.away.AwayKeptStore
-import com.domovoi.app.data.TokenVault
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -17,29 +16,14 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.time.Instant
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.spec.GCMParameterSpec
 
 /** What Chat shows offline from the saved copy, and where a message written there goes. */
 class AwaySavedChatsTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-    private val sealer = object : TokenVault.Sealer {
-        override fun seal(plain: ByteArray): ByteArray {
-            val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.ENCRYPT_MODE, key)
-            return c.iv + c.doFinal(plain)
-        }
-        override fun open(sealed: ByteArray): ByteArray {
-            val c = Cipher.getInstance("AES/GCM/NoPadding")
-            c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 0, 12))
-            return c.doFinal(sealed, 12, sealed.size - 12)
-        }
-    }
+    private val sealer = com.domovoi.app.away.SoftwareBoundSealer()
     private val house = "http://a:6369"
-    private fun copy() = AwayChatCopy(File(tmp.root, "chats"), sealer, { "tag" })
+    private fun copy() = AwayChatCopy(File(tmp.root, "chats"), sealer, { "tag" }, background = { it() })
     private fun obj(s: String) = Json.parseToJsonElement(s) as JsonObject
 
     private fun savedCopy(): AwayChatCopy = copy().also {
@@ -98,5 +82,56 @@ class AwaySavedChatsTest {
         assertEquals(listOf("id-1"), again.map { it.clientId })
         assertTrue(again.single().failed != null && again.single().retryable)
         assertTrue(kept.forChat(house, null).isEmpty())
+    }
+
+    private fun waitingEntry(id: String) = AwayEntry(LiveMessage("user", "and eggs"), clientId = id, text = "and eggs").also { it.sending = true }
+
+    /** The documented behaviour: a message written offline keeps being tried for 5 minutes (and
+     *  again when the connection returns), so it goes with no tap if the house is back in time. */
+    @Test(timeout = 30_000) fun aMessageWrittenOfflineGoesByItselfIfTheHouseIsBackWithinTheWindow() = runBlocking {
+        var clock = 0L
+        val tries = mutableListOf<String>()
+        var houseUp = false
+        val outbox = AwayOutbox<AwayEntry>(
+            this,
+            attempt = { tries += it.clientId!!; if (houseUp) AwayAttempt.Reached else AwayAttempt.Unreachable },
+            gaveUp = { error("gave up inside the window") },
+            now = { clock }, pause = { awaitCancellation() },
+        )
+        outbox.enqueue(waitingEntry("id-1"))
+        repeat(5_000) { if (tries.isEmpty()) yield() }
+        assertEquals(listOf("id-1"), tries)
+        // The connection returns 2 minutes later: the re-check cuts the pause short, no tap.
+        clock += 120_000
+        houseUp = true
+        repeat(5_000) { if (!outbox.retryNow()) yield() else return@repeat }
+        repeat(5_000) { if (tries.size < 2) yield() }
+        assertEquals(listOf("id-1", "id-1"), tries)
+        outbox.close()
+    }
+
+    /** After the window the message waits as "Not sent": a reconnect no longer sends it; only Send now does. */
+    @Test(timeout = 30_000) fun afterTheWindowAReconnectDoesNotSendItOnlyATapDoes() = runBlocking {
+        var clock = 0L
+        val tries = mutableListOf<String>()
+        val gaveUp = mutableListOf<String>()
+        val outbox = AwayOutbox<AwayEntry>(
+            this,
+            attempt = { tries += it.clientId!!; AwayAttempt.Unreachable },
+            gaveUp = { gaveUp += it.clientId!! },
+            now = { clock }, pause = { awaitCancellation() },
+        )
+        outbox.enqueue(waitingEntry("id-1"))
+        repeat(5_000) { if (tries.isEmpty()) yield() }
+        clock += AWAY_RETRY_WINDOW_SECONDS * 1000 + 1
+        repeat(5_000) { if (!outbox.retryNow()) yield() else return@repeat }
+        repeat(5_000) { if (gaveUp.isEmpty()) yield() }
+        assertEquals(listOf("id-1"), gaveUp)
+        assertEquals(1, tries.size)
+        // Later reconnects start nothing.
+        assertFalse(outbox.retryNow())
+        repeat(300) { yield() }
+        assertEquals(1, tries.size)
+        outbox.close()
     }
 }
