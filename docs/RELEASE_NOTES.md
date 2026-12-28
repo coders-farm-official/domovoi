@@ -19,7 +19,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   (TV and music aren't covered), after a one-time 0.68 GB download that comes
   with the next training or **Check the GPU and trainer again**. The test adds a few minutes and
   the word works while it runs. The first test on a server also gets the speech
-  recordings ready, which can take up to an hour and need **Test again** more
+  recordings ready, which can take an hour or more and need **Test again** more
   than once. The trainer needs rebuilding for this (updates
   do it where Domovoi manages the trainer and internet access is on), and the
   next training of each word speaks its practice clips again, so it takes as

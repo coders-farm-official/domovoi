@@ -404,7 +404,8 @@ FALSE_WAKES_UNTESTED = "False wakes: not tested."
 FALSE_WAKES_PARTIAL = ("False wakes: not tested yet. Getting the speech recordings ready takes "
                        "a while the first time; Test again carries on where it stopped.")
 FALSE_WAKES_NO_DATA = ("False wakes: not tested. The speech recordings for it aren't here yet: "
-                       "training a word, or Check the GPU and trainer again above, fetches them.")
+                       "training a word, or Check the GPU and trainer again above, fetches them "
+                       "if there is enough free disk (about 4 GB) and openslr.org can be reached.")
 FALSE_WAKES_FAILED = ("False wakes: not tested. Measuring them failed on this server; Test again "
                       "has another go.")
 FALSE_WAKES_OFFLINE = ("False wakes: not tested. The speech recordings for it need a download, "
