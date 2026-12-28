@@ -378,8 +378,8 @@ async def test_the_update_confirms_sign_ins_and_touches_no_chat(_db, clean) -> N
         await _run("UPDATE devices SET chats_person_id = NULL")
         await _run(
             "INSERT INTO claim_requests (id, kind, person_id, asker_device_id, asker_name, asker_kind, "
-            "match_code, expires_at, status, answered_at, answered_by_admin, collected_at) VALUES "
-            "('cr_backfill', 'device_key', :p, 'phone-own', 'x', 'phone', '1234', now(), 'collected', "
+            "match_code, key_hash, expires_at, status, answered_at, answered_by_admin, collected_at) VALUES "
+            "('cr_backfill', 'device_key', :p, 'phone-own', 'x', 'phone', '1234', 'h2', now(), 'collected', "
             "now(), true, now() + interval '1 second')", p=sam)
         await _run(backfill[backfill.index("UPDATE devices"):].rstrip().rstrip(";"))
         assert not await _confirmed("phone-own")
