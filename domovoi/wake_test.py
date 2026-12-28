@@ -1,0 +1,323 @@
+"""The wake-word test's results: the room's wake gate replayed over the
+scores the trainer container wrote, the report that keeps them, and what the
+report says at a given wake sensitivity.
+
+The container speaks and scores (``scripts/wake_word/docker/wake_testset.py``);
+everything that decides what counts as a wake is here, with the same
+:class:`satellite.wake_gate.WakeGate` a room runs, so CI tests it with no
+container and no openWakeWord.
+
+A report holds numbers, booleans, a model's SHA-256, a time and fixed words:
+no recordings, clip names, phrase, rooms or people. Each test clip is kept
+as one number, ``top``: the highest wake sensitivity, in hundredths, at which
+the gate still wakes on it (0 = never). The gate only gets harder as the
+sensitivity rises, so any sensitivity can be answered later without testing
+again.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+from satellite.wake_gate import COOLDOWN_SEC_DEFAULT, PATIENCE_DEFAULT, WakeGate
+
+SCHEMA = 1
+TRACE_SCHEMA = 1
+TEST_SET = 1
+CHUNK_SEC = 0.08
+#: The trace the container writes is about 300 KB; anything far past that
+#: is not one.
+TRACE_MAX_BYTES = 8 * 1024 * 1024
+MAX_VOICES = 100
+MAX_SOUND_ALIKES = 200
+MAX_CHUNKS = 250
+QUIET_ROOM = 3                    # the first three conditions of every voice
+
+_HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
+_NOISES = ("none", "noise", "music", "talk")
+_LEVELS = ("normal", "quiet")
+_SPEEDS = (0.75, 1.0, 1.25)
+_HELD = ("voices", "noise", "rooms")
+
+
+# ── reading the trace and the report (both strict) ────────────────────────
+
+def _bad(why: str) -> ValueError:
+    return ValueError(f"not a wake-word test result: {why}")
+
+
+def _int(v: Any, low: int, high: int) -> int:
+    if type(v) is not int or not low <= v <= high:
+        raise _bad("a number out of range")
+    return v
+
+
+def _bool(v: Any) -> bool:
+    if type(v) is not bool:
+        raise _bad("not true or false")
+    return v
+
+
+def _list(v: Any, most: int, least: int = 0) -> list:
+    if type(v) is not list or not least <= len(v) <= most:
+        raise _bad("a list of the wrong size")
+    return v
+
+
+def _keys(v: Any, keys: tuple[str, ...]) -> dict:
+    if type(v) is not dict or set(v) != set(keys):
+        raise _bad("unknown or missing keys")
+    return v
+
+
+def _condition(c: Any) -> dict:
+    c = _keys(c, ("noise", "snr_db", "level", "speed", "echo"))
+    if c["noise"] not in _NOISES or c["level"] not in _LEVELS:
+        raise _bad("unknown condition")
+    if c["snr_db"] is not None:
+        _int(c["snr_db"], -20, 60)
+    if type(c["speed"]) not in (int, float) or c["speed"] not in _SPEEDS:
+        raise _bad("unknown speed")
+    _bool(c["echo"])
+    return dict(c)
+
+
+def _scores(v: Any) -> list:
+    return [_int(x, 0, 1000) for x in _list(v, MAX_CHUNKS)]
+
+
+def _common(obj: dict) -> tuple[list[dict], dict]:
+    if type(obj["model_sha256"]) is not str or not _HEX64.match(obj["model_sha256"]):
+        raise _bad("no model hash")
+    if obj["test_set"] != TEST_SET or type(obj["test_set"]) is not int:
+        raise _bad("another test set")
+    held = _keys(obj["held_out"], _HELD)
+    for k in _HELD:
+        _bool(held[k])
+    conditions = [_condition(c) for c in _list(obj["conditions"], 12, 12)]
+    quiet = conditions[:QUIET_ROOM]
+    if any(c["noise"] != "none" or c["level"] != "normal" for c in quiet):
+        raise _bad("no quiet-room clips")
+    return conditions, dict(held)
+
+
+def parse_trace(obj: Any) -> dict:
+    """The container's trace.json, checked. Raises ValueError."""
+    obj = _keys(obj, ("schema", "test_set", "model_sha256", "held_out", "conditions",
+                      "voices", "sound_alikes"))
+    if obj["schema"] != TRACE_SCHEMA or type(obj["schema"]) is not int:
+        raise _bad("another trace format")
+    _common(obj)
+    for v in _list(obj["voices"], MAX_VOICES, 1):
+        v = _keys(v, ("voice", "type", "echo_flip", "scores"))
+        _int(v["voice"], 0, 100_000)
+        if v["type"] not in ("f", "m"):
+            raise _bad("unknown voice type")
+        _bool(v["echo_flip"])
+        for clip in _list(v["scores"], 12, 12):
+            _scores(clip)
+    for clip in _list(obj["sound_alikes"], MAX_SOUND_ALIKES):
+        _scores(clip)
+    return obj
+
+
+_REPORT_KEYS = ("schema", "model_sha256", "tested_at", "test_set", "gate", "held_out",
+                "conditions", "voices", "sound_alikes", "false_wakes", "complete")
+
+
+def parse_report(obj: Any) -> dict | None:
+    """A stored report, checked; None when it isn't one."""
+    try:
+        obj = _keys(obj, _REPORT_KEYS)
+        if obj["schema"] != SCHEMA or type(obj["schema"]) is not int:
+            raise _bad("another report format")
+        _common(obj)
+        if type(obj["tested_at"]) is not str or len(obj["tested_at"]) > 40:
+            raise _bad("no time")
+        datetime.fromisoformat(obj["tested_at"])
+        gate = _keys(obj["gate"], ("threshold", "patience", "cooldown_s"))
+        for v in gate.values():
+            if type(v) not in (int, float) or not math.isfinite(v):
+                raise _bad("no gate")
+        for v in _list(obj["voices"], MAX_VOICES, 1):
+            v = _keys(v, ("voice", "type", "echo_flip", "top"))
+            _int(v["voice"], 0, 100_000)
+            if v["type"] not in ("f", "m"):
+                raise _bad("unknown voice type")
+            _bool(v["echo_flip"])
+            for top in _list(v["top"], 12, 12):
+                _int(top, 0, 99)
+        alikes = _keys(obj["sound_alikes"], ("top",))
+        for top in _list(alikes["top"], MAX_SOUND_ALIKES):
+            _int(top, 0, 99)
+        if obj["false_wakes"] is not None:
+            fw = _keys(obj["false_wakes"], ("source", "hours", "count"))
+            if fw["source"] != "librispeech-test":
+                raise _bad("unknown speech set")
+            if type(fw["hours"]) not in (int, float) or not 0 < fw["hours"] <= 1000:
+                raise _bad("hours out of range")
+            if type(fw["count"]) is not dict or len(fw["count"]) > 99:
+                raise _bad("no counts")
+            for k, n in fw["count"].items():
+                if not re.fullmatch(r"0\.[0-9]{2}", k):
+                    raise _bad("unknown sensitivity")
+                _int(n, 0, 10_000_000)
+        _bool(obj["complete"])
+    except (ValueError, TypeError, KeyError):
+        return None
+    return obj
+
+
+# ── the gate ──────────────────────────────────────────────────────────────
+
+def wakes(scores: list[int], threshold: float, patience: int = PATIENCE_DEFAULT) -> bool:
+    """Would a room wake on these chunk scores (thousandths)?"""
+    gate = WakeGate(threshold, patience, COOLDOWN_SEC_DEFAULT)
+    return any(gate.feed(s / 1000, i * CHUNK_SEC) for i, s in enumerate(scores))
+
+
+def top_sensitivity(scores: list[int], patience: int = PATIENCE_DEFAULT) -> int:
+    """The highest sensitivity, in hundredths (1-99), at which the gate
+    wakes; 0 when it never does."""
+    low, high = 0, 99                     # wakes at low (or low is 0), not above high
+    while low < high:
+        mid = (low + high + 1) // 2
+        if wakes(scores, mid / 100, patience):
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
+def percent(sensitivity: float) -> int:
+    """A sensitivity (0-1) as the hundredths ``top`` is compared with."""
+    try:
+        value = float(sensitivity)
+    except (TypeError, ValueError):
+        value = 0.0
+    if not math.isfinite(value):
+        value = 0.0
+    return min(99, max(1, int(round(value * 100))))
+
+
+def build_report(trace: dict, threshold: float, tested_at: datetime | None = None) -> dict:
+    """The report of a checked trace (:func:`parse_trace`). ``threshold``:
+    the word's sensitivity when it was tested."""
+    return {
+        "schema": SCHEMA,
+        "model_sha256": trace["model_sha256"],
+        "tested_at": (tested_at or datetime.now(timezone.utc)).isoformat(timespec="seconds"),
+        "test_set": trace["test_set"],
+        "gate": {"threshold": float(threshold), "patience": PATIENCE_DEFAULT,
+                 "cooldown_s": COOLDOWN_SEC_DEFAULT},
+        "held_out": dict(trace["held_out"]),
+        "conditions": [dict(c) for c in trace["conditions"]],
+        "voices": [{"voice": v["voice"], "type": v["type"], "echo_flip": v["echo_flip"],
+                    "top": [top_sensitivity(s) for s in v["scores"]]}
+                   for v in trace["voices"]],
+        "sound_alikes": {"top": [top_sensitivity(s) for s in trace["sound_alikes"]]},
+        "false_wakes": None,              # not measured yet
+        "complete": True,
+    }
+
+
+# ── what a report says ────────────────────────────────────────────────────
+
+def _tally() -> dict:
+    return {g: {"woke": 0, "total": 0} for g in ("women", "men", "all")}
+
+
+def _add(tally: dict, kind: str, woke: bool) -> None:
+    for g in ("women" if kind == "f" else "men", "all"):
+        tally[g]["total"] += 1
+        tally[g]["woke"] += int(woke)
+
+
+_ROWS = (
+    ("quiet_room", "Quiet room", lambda c, echo: c["noise"] == "none" and c["level"] == "normal"),
+    ("quiet_speaker", "Quiet speaker", lambda c, echo: c["level"] == "quiet"),
+    ("noise_some", "Background noise (some)",
+     lambda c, echo: c["noise"] == "noise" and c["snr_db"] == 10),
+    ("noise_loud", "Background noise (loud)",
+     lambda c, echo: c["noise"] == "noise" and c["snr_db"] == 0),
+    ("music_some", "Music (some)", lambda c, echo: c["noise"] == "music" and c["snr_db"] == 10),
+    ("music_loud", "Music (loud)", lambda c, echo: c["noise"] == "music" and c["snr_db"] == 0),
+    ("talk", "Other talk, like a TV", lambda c, echo: c["noise"] == "talk"),
+    ("slow", "Slow speech", lambda c, echo: c["speed"] == 0.75),
+    ("normal_speed", "Normal speech", lambda c, echo: c["speed"] == 1.0),
+    ("fast", "Fast speech", lambda c, echo: c["speed"] == 1.25),
+    ("echo", "Room echo", lambda c, echo: echo),
+    ("no_echo", "No echo", lambda c, echo: not echo),
+)
+
+
+def summarize(report: dict, sensitivity: float) -> dict:
+    """The figures of a checked report at ``sensitivity``.
+
+    A voice "woke" when at least 2 of its 3 quiet-room clips wake; the
+    breakdown rows count clips."""
+    k = percent(sensitivity)
+    headline = _tally()
+    rows = {key: _tally() for key, _label, _f in _ROWS}
+    echoes = any(c["echo"] for c in report["conditions"])
+    for v in report["voices"]:
+        _add(headline, v["type"], sum(t >= k for t in v["top"][:QUIET_ROOM]) >= 2)
+        for c, top in zip(report["conditions"], v["top"]):
+            echo = echoes and c["echo"] != v["echo_flip"]
+            for key, _label, match in _ROWS:
+                if match(c, echo):
+                    _add(rows[key], v["type"], top >= k)
+    alikes = report["sound_alikes"]["top"]
+    false_wakes = _false_wakes_at(report["false_wakes"], k)
+    return {
+        "sensitivity": k / 100,
+        "headline": headline,
+        "rows": [{"key": key, "label": label, **rows[key]} for key, label, _f in _ROWS
+                 if rows[key]["all"]["total"] and (echoes or key not in ("echo", "no_echo"))],
+        "sound_alikes": {"woke": sum(t >= k for t in alikes), "total": len(alikes)},
+        "false_wakes": false_wakes,
+        "verdict": verdict(headline, rows, false_wakes),
+    }
+
+
+def _false_wakes_at(measured: dict | None, k: int) -> dict | None:
+    """The stored false-wake count at the step nearest ``k``."""
+    if not measured or not measured["count"]:
+        return None
+    step = min(measured["count"], key=lambda s: (abs(percent(float(s)) - k), s))
+    return {"count": measured["count"][step], "hours": measured["hours"],
+            "sensitivity": float(step)}
+
+
+def _share(t: dict) -> float:
+    return t["woke"] / t["total"] if t["total"] else 0.0
+
+
+def verdict(headline: dict, rows: dict, false_wakes: dict | None) -> str:
+    """The first rule that matches (cut-offs are starting guesses):
+    ``false_wakes``, ``weak_women``, ``weak_men``, ``weak``,
+    ``weak_in_noise``, ``works`` or ``most``."""
+    rate = None
+    if false_wakes and false_wakes["hours"]:
+        rate = false_wakes["count"] / false_wakes["hours"]
+    if rate is not None and rate > 1:
+        return "false_wakes"
+    women, men, quiet = (_share(headline[g]) for g in ("women", "men", "all"))
+    if women < 0.80 and men - women >= 0.15 - 1e-9:
+        return "weak_women"
+    if men < 0.80 and women - men >= 0.15 - 1e-9:
+        return "weak_men"
+    if quiet < 0.75:
+        return "weak"
+    noisy_total = noisy_woke = 0
+    for key in ("noise_some", "noise_loud", "music_some", "music_loud"):
+        noisy_total += rows[key]["all"]["total"]
+        noisy_woke += rows[key]["all"]["woke"]
+    if quiet >= 0.85 and noisy_total and noisy_woke / noisy_total < 0.50:
+        return "weak_in_noise"
+    if quiet >= 0.90 and women >= 0.85 and men >= 0.85 and (rate is None or rate <= 0.5):
+        return "works"
+    return "most"

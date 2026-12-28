@@ -1150,7 +1150,7 @@ async def delete_wake_word(wake_word_id: int, request: Request) -> None:
     # to the wake dirs so a crafted slug can't delete arbitrary files.
     slug = removed["slug"]
     mdir = _models_dir().resolve()
-    for suffix in (".onnx", ".onnx.json", ".import"):
+    for suffix in (".onnx", ".onnx.json", ".import", ".split"):
         f = (mdir / f"{slug}{suffix}").resolve()
         try:
             f.relative_to(mdir)
