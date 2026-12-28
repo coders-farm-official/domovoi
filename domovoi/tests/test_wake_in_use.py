@@ -14,7 +14,7 @@ from domovoi.config import settings
 from domovoi.friend_houses import messages as fm
 from domovoi.models import Response
 
-_TRAINED = [("hey_biscuit", "hey biscuit"), ("alexa_house", "alexa")]
+_TRAINED = [("hey_biscuit", "hey biscuit", "Hey Biscuit"), ("alexa_house", "alexa", "Kitchen")]
 _SAID = "Alexa and Jarvis, ask Biscuit and Domovoi."
 
 
@@ -162,3 +162,29 @@ def test_a_reply_keeps_only_its_own_fixed_line() -> None:
     line = "Domovoi can't check the model server right now."
     said = router._unheard_around(f"Domovoi drop in. {line}", [line], ["domovoi"])
     assert said == f"drop in. {line}"
+
+
+@pytest.mark.parametrize(("name", "phrase", "usual"), [
+    ("Hey Colin", "hey ko lin", "hey colin"),
+    ("Hey Siobhan (synthetic voices)", "hey shuh vawn", "hey siobhan"),
+    ("Alexander", "alex sander", "alexander"),
+    ("Hey Domovoi", "hey domovoi", None),           # the same: nothing to add
+    ("Colin", "hey ko lin", None),                  # not how the phrase is written
+    ("Kitchen", "hey ko lin", None),                # a label
+    ("Ryan's word", "computer", None),
+    ("Kitchen", "computer", None),
+])
+def test_the_usual_spelling_of_a_respelled_word(name, phrase, usual) -> None:
+    assert fm._usual_spelling(name, phrase) == usual
+
+
+@pytest.mark.parametrize(("rooms", "gone", "kept"), [
+    ([("den", "chosen", "hey_colin", None)], ["Hey Colin", "hey ko lin"], ["Colin said"]),
+    ([("den", "assigned", "domovoi_v1", None)], [], ["Hey Colin", "hey ko lin"]),   # not in use
+])
+async def test_both_spellings_of_a_word_in_use_are_left_out(monkeypatch, rooms, gone, kept) -> None:
+    monkeypatch.setattr(fm, "_db", _db(rooms, [("hey_colin", "hey ko lin", "Hey Colin")]))
+    fm.attach(_app())
+    said = fm.unheard("Hey Colin and hey ko lin. Colin said hello.", await fm.wake_phrases())
+    assert all(w not in said for w in gone), said
+    assert all(w in said for w in kept), said

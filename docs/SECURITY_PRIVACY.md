@@ -5056,9 +5056,13 @@ notes about a news article that couldn't be read, a model still waiting).
   Whatever the name, its a to z letters run together (three or more) are left
   out too, so an assistant called "Renée" also removes "Rene".
 - A word broken by two or more invisible joiners in a row may be read as two.
-- A trained word is matched as its phrase is written in Settings. If you
-  respelled it for the training voices ("hey ko lin"), the usual spelling
-  ("Hey Colin") is said.
+- A trained word is matched as its phrase is written in Settings and, if you
+  respelled that for the training voices ("hey ko lin"), as its name too
+  ("Hey Colin"), when the name is how the phrase is normally written: a name
+  that is only a label ("Kitchen") is never cut out. A phrase starting with
+  "hey" (or "hi", "hello", "ok") takes a name starting the same way. Name a
+  word the usual way and both spellings are covered; renaming it does that for
+  an older word.
 - A saved name that is exactly a wake word in use is left out too: where a
   room wakes on "Hey Jarvis", a dog called Jarvis is not named aloud.
 - **Near spellings, sound-alikes and look-alike letters from other alphabets

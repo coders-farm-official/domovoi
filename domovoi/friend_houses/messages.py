@@ -52,6 +52,7 @@ arrival, and ``read_out_at`` once one said it afterwards;
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import logging
 import re
@@ -760,9 +761,36 @@ def known_wake_phrases() -> list[str]:
     return sorted(_LAST_IN_USE or (_builtin_wake_phrases() | _LAST_TRAINED), key=len, reverse=True)
 
 
-def _slug_phrase(slug: str, trained: dict[str, str]) -> str | None:
-    """What is said to wake on the model named ``slug``, None when nothing
-    here knows that model (a deleted word, a file of a device's own)."""
+#: A wake phrase may start with one of these; its usual spelling then starts
+#: the same way.
+_GREETINGS = frozenset({"hey", "hi", "hello", "ok", "okay"})
+
+
+def _usual_spelling(name: str, phrase: str) -> str | None:
+    """The word's name, when it is how ``phrase`` is normally written ("Hey
+    Colin" for a phrase respelled "hey ko lin" so the training voices say it
+    right). None for a name that is only a label ("Kitchen"), which is not a
+    wake word and must not be cut out of what is said: after a greeting the
+    name starts with the same one and has a word more; otherwise it is
+    written much like the phrase."""
+    written = unicodedata.normalize("NFC", re.sub(r"\([^)]*\)", " ", name or "").lower()).strip()
+    if not all(c.isalnum() or c in " .'\u2019-_" for c in written):
+        return None         # vowel signs would split it into words of their own
+    named = re.findall(r"[^\W_]+", written)
+    said = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", phrase.lower()))
+    if not named or not said or named == said or len("".join(named)) < 3:
+        return None
+    if said[0] in _GREETINGS:
+        alike = len(named) > 1 and named[0] == said[0]
+    else:
+        alike = difflib.SequenceMatcher(None, "".join(named), "".join(said)).ratio() >= 0.6
+    return " ".join(named) if alike else None
+
+
+def _slug_phrases(slug: str, trained: dict[str, set[str]]) -> set[str] | None:
+    """What is said to wake on the model named ``slug`` (a trained word: its
+    phrase, and its usual spelling when that differs), None when nothing here
+    knows that model (a deleted word, a file of a device's own)."""
     from domovoi import wake_default
 
     if (m := _VERSIONED_RE.match(slug)) and m.group("base") in wake_default.STOCK_SLUGS:
@@ -770,11 +798,11 @@ def _slug_phrase(slug: str, trained: dict[str, str]) -> str | None:
     if slug in trained:
         return trained[slug]
     if slug in wake_default.PUBLISHED:
-        return wake_default.PUBLISHED[slug].phrase
+        return {wake_default.PUBLISHED[slug].phrase}
     if slug in wake_default.BUILTIN_WORDS:
-        return wake_default.BUILTIN_WORDS[slug][1]
+        return {wake_default.BUILTIN_WORDS[slug][1]}
     if slug in wake_default.STOCK_SLUGS:
-        return slug.replace("_", " ")
+        return {slug.replace("_", " ")}
     return None
 
 
@@ -820,16 +848,20 @@ async def _words_in_use() -> set[str]:
             "SELECT room_id, state, slug, slugs FROM room_wake_words w WHERE EXISTS "
             "(SELECT 1 FROM satellites s WHERE s.satellite_id = w.room_id "
             "OR s.room_id = w.room_id)"))).all()
-        rows = (await s.execute(text("SELECT slug, phrase FROM wake_words"))).all()
-    trained = {str(slug): str(phrase).lower() for slug, phrase in rows if slug and phrase}
-    _LAST_TRAINED = set(trained.values())
+        rows = (await s.execute(text("SELECT slug, phrase, name FROM wake_words"))).all()
+    trained: dict[str, set[str]] = {}
+    for slug, phrase, name in rows:
+        if slug and phrase:
+            forms = {str(phrase).lower(), _usual_spelling(str(name or ""), str(phrase))}
+            trained[str(slug)] = {f for f in forms if f}
+    _LAST_TRAINED = set().union(*trained.values()) if trained else set()
     slugs, unsaid = _device_words()
     for _room_id, state, slug, listed in rooms:
         slugs |= {w for w in (slug, *(listed or ())) if w}
         if state == "pending":
             slugs.add(wake_default.BOOT_WORD)
-    found = [_slug_phrase(str(w), trained) for w in slugs if w]
-    phrases = {p.lower() for p in found if p}
+    found = [_slug_phrases(str(w), trained) for w in slugs if w]
+    phrases = {p.lower() for forms in found if forms for p in forms}
     phrases |= {_BARE_NAMES[p] for p in phrases & set(_BARE_NAMES)}
     # The assistant's name as written, when it is a word a device wakes on.
     written = unicodedata.normalize("NFC", (settings.bot_name or "").lower())
