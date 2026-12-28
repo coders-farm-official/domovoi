@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import com.domovoi.app.calls.CallsText
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.calls.CallNotifier
@@ -126,6 +127,7 @@ fun PhoneDropinRow(s: Satellite, roomName: String? = null) {
 private fun PhoneCallDialog(client: DropinCallClient, roomTitle: String, onClose: () -> Unit) {
     val state by client.state.collectAsState()
     val muted by client.muted.collectAsState()
+    val peerNote by client.peerNote.collectAsState()
     var elapsed by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(state) {
@@ -162,14 +164,26 @@ private fun PhoneCallDialog(client: DropinCallClient, roomTitle: String, onClose
                             color = Domovoi.colors.fgMuted,
                         )
                     }
-                    is DropinCallClient.CallState.Ended ->
+                    is DropinCallClient.CallState.Ended -> {
                         Pill("call ended", Tone.Idle)
+                        if (st.reason == "target_muted") {
+                            Text(
+                                CallsText.MUTED_ENDED,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Domovoi.colors.fgMuted,
+                            )
+                        }
+                    }
                     is DropinCallClient.CallState.Failed ->
                         Text(
                             st.message,
                             style = MaterialTheme.typography.bodyMedium,
                             color = Domovoi.colors.err,
                         )
+                }
+
+                peerNote?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fgMuted)
                 }
 
                 Spacer(Modifier.height(4.dp))
