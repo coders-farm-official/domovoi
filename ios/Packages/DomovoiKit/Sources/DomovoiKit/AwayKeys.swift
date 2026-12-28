@@ -318,6 +318,10 @@ public final class AwayKeyStore: @unchecked Sendable {
     /// active one: those are not the person turning chat off.
     public var houseGone: (@Sendable (String) -> Void)?
 
+    /// Told whenever the keys themselves are removed, for any reason (the
+    /// saved chat copy goes with them).
+    public var keysRemoved: (@Sendable () -> Void)?
+
     /// Wipe the keys, whatever server they are for.
     /// False when the Keychain kept them (R7F-IOS-ID-5): the app reads none
     /// either way, and a person's own wipe says so.
@@ -339,6 +343,7 @@ public final class AwayKeyStore: @unchecked Sendable {
         _ = try? items.remove(account: Self.pinAccount)
         cached = .some(nil)
         lock.unlock()
+        keysRemoved?()
         changed?()
         return removed
     }

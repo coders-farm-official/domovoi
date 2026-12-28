@@ -332,6 +332,8 @@ public final class ShellModel {
         self.owners = owners
         let store = container.store
         listenerStore.attach(book: owners, server: { store.serverURL })
+        // The saved away-chat copy belongs to the person signed in on this phone.
+        container.attachAwayCopyPerson { server in owners.deviceOwner(for: server).map { String($0.id) } }
         self.listens = Self.listenLog(
             container: container, outbox: listenOutbox, listeners: listenerStore, owners: owners,
             deviceSelf: deviceSelf
@@ -1221,6 +1223,7 @@ public final class ShellModel {
         // The phone changed hands ("not me", a claim, the house's word): the
         // previous person's unsent away messages go, for every saved house.
         container.awayKept.forgetAll()
+        container.awayCopy.forgetAll()
         let server = container.store.serverURL
         guard !ServerCredentials.isBlank(server) else { return }
         listeners.forgetPick(for: server)

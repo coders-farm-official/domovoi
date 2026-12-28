@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: your chats are still there when you're away and offline** <!-- manual: chat -->
+  (next iPhone app release). With chat from away turned on, the phone now
+  keeps a copy of your chat list, and of the last 30 messages of each chat you
+  opened, from the last time it reached the house. With no connection the
+  away Chat list shows them under "Saved copy from …", and you can open a
+  chat, read it and write into it: the message waits on the phone as **Not
+  sent**, and goes only when you tap **Send now**. The copy is sealed on the
+  phone, is replaced each time the house answers, and is deleted when chat
+  from away is turned off or the house or phone owner changes.
+
 * **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
   (next iPhone app release). A phone set up as a room now tells the house
   whenever its Mute changes, including after the app restarts or reconnects

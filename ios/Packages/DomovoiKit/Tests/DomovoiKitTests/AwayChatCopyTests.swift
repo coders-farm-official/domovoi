@@ -1,0 +1,452 @@
+import CryptoKit
+import Foundation
+import XCTest
+@testable import DomovoiKit
+
+/// The saved copy of the away chat list and of the chats opened
+/// (``AwayChatCopy``): kept from a fetch that worked, shown while the house
+/// can't be reached, sealed on disk, wiped with the keys.
+@MainActor
+final class AwayChatCopyTests: XCTestCase {
+
+    nonisolated static let server = "http://192.168.1.20:6369"
+    typealias ManualWaits = AwayRetryTests.ManualWaits
+
+    /// A house that answers a list and a history while `up`, and can't be reached otherwise.
+    final class CopyLink: ChatAwayLink, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _up = true
+        private var _threads: [ChatThread] = []
+        private var _messages: [Int64: [ChatMessage]] = [:]
+        private var _sent: [(id: String, chat: Int64?)] = []
+        private var _delivered = 0
+        var up: Bool { get { lock.withLock { _up } } set { lock.withLock { _up = newValue } } }
+        var threadRows: [ChatThread] { get { lock.withLock { _threads } } set { lock.withLock { _threads = newValue } } }
+        func setMessages(_ id: Int64, _ m: [ChatMessage]) { lock.withLock { _messages[id] = m } }
+        var attempts: [(id: String, chat: Int64?)] { lock.withLock { _sent } }
+        var delivered: Int { lock.withLock { _delivered } }
+        func threads(archived: Bool) async throws -> ChatThreadList {
+            guard up else { throw AwayTransportError.unreachable("no route") }
+            return ChatThreadList(threads: threadRows.filter { $0.archived == archived })
+        }
+        func messages(_ chatID: Int64) async throws -> ChatMessageList {
+            guard up else { throw AwayTransportError.unreachable("no route") }
+            let rows = lock.withLock { _messages[chatID] ?? [] }
+            let thread = lock.withLock { _threads.first { $0.id == chatID } }
+            return ChatMessageList(messages: rows, thread: thread)
+        }
+        func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?) async throws -> AwaySendStart {
+            try await send(chatID: chatID, clientID: clientID, text: text, picture: picture, writing: {})
+        }
+        func send(chatID: Int64?, clientID: String, text: String, picture: AwayPicture?,
+                  writing: @escaping @Sendable () -> Void) async throws -> AwaySendStart {
+            lock.withLock { _sent.append((clientID, chatID)) }
+            guard up else { throw AwayTransportError.unreachable("no route") }
+            lock.withLock { _delivered += 1 }
+            return AwaySendStart(chatID: chatID ?? 5, messageID: 1, events: AsyncThrowingStream { c in
+                c.yield(ServerEvent(name: "done", data: #"{"id":2,"role":"assistant","content":"ok"}"#))
+                c.finish()
+            })
+        }
+        func resume(_ chatID: Int64) async throws -> AsyncThrowingStream<ServerEvent, Error>? { nil }
+        func cancel(_ chatID: Int64) async throws -> Bool { true }
+        func lookup(chatID: Int64, messageID: Int64, decision: String) async throws -> AwaySendStart { throw AwayErr(code: "not_found") }
+        func retryStretch(_ on: Bool) {}
+        func probe() async throws { if !up { throw AwayTransportError.unreachable("no route") } }
+    }
+
+    /// What survives the app being closed: the folders and the keys.
+    final class Phone: @unchecked Sendable {
+        let dirKept = FileManager.default.temporaryDirectory.appendingPathComponent("copy-kept-\(UUID().uuidString)", isDirectory: true)
+        let dirCopy = FileManager.default.temporaryDirectory.appendingPathComponent("copy-copy-\(UUID().uuidString)", isDirectory: true)
+        let keychain = InMemoryKeychain()
+        let copyKeychain = InMemoryKeychain()
+        let salts = InMemoryKeychain()
+        let awayKeychain = InMemoryKeychain()
+        let now = Locked<Int64>(1_800_000_000_000)
+        var clock: Int64 { get { now.withLock { $0 } } set { now.withLock { $0 = newValue } } }
+        func enrol(_ keys: AwayKeyStore, noise: Data = NoiseKeyPair.generate().privateKey) -> AwayEnrolment {
+            let e = AwayEnrolment(server: AwayChatCopyTests.server, torAuthPrivate: NoiseKeyPair.generate().privateKey,
+                                  noisePrivate: noise, onion: String(repeating: "a", count: 56) + ".onion", port: 80,
+                                  houseNoisePublic: NoiseKeyPair.generate().publicKey, proto: 1)
+            XCTAssertTrue(keys.keep(e))
+            return e
+        }
+        deinit {
+            try? FileManager.default.removeItem(at: dirKept)
+            try? FileManager.default.removeItem(at: dirCopy)
+        }
+    }
+
+    private struct Rig {
+        let phone: Phone
+        let keys: AwayKeyStore
+        let container: AppContainer
+        let link: CopyLink
+        let waits: ManualWaits
+        let model: ChatModel
+        var copy: AwayChatCopy { container.awayCopy }
+    }
+
+    private func rig(_ phone: Phone = Phone(), link: CopyLink = CopyLink(), keys: AwayKeyStore? = nil, enrolled: Bool = true,
+                     shared: Locked<Bool> = Locked(false)) -> Rig {
+        let keys = keys ?? AwayKeyStore(items: phone.awayKeychain)
+        if enrolled && keys.enrolment(for: Self.server) == nil { _ = phone.enrol(keys) }
+        let waits = ManualWaits()
+        let store = InMemoryShellStore(serverURL: Self.server, token: "household-abc")
+        let kept = AwayKeptStore(dir: phone.dirKept, sealer: KeychainAwayKeptSealer(items: phone.keychain),
+                                 identity: { _ in "SHA256:aaa" }, clock: { [phone] in phone.clock }, saltItems: phone.salts)
+        let copy = AwayChatCopy(dir: phone.dirCopy, sealer: KeychainAwayKeptSealer(items: phone.copyKeychain),
+                                clock: { [phone] in phone.clock })
+        let container = AppContainer(store: store, vault: TokenVault(items: InMemoryKeychain()), lock: HouseholdLock(),
+                                     clock: { 0 }, configuration: StubURLProtocol.session(timeout: 1),
+                                     awayKeys: keys, awayKept: kept, awayCopy: copy)
+        kept.setIdentity { _ in "SHA256:aaa" }
+        let m = ChatModel(in: container, deviceID: "ios-1", pins: ChatPinBook(place: SavedStateBox()), wait: waits.sleeper,
+                          nowMs: { [phone] in phone.clock }, sharedScreen: { shared.withLock { $0 } })
+        m.awayJitter = { 1 }
+        m.useAway(link)
+        return Rig(phone: phone, keys: keys, container: container, link: link, waits: waits, model: m)
+    }
+
+    private static func chat(_ id: Int64, _ title: String, archived: Bool = false) -> ChatThread {
+        ChatThread(id: id, title: title, updatedAt: "2026-12-28T10:00:00", messageCount: 2, lastSnippet: "snippet \(title)", archived: archived)
+    }
+
+    private static func said(_ id: Int64, _ role: String, _ text: String) -> ChatMessage {
+        ChatMessage(id: id, role: role, content: text, createdAt: "2026-12-28T10:00:00")
+    }
+
+    private func onlineLink() -> CopyLink {
+        let link = CopyLink()
+        link.threadRows = [Self.chat(5, "shopping"), Self.chat(6, "garden"), Self.chat(7, "old plans", archived: true)]
+        link.setMessages(5, [Self.said(1, "user", "need oat milk"), Self.said(2, "assistant", "added oat milk to the list")])
+        return link
+    }
+
+    /// The copy as saved so far, after the queues have run.
+    private func saved(_ r: Rig) async -> AwayCopySnapshot? {
+        await r.copy.submit { _ in () }.value
+        return await r.copy.submit { $0.load(Self.server) }.value
+    }
+
+    /// An app launch on a phone that already saved a copy: new objects over the same files and keys.
+    private func relaunch(_ phone: Phone, link: CopyLink) -> Rig { rig(phone, link: link) }
+
+    // MARK: 1. a fetch saves a copy
+
+    func testAnAwayFetchSavesTheListAndTheOpenedChat() async throws {
+        let r = rig(link: onlineLink())
+        r.model.open(thread: 5, title: "shopping")
+        await awayExpect("the list and the chat were read") { r.model.rows.count == 2 && r.model.transcript.messages.count == 2 }
+        let snap = await awaitSaved(r) { $0.open != nil && $0.archived != nil && $0.chat(5) != nil }
+        XCTAssertEqual(snap?.open?.threads.map(\.title), ["shopping", "garden"])
+        XCTAssertEqual(snap?.archived?.threads.map(\.title), ["old plans"])
+        XCTAssertEqual(snap?.chat(5)?.messages.map(\.content), ["need oat milk", "added oat milk to the list"])
+        XCTAssertNil(snap?.chat(6), "a chat that was never opened keeps no messages")
+        r.model.stop()
+    }
+
+    func testNothingIsKeptWhenChatFromAwayIsNotSetUp() async throws {
+        let r = rig(link: onlineLink(), enrolled: false)
+        r.model.open(thread: 5, title: "shopping")
+        await awayExpect("read") { r.model.transcript.messages.count == 2 }
+        let snap = await saved(r)
+        XCTAssertNil(snap)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: r.phone.dirCopy.path), "no file was made")
+        r.model.stop()
+    }
+
+    func testAChatKeepsOnlyItsNewestThirtyMessages() async throws {
+        let link = onlineLink()
+        link.setMessages(5, (1...45).map { Self.said(Int64($0), $0 % 2 == 0 ? "assistant" : "user", "line \($0)") })
+        let r = rig(link: link)
+        r.model.open(thread: 5, title: "shopping")
+        let snap = await awaitSaved(r) { $0.chat(5) != nil }
+        XCTAssertEqual(snap?.chat(5)?.messages.count, AwayChatCopy.maxMessagesPerChat)
+        XCTAssertEqual(snap?.chat(5)?.messages.first?.content, "line 16")
+        XCTAssertEqual(snap?.chat(5)?.messages.last?.content, "line 45")
+        r.model.stop()
+    }
+
+    // MARK: 2. offline shows the copy and the line
+
+    func testOfflineTheSavedListAndChatShowUnderOnePlainLine() async throws {
+        let phone = Phone()
+        let first = rig(phone, link: onlineLink())
+        first.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(first) { $0.open != nil && $0.archived != nil && $0.chat(5) != nil }
+        first.model.stop()
+
+        phone.clock += 5 * 60 * 1000
+        let down = onlineLink()
+        down.up = false
+        let r = relaunch(phone, link: down)
+        await awayExpect("the saved list shows") { r.model.rows.count == 2 }
+        XCTAssertEqual(r.model.rows.map(\.title), ["shopping", "garden"].sorted { a, b in r.model.rows.map(\.title).firstIndex(of: a)! < r.model.rows.map(\.title).firstIndex(of: b)! })
+        XCTAssertEqual(r.model.savedCopyLine, "Saved copy from 5m ago. New messages will show when you're back online.")
+        XCTAssertEqual(r.model.archivedRows.map(\.title), ["old plans"])
+        r.model.open(thread: 5, title: "shopping")
+        await awayExpect("the saved messages show") { r.model.transcript.messages.map(\.content) == ["need oat milk", "added oat milk to the list"] }
+        XCTAssertNotNil(r.model.savedChatLine)
+        XCTAssertTrue(r.model.composerOffered, "the composer is there")
+        r.model.stop()
+    }
+
+    func testTheCopyIsNotShownOnASharedScreen() async throws {
+        let phone = Phone()
+        let first = rig(phone, link: onlineLink())
+        _ = await awaitSaved(first) { $0.open != nil }
+        first.model.stop()
+        let down = onlineLink(); down.up = false
+        let r = rig(phone, link: down, shared: Locked(true))
+        await awayExpect("copy read") { r.model.savedCopy != nil }
+        XCTAssertTrue(r.model.rows.isEmpty)
+        XCTAssertNil(r.model.savedCopyLine)
+        r.model.stop()
+    }
+
+    // MARK: 3. sending offline into a saved chat
+
+    func testSendingOfflineIntoASavedChatGoesToTheOutboxForThatChatAndIsNotDelivered() async throws {
+        let phone = Phone()
+        let first = rig(phone, link: onlineLink())
+        first.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(first) { $0.chat(5) != nil }
+        first.model.stop()
+
+        let down = onlineLink(); down.up = false
+        let r = relaunch(phone, link: down)
+        await awayExpect("list") { r.model.rows.count == 2 }
+        r.model.open(thread: 5, title: "shopping")
+        await awayExpect("saved messages") { r.model.transcript.messages.count == 2 }
+        XCTAssertTrue(r.model.send("and eggs"))
+        let kept = await awaitKept(r) { $0.contains { $0.text == "and eggs" } }
+        XCTAssertEqual(kept.first { $0.text == "and eggs" }?.chatId, 5, "waits under the chat it was written in")
+        XCTAssertEqual(down.delivered, 0, "nothing reached the house")
+        // After the app is closed the message is back, unsent, with its tap to send.
+        r.model.stop()
+        let again = relaunch(phone, link: down)
+        again.model.open(thread: 5, title: "shopping")
+        await awayExpect("not sent shows") { again.model.transcript.messages.contains { $0.content == "and eggs" && $0.notSent != nil } }
+        XCTAssertEqual(down.delivered, 0)
+        again.model.stop()
+    }
+
+    // MARK: 4. wipes
+
+    private func assertWiped(_ r: Rig, _ what: String, file: StaticString = #filePath, line: UInt = #line) async {
+        await r.copy.submit { _ in () }.value
+        let snap = await r.copy.submit { $0.load(Self.server) }.value
+        XCTAssertNil(snap, "\(what): the copy is empty", file: file, line: line)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: r.phone.dirCopy.appendingPathComponent("copy").path),
+                       "\(what): no file left", file: file, line: line)
+    }
+
+    private func savedRig() async -> Rig {
+        let r = rig(link: onlineLink())
+        r.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(r) { $0.open != nil && $0.chat(5) != nil }
+        r.model.stop()
+        return r
+    }
+
+    func testTurningChatFromAwayOffOrForgettingTheHouseWipesIt() async throws {
+        let r = await savedRig()
+        XCTAssertTrue(r.keys.wipe(server: Self.server))
+        await assertWiped(r, "keys wiped for the house")
+    }
+
+    func testTheKeysGoingForAnyReasonWipesIt() async throws {
+        let r = await savedRig()
+        // The re-enrolment path keeps the unsent messages; the saved copy goes anyway.
+        _ = r.keys.wipe(server: Self.server, keepMessages: true)
+        await assertWiped(r, "keys removed, messages kept")
+    }
+
+    func testAnotherEnrolmentNeverReadsTheOldCopy() async throws {
+        let r = await savedRig()
+        _ = r.phone.enrol(r.keys)   // new keys, as after a re-enrolment, without a wipe signal
+        r.keys.keysRemoved = nil
+        let snap = await r.copy.submit { $0.load(Self.server) }.value
+        XCTAssertNil(snap)
+        await assertWiped(r, "enrolment replaced")
+    }
+
+    func testAChangedHouseIdentityNeverReadsTheOldCopy() async throws {
+        let phone = Phone()
+        let store = InMemoryShellStore(serverURL: Self.server, token: "t")
+        let key = try XCTUnwrap(IdentityGate.pinKey(Self.server))
+        store.pin(key, ServerIdentity.Pin(publicKey: "k1", fingerprint: "SHA256:one"))
+        let keys = AwayKeyStore(items: phone.awayKeychain)
+        let e = phone.enrol(keys)
+        let copy = AwayChatCopy(dir: phone.dirCopy, sealer: KeychainAwayKeptSealer(items: phone.copyKeychain), clock: { phone.clock })
+        let pin = Locked("SHA256:one")
+        copy.setBinding { _ in AwayChatCopy.binding(of: e, pin: pin.withLock { $0 }) }
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "shopping")]), wipesSeen: copy.wipes))
+        XCTAssertNotNil(copy.load(Self.server))
+        pin.withLock { $0 = "SHA256:two" }
+        XCTAssertNil(copy.load(Self.server))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
+    }
+
+    func testThePhoneChangingHandsWipesIt() async throws {
+        let r = await savedRig()
+        r.container.awayCopy.forgetAll()
+        await assertWiped(r, "not me")
+    }
+
+    func testAFetchThatBeganBeforeAWipeNeverWritesAfterIt() async throws {
+        let quiet = onlineLink()
+        quiet.up = false   // the model's own reads save nothing
+        let r = rig(link: quiet)
+        let seen = r.copy.wipes
+        r.copy.forget()
+        XCTAssertFalse(r.copy.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "shopping")]), wipesSeen: seen))
+        await assertWiped(r, "late write")
+        r.model.stop()
+    }
+
+    func testACopyOlderThanThirtyDaysIsDropped() async throws {
+        let r = await savedRig()
+        r.phone.clock += (AwayChatCopy.keepDays + 1) * 24 * 60 * 60 * 1000
+        await assertWiped(r, "expired")
+    }
+
+    func testAChangeOfThePersonSignedInWipesIt() async throws {
+        for change in [("another person is picked", "8" as String?), ("the person signs out", nil)] {
+            let r = rig(link: onlineLink())
+            let person = Locked<String?>("7")
+            r.container.attachAwayCopyPerson { _ in person.withLock { $0 } }
+            r.model.open(thread: 5, title: "shopping")
+            _ = await awaitSaved(r) { $0.open != nil && $0.chat(5) != nil }
+            r.model.stop()
+            person.withLock { $0 = change.1 }
+            let snap = await r.copy.submit { $0.load(Self.server) }.value
+            XCTAssertNil(snap, "\(change.0): another person never reads it")
+            await assertWiped(r, change.0)
+        }
+    }
+
+    func testTheCopyIsBoundToThePersonAndSurvivesTheSamePerson() async throws {
+        let r = rig(link: onlineLink())
+        let person = Locked<String?>("7")
+        r.container.attachAwayCopyPerson { _ in person.withLock { $0 } }
+        r.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(r) { $0.open != nil }
+        r.model.stop()
+        let again = await r.copy.submit { $0.load(Self.server) }.value
+        XCTAssertNotNil(again)
+    }
+
+    func testAChatDeletedAtTheHouseDisappearsFromTheCopy() async throws {
+        let phone = Phone()
+        let first = rig(phone, link: onlineLink())
+        first.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(first) { $0.open != nil && $0.archived != nil && $0.chat(5) != nil }
+        first.model.stop()
+        let link = onlineLink()
+        link.threadRows = [Self.chat(6, "garden")]   // chat 5 and 7 were deleted
+        let r = relaunch(phone, link: link)
+        let snap = await awaitSaved(r) { $0.open?.threads.map(\.id) == [6] && $0.archived?.threads.isEmpty == true }
+        XCTAssertNil(snap?.chat(5), "its saved messages went with it")
+        XCTAssertEqual(snap?.open?.threads.map(\.title), ["garden"], "replaced outright, not merged")
+        r.model.stop()
+    }
+
+    func testTheCopyStaysUnderItsSizeCapDroppingTheOldestReadChatsFirst() async throws {
+        let quiet = onlineLink(); quiet.up = false
+        let r = rig(link: quiet)
+        let copy = r.copy
+        let list = ChatThreadList(threads: (1...25).map { Self.chat(Int64($0), "chat \($0)") })
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, list, wipesSeen: copy.wipes))
+        let big = String(repeating: "x", count: 7_900)
+        for id in 1...25 {
+            r.phone.clock += 1000
+            let msgs = (1...30).map { Self.said(Int64($0), "user", big) }
+            XCTAssertTrue(copy.saveChat(Self.server, id: Int64(id), ChatMessageList(messages: msgs), wipesSeen: copy.wipes))
+        }
+        let snap = try XCTUnwrap(copy.load(Self.server))
+        XCTAssertLessThanOrEqual(snap.chats.count, AwayChatCopy.maxChats)
+        XCTAssertNotNil(snap.chat(25), "the newest read stays")
+        XCTAssertNil(snap.chat(1), "the oldest read went")
+        let bytes = try JSONEncoder().encode(snap)
+        XCTAssertLessThanOrEqual(bytes.count, AwayChatCopy.maxJSONChars)
+        r.model.stop()
+    }
+
+    // MARK: 5. sealed
+
+    func testNothingOnDiskIsInTheClear() async throws {
+        let r = await savedRig()
+        _ = await saved(r)
+        let files = try FileManager.default.contentsOfDirectory(atPath: r.phone.dirCopy.path)
+        XCTAssertEqual(files, ["copy"], "one file, no temp file left")
+        let bytes = try Data(contentsOf: r.phone.dirCopy.appendingPathComponent("copy"))
+        XCTAssertGreaterThan(bytes.count, 100)
+        for word in ["oat milk", "shopping", "garden", "old plans", "snippet", "2026-12-28", "192.168"] {
+            XCTAssertNil(bytes.range(of: Data(word.utf8)), "\(word) is in the clear on disk")
+        }
+        // It does open under its own key and nowhere else.
+        let other = KeychainAwayKeptSealer(items: InMemoryKeychain())
+        XCTAssertThrowsError(try other.open(bytes, context: AwayChatCopy.context))
+        let own = KeychainAwayKeptSealer(items: r.phone.copyKeychain)
+        XCTAssertNoThrow(try own.open(bytes, context: AwayChatCopy.context))
+        XCTAssertThrowsError(try own.open(bytes, context: "another-file"), "bound to its own name")
+    }
+
+    func testTheTypeNeverPrintsWords() {
+        let t = AwayCopyThread(Self.chat(5, "secret title"))
+        let m = AwayCopyMessage(Self.said(1, "user", "secret words"))
+        XCTAssertFalse("\(t) \(m) \(String(reflecting: m))".contains("secret"))
+    }
+
+    // MARK: 6. back online
+
+    func testBackOnlineTheHousesListReplacesTheCopyAndTheLineGoes() async throws {
+        let phone = Phone()
+        let first = rig(phone, link: onlineLink())
+        _ = await awaitSaved(first) { $0.open != nil && $0.archived != nil }
+        first.model.stop()
+
+        let link = onlineLink()
+        link.up = false
+        link.threadRows = [Self.chat(5, "shopping"), Self.chat(6, "garden"), Self.chat(8, "new one")]
+        let r = relaunch(phone, link: link)
+        await awayExpect("saved copy shows") { r.model.savedCopyLine != nil }
+        link.up = true
+        r.model.start()
+        await awayExpect("the house's list is on screen") { r.model.rows.contains { $0.title == "new one" } }
+        XCTAssertNil(r.model.savedCopyLine, "the line goes away")
+        let snap = await awaitSaved(r) { $0.open?.threads.contains { $0.title == "new one" } == true }
+        XCTAssertEqual(snap?.open?.threads.count, 3, "the copy was replaced")
+        r.model.stop()
+    }
+
+    // MARK: helpers
+
+    private func awaitSaved(_ r: Rig, _ ready: @escaping @Sendable (AwayCopySnapshot) -> Bool) async -> AwayCopySnapshot? {
+        var out: AwayCopySnapshot?
+        let end = Date().addingTimeInterval(30)
+        while Date() < end {
+            await r.copy.submit { _ in () }.value
+            out = await r.copy.submit { $0.load(Self.server) }.value
+            if let out, ready(out) { return out }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("the copy never became ready")
+        return out
+    }
+
+    private func awaitKept(_ r: Rig, _ ready: @escaping @Sendable ([KeptMessage]) -> Bool) async -> [KeptMessage] {
+        var out: [KeptMessage] = []
+        let end = Date().addingTimeInterval(30)
+        while Date() < end {
+            out = await r.container.awayKept.submit { $0.forHouse(Self.server) }.value
+            if ready(out) { return out }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("the message never reached the outbox")
+        return out
+    }
+}
