@@ -25,8 +25,9 @@ public enum ChatErrors {
     /// The code whose sentence this app words itself.
     public static let visionModelMissing = "vision_model_missing"
 
-    /// Why a picture cannot be read here (`visionMissingText`,
-    /// `ChatErrors.kt:64`), **without the model's name**. Drawn where a
+    /// Why a picture cannot be read here, worded here **without the model's
+    /// name** (it deliberately differs from Android's `visionMissingText`,
+    /// `ChatErrors.kt:64`, which names it). Drawn where a
     /// picture's refusal belongs: a reply about a picture somebody sent from
     /// the dashboard or from Android still has to say why it failed.
     public static let visionMissingWords =
