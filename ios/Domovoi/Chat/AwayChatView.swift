@@ -42,6 +42,8 @@ struct AwayChatView: View {
     @State private var typed = ""
     /// The composer's focus, so a send or a tap on the conversation can close the keyboard.
     @FocusState private var composerFocused: Bool
+    /// One details sheet for the conversation (see ``ChatConversationView``).
+    @State private var detailsTarget: ChatMessageDetailsTarget?
     @State private var picture: AwayPicture?
     @State private var photoItem: PhotosPickerItem?
     @State private var pickingPhoto = false
@@ -417,7 +419,13 @@ struct AwayChatView: View {
                                     chat: chat,
                                     more: nil,
                                     isLastRow: index == messages.count - 1,
-                                    actions: ChatMoreRowActions(source: { _ in }, draft: { _, _ in }, report: { _ in })
+                                    actions: ChatMoreRowActions(source: { _ in }, draft: { _, _ in }, report: { _ in }),
+                                    onDetails: { shown in
+                                        detailsTarget = ChatMessageDetailsTarget(
+                                            id: shown.ordinal,
+                                            rows: ChatMessageDetails.rows(for: shown, threadID: chat.openThread)
+                                        )
+                                    }
                                 )
                                 if message.waiting { waiting(message, chat) }
                                 // The saved copy couldn't be made (or the picture's): said under it.
@@ -461,6 +469,9 @@ struct AwayChatView: View {
                     .disabled(!chat.canSend)
             }
             composer(chat)
+        }
+        .sheet(item: $detailsTarget) { target in
+            ChatMessageDetailsSheet(rows: target.rows)
         }
         .confirmationDialog(AwayStrings.deleteUnsentTitle, isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }

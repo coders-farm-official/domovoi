@@ -1,4 +1,5 @@
 import XCTest
+import CoreGraphics
 @testable import DomovoiKit
 
 /// The model name is in a message's details and nowhere under the reply
@@ -47,7 +48,7 @@ final class ChatMessageDetailsTests: XCTestCase {
     func testAnUnsavedMessageSaysSo() {
         let m = ChatLiveMessage(role: "assistant", content: "x", pending: true)
         let rows = ChatMessageDetails.rows(for: m, threadID: 9)
-        XCTAssertEqual(rows.last?.value, "thread #9 (not saved yet)")
+        XCTAssertEqual(rows.first(where: { $0.label == "message" })?.value, "thread #9 (not saved yet)")
     }
 
     func testLengthLine() {
@@ -63,12 +64,35 @@ final class ChatMessageDetailsTests: XCTestCase {
         XCTAssertEqual(ChatPrivacyStrings.scopeSignedOutLine, "Signing in as admin shows all chats in the house.")
     }
 
-    func testThePrivacyBandWaitsForTheKeyboardOnAShortScreen() {
-        // Keyboard down: always.
-        XCTAssertTrue(ChatPrivacyRules.showsBand(keyboardHeight: 0, screenHeight: 667))
-        // iPhone SE (667 high) with a 260-point keyboard: 407 left, too little.
-        XCTAssertFalse(ChatPrivacyRules.showsBand(keyboardHeight: 260, screenHeight: 667))
-        // iPhone 14 (844) with a 336-point keyboard: 508 left.
-        XCTAssertTrue(ChatPrivacyRules.showsBand(keyboardHeight: 336, screenHeight: 844))
+    func testThePrivacyBandStepsAsideWithHysteresis() {
+        // Not measured yet, or plenty of room: drawn.
+        XCTAssertTrue(ChatPrivacyRules.showsBand(room: 0, wasShown: false))
+        XCTAssertTrue(ChatPrivacyRules.showsBand(room: 700, wasShown: true))
+        XCTAssertTrue(ChatPrivacyRules.showsBand(room: 700, wasShown: false))
+        // Shown, and the room drops a little: stays until 360.
+        XCTAssertTrue(ChatPrivacyRules.showsBand(room: 380, wasShown: true))
+        XCTAssertFalse(ChatPrivacyRules.showsBand(room: 340, wasShown: true))
+        // Hidden, and the room comes back a little: stays hidden until 420.
+        XCTAssertFalse(ChatPrivacyRules.showsBand(room: 380, wasShown: false))
+        XCTAssertFalse(ChatPrivacyRules.showsBand(room: 410, wasShown: false))
+        XCTAssertTrue(ChatPrivacyRules.showsBand(room: 430, wasShown: false))
+    }
+
+    func testTheHeaderScrollsOnlyWhenTheRoomIsTiny() {
+        XCTAssertFalse(ChatPrivacyRules.headerScrolls(room: 0))
+        XCTAssertFalse(ChatPrivacyRules.headerScrolls(room: 500))
+        XCTAssertTrue(ChatPrivacyRules.headerScrolls(room: 180))
+    }
+
+    func testOnlyADockedRealKeyboardCounts() {
+        let window = CGRect(x: 0, y: 0, width: 393, height: 852)
+        // Docked, 336 high.
+        XCTAssertEqual(KeyboardRules.dockedHeight(frame: CGRect(x: 0, y: 516, width: 393, height: 336), window: window), 336)
+        // Sliding away below the window: nothing.
+        XCTAssertEqual(KeyboardRules.dockedHeight(frame: CGRect(x: 0, y: 852, width: 393, height: 336), window: window), 0)
+        // A floating iPad keyboard: narrow, off the foot.
+        XCTAssertEqual(KeyboardRules.dockedHeight(frame: CGRect(x: 100, y: 400, width: 300, height: 260), window: window), 0)
+        // A hardware keyboard's shortcut bar.
+        XCTAssertEqual(KeyboardRules.dockedHeight(frame: CGRect(x: 0, y: 802, width: 393, height: 50), window: window), 0)
     }
 }

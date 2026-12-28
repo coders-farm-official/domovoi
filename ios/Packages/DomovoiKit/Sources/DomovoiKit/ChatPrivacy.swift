@@ -155,16 +155,30 @@ public enum ChatPrivacyRules {
     /// admins only (``ChatCaller``).
     public static func offersScope(adminSignedIn: Bool) -> Bool { adminSignedIn }
 
-    /// The least height the conversation needs left over, with the keyboard
-    /// up, for the privacy band (the "Private" line and the share card) to
-    /// stay above it. Below that the band waits until the keyboard is down:
-    /// on an iPhone SE it is most of what is left (finding 10).
-    public static let bandMinimumHeightWithKeyboard: Double = 480
+    /// The room (points of height the conversation is given, measured from
+    /// the layout, so the keyboard and the safe areas are already out of it)
+    /// below which the privacy band steps aside, and the room it needs to
+    /// come back. The gap is the hysteresis: a keyboard opening and closing
+    /// on a small phone (a 13 mini sits near the line) must not flip the band
+    /// back and forth.
+    public static let bandHideBelow: Double = 360
+    public static let bandShowFrom: Double = 420
 
-    /// Whether the privacy band is drawn: always with the keyboard down, and
-    /// with it up only where the screen has room for both.
-    public static func showsBand(keyboardHeight: Double, screenHeight: Double) -> Bool {
-        keyboardHeight <= 0 || screenHeight - keyboardHeight >= bandMinimumHeightWithKeyboard
+    /// Whether the privacy band is drawn, given the conversation's measured
+    /// room and whether it was drawn a moment ago. 0 is "not measured yet":
+    /// drawn.
+    public static func showsBand(room: Double, wasShown: Bool) -> Bool {
+        if room <= 0 { return true }
+        return wasShown ? room >= bandHideBelow : room >= bandShowFrom
+    }
+
+    /// Below this much room the pinned header goes into the scroll instead,
+    /// so the composer always stays on screen (a short phone in landscape,
+    /// keyboard up).
+    public static let headerScrollsBelow: Double = 300
+
+    public static func headerScrolls(room: Double) -> Bool {
+        room > 0 && room < headerScrollsBelow
     }
 
     /// Whether the list says that signing in as admin shows every chat in

@@ -16,7 +16,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   card no longer cover the first message, and the line wraps instead of
   ending in "…". The model's name is gone from under each reply: press and
   hold a message and choose **details** to see it, with when it was sent and
-  how long it is. Without an admin sign-in the chat list now says that
+  how long it is. VoiceOver users get **details** and **copy** as actions
+  on each message. Without an admin sign-in the chat list now says that
   signing in as admin shows all chats in the house, with a link to sign in,
   where the switch used to vanish.
 
