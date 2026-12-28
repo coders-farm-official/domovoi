@@ -74,10 +74,19 @@ final class RoomMicStateTests: XCTestCase {
     /// A `ready` said and handled: the engine's own `ready` flag, then the
     /// frames it sends on it (`volume_status` goes last of the ones it
     /// always sends).
+    ///
+    /// With `health` listed, `onReady` also sends the battery at once, but
+    /// from the health queue, so it can land after anything the test does
+    /// next. Wait for that report too, so a test that asks which frame went
+    /// last never sees it arrive late.
     private func sayReady(_ r: Rig, _ s: FakeRoomSocket, _ features: [String]) {
         let before = s.all("volume_status").count
+        let healthBefore = s.all("health").count
         s.say(Self.ready(features))
         waitFor("ready handled") { r.engine.ready && s.all("volume_status").count > before }
+        if features.contains("health") {
+            waitFor("the battery said at ready") { s.all("health").count > healthBefore }
+        }
     }
 
     // MARK: - the hello
