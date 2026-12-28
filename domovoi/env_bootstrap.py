@@ -334,6 +334,8 @@ def repair_env_file(
             fh.write(_repair_block(values, "\n").lstrip("\n").encode("utf-8"))
         return RepairResult(env_path, tuple(values), created=True)
 
+    # A power cut's zero bytes stay where they are: they are how the core and
+    # the web backend know the file is damaged (domovoi/settings_file.py).
     text = data.decode("utf-8", errors="replace")
     missing = missing_helper_secrets(text)
     if not missing:

@@ -56,6 +56,8 @@ const DP_TRY_TIMEOUT_MS = 8000;
 const DP_TRY_AGAIN_MS = 30000;
 const DP_TRIES = 20;
 const dpTryToken = async (candidate) => {
+  // Not sent to whatever else answers here: that counts as no answer.
+  if (typeof _houseNeeds === 'function' && _houseNeeds(false) && !(await House.check(false))) return 0;
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), DP_TRY_TIMEOUT_MS);
   try {

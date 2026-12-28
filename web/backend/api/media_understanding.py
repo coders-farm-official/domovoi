@@ -124,7 +124,8 @@ async def get_state() -> dict[str, Any]:
         lambda: (model_place.library_state("vision"), model_place.library_state("qa")))
     return {
         # Said on the card: what the chosen model server is not given.
-        "not_sent": None if all(states) else (
+        # With AI off nothing is asked or sent, so there is nothing to say here.
+        "not_sent": None if all(states) or ai_features.turned_off() else (
             "The AI model you chose isn't one in your home, so Domovoi doesn't send it your "
             "photos or videos: picture descriptions and video summaries are skipped."
         ) if False in states else (

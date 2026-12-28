@@ -33,6 +33,7 @@ const fs = require('fs');
 const vm = require('vm');
 const staticDir = process.argv[2];
 const mutate = process.argv[3] === 'mutant';
+const ungated = process.argv[3] === 'ungated';
 let authSrc = fs.readFileSync(staticDir + '/auth.js', 'utf8');
 const dataSrc = fs.readFileSync(staticDir + '/data.js', 'utf8');
 if (mutate) {
@@ -43,6 +44,12 @@ if (mutate) {
   };
   cut('const key = (name) => {', 'const key = (name) => name;\n  const unusedKey = (name) => {');
   cut('const move = (h, overwrite) => {', 'const move = (h, overwrite) => {\n    if (h) return;');
+}
+if (ungated) {
+  // The open-tab gate removed: nothing is ever asked again before a send.
+  const from = 'const needs = (writes) => asks && (!!writes || !safe());';
+  if (!authSrc.includes(from)) throw new Error('nothing to remove: ' + from);
+  authSrc = authSrc.replace(from, 'const needs = () => false;');
 }
 
 const A = 'a'.repeat(32), B = 'b'.repeat(32);
@@ -79,12 +86,13 @@ const load = async (storage, net, opts = {}) => {
   const calls = [];
   const sockets = [];
   const timers = [];
+  const beats = [];
   const listeners = {};
   const session = makeStorage();
   const state = { reloads: 0 };
   const fetch = async (url, o = {}) => {
     const h = o.headers || {};
-    calls.push({ url, house: net.house, credentials: o.credentials || 'same-origin', headers: h });
+    calls.push({ url, house: net.house, credentials: o.credentials || 'same-origin', headers: h, redirect: o.redirect });
     if (net.house === 'down') throw new TypeError('Failed to fetch');
     const house = HOUSES[net.house];
     const path = url.replace(/^https?:\/\/[^/]+/, '').split('?')[0];
@@ -93,9 +101,24 @@ const load = async (storage, net, opts = {}) => {
       headers: { get: () => null },
       text: async () => JSON.stringify(body), json: async () => body,
     });
+    if (path === '/api/health') {
+      if (net.healthFails) throw new TypeError('Failed to fetch');
+      return reply(200, { db_reachable: !net.dbDown });
+    }
     if (path === '/api/house') {
+      if (net.dbDown) return reply(503, { detail: 'the database did not answer' });
       if (net.silent && o.credentials === 'include') throw new TypeError('Failed to fetch');
       if (net.older) return reply(404, { detail: 'Not Found' });
+      // A redirect off this origin: followed, the browser refuses the page.
+      if (net.answer === 'redirect') {
+        if (o.redirect !== 'manual') throw new TypeError('Failed to fetch');
+        return { ...reply(0, {}), type: 'opaqueredirect' };
+      }
+      if (net.answer === 'error') return reply(502, { detail: 'bad gateway' });
+      if (net.answer === 'html') {
+        return { ...reply(200, {}), json: async () => JSON.parse('<html>sign in</html>') };
+      }
+      if (net.answer === 'noid') return reply(200, { hello: 'there' });
       return reply(200, {
         house_id: house.id,
         known_browser: o.credentials === 'include' && (net.knows === net.house
@@ -108,6 +131,10 @@ const load = async (storage, net, opts = {}) => {
     }
     if (net.status) return reply(net.status, { detail: 'broken' });
     const tok = h['X-Device-Token'];
+    // From outside the home everything but the open routes wants a credential.
+    if (net.outside && tok !== house.token) {
+      return reply(401, { detail: 'You are connecting from outside your home network.', code: 'outside_home' });
+    }
     if (tok !== house.token && !net.unclaimed) {
       return reply(401, { detail: 'X-Device-Token or admin session required' });
     }
@@ -116,25 +143,47 @@ const load = async (storage, net, opts = {}) => {
   class WebSocket {
     constructor(url, protocols) {
       this.url = url; this.protocols = protocols || []; this.sent = []; this.handlers = {};
+      this.listeners = {}; this.closed = false;
       sockets.push(this);
     }
-    addEventListener(ev, fn) { this.handlers[ev] = fn; }
+    addEventListener(ev, fn) {
+      (this.listeners[ev] = this.listeners[ev] || []).push(fn);
+      this.handlers[ev] = (a) => this.listeners[ev].forEach((f) => f(a));
+    }
     send(frame) { this.sent.push(frame); }
+    close() {
+      if (this.closed) return;
+      this.closed = true;
+      if (this.handlers.close) this.handlers.close();
+    }
   }
+  // Just enough of a page for the card.
+  const node = (tag) => {
+    const n = { tag, style: {}, children: [], attrs: {}, textContent: '', inert: false, on: {}, parent: null };
+    n.appendChild = (c) => { c.parent = n; n.children.push(c); return c; };
+    n.setAttribute = (k, v) => { n.attrs[k] = v; };
+    n.addEventListener = (ev, fn) => { n.on[ev] = fn; };
+    n.remove = () => { if (n.parent) n.parent.children = n.parent.children.filter((c) => c !== n); };
+    return n;
+  };
+  const body = node('body');
+  const root = node('div');
+  body.appendChild(root);
   const window = {
     location: { host: 'domovoi.local', hostname: 'domovoi.local', protocol: 'http:',
                 reload: () => { state.reloads += 1; } },
     addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
-    removeEventListener() {},
+    removeEventListener: (ev, fn) => { listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn); },
     DomovoiAsksHouse: !opts.noFlag,
   };
   if (opts.app) window.DomovoiSheetHost = {};
   const sandbox = {
     window, console, fetch, WebSocket, localStorage: storage, sessionStorage: session,
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    setInterval: (fn) => { beats.push(fn); return beats.length; }, clearInterval() {},
     clearTimeout() {}, URL, AbortController, navigator: { userAgent: 'harness' },
     document: {
-      visibilityState: 'visible',
+      visibilityState: 'visible', body, createElement: node,
       addEventListener: (ev, fn) => { (listeners['doc:' + ev] = listeners['doc:' + ev] || []).push(fn); },
     },
   };
@@ -146,15 +195,36 @@ const load = async (storage, net, opts = {}) => {
   // is now that unluckiest one, and the old id has capitals, which
   // Math.random().toString(36) never makes.
   vm.runInContext('Math.random = () => 10 / 35;', sandbox);
+  // The clock can be moved on (the age of the last answer).
+  vm.runInContext('const realNow = Date.now; var skew = 0; Date.now = () => realNow() + skew;', sandbox);
   vm.runInContext(authSrc, sandbox, { filename: 'auth.js' });
   vm.runInContext(dataSrc, sandbox, { filename: 'data.js' });
   const run = (code) => vm.runInContext(code, sandbox);
   const Auth = run('Auth');
   Auth.ready();
   await settle();
+  const all = (n) => [n, ...n.children.flatMap(all)];
   const page = {
     w: window, Auth, calls, sockets, run, storage,
     reloads: () => state.reloads,
+    card: () => body.children.find((c) => c.id === 'house-hold') || null,
+    rootInert: () => root.inert,
+    async click(label) {
+      const b = all(page.card()).find((n) => n.tag === 'button' && n.textContent === label);
+      if (!b) throw new Error('no button ' + label);
+      b.on.click();
+      await settle();
+    },
+    later: async (ms) => { run('skew += ' + ms); },
+    async beat() { beats.forEach((fn) => fn()); await settle(); },
+    hidden(on) { sandbox.document.visibilityState = on ? 'hidden' : 'visible'; },
+    // A key pressed on the page: was it kept from the page's shortcuts?
+    key_(k) {
+      const e = { key: k, target: root, stopped: false, prevented: false,
+                  stopPropagation() { this.stopped = true; }, preventDefault() { this.prevented = true; } };
+      (listeners.keydown || []).forEach((fn) => fn(e));
+      return e.stopped && !e.prevented;      // the browser keeps its own keys
+    },
     key: (name) => run('House').key(name),
     async post(path = '/api/x') {
       let out;
@@ -372,8 +442,218 @@ const scenarios = {
     await p.runTimers();
     const posted = await p.post();
     const later = p.calls.slice(before);
-    return { first, sockets: p.sockets.length, posted, reloads: p.reloads(),
+    const card = !!p.card(), inert = p.rootInert(), held = p.sockets.length;
+    // The house comes back: the card goes by itself and the page carries on.
+    net.house = 'A';
+    await p.runTimers();
+    await p.runTimers();
+    const again = await p.post();
+    return { first, sockets: held, posted, reloads: p.reloads(), card, inert, again,
+             cleared: !p.card() && !p.rootInert(),
              later: later.map((c) => [c.url, c.credentials, Object.keys(c.headers)]) };
+  },
+  // What answers at the address while the tab is open: another id, no id,
+  // no such route, or nothing readable. Only the last is "can't reach".
+  async answerers() {
+    const run = async (change) => {
+      const net = { house: 'A' };
+      const p = await load(makeStorage(OLD), net);
+      await p.socket();
+      Object.assign(net, change);
+      const before = p.calls.length;
+      await p.later(11000);                 // the last answer is old now
+      let read = 'ok';
+      try { await p.run('apiGet')('/api/y'); } catch (e) { read = 'unreachable'; }
+      await settle();
+      const posted = await p.post();
+      return { read, posted, card: !!p.card(), reloads: p.reloads(), leaked: leaked({
+        calls: p.calls.slice(before), sockets: [] }),
+        closed: p.sockets.every((s) => s.closed) };
+    };
+    return {
+      other: await run({ house: 'B' }), noid: await run({ answer: 'noid' }),
+      older: await run({ older: true }), error: await run({ answer: 'error' }),
+      html: await run({ answer: 'html' }),
+    };
+  },
+  // The beat: it asks in view, not out of view unless something plays; and
+  // offline or online events make the next read ask.
+  async beat_and_events() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    const asked = () => p.calls.filter((c) => c.url === '/api/house').length;
+    let n = asked();
+    await p.beat();
+    const inView = asked() - n;
+    p.hidden(true);
+    n = asked();
+    await p.beat();
+    const hidden = asked() - n;
+    p.run('House').keepAsking(() => true);
+    await p.beat();
+    const playing = asked() - n - hidden;
+    p.hidden(false);
+    await p.fire('offline');
+    n = asked();
+    await p.run('apiGet')('/api/y').catch(() => {});
+    const offline = asked() - n;
+    n = asked();
+    await p.fire('online');
+    const online = asked() - n;
+    net.house = 'B';
+    await p.beat();
+    const card = !!p.card();
+    const quiet = p.key_(' ');
+    net.house = 'A';
+    await p.beat();
+    return { inView, hidden, playing, offline, online, card, quiet, after: p.key_(' '), cleared: !p.card() };
+  },
+  // Another tab picks a different server: this one keeps asking and sending
+  // where it loaded.
+  async other_tab_switched() {
+    const storage = makeStorage(OLD);
+    const p = await load(storage, { house: 'A' });
+    storage.setItem('domovoi-server', 'http://other.local:6369');
+    const before = p.calls.length;
+    try { await p.Auth.login('a-password-typed-here'); } catch (e) { /* the fake house says what it says */ }
+    await p.Auth.refreshStatus();
+    await p.post();
+    return { urls: p.calls.slice(before).map((c) => c.url) };
+  },
+  // Heard again after a hold: told once, for the card and for silence alike.
+  async heard_again() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    p.run('var backs = 0; House.onBack(() => { backs += 1; });');
+    const seen = [];
+    for (const house of ['A', 'B', 'A', 'A', 'down', 'A']) {
+      net.house = house;
+      await p.beat();
+      seen.push(p.run('backs'));
+    }
+    return { seen };
+  },
+  // An ordinary failed health read is not a hold: no second, bare read.
+  async health_fails() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    net.healthFails = true;
+    let got = 'ok';
+    try { await p.run('apiFetch')('/api/health'); } catch (e) { got = 'failed'; }
+    await settle();
+    return { got, reads: p.calls.filter((c) => c.url === '/api/health').length };
+  },
+  // An outside_home refusal is the house answering: no card, one prompt by
+  // itself, nothing sent again, and the words go once the browser is home.
+  async outside_home() {
+    const net = { house: 'A', outside: true };
+    const p = await load(makeStorage({}), net);
+    const get = async (opts) => { await p.run('apiGet')('/api/y', opts).catch(() => {}); await settle(); };
+    await get({ quiet: true });
+    const first = { prompt: p.Auth.pairModalOpen, outside: p.Auth.outsideHome, card: !!p.card() };
+    p.Auth.closePairModal();
+    await get({ quiet: true });
+    await get();
+    const again = p.Auth.pairModalOpen;
+    const sends = (path) => p.calls.filter((c) => c.url === path).length;
+    const reads = sends('/api/y');
+    await p.post();
+    await p.beat();
+    await p.beat();
+    const writes = sends('/api/x');
+    // A read that succeeds proves nothing (from outside a cookie alone
+    // reads); a change that succeeds does.
+    p.Auth.closePairModal();
+    net.outside = false;
+    net.unclaimed = true;
+    await get({ quiet: true });
+    const afterRead = p.Auth.outsideHome;
+    await p.post();
+    const home = p.Auth.outsideHome;
+    // And so does the ordinary refusal of an unpaired browser at home.
+    net.outside = true;
+    net.unclaimed = false;
+    await get({ quiet: true });
+    net.outside = false;
+    await p.post();
+    return { first, again, writes, reads, card: !!p.card(), reloads: p.reloads(), afterRead, home,
+             refusedAtHome: p.Auth.outsideHome };
+  },
+  // A redirected /api/house: said so, nothing sent, gone when it answers.
+  async redirected() {
+    const net = { house: 'A', answer: 'redirect' };
+    const p = await load(makeStorage({}), net);
+    const title = () => (p.card() ? p.card().attrs['aria-label'] : null);
+    const answer = async (how) => { net.answer = how; await p.runTimers(); await p.beat(); return title(); };
+    const first = title();
+    const held = await p.post();
+    const sent = p.calls.filter((c) => c.url !== '/api/house' && c.url !== '/api/health').length;
+    const back = await answer(undefined);
+    const again = await answer('redirect');
+    net.house = 'B';
+    const other = await answer(undefined);
+    // The token probes don't follow a redirect either.
+    const q = await load(makeStorage(OLD), { house: 'A' });
+    const probes = q.calls.filter((c) => c.credentials === 'omit' && c.url !== '/api/house');
+    return { first, held, sent, back, again, other, reloads: p.reloads(),
+             probes: probes.map((c) => [c.url, c.redirect]) };
+  },
+  // The reload after a person's things are cleared waits for this house.
+  async claim_reload() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage({}), net);
+    const Babel = require(staticDir + '/vendor/babel/babel.min.js');
+    p.run('var React = {};');
+    p.run(Babel.transform(fs.readFileSync(staticDir + '/claim_approval.jsx', 'utf8'), { presets: ['react'] }).code);
+    await p.run('claimBlockingReload')('Sam');
+    const go = async (house) => { net.house = house; await p.runTimers(); return p.reloads(); };
+    const other = await go('B');
+    const card = !!p.card();
+    const recent = p.key('domovoi-player-recent');
+    p.storage.setItem(recent, '[1]');      // written back while it waits
+    const down = await go('down');
+    await go('A');
+    const home = await go('A');
+    return { other, card, down, home, recent: p.storage.getItem(recent) };
+  },
+  // A change is asked about even right after the last answer.
+  async write_asks_first() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    net.house = 'B';
+    const before = p.calls.length;
+    const posted = await p.post();
+    return { posted, urls: p.calls.slice(before).map((c) => c.url), leaked: leaked(p, before), card: !!p.card() };
+  },
+  // While held, a socket opened by anything gets no token and is closed.
+  async sockets_held() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    p.run('new WebSocket("ws://domovoi.local/x", ["token-A"])');
+    const good = p.sockets[p.sockets.length - 1];
+    net.house = 'B';
+    await p.post();
+    p.run('new WebSocket("ws://domovoi.local/x", ["token-A"])');
+    const bad = p.sockets[p.sockets.length - 1];
+    return { good: good.closed, offered: bad.protocols, closed: bad.closed };
+  },
+  // Only the person reloads into what answers, and is asked twice.
+  async open_whats_here() {
+    const net = { house: 'A' };
+    const p = await load(makeStorage(OLD), net);
+    net.house = 'B';
+    await p.post();
+    await p.click('Open what\u2019s here');
+    const once = p.reloads();
+    const before = p.calls.length;
+    await p.click('Yes, open it');
+    await p.post();
+    return { once, twice: p.reloads(), after: p.calls.slice(before).map((c) => c.url) };
+  },
+  // Only a tag of this browser's own goes into addresses.
+  async cache_tag() {
+    const p = await load(makeStorage({}), { house: 'B' });
+    return { tag: p.run('House').cacheTag(), again: p.run('House').cacheTag() };
   },
   // Back from another tab or a sleep: asked again before anything goes.
   async visibility() {
@@ -382,8 +662,10 @@ const scenarios = {
     net.house = 'B';
     const before = p.calls.length;
     await p.fire('doc:visibilitychange');
+    try { await p.run('apiGet')('/api/y'); } catch (e) { /* held */ }
     await p.post();
-    return { later: p.calls.slice(before).map((c) => c.url), leaked: leaked(p, before), reloads: p.reloads() };
+    return { later: p.calls.slice(before).map((c) => c.url), leaked: leaked(p, before), reloads: p.reloads(),
+             card: !!p.card() };
   },
   // No answer: nothing credentialed until there is one.
   async no_answer() {
@@ -397,7 +679,20 @@ const scenarios = {
     net.house = 'A';
     await p.runTimers();
     await p.runTimers();
-    return { posted, quiet, sockets, reloads: p.reloads() };
+    const after = await p.post();
+    return { posted, quiet, sockets, after, reloads: p.reloads() };
+  },
+  // A web server restarted with its database down can't say which house it
+  // is: the health read still goes, naming nobody.
+  async database_down() {
+    const p = await load(makeStorage(OLD), { house: 'A', dbDown: true });
+    let got = null;
+    p.run('apiFetch')('/api/health').then((r) => { got = r; }, () => { got = 'failed'; });
+    await settle();
+    const posted = await p.post();
+    const health = p.calls.filter((c) => c.url === '/api/health')
+      .map((c) => [c.credentials, Object.keys(c.headers)]);
+    return { got, posted, health, leaked: leaked(p) };
   },
   // What a browser with nothing stored calls itself here.
   async fresh_id() {
@@ -426,7 +721,8 @@ const scenarios = {
 
 NAMES = ("walk,refused_first,token_changed_same_house,rescued_at_pairing,shared_id,unpaired_elsewhere,adoption,older,"
          "open_tab,visibility,no_answer,in_app,not_a_refusal,claimed_unknown,switcher,"
-         "no_answer_at_pairing,fresh_id")
+         "no_answer_at_pairing,database_down,fresh_id,answerers,write_asks_first,redirected,claim_reload,outside_home,heard_again,health_fails,other_tab_switched,"
+         "sockets_held,beat_and_events,open_whats_here,cache_tag")
 
 
 def _run(tmp_path: Path, mode: str, names: str) -> dict:
@@ -508,22 +804,148 @@ def test_an_open_tab_sends_nothing_to_another_house(results) -> None:
     r = results["open_tab"]
     assert r["sockets"] == r["first"], "no reconnect to the other house"
     assert r["posted"] == "unreachable"
-    assert r["reloads"] >= 1
+    assert r["reloads"] == 0, "the tab never reloads itself into what answers"
+    assert r["card"] is True and r["inert"] is True
     assert {(u, c) for u, c, _ in r["later"]} == {("/api/house", "omit")}
     assert all(not headers for _, _, headers in r["later"])
+    assert r["cleared"] is True and r["again"] == "ok", "the right house clears the card by itself"
 
 
 def test_coming_back_asks_first(results) -> None:
     r = results["visibility"]
     assert set(r["later"]) == {"/api/house"}
-    assert r["leaked"] == [] and r["reloads"] >= 1
+    assert r["leaked"] == [] and r["reloads"] == 0 and r["card"] is True
 
 
 def test_nothing_credentialed_before_an_answer(results) -> None:
     r = results["no_answer"]
     assert r["posted"] == "unreachable" and r["sockets"] == 0
     assert r["quiet"] and all(u == "/api/house" and c == "omit" and n == 0 for u, c, n in r["quiet"])
-    assert r["reloads"] >= 1, "a page rendered without an answer starts again with one"
+    assert r["reloads"] == 0 and r["after"] == "ok"
+
+
+@pytest.mark.parametrize("who", ["other", "noid", "older"])
+def test_anything_but_this_house_s_id_holds_everything(results, who: str) -> None:
+    r = results["answerers"][who]
+    assert r["read"] == r["posted"] == "unreachable"
+    assert r["card"] is True and r["closed"] is True and r["reloads"] == 0 and r["leaked"] == []
+
+
+@pytest.mark.parametrize("who", ["error", "html"])
+def test_an_unreadable_answer_is_cant_reach_not_another_house(results, who: str) -> None:
+    r = results["answerers"][who]
+    assert r["read"] == r["posted"] == "unreachable"
+    assert r["card"] is False and r["reloads"] == 0 and r["leaked"] == []
+
+
+def test_the_beat_and_the_events_ask_and_keys_stay_quiet(results) -> None:
+    r = results["beat_and_events"]
+    assert r["inView"] == 1 and r["hidden"] == 0 and r["playing"] == 1
+    assert r["offline"] >= 1 and r["online"] >= 1
+    assert r["card"] is True and r["quiet"] is True
+    assert r["cleared"] is True and r["after"] is False
+
+
+def test_a_paused_player_cannot_be_resumed_under_the_card() -> None:
+    src = (STATIC / "player.jsx").read_text(encoding="utf-8")
+    body = src[src.index("  function play() {"):src.index("  function pause() {")]
+    assert "House.foreign()) return;" in body
+
+
+def test_a_server_picked_in_another_tab_does_not_move_this_one(results) -> None:
+    urls = results["other_tab_switched"]["urls"]
+    assert "/api/auth/login" in urls
+    assert not [u for u in urls if "other.local" in u]
+
+
+def test_the_page_is_told_once_when_the_house_is_heard_again(results) -> None:
+    assert results["heard_again"]["seen"] == [0, 0, 1, 1, 1, 2]
+
+
+def test_an_ordinary_failed_health_read_is_not_read_again_bare(results) -> None:
+    assert results["health_fails"] == {"got": "failed", "reads": 1}
+
+
+def test_an_unsent_sheet_is_sent_when_the_house_is_back() -> None:
+    # (The sheet save carries its base version, so a newer copy is a
+    # conflict. The document save has none: it is not resent by itself.)
+    src = (STATIC / "sheet_editor.jsx").read_text(encoding="utf-8")
+    assert "House.onBack(" in src
+    assert "!unsentRef.current || metaRef.current.conflict || resentRef.current >= 3) return;" in src
+    assert "House.onBack" not in (STATIC / "doc_editor.jsx").read_text(encoding="utf-8")
+
+
+def test_failed_reads_are_made_again_when_the_house_is_back() -> None:
+    src = (STATIC / "data.js").read_text(encoding="utf-8")
+    assert src.count("useRetryWhenBack(error, reread);") == 2
+
+
+def test_a_redirected_question_is_said_and_holds_everything(results) -> None:
+    r = results["redirected"]
+    cant = "This page can\u2019t tell which house this is"
+    assert r["first"] == cant and r["again"] == cant
+    assert r["held"] == "unreachable" and r["sent"] == 0
+    assert r["back"] is None and r["reloads"] == 0
+    assert r["other"] == "This isn\u2019t the house this page was opened on"
+    assert ["/api/satellites", "manual"] in r["probes"]
+    assert {how for _, how in r["probes"]} == {"manual"}
+
+
+def test_the_reload_after_clearing_waits_for_this_house(results) -> None:
+    assert results["claim_reload"] == {"other": 0, "card": True, "down": 0, "home": 1, "recent": None}
+
+
+def test_outside_home_is_the_house_answering_and_asks_once(results) -> None:
+    r = results["outside_home"]
+    assert r["first"] == {"prompt": True, "outside": True, "card": False}
+    assert r["again"] is False, "a read never opens the prompt a second time"
+    assert r["writes"] == 1 and r["reads"] == 3, "nothing is sent again by itself"
+    assert r["card"] is False and r["reloads"] == 0
+    assert r["afterRead"] is True and r["home"] is False and r["refusedAtHome"] is False
+
+
+def test_a_change_is_asked_about_first(results) -> None:
+    r = results["write_asks_first"]
+    assert r["posted"] == "unreachable" and set(r["urls"]) == {"/api/house"}
+    assert r["leaked"] == [] and r["card"] is True
+
+
+def test_the_write_check_fails_without_the_gate(tmp_path) -> None:
+    # The same scenario with the asking removed must send A's values: if it
+    # does not, the test above proves nothing.
+    r = _run(tmp_path, "ungated", "write_asks_first")["write_asks_first"]
+    assert r["leaked"]
+
+
+def test_no_socket_offers_a_token_while_held(results) -> None:
+    r = results["sockets_held"]
+    assert r["good"] is True, "open sockets are closed when something else answers"
+    assert r["offered"] == [] and r["closed"] is True
+
+
+def test_only_the_person_opens_whats_here_and_is_asked_twice(results) -> None:
+    r = results["open_whats_here"]
+    assert r["once"] == 0 and r["twice"] == 1
+    assert r["after"] == [], "nothing goes out as the page leaves"
+
+
+def test_the_audio_cache_tag_is_not_the_house_s_id(results) -> None:
+    r = results["cache_tag"]
+    assert re.fullmatch(r"[0-9a-f]{16}", r["tag"]) and r["tag"] == r["again"]
+    assert r["tag"] not in HOUSE_B
+
+
+def test_addresses_never_carry_the_house_id() -> None:
+    src = (STATIC / "player.jsx").read_text(encoding="utf-8")
+    assert "freshId" not in src and "?h=${tag}" in src
+    assert "freshId" not in (STATIC / "auth.js").read_text(encoding="utf-8")
+
+
+def test_a_database_that_is_down_can_still_be_said(results) -> None:
+    r = results["database_down"]
+    assert r["got"] == {"db_reachable": False}
+    assert r["health"] == [["omit", []]] and r["leaked"] == []
+    assert r["posted"] == "unreachable"
 
 
 def test_the_phone_apps_keep_the_bare_names(results) -> None:

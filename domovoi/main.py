@@ -17,6 +17,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 
 # Bootstrap NVIDIA DLLs BEFORE any import that transitively loads ctranslate2 /
 # faster-whisper. Safe no-op on non-Windows / when USE_STUBS=true.
+from domovoi import mic_state  # noqa: E402
 from domovoi import model_place  # noqa: E402
 from domovoi import bootstrap  # noqa: E402
 
@@ -55,6 +56,8 @@ from domovoi import held_announcements  # noqa: E402
 from domovoi import turn_watchdog  # noqa: E402
 from domovoi import join_problems, server_identity  # noqa: E402
 from domovoi import web_hop  # noqa: E402
+from domovoi import core_outside_policy, outside_gate  # noqa: E402
+from domovoi.untrusted_text import address, shown  # noqa: E402
 from domovoi import room_ids  # noqa: E402
 from domovoi.room_devices import require_id_paths  # noqa: E402
 from domovoi import crypto_backend  # noqa: E402
@@ -99,6 +102,7 @@ from domovoi.guest_queue import (  # noqa: E402
     require_device_read_or_active_room_guest,
 )
 from domovoi import llm_endpoint  # noqa: E402
+from domovoi import config_env_writer, remembered_settings  # noqa: E402
 from domovoi.clients import openai_compat  # noqa: E402
 from domovoi.clients.ollama import get_ollama_client, reset_ollama_client  # noqa: E402
 from domovoi.clients.tts import get_tts_client  # noqa: E402
@@ -398,8 +402,11 @@ async def _load_held_off_switches() -> None:
     from domovoi import egress, off_switches
 
     saved_answer = egress.read_policy()
+    await _settle_remembered_settings()
     off_switches.load(settings)
     await off_switches.load_db(settings)
+    for name, value in off_switches.held_all().items():
+        remembered_settings.held(name, value)
     off_switches.on_late_hold = lambda names: _apply_held(names, saved_answer)
     held = off_switches.held_all()
     if not held:
@@ -408,6 +415,48 @@ async def _load_held_off_switches() -> None:
     await off_switches.save_db()
     if held.get("internet_access") == "never":
         _follow_held_never(saved_answer)
+
+
+async def _settle_remembered_settings() -> None:
+    """Settle the settings the file couldn't give (domovoi/remembered_settings.py):
+    a house with an admin account is set up, so a missing or empty file there
+    is a lost one, not a new house."""
+    from domovoi import remembered_settings
+
+    set_up: bool | None = None
+    if remembered_settings.needs_database():
+
+        async def claimed() -> bool:
+            async with session_scope() as s:
+                return await admin_auth_mod.has_admin_auth(s)
+
+        try:
+            set_up = await asyncio.wait_for(claimed(), 10)
+        except Exception as e:  # noqa: BLE001 - counts as set up
+            log.warning("settings: couldn't tell whether this house is set up: %s", type(e).__name__)
+    remembered_settings.resolve(settings, set_up=set_up)
+    _follow_live_switches()
+
+
+def _follow_live_switches() -> None:
+    """``settings`` was built from a file that couldn't give the switches read
+    live: make it say what their readers say, so nothing decided from it at
+    start is more open."""
+    from domovoi import ai_features, config, egress, internet_profile, live_env, settings_file
+
+    on = ai_features.enabled()
+    answer = egress.policy()
+    lookups = live_env.flag("lookup_always_allow", bool(settings.lookup_always_allow))
+    if settings_file.problem() is None:
+        return
+    settings.ai_features = on
+    settings.lookup_always_allow = lookups
+    old = settings.internet_access
+    if answer and egress.normalize_policy(old) != answer:
+        settings.internet_access = answer
+        internet_profile.apply_at_start(answer)
+        if egress.apply_process_env():  # "never": no model downloads this run
+            config.HF_HUB_OFFLINE_SET_BY_PROFILE = True  # so lifting it asks for a restart
 
 
 def _follow_held_never(saved_answer: str) -> None:
@@ -423,10 +472,12 @@ def _follow_held_never(saved_answer: str) -> None:
 
 def _apply_held(names: list[str], saved_answer: str) -> None:
     """The database answered after the start: what it held takes effect."""
-    from domovoi import reapply
+    from domovoi import off_switches, reapply
 
     if "internet_access" in names:
         _follow_held_never(saved_answer)
+    for name in names:
+        remembered_settings.held(name, off_switches.held(name))
     reapply.run_for(names)
 
 
@@ -948,6 +999,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi import wake_tuning as _wake_tuning
 
     _wake_tuning.attach(app)
+    from domovoi.friend_houses import messages as _wake_words
+
+    _wake_words.attach(app)
+    await _wake_words.load_trained()      # the trained words, for the first turn (bounded)
     # The satellite upgrades this core asked for and how each ended
     # (domovoi/satellite_upgrades.py): room → record, from the request until
     # the satellite says hello again, then kept a while. NOT cleared on
@@ -1473,6 +1528,19 @@ app = FastAPI(title="Voice Domovoi", lifespan=lifespan)
 # CORE-42. Innermost: an admin write restarts the idle hour only once the
 # route answered 2xx; a refused write (422, 404, 409...) changes nothing.
 app.add_middleware(admin_auth_mod.AdminActivityMiddleware)
+# A caller from outside the home network is paired or signed in before they
+# get anything (domovoi/outside_gate.py); room devices' sockets and downloads
+# by their pairing (domovoi/core_outside_policy.py). Inside the house-cookie
+# middleware and the dashboard's hop, so it sees this house's cookies and the
+# caller's own address.
+app.add_middleware(
+    outside_gate.OutsideGate,
+    is_open=core_outside_policy.is_open,
+    socket_token=admin_auth_mod.device_token_from_websocket,
+    origin_ok=lambda conn: origin_allowed(conn.headers.get("origin")),
+    room_socket=core_outside_policy.room_socket,
+    room_fetch=core_outside_policy.room_fetch,
+)
 # The device cookies are named per house (domovoi/house_id.py).
 app.add_middleware(house_id.HouseCookieMiddleware)
 # CORE-8. The core has no browser UI of its own, which is exactly why it
@@ -1980,6 +2048,15 @@ def _arrival_ports(request: Any) -> set[int] | None:
     return {port} if port else None
 
 
+def _from_outside(request: Any) -> bool:
+    """Whether a request comes from outside the home, for what gets logged
+    about it. A stand-in with no connection (an in-process call) is not."""
+    try:
+        return outside_gate.is_outside(request)
+    except AttributeError:
+        return False
+
+
 def _room_device_source(conn: Any) -> str | None:
     """The address one room device is calling from, for the "set up for a
     different server" inference (join_problems.identity_checked), or None
@@ -1993,7 +2070,10 @@ def _room_device_source(conn: Any) -> str | None:
                 or conn.client.host in admin_auth_mod.TRUSTED_PROXIES)
                 and not conn.headers.get("x-forwarded-for")):
             return None
-        return admin_auth_mod.request_source(conn)
+        source = admin_auth_mod.request_source(conn)
+        # A caller from the internet is no room device of this house to warn
+        # about (domovoi/outside_gate.py).
+        return None if outside_gate.address_class(source) == "outside" else source
     except Exception:  # noqa: BLE001 — a hint must never break the caller
         return None
 
@@ -2059,15 +2139,15 @@ async def health(
         raise HTTPException(status_code=503, detail="no handlers registered")
     doc: dict[str, Any] = {
         "status": "ok",
-        "bot_name": settings.bot_name,
+        # A fixed word, not the household's name for its assistant: this
+        # answer is open. Satellites only need it to be there
+        # (satellite/discovery.py).
+        "bot_name": "Domovoi",
         "use_stubs": "true" if settings.use_stubs else "false",
         "stt": stt_status()["state"],
-        # The turn watchdog's view of speech recognition
-        # (domovoi/turn_watchdog.py): ok / slow (a request timed out in the
-        # last 15 minutes) / stalled (a speech worker stuck: only a restart
-        # frees it), stuck workers of how many, the last timeout's stage
-        # and time. No room names: this answer is open.
-        "speech": turn_watchdog.speech_health(),
+        # Whether a speech worker is stuck (domovoi/turn_watchdog.py), and
+        # nothing about when anybody spoke: this answer is open.
+        "speech": turn_watchdog.open_speech_health(),
     }
     # Who hears the turns, only when a speech service on the host is
     # configured (the Mac): Health says "on this Mac's graphics chip" or why
@@ -2076,12 +2156,13 @@ async def health(
 
     _engine = engine_status()
     if _engine is not None:
+        # Never when the latest turn was heard (``last_at``): this answer is
+        # open, and that says whether anybody is home.
         doc["stt_engine"] = {k: _engine.get(k) for k in (
-            "active", "host_state", "local_standby", "use_host", "down_since",
-            # Who heard the latest turn and why (a Mac whose speech service
-            # shares the graphics chip hears a turn on the processor while
-            # the language model is busy: gpu_shared_llm_busy).
-            "shares_gpu", "last_engine", "last_reason", "last_at")}
+            # Not who heard the latest turn, or why: that moves only when
+            # someone speaks (the signed-in house check has it).
+            "active", "host_state", "local_standby", "use_host",
+            "shares_gpu")}
     if PAIRING_PROOF_VERSION:
         # 1.4.0: this server can PROVE an approval to a room device — the
         # exchange in satellite/pairing_proof.py. A device that asks every
@@ -2134,16 +2215,22 @@ async def health(
                 if source is not None:
                     join_problems.identity_checked(source)
         else:
-            log.warning(
-                "refused to sign the identity proof for %s: it is not an "
-                "address of this server. Only if someone set a satellite up "
-                "with that address (a name, a NAT or a port-forward that "
-                "reaches this server) does it belong in TRUSTED_HOSTS; "
-                "otherwise something between a satellite and this server may "
-                "be relaying its questions, and it must not be listed.", addr,
-            )
-            # And where an admin looks: Settings → Rooms says it too.
-            join_problems.addr_refused(addr)
+            # Nothing is logged or shown on Rooms for a caller from outside
+            # the home: they would choose what it says.
+            if request is None or not _from_outside(request):
+                # One fixed line, however many addresses are asked for: the
+                # asker hasn't shown who they are.
+                log.warning(
+                    "refused to sign an identity proof for an address that is not "
+                    "this server's. Only if someone set a satellite up with it (a "
+                    "name, a NAT or a port-forward that reaches this server) does it "
+                    "belong in TRUSTED_HOSTS; otherwise something between a satellite "
+                    "and this server may be relaying its questions, and it must not "
+                    "be listed. Settings, Rooms has more."
+                )
+                log.info("the address asked for: %s", shown(addr))
+                # And where an admin looks: Settings → Rooms says it too.
+                join_problems.addr_refused(address(addr))
             block: dict[str, Any] = identity.public_document()
             block["challenge"] = challenge
             block["addr_refused"] = addr
@@ -3676,7 +3763,8 @@ def _room_media_snapshot() -> dict[str, Any]:
 def _listen_signs() -> dict[str, str]:
     from domovoi.kids_listen import listen_sign
 
-    return {room: listen_sign(sess) for room, sess in app.state.active_sessions.items()}
+    # The device a listen-in would open (a muted speaker's stand-in).
+    return {room: listen_sign(mic_state.target_for(app, room)) for room in app.state.active_sessions}
 
 
 @app.get("/v1/admin/snapshot", dependencies=[Depends(require_device_read)])
@@ -3909,6 +3997,9 @@ async def admin_snapshot() -> dict[str, Any]:
         # reason: the web hop refuses a guest itself while it is off, and
         # its own settings copy goes stale the moment Settings saves it.
         "guest_queue_editing": bool(settings.guest_queue_editing),
+        # A sentence while a setting runs on a remembered or careful value
+        # (domovoi/remembered_settings.py), for Health.
+        "settings_problem": remembered_settings.problem(config_env_writer._ENV_FILE),
         # Whether rooms waiting for adoption are listed (the web lists them).
         "satellite_adoption_enabled": bool(settings.satellite_adoption_enabled),
         # Off switches live but not saved to .env (domovoi/off_switches.py):
@@ -3986,6 +4077,11 @@ async def admin_announce(body: _AdminAnnounceBody, request: Request = None) -> d
         if not phone_voice.announce_pace_allowed(await phone_voice.announce_source(request)):
             raise HTTPException(status_code=429, detail=phone_voice.CHAT_ANNOUNCE_PACE_TEXT)
 
+    # announce() leaves out the wake words as last read: read them now, a
+    # word may have changed since anyone spoke.
+    from domovoi.friend_houses.messages import wake_phrases
+
+    await wake_phrases()
     announced: list[str] = []
     after_call: list[str] = []
     refs: dict[str, str] = {}
@@ -4020,6 +4116,18 @@ class _AdminDropInStartBody(BaseModel):
 
 class _AdminDropInEndBody(BaseModel):
     room_id: str
+
+
+async def _muted_refusal(room_id: str, *, asking: bool = False) -> JSONResponse:
+    """A drop-in refused for a muted microphone: the code, and the words.
+    ``asking``: the muted room is the one the call was to start from, so it
+    is named ("that room" would read as the one called)."""
+    words = mic_state.refusal(app, room_id) or mic_state.ONE
+    if asking:
+        from domovoi import calls_store
+
+        words = mic_state.in_room(words, await calls_store.room_label_now(room_id))
+    return JSONResponse(status_code=409, content={"detail": mic_state.CODE, "message": words})
 
 
 @app.post(
@@ -4081,11 +4189,14 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
             "initiator_offline": 404,
             "target_offline": 404,
         }.get(code, 409)
+        if code in (mic_state.CODE, "initiator_muted"):
+            asking = code == "initiator_muted"
+            return await _muted_refusal(
+                body.initiator_room if asking else body.target_room, asking=asking)
         raise HTTPException(status_code=status, detail=code)
 
-    sessions: dict[str, Any] = app.state.active_sessions
-    initiator = sessions.get(body.initiator_room)
-    target = sessions.get(body.target_room)
+    initiator = mic_state.target_for(app, body.initiator_room)
+    target = mic_state.target_for(app, body.target_room)
     if initiator is None or target is None:  # raced since feasibility check
         raise HTTPException(status_code=404, detail="room not connected")
 
@@ -4111,6 +4222,10 @@ async def admin_dropin_start(body: _AdminDropInStartBody) -> dict[str, Any]:
         }
 
     refusal = await initiator._begin_dropin(target, rooms=checked, still_wanted=still_wanted)
+    if refusal == mic_state.CODE:
+        asking = mic_state.is_muted(initiator)
+        return await _muted_refusal(
+            body.initiator_room if asking else body.target_room, asking=asking)
     if refusal is not None:
         raise HTTPException(status_code=409, detail=refusal)
     # _begin_dropin refuses under the lock (already paired) or tears down if
@@ -4707,10 +4822,18 @@ async def admin_version_restart(body: _RestartBody | None = None) -> dict[str, A
 
     While a switched-off setting isn't saved to ``.env``
     (``domovoi/off_switches.py``) it answers ``ok: false`` naming them, with
-    ``needs_confirm`` when ``restart_anyway: true`` may override it."""
+    ``needs_confirm`` when ``restart_anyway: true`` may override it.
+
+    ``ok: false`` too while a room satellite is mid-upgrade: with the server
+    away it would roll itself back."""
     if await container_freeze.is_frozen() and await _restart_would_apply():
         await container_freeze.require_unfrozen("update_apply")
-    return await self_restart.restart(restart_anyway=bool(body and body.restart_anyway))
+    try:
+        async with _update_all().house_moving():
+            return await self_restart.restart(restart_anyway=bool(body and body.restart_anyway))
+    except satellite_update_all.Refused as e:
+        return {"ok": False, "mode": self_restart.restart_mode(), "units": [], "delay_sec": None,
+                "error": str(e), "in_progress": False}
 
 
 async def _restart_would_apply() -> bool:
@@ -5199,16 +5322,34 @@ async def _request_satellite_upgrade(room_id: str, expect: str | None = None) ->
         )
     _require_declared(target, "code_sync", "a code sync")
 
+    # One room's own button: held like a run while the house is changing (a
+    # run makes these checks itself).
+    looked = time.monotonic()
+    if expect is None:
+        why = await _update_all().single_refusal()
+        if why is not None:
+            raise HTTPException(status_code=409, detail=why)
+
     expected_sha = await git_version.current_sha()
     # "Upgrade all" names the version it is for: a pull since then (from
     # anywhere) means this would send code the house isn't running.
     if expect is not None and expected_sha != expect:
         raise HTTPException(status_code=409, detail="the house is being updated")
+    # A pull that ran while the holds were looked at.
+    boot = git_version.boot_sha()
+    if (expect is None and "unknown" not in (boot, expected_sha)
+            and boot.removesuffix("-dirty") != expected_sha.removesuffix("-dirty")):
+        raise HTTPException(status_code=409, detail="finish updating the house first (restart it), "
+                                                    "then upgrade the satellites")
     # No await between the check and the record: two presses can't both pass.
     upgrades: dict[str, Any] | None = getattr(app.state, "satellite_upgrades", None)
     if upgrades is None:
         upgrades = app.state.satellite_upgrades = {}
     now = time.time()
+    # Looked at again with no await before the record.
+    if expect is None and _update_all().moving_now(looked):
+        raise HTTPException(status_code=409, detail="the house is being updated right now; "
+                                                    "try again in a few minutes")
     under_way = satellite_upgrades.running(upgrades, room_id, now)
     if under_way is not None:
         asked = int(now - under_way["started_at"])
@@ -10753,7 +10894,8 @@ def _env_write_refusal(e: BaseException) -> str:
     and the character) as it is; anything else, an OSError with the
     server's absolute path in it, as a fixed sentence (the log keeps the
     detail)."""
-    if isinstance(e, ValueError) and not isinstance(e, UnicodeError):
+    if isinstance(e, config_env_writer.DamagedNotKept) or (
+            isinstance(e, ValueError) and not isinstance(e, UnicodeError)):
         return str(e)
     return "couldn't save the settings"
 
@@ -10795,7 +10937,15 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
     # "Stop using this" on the Models page: an agreement taken back. Not a
     # setting, so it is taken out before the settings are read.
     withdrawn = body.changes.pop("model_agreement_withdraw", None)
-    given = body.changes.pop("model_agreement_give", None)
+    # A "yes" names the model@server its card showed. A page loaded before
+    # that sends model names only (``model_agreement_give``): nothing is kept.
+    old_yes = body.changes.pop("model_agreement_give", None)
+    given = body.changes.pop("model_agreement_give_keys", None)
+    confirmed_keys = body.changes.pop("model_agreement_keys", None)
+    shown = tuple(str(k) for k in confirmed_keys) if isinstance(confirmed_keys, list) else ()
+    if old_yes is not None:
+        # An error, not a note in the answer: that page reads only errors.
+        raise HTTPException(status_code=409, detail=model_place.AGREEMENT_CHANGED_LINE)
     if isinstance(withdrawn, str):
         try:
             gone = await asyncio.to_thread(model_place.withdraw, withdrawn)
@@ -10912,6 +11062,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
         model_refused, model_confirm = await asyncio.to_thread(
             model_place.config_consent, dict(persist), body.confirm_internet_model,
             await _admin_session_name(request) if body.confirm_internet_model else "",
+            shown,
         )
         added = [r["key"] for r in await asyncio.to_thread(model_place.agreement_rows)
                  if r["key"] not in kept_before]
@@ -10921,8 +11072,11 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
         # alone, with nothing to change.
         if isinstance(given, list) and not egress.internet_turned_off():
             try:
-                await _record_model_agreements(
-                    request, model_place.remember_current, [str(m) for m in given])
+                wanted = [str(k) for k in given]
+                if set(wanted) - await asyncio.to_thread(model_place.answerable_keys):
+                    rejected["model_agreement"] = model_place.AGREEMENT_CHANGED_LINE
+                else:
+                    await _record_model_agreements(request, model_place.remember_keys, wanted)
             except (OSError, ValueError) as e:
                 log.warning("config save: model agreement not kept: %s", type(e).__name__)
                 rejected["__persist__"] = _env_write_refusal(e)
@@ -10941,7 +11095,8 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
         not_saved: str | None = None
         if persist:
             try:
-                write_env_values(persist)
+                # In a thread: the settings lock may wait on another process.
+                await asyncio.to_thread(write_env_values, persist)
             except Exception as e:
                 log.warning("config save: .env write failed: %s", e)
                 not_saved = _env_write_refusal(e)
@@ -10994,7 +11149,7 @@ async def admin_update_config(body: _AdminConfigUpdateBody, request: Request = N
             failure = not_saved
             if failure is None:
                 try:
-                    write_env_values({"internet_access": internet_answer})
+                    await asyncio.to_thread(write_env_values, {"internet_access": internet_answer})
                 except Exception as e:
                     log.warning("config save: internet answer not saved, .env write failed: %s", e)
                     failure = _env_write_refusal(e)
@@ -11594,6 +11749,10 @@ async def get_llm_endpoint() -> dict[str, Any]:
 async def test_llm_endpoint(body: LlmEndpointBody) -> dict[str, Any]:
     """List the models at an address, with the key it would be saved with.
     Sends nothing about the household."""
+    from domovoi import ai_features
+
+    if ai_features.turned_off():  # it would ask the server
+        raise ai_features.http_exception("model server test")
     try:
         endpoint = await asyncio.to_thread(llm_endpoint.plan_test, body.model_dump())
     except llm_endpoint.Refused as e:
@@ -11628,19 +11787,21 @@ async def set_llm_endpoint(body: LlmEndpointBody, request: Request = None) -> di
         # The settings and, with them, what the admin just confirmed: written
         # as one step, the agreement after the settings so it is kept as the
         # server now in use names its models.
-        agreed_models = []
-        if body.confirm:
-            where_internet = bool(changes.get("llm_internet_ok"))
-            agreed_models = [str(v) for k, v in changes.items()
-                             if k.startswith("llm_openai_") and k.endswith("model") and v
-                             and (where_internet or model_place.cloud_name(v))]
-        who = await _admin_session_name(request) if agreed_models else ""
+        # Only for the keys the confirmed cards named.
+        keys = llm_endpoint.agreeing_keys(changes)
+        mark = llm_endpoint.confirm_mark(keys)
+        agreed_keys = keys if any(c.endswith(f":{mark}") for c in body.confirm) else []
+        who = await _admin_session_name(request) if agreed_keys else ""
         kept_before = {r["key"] for r in model_place.agreement_rows()}
-        try:
+        def _write() -> None:
             with config_env_writer.LOCK:
                 write_env_values(changes)
-                if agreed_models:
-                    model_place.remember_agreed(agreed_models, url=changes["llm_openai_url"], who=who)
+                if agreed_keys:
+                    model_place.remember_keys(agreed_keys, who=who)
+
+        try:
+            # In a thread: the settings lock may wait on another process.
+            await asyncio.to_thread(_write)
         except Exception as e:  # noqa: BLE001
             log.warning("model server save: .env write failed: %s", type(e).__name__)
             raise HTTPException(status_code=500, detail=_env_write_refusal(e))
@@ -12414,8 +12575,12 @@ async def _refuse_ws(ws: WebSocket, code: str, detail: str) -> None:
         await ws.close(code=1008)
     except Exception:  # noqa: BLE001
         pass
-    # %r: the detail carries the decoded path, which the caller chose.
-    log.warning("ws upgrade refused (%s): %r", code, detail)
+    # The detail carries the path and Origin the caller chose, and this is
+    # refused before anything proved who asked: the warning names the socket's
+    # kind only (domovoi/untrusted_text.py).
+    kind = "/".join(ws.scope.get("path", "").split("/")[:3])
+    log.warning("ws upgrade refused (%s) on %s", code, shown(kind, 32))
+    log.info("ws upgrade refused (%s): %s", code, shown(detail, 160))
 
 
 @app.websocket("/v1/stream/{room_id}")

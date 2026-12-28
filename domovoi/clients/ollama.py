@@ -35,7 +35,7 @@ from typing import Any, AsyncIterator, Protocol
 # (web/backend/plugin_host.py), and this module is preloaded there.
 from domovoi.ollama_address import dialled
 from domovoi import model_place
-from domovoi import llm_activity, llm_endpoint, model_slots, smart_memory
+from domovoi import ai_features, llm_activity, llm_endpoint, model_slots, smart_memory
 from domovoi.clients import openai_compat
 from domovoi.clients.openai_compat import OllamaChatError
 from domovoi.config import normalize_think_setting, settings
@@ -179,18 +179,25 @@ def _reach_gate(inner: Any) -> Any:
             self._inner = inner
 
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            model_place.refuse_ai_off(request)
             if known_unreachable(request.url):
                 raise httpx.ConnectError(
                     "ollama refused a connection moments ago; not retrying yet",
                     request=request,
                 )
+            # A name is dialled at its judged address; callers ask by name.
+            urls = [request.url]
+            if name := request.extensions.get("sni_hostname"):
+                urls.append(request.url.copy_with(host=name))
             try:
                 response = await self._inner.handle_async_request(request)
             except BaseException as e:
                 if _is_connect_failure(e):
-                    note_unreachable(request.url)
+                    for url in urls:
+                        note_unreachable(url)
                 raise
-            note_reachable(request.url)
+            for url in urls:
+                note_reachable(url)
             return response
 
         async def aclose(self) -> None:
@@ -235,6 +242,8 @@ async def tags_or_none(base_url: str | None = None, timeout: float = 5.0) -> lis
     vision check) and must not do so just because Ollama is down."""
     import httpx
 
+    if ai_features.turned_off():
+        return None
     if base_url is None and llm_endpoint.active():
         # Another server's list, in /api/tags' shape (no sizes or details).
         try:
@@ -276,6 +285,8 @@ async def _ps_or_none(base_url: str | None, timeout: float) -> list[dict[str, An
     which, unlike an empty list, doesn't mean "nothing is loaded"."""
     import httpx
 
+    if ai_features.turned_off():
+        return None  # not asked, so not known
     if base_url is None and llm_endpoint.active():
         return []  # no such question there
     url = f"{_ollama_base(base_url)}/api/ps"
@@ -329,7 +340,7 @@ async def server_version(base_url: str | None = None, timeout: float = 2.0) -> d
 
     minimum = ".".join(map(str, MIN_OLLAMA_VERSION))
     text = None
-    if base_url is None and llm_endpoint.active():
+    if ai_features.turned_off() or (base_url is None and llm_endpoint.active()):
         return {"version": None, "ok": None, "min": minimum}
     try:
         async with httpx.AsyncClient(timeout=timeout, **model_place.route(_ollama_base(base_url))) as c:
@@ -827,7 +838,7 @@ async def model_system_or_none(
     Ollama uses the message in place of the Modelfile's."""
     import httpx
 
-    if not (model or "").strip() or (base_url is None and llm_endpoint.active()):
+    if not (model or "").strip() or ai_features.turned_off() or (base_url is None and llm_endpoint.active()):
         return None
     try:
         async with httpx.AsyncClient(timeout=timeout, **model_place.route(_ollama_base(base_url))) as c:
@@ -1383,7 +1394,7 @@ def _qa_think_value(value: Any) -> bool | None:
     return None if choice == "default" else choice == "true"
 
 
-#: The house's wake phrases for :func:`_sayable`, read at most once a minute
+#: The house's wake phrases for :func:`_sayable`, read at most every 5 s
 #: (an answer is filtered a sentence at a time).
 _WAKE_PHRASES: tuple[float, Any, list[str]] | None = None
 
@@ -1393,7 +1404,7 @@ async def _wake_phrases() -> list[str]:
     from domovoi.friend_houses import messages
 
     kept = _WAKE_PHRASES
-    if kept is not None and kept[1] is messages.wake_phrases and time.monotonic() - kept[0] < 60.0:
+    if kept is not None and kept[1] is messages.wake_phrases and time.monotonic() - kept[0] < 5.0:
         return kept[2]
     phrases = await messages.wake_phrases()
     _WAKE_PHRASES = (time.monotonic(), messages.wake_phrases, phrases)
@@ -1674,7 +1685,7 @@ class RealOllamaClient:
         """``GET /api/version`` → (major, minor, patch), None when it can't
         be had. Goes through the ollama client's own HTTP client when it has
         one (same host, same transport), else a short-lived one."""
-        if self._url is None:
+        if self._url is None or ai_features.turned_off():
             return None
         inner = getattr(self._client, "_client", None)
         try:
@@ -2330,11 +2341,14 @@ class RealOllamaClient:
         block of conversation. Returns rows with confidence already
         attached; the worker filters against the configured minimum.
 
-        On any failure (parse error, transport blip, malformed list)
-        we return ``[]`` so the worker treats this pass as a no-op
+        A server that wasn't reached, or a request the consent gate held,
+        is raised: nothing was read, so the worker keeps those turns. On any
+        other failure we return ``[]`` so the worker treats this pass as a no-op
         instead of writing garbage memories. Real extraction failures
         are logged for the operator to investigate.
         """
+        import httpx
+
         system_prompt = _EXTRACT_MEMORIES_SYSTEM_PROMPT
         try:
             response = await self._qa_chat(
@@ -2346,6 +2360,8 @@ class RealOllamaClient:
                 stream=False,
                 format="json",
             )
+        except (httpx.ConnectError, httpx.ConnectTimeout, ConnectionError):
+            raise  # ``ollama``'s client turns a connect error into the last one
         except Exception as e:
             log.warning("extract_memories: ollama call failed: %s", e)
             return []

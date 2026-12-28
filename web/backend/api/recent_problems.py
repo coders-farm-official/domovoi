@@ -26,7 +26,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from domovoi import recent_problems
+from domovoi import outside_gate, recent_problems
 from domovoi.admin_auth import require_admin_security_read
 from domovoi.log_privacy import scrub
 from web.backend.domovoi_client import auth_forward_headers, get_admin
@@ -79,7 +79,19 @@ async def merged(request: Request, limit: int | None = None) -> dict[str, Any]:
     lines = sorted(web_lines + core_lines, key=lambda ln: ln["at"], reverse=True)
     if limit is not None:
         lines = lines[:limit]
-    return {"lines": lines, "max": recent_problems.MAX_LINES, "core": core}
+    answer = {"lines": lines, "max": recent_problems.MAX_LINES, "core": core}
+    refused = _latest_refusal(outside_gate.last_refused_at(), doc if core == "ok" else None)
+    if refused:
+        answer["outside_refused_at"] = refused
+    return answer
+
+
+def _latest_refusal(web: str | None, core_doc: Any) -> str | None:
+    """When an outside caller was last asked to sign in, by either process
+    (domovoi/outside_gate.py). ``None`` when neither has turned one away."""
+    core = core_doc.get("outside_refused_at") if isinstance(core_doc, dict) else None
+    seen = [t for t in (web, core) if isinstance(t, str) and len(t) <= 40]
+    return max(seen, default=None)
 
 
 def as_text(lines: list[dict[str, str]]) -> str:

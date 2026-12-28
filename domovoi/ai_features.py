@@ -13,6 +13,8 @@ One question, ``AI_FEATURES`` (Settings → Chat & AI → Models, both installer
   speaker recognition stay, because voice control needs them. A question
   gets :data:`OFF_LINE`. Chat is hidden. A plugin's request to Ollama
   through the SDK's HTTP clients is refused with :class:`AITurnedOff`.
+  Domovoi asks the model server nothing either, not even what is installed
+  (``model_place.refuse_ai_off``).
 
 "AI chat is optional" is the honest claim: speech recognition is local
 machine learning too, and it never leaves the box.
@@ -41,7 +43,7 @@ from typing import Any, Iterator, Mapping
 from urllib.parse import urlsplit
 
 from domovoi.ollama_address import dialled
-from domovoi import config_env_writer, off_answers, off_switches
+from domovoi import config_env_writer, off_answers, off_switches, settings_file
 
 ENV_KEY = "AI_FEATURES"
 
@@ -132,18 +134,14 @@ def _environ_value(environ: Mapping[str, str]) -> str | None:
     return None
 
 
-def _env_file_value(path: Path) -> str | None:
-    try:
-        if not path.is_file():
-            return None
-        from dotenv import dotenv_values
-
-        for key, val in dotenv_values(path).items():
-            if key.upper() == ENV_KEY and val is not None:
-                return val
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
-    return None
+def _from_file(path: Path) -> tuple[bool, bool]:
+    """(the switch as the file has it, whether it was just read). A file that
+    can't be read leaves the last answer standing; with none, AI is off
+    (domovoi/settings_file.py)."""
+    state, raw = settings_file.value(path, ENV_KEY)
+    if state == settings_file.NEVER:
+        return False, False
+    return parse(raw), state in (settings_file.READ, settings_file.KEPT)
 
 
 def read(env_path: Path | None = None, environ: Mapping[str, str] | None = None) -> bool:
@@ -153,7 +151,7 @@ def read(env_path: Path | None = None, environ: Mapping[str, str] | None = None)
     if raw is not None:
         return parse(raw)
     path = Path(env_path) if env_path is not None else config_env_writer._ENV_FILE
-    return parse(_env_file_value(path))
+    return _from_file(path)[0]
 
 
 def enabled() -> bool:
@@ -175,8 +173,9 @@ def enabled() -> bool:
     cached = _cache
     if cached is not None and cached[0] == key:
         return cached[1]
-    value = parse(raw) if raw is not None else parse(_env_file_value(Path(path)))
-    _cache = (key, value)
+    value, fresh = (parse(raw), True) if raw is not None else _from_file(Path(path))
+    if fresh:  # a failed read is tried again at the next call
+        _cache = (key, value)
     return value
 
 
@@ -525,7 +524,8 @@ def is_ollama(url: str) -> bool:
 
 
 def is_model_request(url: str) -> bool:
-    """Whether ``url`` is a request to this box's Ollama that AI-off refuses:
+    """Whether ``url`` is a request to this box's Ollama that runs or changes a
+    model (AI off refuses every request there, these and the listings):
     everything on it but the read-only listings (``/api/tags``, ``/api/ps``,
     ``/api/version``, ``/``). Denied by host and port, so the native API, the
     OpenAI-compatible ``/v1/...`` paths and any odd spelling of either are
@@ -543,8 +543,9 @@ def is_model_request(url: str) -> bool:
 
 
 def require_for_url(url: str) -> None:
-    """Raise :class:`AITurnedOff` for a model request while AI is off."""
-    if turned_off() and is_model_request(url):
+    """Raise :class:`AITurnedOff` for any request to the model server while AI
+    is off, a listing included."""
+    if turned_off() and is_ollama(url):
         raise AITurnedOff("a request to the language model")
 
 
@@ -585,7 +586,8 @@ async def async_request_hook(request: Any) -> None:
     ``http()``): refuses a model request to Ollama while AI is off, with
     ``AITurnedOffConnectError``."""
     url = str(request.url)
-    if turned_off() and is_model_request(url):
+    # AI off: nothing at all goes to the model server, listings included.
+    if turned_off() and is_ollama(url):
         raise _connect_error_class()("a request to the language model", request=request)
     if is_model_request(url):
         # A plugin's request to the house's model server: the same consent
@@ -621,13 +623,15 @@ def client_class(base: Any = None) -> Any:
             each redirect: what is sent is what was judged, and a model
             request follows no redirect."""
             url = str(request.url)
+            if turned_off() and is_ollama(url):
+                raise _connect_error_class()("a request to the language model", request=request)
             if not is_model_request(url):
                 return await super()._send_single_request(request)
-            if turned_off():
-                raise _connect_error_class()("a request to the language model", request=request)
             content = await request.aread()
             if request.extensions.get("domovoi_judged") != model_place.judged_mark(request, content):
                 await model_place.judge_request(request, model_server_of(url))
+            if turned_off():  # switched off while it was being judged
+                raise _connect_error_class()("a request to the language model", request=request)
             response = await super()._send_single_request(request)
             if 300 <= response.status_code < 400:
                 await response.aclose()

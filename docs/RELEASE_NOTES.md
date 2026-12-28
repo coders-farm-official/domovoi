@@ -43,12 +43,123 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   the words of the room's song, moving line by line with what your phone is
   playing, and following it to the next song. It shows only for a song in the
   library, and only when the house gives your phone lyrics.
+
+* **A broken or emptied settings file no longer switches these back on.** <!-- manual: none (a fix; Health says it) -->
+  Drop-in, calls from away, USB room adoption, guests changing the music, who
+  sees problems, the memory extractor and the update check keep what you chose
+  (Domovoi remembers it), and Health says so. If Domovoi can't read one of
+  these and remembers nothing for it, on a house that is already set up it is
+  off (drop-ins also ring first, and only admins see problems on Home) until you
+  set it again.
+  Deleting a line from `.env` no longer turns one of these back on: set it in
+  Settings, or write the line.
+* **A settings file that can't be read no longer turns AI or internet access on.** <!-- manual: none (a fix; Health says it) -->
+  Domovoi keeps the last answer it read or remembers for AI, internet access
+  and "always allow" lookups, and Health says so. A change typed into the file by
+  hand that turns one of these off is remembered as soon as Domovoi reads it;
+  one that turns it back on, after a restart. A damaged file with blank (NUL) bytes in
+  it, as a power cut can leave, counts as unreadable; an empty or missing one
+  does too on a house that has had the file or is already set up, while a new
+  house takes the usual defaults. Whatever Domovoi has not read and does not
+  remember is off; to turn it on again, set it in Settings or write its line. Once
+  Domovoi has read the line that turned one off, or you turned it off in
+  Settings, deleting the line doesn't turn it back on. Some other things you
+  turned off, such as lyrics search, can come back on: check Settings. Before
+  Domovoi saves over a damaged file it keeps a copy, exactly as found, as
+  `domovoi/.env.damaged-<date>` (it holds your passwords and keys: delete it
+  once you have checked your settings). If it can't keep the copy, it changes
+  nothing.
+* **With AI off, Domovoi's server doesn't contact the AI server at all.** <!-- manual: none (nothing to do) -->
+  Not even to list its models, so turning AI on again can't say in advance
+  what is already downloaded. Add-ons' requests to it are refused too.
+* **A room the house knows is muted can't be dropped in on or listened to.** <!-- manual: talk -->
+  A drop-in, a call to that room or a listen-in is refused with "That room's
+  microphone is muted." (in a room with several devices, one that isn't muted
+  is used). Muting during a drop-in or a listen-in ends it; a call to a person
+  that was answered stays up and they are told. A satellite you have upgraded
+  tells the house at once. **A satellite not yet upgraded, and a phone or
+  tablet used as a room whose app doesn't send its Mute at once, tell it up to
+  a minute late.** In that minute a drop-in is still accepted: the muted device
+  sends nothing, but the caller is heard in that room, and unmuting then opens
+  its microphone into the call. After unmuting, it can likewise take up to a
+  minute before a drop-in is accepted again. A hardware mute button can't be
+  known at all. The phone apps don't all say why: a call ended by a mute may
+  just say it ended. A call to a device that has just connected, and says its
+  Mute at once, waits for that word, at most two seconds.
+* **Buttons for the Domovoi PC now work only on that PC itself.** <!-- manual: none (a fix; the page says what to do) -->
+  Opening a media folder, and the other "this PC" actions, need Domovoi
+  opened at `http://localhost:6369` (or `127.0.0.1`) on that computer, not
+  through a proxy, a tunnel or another address. The Domovoi icon and the Mac
+  app already do that.
+* **A device that hasn't paired can't put its own words into Recent problems.** <!-- manual: none (a fix; nothing to do) -->
+  Warnings about a connection that was turned away no longer repeat what it
+  sent (this doesn't cover a house that turned strict satellite pairing off).
+* **The open health answer says nothing about when anyone spoke.** <!-- manual: none (a fix; nothing to do) -->
+  Timed-out requests and their times are on Health only for a paired or
+  signed-in device, and the answer no longer gives your assistant's name (it
+  says "Domovoi").
+* **A proxy on the Domovoi server that hides visitors is caught for browsers.** <!-- manual: none (only a household's own proxy) -->
+  If your own proxy on that computer passes on no visitor address, a browser
+  coming through it from a public address now has to sign in or pair, and
+  can't use "this PC" actions. Home devices that reach Domovoi through such a
+  proxy under a public name have to pair too. A browser on the Domovoi
+  computer itself should open it as `localhost`, by address, or by a `.local`
+  name. Programs that aren't browsers can't be told apart: have the proxy
+  send `X-Forwarded-For`.
+* **A room's music stream is no longer reachable over IPv6.** <!-- manual: none (a fix; nothing to do) -->
+  Each room's player streamed on every address of the server with no sign-in;
+  it now listens on IPv4 only. Nothing to do: the players are set up again by
+  themselves. A room that is playing during the update keeps its old setting
+  until its music next stops or has been paused for a minute; it is never cut
+  off for this. Anyone on your home Wi-Fi can still hear a room's stream.
+  Listening along needs the server's IPv4 address.
+* **Visitors from outside your home network now have to sign in or pair.** <!-- manual: guests -->
+  This matters if you put your own reverse proxy, tunnel or public address in
+  front of Domovoi. If you didn't, and your home network uses ordinary private
+  addresses (most do), nothing changes. A home network or VPN that uses
+  public-range addresses (Hamachi, or some building and campus networks) now
+  counts as outside: pair or sign in once on each device there, and pair a new
+  room satellite over an ordinary private address. Before, such a
+  visitor got everything a guest on your Wi-Fi gets. Now the dashboard (and
+  the core, port 6370, if you publish that too) answers: "You're connecting from outside your home network. Sign in or pair
+  this browser to continue." Phones and browsers that are already paired or
+  signed in work as before. For anything else (a wall display behind your
+  proxy, say), pair it once with the household token, or sign in as admin.
+  Your proxy must pass on the visitor's address (`X-Forwarded-For`).
+  First-run setup can't be done from outside. A satellite that connects from
+  outside your home keeps working if it is already paired; a new one has to
+  be paired at home. If your proxy takes IPv6, your
+  home devices that use public IPv6 addresses are recognised only when the Domovoi server has an address on
+  the same IPv6 network: a Mac install, or a house with several IPv6
+  networks, asks those devices to pair too. Details:
+  [Security and privacy](SECURITY_PRIVACY.md#reaching-your-house-from-outside).
+* **What was said while the AI server couldn't be reached isn't skipped.** <!-- manual: none (a fix; nothing to do) -->
+  Domovoi reads it for things worth remembering once the server can be reached again.
 * **Mute now ends a chat or a question too.** Muting a satellite during <!-- manual: rooms -->
   "let's chat", or while it waits for your answer, ends that; after you
   unmute it waits for its wake word. It also stops a wake-word recording.
   Satellites get this with **Upgrade satellite**. The server now also ends it
   for a satellite not yet upgraded when that one was muted while listening,
   but it can't tell if it was muted while a reply was still playing.
+* **A dashboard you leave open pauses if something else answers.** <!-- manual: troubleshooting -->
+  It now says "This isn't the house this page was opened on", stops sending,
+  and keeps what you typed. It carries on by itself when your house answers
+  again, and then sends a sheet it could not save meanwhile (a document is
+  saved with your next change). If your house was set up again from scratch,
+  or put back to 1.6.1 or earlier, the message stays: if so, and you're on your home
+  network, choose "Open what's here". If what answers can't be
+  read at all (some hotel sign-in pages), it stops sending without that
+  message (one that redirects shows "This page can't tell which house this is"
+  instead). This mainly helps when a laptop or tablet moves to another network. It is not protection against
+  someone who has been on your home network: they can listen in, pass your
+  messages through, or copy what identifies your house. It does not protect a
+  page you reload or open fresh, cannot stop your browser sending cookies and
+  some picture or audio requests to whatever answers, can miss a change for a
+  few seconds, and does not protect against a plugin you installed. If your own
+  proxy asks for its own sign-in by redirecting, let `/api/house` through
+  without it, or the dashboard stops on "This page can't tell which house this
+  is". That lets anyone who can reach the proxy read your house's id, a random
+  number that says only that it is the same house.
 * **Two Domovois in one browser no longer mix each other up.** If you open <!-- manual: troubleshooting -->
   your own house and a relative's in the same browser (both often answer as
   `domovoi.local`), a paired browser's dashboard now keeps each house's
@@ -72,7 +183,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   listening to the end of your command; its copy is dropped unless it's
   needed. A drop-in, call, chat or letter is never started for a command you muted
   out of.
-  No "Upgrade satellite" or app update needed.
+  Needs **Upgrade satellite** (and the next Android app release for a phone in
+  room mode); until then a muted device behaves as before.
 * **Voice ID no longer learns from another room's microphone.** When the <!-- manual: people, rooms -->
   best microphone for a command is in a linked room, Domovoi still tells who
   is speaking, but saves nothing to anyone's voice.
@@ -103,7 +215,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   does (a private IP address, a one-word name, or a name ending in `.local` or
   `.lan`, for example) and it doesn't say the model runs elsewhere. Any other name
   with a dot in it counts as the internet, even if it is a computer in your
-  house (`box.home`, `gpu.fritz.box` or a Tailscale name, say): after
+  house (`box.home`, `gpu.fritz.box` or a Tailscale name, say), and so does a
+  name with accented or other non-English letters (use a plain one, for the
+  speech server too): after
   updating, the AI waits until an admin agrees. With your
   internet answer **No**, a model on the internet isn't used at all. Domovoi
   believes what the server says, so know the limit: a gateway or relay at home
@@ -142,13 +256,105 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **Answers are checked so they don't say the wake word aloud.** A wake word <!-- manual: talk -->
   in something a model wrote is left out. This helps against slips; it is not
   a guarantee.
+* **Only the wake words your rooms use are left out of what is said.** A name <!-- manual: talk -->
+  like Alexa or Jarvis is said unless a satellite or phone in room mode wakes
+  on that word, or Domovoi can't tell what a device listens for (then every
+  wake word it knows is left out). Just after you change a wake word, one
+  line may still say the new one. Announcements, song and book titles, headlines and lists are
+  now checked too.
+* **Domovoi no longer drops names that sound like a wake word.** Only a whole <!-- manual: talk -->
+  wake word is left out of what it says aloud, friends' messages included, so
+  "Alex" is no longer taken for "Alexa". The other side of this: a word that
+  only sounds like a wake word is now said, and might wake a speaker. A name
+  that is exactly a wake word one of your rooms uses, such as a dog called
+  Jarvis where a room wakes on "Hey Jarvis", is still left out.
+  A wake word you respelled for the training voices is matched as you
+  respelled it, so its usual spelling is now said.
+* **Reminders and calendar titles don't say the wake word either.** A whole <!-- manual: talk, updates -->
+  wake word is left out when Domovoi says a reminder, a calendar event, a
+  saved note or an earlier answer; names that only sound close, such as
+  "Alex", are kept. **Upgrade satellite** for one room is now refused while
+  Domovoi is being updated or restarted, as **Upgrade all satellites** is, and
+  says why.
 * **Upgrading all satellites has a Stop button, and copes with trouble better.** <!-- manual: updates -->
   **Stop** lets the satellite being upgraded finish and starts no more. A
   satellite that failed last time is tried last, so it can't hold up the
   others. A run cut off by a power cut or restart is not carried on hours
   later. On a Windows or Mac computer, the satellites wait for that part of
   the update too, and a run waits while a channel switch or an offline kit is
-  going on.
+  going on. One limit: a Setup started from the Domovoi icon on a Windows PC
+  is only noticed once it is installing, so let it finish before you press
+  **Upgrade all satellites**. While a satellite is being upgraded, **Restart
+  Domovoi** and updating from the dashboard are refused and say so; try again
+  in a few minutes.
+* **Android: "allow access" no longer does nothing once Android stops asking** <!-- manual: none (the button now says where to allow it) -->
+  (next Android app release). After permission to see photos, videos or music was
+  refused for good, the app now offers to open its page in the phone's settings. The phone backup screen
+  also no longer says only selected items are backed up when you have allowed
+  all videos, or all photos.
+
+* **Android: photos and videos no longer look empty after "allow all"** <!-- manual: none (nothing new to do; the question now appears where it should) -->
+  (next Android app release). On Android 14, allowing all videos could leave
+  your photos showing "empty folder", or the other way round, with no way to
+  allow them. The app now asks for both together, and offers **allow access**
+  when it isn't allowed to see what the screen would show.
+* **Android: the "move to…" list in Files stays put, with "move here" always on <!-- manual: none (moving a file works as the manual already says) -->
+  screen** (next Android app release). With the phone's animations turned off
+  it could vanish when you opened a folder and leave the screen unresponsive.
+  The video player also has no more light strips above and below, and opening
+  Settings no longer loads the voice before you have downloaded one.
+
+* **Android room mode: muting and unmuting during a reply no longer lets it <!-- manual: none (mute already means mute; nothing new to do) -->
+  listen again without the wake word** (next Android app release).
+
+* **Android: away chat and calls now say clearly where the connection stands** <!-- manual: chat, talk -->
+  (next Android app release). Instead of one small grey line there is a moving
+  picture of the cat, a badge, a headline and what happens next: connecting,
+  the house getting ready, waiting, restarting, can't reach (with **Try now**
+  and **What can I do?**), turned off, and for calls from away: ringing,
+  connecting, in a call, and why a call didn't go through (with **Try again** and **Send a
+  message** where they help). The header's green or red dot is now a mark with
+  its own shape and words. The picture holds still when the phone is set to
+  remove animations.
+
+* **Android: a long document's summary no longer risks being read twice at <!-- manual: none (a timing fix; nothing to do or see) -->
+  once when Chat opens** (next Android app release). Its progress card also
+  no longer says "paused" while a part is being read.
+* **Android room mode no longer says it was muted when it is only <!-- manual: none (nothing to do or see) -->
+  stopping** (next Android app release). Leaving room mode just after the wake
+  word could tell the house the phone had been muted, so another device in the
+  room could be asked to take over the command.
+* **Android: switching the phone's chat model between CPU and GPU while it <!-- manual: none (nothing new to do; the switch now works) -->
+  is still loading now loads it on the new one** (next Android app release).
+  It could stay unloaded until your next question, and "retry" after a failed
+  load could do nothing for a few seconds.
+* **Android room mode no longer drops its first answers to the house** <!-- manual: none (a timing fix; nothing to do or see) -->
+  (next Android app release). Rarely, just after connecting, the phone could
+  lose what it sends back, such as its volume or the first wake word's claim.
+
+* **Android: see the lyrics while listening along** (next Android app <!-- manual: phone-music -->
+  release). The "Listening along with…" bar has a **Lyrics** button that shows
+  the words of the room's song and follows it to the next one; where the
+  lyrics are timed, they move line by line with what your phone is playing.
+* **Mute in Android room mode now stops the very last bit of sound** (next <!-- manual: none (a timing fix; Mute works as before) -->
+  Android app release). Tapping Mute could still send about one thirtieth of
+  a second more from the microphone. Now nothing more is picked up and sent
+  once you have tapped.
+* **A phone or tablet in room mode can't get stuck "speaking"** <!-- manual: none (nothing to do or see; a fault no longer happens) -->
+  (next Android app release). If an answer or an announcement broke off
+  part-way, the room could stay on speaking and ignore its wake word. It now
+  goes back to listening when nothing more of the reply has come for 25
+  seconds, or 2 minutes with an older server.
+* **Casting from the Android app when the house changes address** (next app <!-- manual: phone-music -->
+  release): the controls follow to the new address. If the phone isn't paired
+  there, it now says "Reconnect to the house to control this room." instead
+  of doing nothing.
+
+* **A phone or tablet in room mode no longer waits for ever for the server** <!-- manual: rooms -->
+  (next Android app release). If the server takes the connection but has not
+  finished it after 120 s, the room screen says "The server didn't finish
+  connecting; trying again" and the phone connects again.
+
 * **The dashboard can listen along with a room.** When a room is playing, its <!-- manual: music -->
   card on Home and on Music has a **Listen along** button, the same as in the
   phone apps: this browser plays what the room plays, while the room keeps
@@ -263,7 +469,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   cards with Undo (pairs nobody is named in; named ones stay on the
   dashboard); faces are the house's own small pictures, kept in memory only;
   "Preparing small pictures" with Pause and Resume for an admin; and the
-  server's note after forgetting a face or a person.
+  server's note after forgetting a face or a person. With a server still on
+  1.6.1, faces are cut on the phone as before, and the order control and
+  "same person?" don't show until the server is updated. "Forget person" there
+  now says what happens to their faces, hearts and albums, as the dashboard
+  does.
 * **Casting from the Android app shows the cover** of the song the room is <!-- manual: phone-music -->
   playing, in the player, the notification and the widget (next app
   release). Buttons answer sooner there and on the dashboard: the room is
@@ -382,9 +592,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   restart), the sender is told when it was sent from the dashboard, by voice
   or intercom, in chat, or by a routine: the dashboard shows a notice, a room
   or phone that asked by voice or chat hears or reads "Your message for the
-  kitchen wasn't said: …", and a routine's run log is updated. The Announce
-  button in the phone apps does not report back yet: it says "announced" for
-  a room that is on a call; that comes with the next app releases. Needs the
+  kitchen wasn't said: …", and a routine's run log is updated. The Android app
+  (next app release) reports back too: it says an announcement will be said
+  when the call ends, and shows the sender a notice if it never was. The iPhone app does not report back yet: it says "announced"
+  for a room that is on a call; that comes with a later release. Needs the
   V127 migration. The words of the announcement are not stored, so a restart
   drops it (you are told).
 * **A reverse proxy under a public name** that rewrites the `Host` header <!-- manual: none (only for people who run their own reverse proxy) -->

@@ -145,6 +145,7 @@ _CHUNK = 16 * 1024
 #: room's player calls the core directly, so it is refused (L24).
 _FORWARDING_HEADERS = (
     "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
+    "via", "cf-connecting-ip", "true-client-ip",
 )
 
 #: The closest ICY title blocks may be (bytes of audio between them).

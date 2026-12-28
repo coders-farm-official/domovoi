@@ -89,6 +89,7 @@ const DomovoiFontsModule = (() => {
         setFamilies((body && body.families) || []);
       } catch {
         try {
+          if (typeof _houseNeeds === 'function' && _houseNeeds(false)) await houseReady(false);
           const r = await fetch(`${base()}/fonts/manifest.json`, { credentials: 'include' });
           if (!r.ok) throw new Error(`manifest ${r.status}`);
           const m = await r.json();

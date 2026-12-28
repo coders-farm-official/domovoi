@@ -178,7 +178,9 @@ def test_the_trays_log_rule_is_unchanged():
 
 
 def _req(host: str = "127.0.0.1", headers: dict | None = None) -> SimpleNamespace:
-    return SimpleNamespace(client=SimpleNamespace(host=host), headers=headers or {})
+    # As the Mac helper sends it (URLSession to the loopback forward).
+    sent = {"host": "127.0.0.1:6370", **(headers or {})}
+    return SimpleNamespace(client=SimpleNamespace(host=host), headers=sent)
 
 
 def _json(resp) -> tuple[int, dict]:

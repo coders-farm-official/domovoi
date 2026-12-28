@@ -25,7 +25,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from domovoi import admin_auth, chat_access, host_kind, house_id, server_identity, web_hop
+from domovoi import (
+    admin_auth, chat_access, config_env_writer, host_kind, house_id, outside_gate, remembered_settings,
+    server_identity, settings_file, web_hop,
+)
 from domovoi.build_info import build_info
 from domovoi.config import settings
 from domovoi.transport_guard import (
@@ -118,6 +121,7 @@ from web.backend.static_cache import (
     RevalidatingStaticFiles,
     current_bundle,
 )
+from web.backend import outside_policy
 from web.backend import plugin_host
 from web.backend import short_address
 from web.backend import realtime as realtime_mod
@@ -259,6 +263,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     off_switches.replace(off_switches.recorded())
     off_switches.fail_closed()
+
+    # A missing settings file with nothing remembered: the database says
+    # whether that is a new house (domovoi/remembered_settings.py).
+    if remembered_settings.needs_database():
+        set_up: bool | None = None
+        try:
+            from web.backend.db import session_scope
+
+            async with session_scope() as s:
+                set_up = await asyncio.wait_for(admin_auth.has_admin_auth(s), 10)
+        except Exception as e:  # noqa: BLE001 - counts as set up
+            log.warning("settings: couldn't tell whether this house is set up: %s", type(e).__name__)
+        remembered_settings.resolve(settings, set_up=set_up, keep=False)
 
     # Pillow's picture-size limit, set explicitly for this whole process,
     # plugins included (domovoi/image_safety.py; delta review S7, OPS-16).
@@ -460,6 +477,22 @@ async def _validation_error_body(request: Request, exc: RequestValidationError) 
 # CORE-42. The very innermost: an admin write restarts the idle hour only
 # once the route answered 2xx, never on a refusal (422, 404, 409...).
 app.add_middleware(admin_auth.AdminActivityMiddleware)
+
+# A visitor from outside the home network is paired or signed in before they
+# get anything (domovoi/outside_gate.py). Inside the house-cookie and media-
+# cookie middlewares, so it reads this house's cookies and a paired browser's
+# media cookie is still renewed; outside every route, static mounts and
+# plugin routers included.
+app.add_middleware(
+    outside_gate.OutsideGate,
+    is_open=lambda scope: outside_policy.is_open(scope, _STATIC_DIR),
+    socket_token=lambda conn: (
+        admin_auth.device_token_from_request(conn)
+        or _offered_token_subprotocol(conn)[0]
+        or admin_auth.device_token_from_websocket(conn)
+    ),
+    origin_ok=lambda conn: collab_api.origin_ok(conn),
+)
 
 # R7F-WEB-1. The read-only media cookie the dashboard's <img>/<video>
 # requests carry instead of ?device_token=: set on the answer to a request
@@ -745,7 +778,7 @@ def health_challenge_ok(challenge: str) -> bool:
 
 
 @app.get("/api/health", response_model=HealthResponse)
-async def health(challenge: str | None = None) -> HealthResponse:
+async def health(challenge: str | None = None, request: Request = None) -> HealthResponse:
     """Cheap readiness probe — DB ping + domovoi ping. Returns
     'degraded' (HTTP 200, not 503) when the Domovoi server is down so
     the UI can show a partial-degradation banner instead of refusing
@@ -759,7 +792,8 @@ async def health(challenge: str | None = None) -> HealthResponse:
     core's signature over that nonce too — what lets the Android app tell
     the server it paired with from anything else answering at the saved
     address after a network change (security round 3, A6-03). Open, like
-    the rest of this answer: everything in it is public, and the client
+    the rest of this answer (one sentence of ``settings_problem`` is not:
+    see :func:`_of_the_household`): everything in it is public, and the client
     asking has no credential yet by design. Absent when the core did not
     answer (or predates identity)."""
     from sqlalchemy import text
@@ -808,8 +842,8 @@ async def health(challenge: str | None = None) -> HealthResponse:
                 # through (only the known keys), the same signal-not-cause.
                 if isinstance(doc, dict) and isinstance(doc.get("stt_engine"), dict):
                     stt_engine = {k: doc["stt_engine"].get(k) for k in (
-                        "active", "host_state", "local_standby", "use_host", "down_since",
-                        "shares_gpu", "last_engine", "last_reason", "last_at")}
+                        "active", "host_state", "local_standby", "use_host",
+                        "shares_gpu")}
                 # The turn watchdog's speech-recognition block (ok / slow /
                 # stalled), for the Health page's row; absent from an older
                 # core.
@@ -843,7 +877,44 @@ async def health(challenge: str | None = None) -> HealthResponse:
         speech=speech,
         identity=identity,
         core_alive=core_alive,
+        settings_problem=_settings_problem(
+            household=bool(config_env_writer.damaged_copies()) and await _of_the_household(request)),
     )
+
+
+async def _of_the_household(request: Request | None) -> bool:
+    """Whether this caller is paired or signed in: what GET /api/house-check
+    asks before it says when a request timed out (the outside gate, then the
+    device-tier read). Unsure reads as no, and so does no request at all."""
+    if request is None:
+        return False
+    try:
+        if outside_gate.is_outside(request) and await outside_gate.admit_request(request, "GET") != "yes":
+            return False
+        await admin_auth.require_device_read(request)
+    except Exception:  # noqa: BLE001 - refused, throttled or no database
+        return False
+    return True
+
+
+def _settings_problem(*, household: bool) -> str | None:
+    """Reads the household's switches, then says whether that failed. Asked of
+    the file itself, so a switch nothing reads again can't keep the notice up.
+    The copy of a damaged file holds secrets, so only ``household`` callers are
+    told it is there."""
+    for name in ("AI_FEATURES", "INTERNET_ACCESS", "LOOKUP_ALWAYS_ALLOW"):
+        if not any(key.upper() == name for key in os.environ):  # the environment decides
+            settings_file.value(config_env_writer._ENV_FILE, name)
+    # And what runs on a remembered value: the core's word, else this process's.
+    from web.backend.domovoi_client import get_cached_snapshot
+
+    snapshot = get_cached_snapshot() or {}
+    remembered = (snapshot["settings_problem"] if "settings_problem" in snapshot
+                  else remembered_settings.problem(config_env_writer._ENV_FILE))
+    copies = config_env_writer.damaged_copies() if household else []
+    kept = (f"Domovoi found domovoi/.env damaged and kept it as it was in domovoi/{copies[-1].name}. "
+            "Check your settings, then delete that copy.") if copies else None
+    return " ".join(line for line in (settings_file.problem(), remembered, kept) if line) or None
 
 
 async def _knows_browser_id(s: Any, request: Request) -> bool:

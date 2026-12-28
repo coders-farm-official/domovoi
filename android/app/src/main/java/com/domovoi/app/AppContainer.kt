@@ -246,6 +246,10 @@ class AppContainer(context: Context) {
 
     /** A chat something asked Chat to open ("Ask about this document" in
      *  Files): Chat opens it and clears it. */
+    /** Away chat's stage clock and "Try now" state, for the list and the
+     *  conversation alike (ui/stage/). */
+    val awayStage = com.domovoi.app.ui.stage.ChatStageState()
+
     val pendingChat = MutableStateFlow<com.domovoi.app.ui.screens.chat.ChatOpenRequest?>(null)
 
     /** Phone files on their way to the server ("Your device" → upload),

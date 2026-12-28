@@ -251,6 +251,12 @@ def start_report(app: Any, satellite_id: str, events: Any, *, family: str | None
         log.debug("link history: report not started: %s", type(e).__name__)
 
 
+def is_known(app: Any, satellite_id: str) -> bool:
+    """Whether the house has a satellite of this name, as last read."""
+    known = getattr(getattr(app, "state", None), "link_history_known", None)
+    return known is not None and satellite_id in known
+
+
 def unknown_attempts(app: Any) -> dict[str, Any] | None:
     """How often something under a name the house doesn't have was turned
     away since the server started. Counted, never stored."""

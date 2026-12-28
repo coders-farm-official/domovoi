@@ -113,7 +113,7 @@ class CallRingService : Service() {
     override fun onDestroy() {
         scope?.cancel()
         scope = null
-        (application as DomovoiApplication).container.calls.stopLine()
+        (application as DomovoiApplication).container.calls.serviceDestroyed()
         (application as DomovoiApplication).container.calls.stopAwayLink()
         super.onDestroy()
     }

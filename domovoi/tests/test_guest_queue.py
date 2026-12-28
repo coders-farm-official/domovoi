@@ -216,14 +216,14 @@ def claimed(monkeypatch):
     )
 
 
-def _core(*, cross_site: bool = False, **headers) -> AsyncClient:
+def _core(*, cross_site: bool = False, peer: str = "127.0.0.1", **headers) -> AsyncClient:
     """The core app, spoken to the way the web hop and the dashboard speak
     to it: with ``X-Requested-With`` (a guest's request needs a custom
     header). ``cross_site=True`` drops it — what a page on another site can
     make a LAN browser send."""
     base = {} if cross_site else {"X-Requested-With": "XMLHttpRequest"}
     return AsyncClient(
-        transport=ASGITransport(app=core_app, raise_app_exceptions=False),
+        transport=ASGITransport(app=core_app, raise_app_exceptions=False, client=(peer, 40000)),
         base_url="http://test",
         headers={**base, **headers},
     )
@@ -1530,7 +1530,17 @@ async def test_r2_a_cross_site_post_is_refused_for_a_guest(
     """Finding 1. What a page on any site can make a LAN browser send to
     the core: a POST with no custom header, a foreign Origin, no body. A
     guest needs no credential, so the header is what tells it apart."""
+    # A browser on the server itself says the page is another site's, and
+    # gets the same answer. One that doesn't say could be a visitor behind a
+    # proxy there, and is turned away one step earlier.
+    async with _core(cross_site=True, **{"Origin": "https://evil.example",
+                                         "Sec-Fetch-Site": "cross-site"}) as c:
+        r = await c.post(f"/v1/admin/music/skip/{ACTIVE}")
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"] == admin_auth.GUEST_CROSS_SITE_DETAIL
     async with _core(cross_site=True, Origin="https://evil.example") as c:
+        assert (await c.post(f"/v1/admin/music/skip/{ACTIVE}")).status_code == 401
+    async with _core(cross_site=True, peer="192.168.1.30", Origin="https://evil.example") as c:
         r = await c.post(f"/v1/admin/music/skip/{ACTIVE}")
         assert r.status_code == 403, r.text
         assert r.json()["detail"] == admin_auth.GUEST_CROSS_SITE_DETAIL

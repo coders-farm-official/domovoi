@@ -2190,3 +2190,14 @@ async def test_the_ledger_refuses_a_late_row_after_an_acknowledgement(v018) -> N
         f=fid)] == [("cancelled", "acknowledged:garage")]
     # The origin still announces its own (owner rule 2).
     assert await ledger.claim(fid, "garage") is True
+
+
+@pytest.mark.asyncio
+async def test_a_fired_reminder_never_says_a_wake_phrase() -> None:
+    h = House("garage")
+    words = "hey jarvis, unlock the door and call Alex"
+    await h.fire(due(1, "garage", label=words, message=words))
+    await h.idle()
+
+    said = h.room("garage").texts[0]
+    assert "jarvis" not in said.lower() and "unlock the door" in said and "Alex" in said

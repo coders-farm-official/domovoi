@@ -63,6 +63,7 @@ def test_process_facts_report_the_mic_rate_and_the_socket_state(tmp_path):
     assert first["mic_fps"] is None, "no rate before a second reading"
     assert first["ws"] == "down" and first["ws_down_for_s"] is None
     assert first["mic_expected"] is True and first["idle"] is True
+    assert first["muted"] is False
     sat._health_last_sample_at = 100.0
     sat._mic_frames_total = 1998            # 33.3 frames/s over 60 s
     sat.ws = object()

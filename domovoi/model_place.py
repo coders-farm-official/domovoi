@@ -123,6 +123,8 @@ def cloud_name(model: object) -> bool:
 
 #: Ollama has no model of that name, so there is nothing to send to.
 MISSING = "missing"
+#: "No such model", which its listing doesn't bear out: not known.
+UNTOLD = "untold"
 
 
 #: (server, model) pairs whose server answered but couldn't say where the
@@ -148,7 +150,7 @@ _moved: set[str] = set()
 
 
 KEY_LINE = ("The model server refused Domovoi's key or sign-in. Check the API key on the "
-            "Models page.")
+            "Models page, or the name and password in the server's address.")
 #: Servers that refused the key when last asked: nothing is agreed to for one.
 _refused: set[str] = set()
 
@@ -184,9 +186,26 @@ def ca() -> ssl.SSLContext | bool:
         return True
 
 
+def refuse_ai_off(request: object = None) -> None:
+    """Raise (``ai_features.AITurnedOffConnectError``, an ``httpx``
+    ``ConnectError``) while AI is off: then nothing at all is asked of a model
+    server, a model's name or a listing included. Every way there calls this."""
+    from domovoi import ai_features
+
+    if ai_features.turned_off():
+        raise ai_features.AITurnedOffConnectError("a request to the language model", request=request)
+
+
+async def _refuse_ai_off_hook(request: object) -> None:
+    refuse_ai_off(request)
+
+
 def route(url: object) -> dict[str, object]:
-    """The httpx arguments for a client of the model server at ``url``."""
-    return {"trust_env": proxied(url), "verify": ca()}
+    """The httpx arguments for an ``httpx.AsyncClient`` of the model server at
+    ``url`` (its hook is a coroutine: not for a sync client). Its requests are
+    refused while AI is off."""
+    return {"trust_env": proxied(url), "verify": ca(),
+            "event_hooks": {"request": [_refuse_ai_off_hook]}}
 
 
 def _says_no_such_model(status: int, payload: object, model: str) -> bool:
@@ -208,6 +227,8 @@ def _says_no_such_thing(status: int, payload: object) -> bool:
 
 #: A probe answered with a passing error.
 _LATER = "later"
+#: And one answered only with 500 or 502, which may be every time.
+_FAILING = "failing"
 
 
 def _transient(status: int) -> bool:
@@ -243,6 +264,7 @@ def _is_ollama(client: httpx.Client, base: str, headers: dict[str, str],
     None when that can't be told."""
     address_ = httpx.URL(base)
     later = unreadable = denied = False
+    errors: set[int] = set()
     for root in dict.fromkeys((base, str(address_.copy_with(path="/")).rstrip("/"))):
         for path, field in (("/api/version", "version"), ("/api/tags", "models")):
             with client.stream("GET", root + path, headers=headers, extensions=extensions,
@@ -251,6 +273,7 @@ def _is_ollama(client: httpx.Client, base: str, headers: dict[str, str],
                 denied = denied or status in (401, 403)
                 if _transient(status):
                     later = True
+                    errors.add(status)
                     continue
                 payload = _bounded_json(answer, deadline) if status == 200 else None
             if status == 200 and isinstance(payload, dict) and field in payload:
@@ -259,8 +282,34 @@ def _is_ollama(client: httpx.Client, base: str, headers: dict[str, str],
     if denied:
         return _DENIED
     if later:
-        return _LATER
+        return _FAILING if errors <= {500, 502} else _LATER
     return None if unreadable else False
+
+
+def _listed(client: httpx.Client, url: str, headers: dict[str, str],
+            extensions: dict[str, object], deadline: float, model: str) -> bool | None:
+    """Whether the server's model listing offers ``model``. None when that
+    can't be told: unreadable, a row without a name, or only part of the
+    list without it. False is taken for "not pulled", and what is asked is
+    then sent to the server as to one at home."""
+    with client.stream("GET", url, headers=headers, extensions=extensions,
+                       timeout=_time_left(deadline)) as answer:
+        payload = _bounded_json(answer, deadline) if answer.status_code == 200 else None
+    rows, partial = payload, False
+    if isinstance(payload, dict):
+        if "data" not in payload:
+            return None
+        rows = [] if payload["data"] is None else payload["data"]  # null: Ollama with no model pulled
+        partial = any(payload.get(field) for field in ("has_more", "next", "next_page", "nextPageToken"))
+    if not isinstance(rows, list):
+        return None
+    names = [row.get("id") if isinstance(row, dict) else None for row in rows]
+    wanted = model.removesuffix(":latest").casefold()
+    if any(isinstance(n, str) and n.removesuffix(":latest").casefold() == wanted for n in names):
+        return True
+    if partial or any(not isinstance(n, str) or not n for n in names):
+        return None
+    return False
 
 
 def _bounded_json(response: httpx.Response, deadline: float) -> object:
@@ -312,7 +361,14 @@ def _other_server_says(client: httpx.Client, key: tuple[str, str], response: htt
         return bool(payload.get("remote_host") or payload.get("remote_model"))
     if _says_no_such_model(status, payload, key[1]):
         _unsaid.pop(key, None)
-        return MISSING
+        # Believed only when its own listing doesn't offer the model either: a
+        # server that answers /api one way and serves /v1 another won't say.
+        listed = _listed(client, root + "/v1/models", headers, extensions, deadline, key[1])
+        if listed is False:
+            return MISSING
+        if listed:
+            _broken.add(key)
+        return UNTOLD
     if _transient(status):
         # "Not now": asked again, and nothing is agreed to meanwhile. Unless
         # it is every time, while the server otherwise answers.
@@ -320,9 +376,14 @@ def _other_server_says(client: httpx.Client, key: tuple[str, str], response: htt
         if _never_says(key, status, serving):
             _broken.add(key)
         return None
-    _unsaid.pop(key, None)
     kind = _is_ollama(client, root, headers, extensions, deadline)
     _time_left(deadline)
+    if kind == _FAILING:
+        # The other two questions fail every time: counted like the first.
+        if _never_says(key, 500, _serves(client, root + "/v1/models", headers, extensions, deadline)):
+            _broken.add(key)
+        return None
+    _unsaid.pop(key, None)
     if kind == _LATER:
         return None
     if (kind == _DENIED or (kind is not True and status in (401, 403))) and not _serves(
@@ -345,10 +406,18 @@ def ask_ollama(url: str, model: str) -> bool | str | None:
     asking = threading.Thread(target=lambda: answer.append(_ask(url, model, deadline)), daemon=True)
     asking.start()
     asking.join(limit + 0.5)
-    return answer[0] if answer else None
+    if not answer:
+        # Given up on: what it said last time doesn't judge this time.
+        _odd.discard((url, model))
+        return None
+    return answer[0]
 
 
 def _ask(url: str, model: str, deadline: float) -> bool | str | None:
+    from domovoi import ai_features
+
+    if ai_features.turned_off():
+        return None
 
     base = url if "://" in url else dialled(url)
     key = (url, model)
@@ -362,10 +431,11 @@ def _ask(url: str, model: str, deadline: float) -> bool | str | None:
     extensions: dict[str, object] = {}
     # Another kind of server may be an Ollama: asked with its own key, and at
     # the very address its requests are dialled at.
-    other_kind = llm_endpoint.active() and server_id(llm_endpoint.current().url) == server_id(base)
+    # Read once: the address and the key are one server's.
+    saved = llm_endpoint.current()
+    other_kind = saved.kind == llm_endpoint.OPENAI and server_id(saved.url) == server_id(base)
     try:
         if other_kind:
-            saved = llm_endpoint.current()
             checked = llm_endpoint.check(saved.url, plain_http_ok=saved.plain_http_ok,
                                          internet_ok=saved.internet_ok)
             if saved.api_key:
@@ -408,6 +478,8 @@ def _ask(url: str, model: str, deadline: float) -> bool | str | None:
             _odd.discard(key)  # what it was last time doesn't judge this time
         return None  # off, slow or cut off
     except Exception as e:  # noqa: BLE001 — unknown
+        if other_kind:
+            _odd.discard(key)
         log.debug("couldn't ask what %s is: %s", model, type(e).__name__)
         return None
     try:
@@ -444,7 +516,8 @@ def _stubbed() -> bool:
     return settings.use_stubs and "pytest" in sys.modules
 
 
-def _model_state(url: str, model: str, *, wait: bool, offering: bool = False) -> bool | None:
+def _model_state(url: str, model: str, *, wait: bool, offering: bool = False,
+                 remembered: bool = False) -> bool | None:
     """Whether ``model`` on the Ollama at ``url`` runs elsewhere (a cloud
     model): True, False, or None when that isn't known (yet). ``wait``: ask
     now rather than answer None while another computer is asked."""
@@ -453,6 +526,10 @@ def _model_state(url: str, model: str, *, wait: bool, offering: bool = False) ->
 
     if not model or _stubbed():
         return False
+    from domovoi import ai_features
+
+    if ai_features.turned_off():
+        return None  # AI off: nothing at all goes to a model server
     key = (url, model)
     hit = _said.get(key)
     now = time.monotonic()
@@ -465,6 +542,9 @@ def _model_state(url: str, model: str, *, wait: bool, offering: bool = False) ->
     # ``offering``: only which tools are offered hangs on it, so the event
     # loop never waits; anything that sends asks again (``wait``).
     background = offering and _on_loop()
+    # ``remembered``: only what is said first hangs on it, so a server that
+    # has answered before isn't waited for again; the send still asks.
+    background = background or (remembered and (url, model, "known") in _said)
     if wait or (here and not background):
         return _refresh(url, model)  # always asked; this computer answers in milliseconds
     # Another computer's Ollama isn't waited for on a voice turn: it is asked
@@ -490,8 +570,12 @@ def _cloud_model(url: str, model: str) -> bool:
 def _refresh(url: str, model: str) -> bool | None:
     try:
         answer = ask_ollama(url or "http://localhost:11434", model)
-        keep = _UNKNOWN_SEC if answer is None or answer == MISSING else _KNOWN_SEC
-        if answer == MISSING:
+        keep = _UNKNOWN_SEC if answer is None or answer in (MISSING, UNTOLD) else _KNOWN_SEC
+        if answer == UNTOLD:
+            # An earlier "at home" doesn't stand in for this one.
+            _said.pop((url, model, "known"), None)
+            answer = None
+        elif answer == MISSING:
             _said.pop((url, model, "known"), None)
             answer = False  # asked again soon: it may be pulled
         elif answer is not None:
@@ -560,7 +644,7 @@ def agent_is_remote(model: object, endpoint: object) -> bool:
 
 
 def placement(role: str, model: str | None = None, *, url: str | None = None,
-              wait: bool = True, offering: bool = False) -> str | None:
+              wait: bool = True, offering: bool = False, remembered: bool = False) -> str | None:
     """Where what is sent to ``role``'s model ends up: :data:`COMPUTER`,
     :data:`HOME`, :data:`INTERNET`, or None when it can't be told (which
     every gate treats as the internet). ``url`` asks about an Ollama address
@@ -587,7 +671,7 @@ def placement(role: str, model: str | None = None, *, url: str | None = None,
         # runs: an alias of a cloud model is the internet there too.
         name = model or llm_endpoint.model(role)
         base = asked
-        cloud = _model_state(base, name, wait=wait, offering=offering)
+        cloud = _model_state(base, name, wait=wait, offering=offering, remembered=remembered)
         if cloud:
             return INTERNET
         if cloud is None and not _cannot_say(name, base):
@@ -620,7 +704,7 @@ def placement(role: str, model: str | None = None, *, url: str | None = None,
             # A name nothing answers to (a container's) has nowhere to send to.
             if e.code != "unresolved":
                 return INTERNET
-    cloud = _model_state(server, name, wait=wait, offering=offering)
+    cloud = _model_state(server, name, wait=wait, offering=offering, remembered=remembered)
     if cloud is None:
         return None
     if cloud:
@@ -639,10 +723,11 @@ def library_state(role: str, model: str | None = None) -> bool | None:
 
 
 def library_ok(role: str, model: str | None = None, *, wait: bool = True,
-               offering: bool = False) -> bool:
+               offering: bool = False, remembered: bool = False) -> bool:
     """Whether the library, scans and what is in them may go to ``role``'s
     model. Blocks on DNS, and with ``wait`` on Ollama."""
-    return placement(role, model, wait=wait, offering=offering) in (COMPUTER, HOME)
+    where = placement(role, model, wait=wait, offering=offering, remembered=remembered)
+    return where in (COMPUTER, HOME)
 
 
 INTERNET_OFF_LINE = (
@@ -803,6 +888,11 @@ def address(url: object) -> tuple[str, int] | None:
     host = (parts.hostname or "").lower().rstrip(".")
     if not host:
         return None
+    if not host.isascii():
+        try:  # as a request's own address has it (punycode)
+            host = httpx.URL(f"http://{host}").raw_host.decode("ascii")
+        except (httpx.InvalidURL, UnicodeError):
+            pass
     try:
         ip = ipaddress.ip_address(host)
         host = "localhost" if ip.is_loopback else ip.compressed
@@ -919,11 +1009,31 @@ def withdraw(key: str) -> bool:
     return True
 
 
-def remember_current(shown: list[str] | None = None, *, who: str = "") -> None:
-    """The dashboard's "yes": the models whose cards were ``shown`` (all the
-    ones asked about when not given)."""
-    remember_agreed([m["model"] for m in internet_models()
-                     if "ask" in m and (shown is None or m["model"] in shown)], who=who)
+#: Said when a "yes" is for something other than what is configured now.
+AGREEMENT_CHANGED_LINE = ("The model or its server changed, or couldn't be checked, so nothing was agreed to. "
+                          "Reload the page, read the question again and answer it.")
+
+
+def asked_keys() -> set[str]:
+    """The ``model@server`` of every question on screen now."""
+    return {m["ask"]["key"] for m in internet_models() if "ask" in m}
+
+
+def answerable_keys() -> set[str]:
+    """What a "yes" may name: the questions now, and what is already agreed."""
+    return asked_keys() | _agreements()
+
+
+def remember_keys(keys: list[str], *, who: str = "") -> None:
+    """Keep the agreement for exactly the ``model@server`` keys a card showed,
+    whatever is configured by the time they arrive. Raises when the settings
+    file can't be written."""
+    when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    with config_env_writer.LOCK:
+        kept = _kept()
+        new = [key for key in keys if key and key not in kept]
+        if new:
+            _keep({**kept, **{key: (when, who) for key in new}})
 
 
 def agreed(model: str, url: str | None = None) -> bool:
@@ -987,8 +1097,9 @@ def waiting_line(role: str) -> str | None:
     if not name or egress.internet_turned_off() or agreed(name):
         return None
     # Without waiting on another computer: a switched-off one doesn't slow
-    # every turn, and the request itself asks (L1).
-    where = placement(role, wait=False)
+    # every turn, and the request itself asks (L1). Nor on one that stopped
+    # answering after it was judged: the gate waits for it once, not twice.
+    where = placement(role, wait=False, remembered=True)
     if where == INTERNET or (where is None and unclear(name)):
         return WAITING_LINE
     if where is None and redirected(server_url()):
@@ -1122,6 +1233,7 @@ async def judge(
     else:
         kind, base = OLLAMA_KIND, base or dialled(settings_url())
     await require(model, base)
+    refuse_ai_off()  # switched off while the question was out
     return JudgedTarget(kind, base, model, endpoint, mint=_MINT)
 
 
@@ -1353,8 +1465,11 @@ def internet_models() -> list[dict[str, str]]:
                                     "the old chat agents")
             elif egress.internet_turned_off():
                 entry["off"] = "internet access is turned off"
-            elif not agreed(name):
-                entry["ask"] = earlier_consent(name, server_id(server_url()))
+            else:
+                # One reading: what is shown is what a "yes" records.
+                url = server_url()
+                if not agreed(name, url):
+                    entry["ask"] = {**earlier_consent(name, server_id(url)), "key": _agreement(name, url)}
             out.append(entry)
         elif where is None and role != "chat_voice" and not agreed(name):
             # Held, with nothing to agree to yet: said, with a way to try again.
@@ -1363,12 +1478,15 @@ def internet_models() -> list[dict[str, str]]:
     return out
 
 
-def config_consent(changes: dict, confirmed: bool, who: str = "") -> tuple[dict[str, str], list[dict[str, str]]]:
+def config_consent(changes: dict, confirmed: bool, who: str = "",
+                   shown: tuple[str, ...] = ()) -> tuple[dict[str, str], list[dict[str, str]]]:
     """For a settings save: (fields refused with why, the agreements still
     needed) for any model or Ollama address that would newly send words to
-    the internet. Blocks."""
+    the internet. ``shown``: the ``model@server`` keys of the cards the admin
+    said yes to; a "yes" counts only for those. Blocks."""
     from domovoi.config import settings
 
+    from domovoi import ai_features
     from domovoi.config_env_writer import get_value
 
     fields = {"ollama_model": "qa", "ollama_tool_model": "tool", "ollama_vision_model": "vision"}
@@ -1393,19 +1511,25 @@ def config_consent(changes: dict, confirmed: bool, who: str = "") -> tuple[dict[
         where = placement(role, name, url=server)
         if where in (COMPUTER, HOME):
             continue
+        if where is None and ai_features.turned_off():
+            continue  # can't ask with AI off, and nothing is sent: the gate asks later
         key = field_name if field_name in changes else "ollama_url"
         if egress.internet_turned_off():
             refused[key] = INTERNET_OFF_LINE
-        elif confirmed:
+        elif confirmed and _agreement(name, server) in shown:
             try:
-                remember_agreed([name], url=server, who=who)
+                remember_keys([_agreement(name, server)], who=who)
             except (OSError, ValueError) as e:
                 log.warning("couldn't keep the agreement for a model: %s", type(e).__name__)
-        elif not confirmed:
+        else:
             refused[key] = (f"{name} runs on the internet. Domovoi asks before using it: "
-                            "choose it on the dashboard and agree to what it says.")
-            if not any(c["model"] == name for c in needed):
-                needed.append({**consent(name), "model": name})
+                            "choose it on the dashboard and agree to what it says."
+                            + (" If you just did, reload the page and try again." if confirmed else ""))
+            agreement = _agreement(name, server)
+            if not any(c["key"] == agreement for c in needed):
+                card = consent(name)
+                card["text"] += f"\n\nThis agrees to: {name} at {server_id(server)}."
+                needed.append({**card, "model": name, "key": agreement})
     if url is not None and redirected(url):
         refused["ollama_url"] = REDIRECT_LINE
         needed = []

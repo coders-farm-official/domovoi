@@ -30,7 +30,7 @@ import time
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domovoi import off_answers
+from domovoi import mic_state, off_answers
 from domovoi.clients import mpd as _mpd
 from domovoi.config import settings
 from domovoi.dropin_common import (
@@ -760,6 +760,8 @@ class DropInHandler(Handler):
             ctx.app, initiator_room, target_room, initiator_satellite=ctx.satellite_id,
         )
         if code != OK:
+            if code == mic_state.CODE:
+                return self._say(mic_state.refusal(ctx.app, target_room) or mic_state.ONE, ctx)
             return self._say(self._refusal_text(code, label), ctx)
 
         mode = getattr(settings, "dropin_accept_mode", "auto")
@@ -881,6 +883,7 @@ class DropInHandler(Handler):
                 "drop in on other rooms."
             ),
             "target_busy": f"The {label} is already in a call.",
+            "initiator_muted": "This microphone is muted, so I haven't started a call.",
             "kids_room": (
                 f"The {label} is a kids' room. Only its parents or an admin "
                 "can listen in, from the phone app."

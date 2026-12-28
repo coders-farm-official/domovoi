@@ -1,5 +1,6 @@
 package com.domovoi.app.ui.shell
 
+import com.domovoi.app.ui.screens.photos.serverText
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,7 +20,8 @@ import kotlinx.coroutines.delay
 internal const val HELD_NOTICE_DISMISS = "dismiss"
 
 /** Asks about announcements held for a call while the app is on screen, and
- *  shows one that was not said, in the server's words, until dismissed. */
+ *  shows one that was not said, in the server's words, until dismissed: to
+ *  the person who sent it, and never over a call's Hang up (it waits). */
 @Composable
 internal fun HeldAnnouncementNotice() {
     val app = LocalApp.current
@@ -38,12 +40,18 @@ internal fun HeldAnnouncementNotice() {
             } while (true)
         }
     }
-    val line = app.heldAnnouncements.notice(lines, server) ?: return
+    val inCall by app.calls.callLive.collectAsState(initial = false)
+    // Reading `observed` draws this again when who the phone is changes.
+    app.prefs.personScope.observed
+    val who = app.prefs.personScope.key
+    val line = app.heldAnnouncements.notice(lines, server, who.personId) ?: return
+    // A dialog is a window of its own, over the app's Hang up bar.
+    if (inCall || who.roomMode) return
     AlertDialog(
-        // A tap outside or Back leaves it: it stays until dismissed.
-        onDismissRequest = {},
+        // A tap outside or Back closes it, as every small pop-up does.
+        onDismissRequest = { app.heldAnnouncements.dismiss(line.ref) },
         containerColor = Domovoi.colors.raised,
-        text = { Text(line.notice.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg) },
+        text = { Text(serverText(line.notice).orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Domovoi.colors.fg) },
         confirmButton = {
             TextButton(onClick = { app.heldAnnouncements.dismiss(line.ref) }) {
                 Text(HELD_NOTICE_DISMISS, color = Domovoi.colors.brand)

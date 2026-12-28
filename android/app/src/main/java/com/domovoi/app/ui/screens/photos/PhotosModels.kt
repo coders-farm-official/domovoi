@@ -1,5 +1,6 @@
 package com.domovoi.app.ui.screens.photos
 
+import com.domovoi.app.net.decode
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.ui.components.parseInstant
 import kotlinx.serialization.Serializable
@@ -83,7 +84,21 @@ internal data class MediaUnderstanding(
     val progress: MuProgress = MuProgress(),
     /** The newest photos' small pictures made ahead (null: nothing to say). */
     val small_pictures: SmallPictures? = null,
+    /**
+     * The house is newer than 1.6.1: it serves face pictures, sorts the
+     * Timeline and has "same person?", merge Undo, small-picture progress and
+     * forget/delete notices, which all arrived together. Its version number
+     * can't say (it moves only at a release); [muFrom] reads it from the
+     * answer's shape.
+     */
+    @kotlinx.serialization.Transient
+    val current: Boolean = false,
 )
+
+/** The answer of GET /api/media-understanding, with [MediaUnderstanding.current]:
+ *  a newer house always sends `small_pictures`, null or not; 1.6.1 never. */
+internal fun muFrom(answer: JsonElement): MediaUnderstanding =
+    answer.decode<MediaUnderstanding>().copy(current = (answer as? JsonObject)?.containsKey("small_pictures") == true)
 
 /** A search hit (GET /api/media/search `items`). */
 @Serializable
@@ -529,6 +544,37 @@ internal fun readyIdents(payload: JsonElement?): List<String> {
 }
 
 // ─── faces ───────────────────────────────────────────────────────────────
+
+/**
+ * For a house without the face-picture route ([MediaUnderstanding.current]):
+ * where one face sits in its photo's thumbnail, with a margin around it
+ * (FacesCrop): the picture is drawn [scaleX] × [scaleY] times the tile,
+ * moved left and up by [offsetX] and [offsetY] of the tile.
+ */
+internal data class FaceCrop(val scaleX: Double, val scaleY: Double, val offsetX: Double, val offsetY: Double)
+
+internal fun faceCrop(box: List<Double>): FaceCrop {
+    val b = if (box.size == 4) box else listOf(0.0, 0.0, 1.0, 1.0)
+    val pad = 0.35
+    val w = minOf(1.0, b[2] * (1 + 2 * pad))
+    val h = minOf(1.0, b[3] * (1 + 2 * pad))
+    val x = maxOf(0.0, minOf(1 - w, b[0] - b[2] * pad))
+    val y = maxOf(0.0, minOf(1 - h, b[1] - b[3] * pad))
+    val sx = 1 / w.coerceAtLeast(0.01)
+    val sy = 1 / h.coerceAtLeast(0.01)
+    return FaceCrop(sx, sy, x * sx, y * sy)
+}
+
+/** [faceCrop] in the pixels of a [width] x [height] thumbnail: left, top,
+ *  width, height, always inside it. */
+internal fun faceRegion(box: List<Double>, width: Int, height: Int): IntArray {
+    val c = faceCrop(box)
+    val w = (width / c.scaleX).toInt().coerceIn(1, width)
+    val h = (height / c.scaleY).toInt().coerceIn(1, height)
+    val x = (c.offsetX / c.scaleX * width).toInt().coerceIn(0, width - w)
+    val y = (c.offsetY / c.scaleY * height).toInt().coerceIn(0, height - h)
+    return intArrayOf(x, y, w, h)
+}
 
 /** A face's line under it: its file, and in a video when they appear (facesSpan). */
 internal fun faceLabel(f: FaceRow): String {

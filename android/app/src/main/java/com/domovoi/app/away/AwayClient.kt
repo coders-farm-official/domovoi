@@ -150,10 +150,6 @@ object AwayText {
         else -> STARTING_ALMOST
     }
 
-    /** [line] with the countdown, when it is the "getting ready" line. */
-    fun withCountdown(line: String?, secondsLeft: Long?): String? =
-        if (line == STARTING) startingLine(secondsLeft) else line
-
     /** Whole seconds from [nowMs] until [readyAtMs] (rounded up, never below
      *  0), or null when the house didn't say. */
     fun secondsLeft(readyAtMs: Long?, nowMs: Long): Long? =
@@ -175,10 +171,6 @@ object AwayText {
 
     /** Under a message that is still waiting: take it back, nothing is sent. */
     const val DONT_SEND = "Don't send"
-
-    /** At the top of the chat while a message can't reach the house yet
-     *  (its away link takes a few minutes to come back after a restart). */
-    const val RECONNECTING = "Your house is reconnecting. This can take a few minutes after it restarts."
 
     /** A "May I look this up online?" card away: its buttons can't answer
      *  over the away link (core-0099). */

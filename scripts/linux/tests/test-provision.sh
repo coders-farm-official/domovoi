@@ -1263,6 +1263,9 @@ if [ "${1-}" = -c ]; then
         echo "$k=$v"
       done | awk '!seen[$0]++'
       exit 0 ;;
+    "#provision:ai-remembered")
+      [ ! -f "$SHIM_STATE/ai-remembered" ] || echo "AI_REMEMBERED=$(cat "$SHIM_STATE/ai-remembered")"
+      exit 0 ;;
     "#provision:env-write")
       # Like config_env_writer.write_env_values: a key's line rewritten in
       # place, a new key appended.
@@ -4911,6 +4914,35 @@ case_ai_memory_of_the_computer_under_a_vm() {
   check "WSL: AI on" has_line "$envf" "AI_FEATURES=true"
   end_case
 }
+case_ai_line_lost() {
+  # A repair on an installed box whose AI_FEATURES line is gone: what the
+  # core remembers stands, and nothing remembered writes no "yes".
+  new_case ai_line_lost
+  local envf=$CHECKOUT/domovoi/.env
+  run_prov "${wsl_args[@]}" --skip-models
+  check "first run exit 0" eq "$RC" 0
+  sed -i '/^AI_FEATURES=/d' "$envf"
+  run_prov "${wsl_args[@]}" --skip-models
+  check "nothing remembered: exit 0" eq "$RC" 0
+  check "nothing remembered: no yes written" eq "$(grep -c '^AI_FEATURES=' "$envf")" 0
+  echo false >"$SHIM_STATE/ai-remembered"
+  run_prov "${wsl_args[@]}" --ai-models --skip-models
+  check "remembered off: exit 0" eq "$RC" 0
+  check "remembered off: kept off" has_line "$envf" "AI_FEATURES=false"
+  # An explicit No beats a remembered yes.
+  sed -i '/^AI_FEATURES=/d' "$envf"
+  echo true >"$SHIM_STATE/ai-remembered"
+  run_prov "${wsl_args[@]}" --no-ai-models --skip-models
+  check "explicit No: exit 0" eq "$RC" 0
+  check "explicit No: written" has_line "$envf" "AI_FEATURES=false"
+  # An explicit yes with nothing remembered is written.
+  sed -i '/^AI_FEATURES=/d' "$envf"
+  rm -f "$SHIM_STATE/ai-remembered"
+  run_prov "${wsl_args[@]}" --ai-models --skip-models
+  check "explicit yes: exit 0" eq "$RC" 0
+  check "explicit yes: written" has_line "$envf" "AI_FEATURES=true"
+  end_case
+}
 case_ai_models_left_out() {
   new_case ai_models_left_out
   local envf=$CHECKOUT/domovoi/.env rec=$ROOT/var/lib/domovoi-provision/env-written m
@@ -6925,6 +6957,7 @@ CASES=(
   case_ai_needs_memory_override
   case_ai_needs_memory_keeps_an_ai_home
   case_ai_memory_of_the_computer_under_a_vm
+  case_ai_line_lost
   case_ai_models_left_out
   case_ai_models_by_default
   case_ai_models_turned_on_later

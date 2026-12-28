@@ -785,6 +785,38 @@ async def test_a_mute_stops_a_wake_word_recording(turn) -> None:
     assert sat.wake_recording is None
 
 
+async def test_a_passed_on_turn_cancelled_once_routed_still_counts(turn, monkeypatch) -> None:
+    """Routing may already have carried the command out: a late start for the
+    same wake must not run it a second time."""
+    from types import SimpleNamespace
+
+    from domovoi import wake_claims
+
+    routing = asyncio.Event()
+
+    async def never_returns(intent, ctx, session):
+        routing.set()
+        await asyncio.Event().wait()
+
+    async def pcm(timeout: float = 0.0) -> bytes:
+        return b"\x00\x10" * 480 * 10
+
+    monkeypatch.setattr(streaming, "route", never_returns)
+    sat = turn.garage
+    arb = wake_claims.arbiter(sat.ws.app)
+    arb.ended.append((frozenset({GARAGE}), arb.clock(), GARAGE, "t9"))
+    sat._pass_turn(SimpleNamespace(  # type: ignore[arg-type]
+        handed=True, usable=True, satellite_id="k_far", room_id=GARAGE, pcm=pcm,
+        turn=SimpleNamespace(id="t9"), close=lambda: None,
+        stream=SimpleNamespace(reason="vad_silence_after_speech"),
+    ), "wake_word")
+    await asyncio.wait_for(routing.wait(), 10)
+    sat._response_task.cancel()
+    await asyncio.gather(sat._response_task, return_exceptions=True)
+    await asyncio.sleep(0)
+    assert [e[3] for e in arb.ended] == ["t9"]
+
+
 async def test_another_room_s_microphone_enrols_nobody(monkeypatch) -> None:
     from uuid import uuid4
 
