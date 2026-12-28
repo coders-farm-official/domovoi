@@ -395,6 +395,7 @@ AI_SHORT=0
 # 1 when AI came from domovoi/.env (no option, no question): the household's
 # answer, which the env step then never records as the script's own.
 AI_FROM_ENV=0
+AI_UNSETTLED=0
 # 1 when the .env, after the env step, said otherwise than the option.
 AI_OVERRIDDEN=0
 AI_FLAG_NAME=""
@@ -4265,7 +4266,7 @@ env_keys() {
   # names it as the one to install.
   echo "OLLAMA_VISION_MODEL=$(tier_vision)"
   # AI chat and questions, the household's answer (decide_ai).
-  if [ "$AI" = no ]; then echo "AI_FEATURES=false"; else echo "AI_FEATURES=true"; fi
+  if [ "$AI" = no ]; then echo "AI_FEATURES=false"; elif [ "$AI_UNSETTLED" != 1 ]; then echo "AI_FEATURES=true"; fi
   # For the server's own check when Settings turns AI on (domovoi/ai_memory.py).
   if [ "$AI_ANY_MEMORY" = 1 ]; then echo "AI_ANY_MEMORY=true"; fi
   if [ "$WSL" = 1 ]; then
@@ -4303,6 +4304,12 @@ ENV_KEEP_ALIVE_DEFAULT=24h
 # What domovoi/.env assigns now to the keys in PROVISION_ENV_NAMES, as
 # KEY=VALUE lines, read the way the core reads it (env_bootstrap.env_values:
 # quotes stripped, the last line wins; key case ignored, as pydantic does).
+PY_AI_REMEMBERED='#provision:ai-remembered
+from domovoi import config_env_writer, remembered_settings
+known, v = remembered_settings.switch(config_env_writer._ENV_FILE, "AI_FEATURES")
+if known and v is not None:
+    print("AI_REMEMBERED=%s" % v)'
+
 PY_ENV_READ='#provision:env-read
 import os
 from domovoi import config_env_writer, env_bootstrap
@@ -4346,7 +4353,13 @@ inputs_env() {
   echo "internet=$INTERNET"
   echo "$CHECKOUT"
 }
-check_env() { [ -f "$CHECKOUT/domovoi/.env" ] && [ ! -e "$PODCASTS_HELD" ]; }
+# Not done while .env lacks the AI line env_keys writes: a lost line with the
+# same answer as last run leaves the step's inputs as they were.
+check_env() {
+  [ -f "$CHECKOUT/domovoi/.env" ] && [ ! -e "$PODCASTS_HELD" ] || return 1
+  { [ "$AI" = yes ] && [ "$AI_UNSETTLED" = 1 ]; } \
+    || as_svc grep -q '^[[:space:]]*AI_FEATURES[[:space:]]*=' "$CHECKOUT/domovoi/.env"
+}
 plan_env() {
   if [ -n "$TIER_EFF" ]; then
     echo "tier $TIER_EFF (MemTotal ${MEM_MIB} MiB)"
@@ -7585,10 +7598,33 @@ ask_ai() {
 # may have changed it), never asked again; else, from an offline kit made
 # without AI models, no (not asked: there is nothing to install); else the
 # question, when it can be asked; else yes.
+# The household's remembered AI answer (domovoi/remembered_settings.py), for a
+# line that is gone from domovoi/.env; nothing when there is none.
+ai_remembered() {
+  local out
+  [ "$(id -u)" = 0 ] && [ -x "$VENV_PY" ] && [ -d "$CHECKOUT/domovoi" ] || return 0
+  out=$(env_py "$PY_AI_REMEMBERED" 2>/dev/null) || return 0
+  printf '%s\n' "$out" | sed -n 's/^AI_REMEMBERED=//p' | tail -n 1
+}
+
 decide_ai() {
   local prev=""
   if [ "$(id -u)" = 0 ] && [ -f "$CHECKOUT/domovoi/.env" ]; then
     prev=$(dotenv_get AI_FEATURES 2>/dev/null) || prev=""
+  fi
+  if [ -z "$prev" ]; then
+    # The line is gone: what the household had stands, over --ai-models too,
+    # but never over an explicit No.
+    prev=$(ai_remembered)
+    [ "$AI_FLAG" != no ] || prev=""
+    case ${prev,,} in
+      true|1|yes|on) AI=yes; AI_WHY="AI was on here (the line is gone from domovoi/.env)"; AI_FROM_ENV=1; return 0 ;;
+      false|0|no|off|disabled|n|f|never) AI=no; AI_WHY="AI was off here (the line is gone from domovoi/.env)"; AI_FROM_ENV=1; return 0 ;;
+    esac
+    prev=""
+    # Installed before, with no line and nothing remembered: a "yes" nobody
+    # gave isn't written (env_keys); the core reads the file as it is.
+    if [ -z "$AI_FLAG" ] && [ -f "$CHECKOUT/domovoi/.env" ] && [ ! -f "$ENV_CREATING" ]; then AI_UNSETTLED=1; fi
   fi
   if [ -n "$AI_FLAG" ]; then
     AI=$AI_FLAG
@@ -7633,6 +7669,7 @@ decide_ai() {
     return 0
   fi
   if ! dry && stdin_is_tty; then
+    AI_UNSETTLED=0
     if ask_ai; then AI=yes; AI_WHY="answered yes"; else AI=no; AI_WHY="answered no"; fi
     return 0
   fi

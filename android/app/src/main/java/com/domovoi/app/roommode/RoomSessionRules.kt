@@ -1,5 +1,10 @@
 package com.domovoi.app.roommode
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
 /**
  * What the room makes of the core's refusals, and when it tries again —
  * pure, so the approval path is tested on the JVM (RoomSessionRulesTest).
@@ -66,6 +71,80 @@ object RoomSessionRules {
         else -> backoff
     }
 
+    /** The Pi's words for a session given up for want of `ready`. */
+    const val NO_READY_TEXT = "the server didn't finish connecting; trying again"
+
+    /** The link to show after a session ended before `ready` with no
+     *  refusal: [ReadyWait.NO_READY], a close or a failure. */
+    fun endedBeforeReady(outcome: String): RoomEngine.Link = RoomEngine.Link.Offline(
+        if (outcome == ReadyWait.NO_READY) NO_READY_TEXT else "the server closed the connection ($outcome)",
+    )
+
+    /** The link while the next attempt dials and waits: a refusal, the
+     *  approval code and "didn't finish connecting" stay on the screen. */
+    fun whileDialing(link: RoomEngine.Link): RoomEngine.Link {
+        val keep = link is RoomEngine.Link.AwaitingApproval || link is RoomEngine.Link.Rejected ||
+            link is RoomEngine.Link.Conflict || (link is RoomEngine.Link.Offline && link.reason == NO_READY_TEXT)
+        return if (keep) link else RoomEngine.Link.Connecting
+    }
+
+    /** The wait after the one that just took [current]. */
+    fun nextBackoff(current: Long, cap: Long): Long = minOf(cap, current * 2)
+
+    const val RECONNECT_CAP_MS = 30_000L
     const val APPROVAL_RETRY_MS = 35_000L
     const val REFUSED_RETRY_MS = 60_000L
+}
+
+/**
+ * One session's wait for `ready`, with a deadline: `ready`, a refusal or the
+ * socket's end finishes it; otherwise [giveUp] runs once and the outcome is
+ * [NO_READY] (the Pi's `_ready_watch`).
+ */
+class ReadyWait(
+    private val giveUp: () -> Unit,
+    private val pause: suspend (Long) -> Unit = { delay(it) },
+) {
+    private val result = CompletableDeferred<String>()
+    private var givenUp = false
+
+    /** `ready` arrived. False: the session was already given up, so the
+     *  frame is ignored. */
+    @Synchronized
+    fun ready(): Boolean {
+        if (givenUp) return false
+        result.complete("ready")
+        return true
+    }
+
+    /** A refusal, a close or a failure. */
+    fun end(outcome: String) {
+        result.complete(outcome)
+    }
+
+    suspend fun await(): String = coroutineScope {
+        val timer = launch {
+            pause(READY_DEADLINE_MS)
+            if (abandon()) {
+                giveUp()
+                result.complete(NO_READY)
+            }
+        }
+        val outcome = result.await()
+        timer.cancel()
+        outcome
+    }
+
+    @Synchronized
+    private fun abandon(): Boolean {
+        if (result.isCompleted) return false
+        givenUp = true
+        return true
+    }
+
+    companion object {
+        /** The Pi's `[health] ready_deadline_sec`. */
+        const val READY_DEADLINE_MS = 120_000L
+        const val NO_READY = "no_ready"
+    }
 }

@@ -191,8 +191,8 @@ def origin_ok(ws: WebSocket) -> bool:
     port = _web_port(ws)
     if re.match(cors_origin_regex(port), origin, flags=re.IGNORECASE):
         return True
-    parts = urlsplit(origin)
     try:
+        parts = urlsplit(origin)
         origin_port = parts.port or (443 if parts.scheme == "https" else 80)
     except ValueError:
         return False

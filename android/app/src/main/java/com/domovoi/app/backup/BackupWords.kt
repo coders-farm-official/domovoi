@@ -39,10 +39,14 @@ object BackupWords {
     const val NOT_PAIRED = "Pair this phone with the house first. Then it can back up."
 
     // Photos and videos access for Camera and Screenshots (Android 14+ may
-    // allow only some: MediaAccess.SELECTED).
+    // allow only some, or one kind: MediaAccess).
     const val ALLOW_MEDIA = "Allow photos and videos for Domovoi to back up Camera and Screenshots."
     const val SELECTED_ONLY = "Only the photos and videos you selected for Domovoi are backed up from Camera and " +
         "Screenshots. To back up all of them, change the selection and choose \"Allow all\"."
+    const val VIDEOS_ONLY = "Videos from Camera and Screenshots are backed up. Domovoi isn't allowed to see " +
+        "all your photos, so some or all of them aren't."
+    const val PHOTOS_ONLY = "Photos from Camera and Screenshots are backed up. Domovoi isn't allowed to see " +
+        "all your videos, so some or all of them aren't."
     const val CHANGE_SELECTION = "change selection"
 
     /** The line the folders card shows about photo access, or null when
@@ -51,6 +55,8 @@ object BackupWords {
         !presetChosen -> null
         access == MediaAccess.NONE -> ALLOW_MEDIA
         access == MediaAccess.SELECTED -> SELECTED_ONLY
+        access == MediaAccess.VIDEOS_ONLY -> VIDEOS_ONLY
+        access == MediaAccess.PHOTOS_ONLY -> PHOTOS_ONLY
         else -> null
     }
     const val ROOM_MODE = "A phone in room mode doesn't back up."

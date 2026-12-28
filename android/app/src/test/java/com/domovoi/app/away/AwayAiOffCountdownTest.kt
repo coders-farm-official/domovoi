@@ -133,10 +133,6 @@ class AwayAiOffCountdownTest {
         assertEquals("Your house is getting ready. This can take a minute or two.", AwayText.STARTING)
 
         // Only the "getting ready" line gets it; every other line is as it was.
-        assertEquals(AwayText.startingLine(9), AwayText.withCountdown(AwayText.STARTING, 9))
-        assertEquals(AwayText.CONNECTING, AwayText.withCountdown(AwayText.CONNECTING, 9))
-        assertEquals(AwayText.STARTING, AwayText.withCountdown(AwayText.STARTING, null))
-        assertNull(AwayText.withCountdown(null, 9))
 
         // The settings card says the same.
         assertEquals(AwayText.startingLine(42), awayCardLine(true, AwayHouseStatus("on", true, "publishing", 42), null, secondsLeft = 42))

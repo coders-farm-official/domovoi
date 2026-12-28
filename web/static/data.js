@@ -23,7 +23,17 @@
 // (House, auth.js); without auth.js (a test harness) the bare name.
 const _houseKey = (name) => (typeof House !== 'undefined' ? House.key(name) : name);
 const _houseHeld = () => typeof House !== 'undefined' && House.hold();
-const _houseBlocked = () => typeof House !== 'undefined' && House.blocked();
+const _houseNeeds = (writes) => typeof House !== 'undefined' && House.needs(writes);
+const _houseUnsure = () => typeof House !== 'undefined' && !House.safe();
+// Before a send that builds its own request (an XHR upload, a raw fetch).
+const houseReady = async (writes) => {
+  if (_houseNeeds(writes) && !(await House.check(writes))) {
+    // Fails like an unreachable server; `held` says nothing was sent.
+    const err = new TypeError('Failed to fetch');
+    err.held = true;
+    throw err;
+  }
+};
 const _houseStale = () => { if (typeof House !== 'undefined') House.markStale(); };
 
 // ─── Server selection ───────────────────────────────────────────────
@@ -248,8 +258,16 @@ const _authHeaders = () => {
 // A refusal on the DEVICE tier: the server's detail names the header it
 // wanted ("X-Device-Token or admin session required", or the cookie-only
 // 403). Anything else that is 401/403 is the admin tier's business.
+// A caller from outside the home network with no credential (or a household
+// token the server didn't take) is answered 401 with this code
+// (domovoi/outside_gate.py). Pairing or signing in is the answer.
+const _isOutsideRefusal = (status, text) => (
+  status === 401 && /"code"\s*:\s*"outside_home"/.test(String(text || ''))
+);
+
 const _isDeviceTokenRefusal = (status, text) => (
-  (status === 401 || status === 403) && /x-device-token|device token/i.test(String(text || ''))
+  ((status === 401 || status === 403) && /x-device-token|device token/i.test(String(text || '')))
+  || _isOutsideRefusal(status, text)
 );
 
 /* ── A device an admin BLOCKED, told apart from a missing credential ──
@@ -424,6 +442,7 @@ const _isCrossOriginUrl = (url) => {
 };
 const withDeviceToken = (url) => {
   if (!_isCrossOriginUrl(url)) return url;
+  if (typeof House !== 'undefined' && House.blocked()) return url;
   const token = deviceToken();
   if (!token) return url;
   return `${url}${url.includes('?') ? '&' : '?'}device_token=${encodeURIComponent(token)}`;
@@ -487,7 +506,7 @@ const MediaCookie = (() => {
   };
   const touch = () => {
     if (API_BASE && _isCrossOriginUrl(API_BASE)) return Promise.resolve(false);
-    if (_houseBlocked()) return House.ensure().then((ok) => (ok ? touch() : false));
+    if (_houseNeeds(false)) return House.check(false).then((ok) => (ok ? touch() : false));
     const token = deviceToken();
     if (!token || token === refusedToken) return Promise.resolve(false);
     if (pending) return pending;
@@ -658,6 +677,19 @@ const _pairAgain = async (refusedDeviceToken) => {
   } catch { return false; }
 };
 
+const _noteOutsideHome = () => {
+  try { if (typeof Auth !== 'undefined' && Auth.noteOutsideHome) Auth.noteOutsideHome(); } catch {}
+};
+// Only a change says where this browser is: from outside, a cookie alone
+// still reads, but a change that gets past the refusal is from home or signed
+// in or paired. Routes anyone may ask (web/backend/outside_policy.py) say
+// nothing.
+const _isOpenPath = (path) => /^(https?:\/\/[^/]+)?\/api\/(health(\?|$)|house(\?|$)|auth\/)/.test(String(path || ''));
+const _noteHomeAnswer = (method, path) => {
+  if (!_isMutation(method) || _isOpenPath(path)) return;
+  try { if (typeof Auth !== 'undefined' && Auth.noteHomeAnswer) Auth.noteHomeAnswer(); } catch {}
+};
+
 const _maybeRequestPairing = () => {
   try { if (typeof Auth !== 'undefined' && Auth.requestPairing) Auth.requestPairing(); } catch {}
 };
@@ -750,11 +782,18 @@ const _noteDeviceAnswer = (status, text, r, sentDevice) => {
 //     The hooks below re-read it under the new credential instead.
 //   * a READ while a restart this dashboard asked for is under way
 //     (ServerRestart, above).
-const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } = {}) => {
+const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, keepalive, path } = {}) => {
   const quietRead = (!!quiet && !_isMutation(method)) || !!noPrompt;
-  // Which house is this? Asked (again) before anything goes out; no answer
-  // fails like an unreachable server.
-  if (_houseBlocked() && !(await House.ensure())) throw new TypeError('Failed to fetch');
+  // Which house is this? Asked (again) before anything goes out, always
+  // before a change or an admin's read; no answer fails like an unreachable
+  // server. A send from a page on its way out can't wait: it is dropped
+  // unless this house has just answered.
+  if (keepalive) {
+    if (_houseUnsure()) throw new TypeError('Failed to fetch');
+  } else {
+    const writes = _isMutation(method) || !!_authToken();
+    if (_houseNeeds(writes)) await houseReady(writes);
+  }
   const refusedToken = _authToken();
   const refusedDeviceToken = _deviceToken();
   const sentUnder = _credentialVersion();
@@ -778,12 +817,16 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } =
     // house this is before the refusal is recorded against this one.
     if (deviceRefusal && typeof House !== 'undefined') {
       House.markStale();
-      if (House.blocked() && !(await House.ensure())) throw new TypeError('Failed to fetch');
+      if (_houseNeeds(false)) await houseReady(false);
     }
     // The token this request carried was refused, or the address was told
     // to wait: it stops going out at once (auth.js), before anything below
     // prompts or replays.
     _noteDeviceAnswer(r.status, text, r, refusedDeviceToken);
+    // Said once a page, on a read nobody pressed too: otherwise a visitor
+    // from outside gets empty panels and no reason.
+    if (_isOutsideRefusal(r.status, text)) _noteOutsideHome();
+    else if (r.status === 401 || r.status === 403) _noteHomeAnswer(method, path);
     // Only a mutation can be the block — reads are never blocked — and
     // probing on every refused GET would cost a request per empty panel.
     if (!deviceRefusal && _isMutation(method) && !noPrompt && _isAuthStatus(r.status)) {
@@ -803,12 +846,13 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } =
     promptedHere = true;
     const again = deviceRefusal ? _pairAgain(refusedDeviceToken) : _signInAgain(refusedToken);
     if (await again) {
-      if (_houseBlocked() && !(await House.ensure())) throw new TypeError('Failed to fetch');
+      if (_houseNeeds(true)) await houseReady(true);
       r = await send(); text = null;
     }
     else signInDismissed = true;
   }
   _noteAdminWrite(method, _authToken(), r.ok);
+  if (r.ok) _noteHomeAnswer(method, path);
 
   if (!r.ok) {
     if (text === null) text = await r.text().catch(() => '');
@@ -823,8 +867,11 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt } =
     // with its own "pair again": a READ refused for it opens no modal, so
     // every panel of the page does not each ask.
     const noticeSays = _isDeviceTokenRefusal(r.status, text) && !!_deviceTrouble();
+    // Refused for being outside: the pair prompt opened once by itself
+    // (noteOutsideHome). A read doesn't open it again; a button still does.
+    const outsideRead = !_isMutation(method) && _isOutsideRefusal(r.status, text);
     const prompts = !promptedHere && !deviceBlock && !quietRead && !staleRefusal && !restartQuiet
-      && !noticeSays;
+      && !noticeSays && !outsideRead;
     if (prompts) {
       if (_isDeviceTokenRefusal(r.status, text)) _maybeRequestPairing();
       else _maybeRequestLogin(r.status);
@@ -884,9 +931,20 @@ const apiFetch = (path, opts = {}) => {
       ...(init.headers || {}),
     },
   });
-  return _sendWithAuthRetry(send, { method: init.method, body: init.body, quiet, noPrompt })
-    .catch((e) => { _announcePluginAiOff(path, e); throw e; });
+  return _sendWithAuthRetry(send, { method: init.method, body: init.body, quiet, noPrompt, path,
+                                    keepalive: !!init.keepalive })
+    .catch((e) => {
+      if (path === '/api/health' && !init.method && e && e.held) return _bareHealth(url, e);
+      _announcePluginAiOff(path, e);
+      throw e;
+    });
 };
+
+/* The health read names nobody. While the house can't be told apart (a web
+ * server restarted with its database down can't say which it is) it still
+ * goes, bare (no cookie, no header), so the page can say what is wrong. */
+const _bareHealth = (url, failed) => fetch(url, { credentials: 'omit', cache: 'no-store' })
+  .then((r) => { if (!r.ok) throw failed; return r.json(); });
 
 /* A plugin's action refused because the household's AI switch is off
  * (owner, 2026-11-25: AI off turns image generation off too). The core
@@ -1122,6 +1180,11 @@ const apiDelete = (path, body) => apiFetch(path, {
 // selected server), where the <a download> attribute alone would be ignored.
 // The server also picks the filename, so no name is set here.
 const deviceDownload = (path) => {
+  // A download is a navigation: asked first, like any other send.
+  if (_houseNeeds(false)) {
+    House.check(false).then((ok) => { if (ok) deviceDownload(path); });
+    return;
+  }
   const a = document.createElement('a');
   a.href = path.startsWith('http') ? path : `${API_BASE}${path}`;
   a.download = '';
@@ -1171,8 +1234,8 @@ class StateBus {
   _connect() {
     if (!this.shouldRun) return;
     // Which house? Asked again before a reconnect: another one gets no token.
-    if (_houseBlocked()) {
-      House.ensure().then((ok) => (ok ? this._connect() : this._scheduleReconnect()));
+    if (_houseNeeds(false)) {
+      House.check(false).then((ok) => (ok ? this._connect() : this._scheduleReconnect()));
       return;
     }
     const httpBase = API_BASE
@@ -1314,6 +1377,23 @@ const useRetryAfterCredential = (refusal, retry) => {
   }, [refusal, retry]);
 };
 
+/* A read that got no answer (or was held, auth.js House) is made again once
+ * the house is heard again. A refusal with a status is not: that was an
+ * answer. */
+const useRetryWhenBack = (failure, retry) => {
+  // A read that keeps failing by itself is not asked for ever.
+  const triesRef = React.useRef(0);
+  React.useEffect(() => {
+    if (!failure) triesRef.current = 0;
+    if (!failure || failure.status || typeof House === 'undefined' || !House.onBack) return undefined;
+    return House.onBack(() => {
+      if (triesRef.current >= 3) return;
+      triesRef.current += 1;
+      retry();
+    });
+  }, [failure, retry]);
+};
+
 /* ── Reads whose ANSWER depends on the credential ─────────────────────
  *
  * Most reads are allowed or refused, and the retry in the hooks below
@@ -1446,6 +1526,7 @@ const useApiList = (path, { eventTypes = [], pickItems = (x) => x, quiet = false
   // Not for a refetchOnAuth read: it re-reads on EVERY credential change
   // already, so this would read twice.
   useRetryAfterCredential(refetchOnAuth ? null : error, refresh);
+  useRetryWhenBack(error, reread);
 
   React.useEffect(() => {
     if (!eventTypes || eventTypes.length === 0) return;
@@ -1521,6 +1602,7 @@ const useApiObject = (path, { eventTypes = [], quiet = false, refetchOnAuth = fa
   // Not for a refetchOnAuth read: it re-reads on EVERY credential change
   // already, so this would read twice.
   useRetryAfterCredential(refetchOnAuth ? null : error, refresh);
+  useRetryWhenBack(error, reread);
 
   React.useEffect(() => {
     if (!eventTypes || eventTypes.length === 0) return;

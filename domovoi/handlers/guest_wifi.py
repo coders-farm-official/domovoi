@@ -76,6 +76,7 @@ ON_HOME = "The guest Wi-Fi card is on the Home page, under Guest Wi-Fi."
 
 
 class GuestWifiHandler(Handler):
+    own_words = True            # a password said with a word missing is wrong
     name = "guest_wifi"
     # band rationale: after wifi (120, the satellite's own link, never a
     # password) and before printing (222): "print the wifi card" is ours.

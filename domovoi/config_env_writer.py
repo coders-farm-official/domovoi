@@ -38,8 +38,8 @@ import os
 import re
 import threading
 import tempfile
-from collections.abc import Iterable
-from datetime import date
+from collections.abc import Iterable, Mapping
+from datetime import date, datetime
 from pathlib import Path
 
 _ENV_FILE = Path(__file__).resolve().parent / ".env"
@@ -215,7 +215,9 @@ def write_env_values(
             # newline="" keeps the file's own bytes: no universal-newline
             # translation of a lone "\r" (R7-ROUTE-10).
             with open(path, encoding="utf-8", newline="") as fh:
-                existing = _env_lines(fh.read())
+                # Zero bytes (a power cut's) are dropped: kept, the file would
+                # stay unreadable and this save would not apply.
+                existing = _env_lines(_without_zeros(path, fh.read()))
 
         out: list[str] = []
         seen: set[str] = set()
@@ -243,13 +245,80 @@ def write_env_values(
     _written(path, changes)
 
 
+class DamagedNotKept(OSError):
+    """The damaged file couldn't be copied, so it wasn't rewritten. The
+    message is for the household (no server path in it)."""
+
+
+DAMAGED_MARK = ".damaged-"
+
+
+def damaged_copies(path: Path | None = None) -> list[Path]:
+    """The copies kept of a damaged settings file, oldest first."""
+    path = path or _ENV_FILE
+    try:
+        return sorted(p for p in path.parent.iterdir() if p.name.startswith(path.name + DAMAGED_MARK))
+    except OSError:
+        return []
+
+
+def _keep_damaged(path: Path) -> None:
+    """Keep ``path`` exactly as found, beside it, readable by its owner only.
+    Never over an earlier copy; one already holding these bytes is enough. The
+    ``.env.`` name keeps it out of git, the Files page, kits and satellite
+    downloads; backups never take the file."""
+    try:
+        data = path.read_bytes()
+        for old in damaged_copies(path):
+            if old.read_bytes() == data:
+                return
+        stamp = f"{path.name}{DAMAGED_MARK}{datetime.now():%Y%m%d-%H%M%S}"
+        for n in range(100):
+            copy = path.with_name(f"{stamp}-{n}" if n else stamp)
+            try:
+                fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            except FileExistsError:
+                continue
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(data)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except BaseException:
+                os.unlink(copy)  # half a copy is none
+                raise
+            _sync_dir(path.parent)
+            return
+        raise OSError("no free name for the copy")
+    except OSError as e:
+        raise DamagedNotKept(
+            "domovoi/.env is damaged and a copy of it couldn't be kept, so nothing was changed. "
+            "Make room on the disk or check the folder's permissions, then save again.") from e
+
+
+def _without_zeros(path: Path, text: str) -> str:
+    """``text`` minus the lines a power cut's zero bytes are in (what is left
+    of such a line can't be trusted). The rewrite hides the damage,
+    so it is recorded first (remembered_settings.damaged)."""
+    if "\0" not in text:
+        return text
+    _keep_damaged(path)  # first: a line dropped here may hold a key or an address
+    if path == _ENV_FILE:
+        from domovoi import remembered_settings
+
+        remembered_settings.damaged(path)
+    return "\n".join(line for line in text.split("\n") if "\0" not in line)
+
+
 def _written(path: Path, names: Iterable[str]) -> None:
     """The core's .env took ``names``: any unsaved off switch on them is over
     (domovoi/off_switches.py)."""
     if path == _ENV_FILE:
-        from domovoi import off_switches
+        from domovoi import off_switches, remembered_settings
 
         off_switches.env_written(names)
+        if isinstance(names, Mapping):  # new values: the house's choice now
+            remembered_settings.written(names)
 
 
 def _replace_file(path: Path, content: str) -> None:
@@ -328,7 +397,7 @@ def remove_env_keys(names: Iterable[str], env_path: Path | None = None) -> list[
     with LOCK:
         if not wanted or not path.exists():
             return []
-        raw = path.read_bytes().decode("utf-8")
+        raw = _without_zeros(path, path.read_bytes().decode("utf-8"))
         # Split on "\n" only, each line keeping its own ending (R7-ROUTE-10).
         lines = [ln + "\n" for ln in raw.split("\n")]
         lines[-1] = lines[-1][:-1]

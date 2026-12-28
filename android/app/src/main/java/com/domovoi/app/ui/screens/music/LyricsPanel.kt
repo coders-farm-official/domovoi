@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.AppContainer
 import com.domovoi.app.LocalApp
+import com.domovoi.app.listenalong.ListenState
 import com.domovoi.app.player.LyricLine
 import com.domovoi.app.player.LyricsMath
 import com.domovoi.app.player.LyricsNudge
@@ -69,6 +70,7 @@ import com.domovoi.app.ui.components.SectionLabel
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -107,6 +109,33 @@ import kotlin.math.roundToLong
 sealed interface LyricsFollow {
     data object Local : LyricsFollow
     data class Room(val roomId: String) : LyricsFollow
+
+    /** Listening along (1.6.2): the room [roomId]'s song as this phone
+     *  hears it. [measured]: the stream's delay is known and taken off, so
+     *  the timing nudge is kept apart from the room's own. */
+    data class Listening(val roomId: String, val measured: Boolean) : LyricsFollow
+}
+
+/** Which stored timing nudge a panel uses (the web's `nudgeKey`); null: none. */
+internal val LyricsFollow.nudgeKey: String?
+    get() = when (this) {
+        LyricsFollow.Local -> null
+        is LyricsFollow.Room -> roomId
+        is LyricsFollow.Listening -> if (measured) "listening:$roomId" else roomId
+    }
+
+/** The anchor the lyrics of [trackId] run from while listening along; null
+ *  when the phone isn't hearing that song. Nothing runs while the room is
+ *  paused or the stream is being opened again. */
+internal fun listeningAnchor(state: ListenState, trackId: Long): LyricsAnchor? {
+    val on = state as? ListenState.On ?: return null
+    val heard = on.heard?.takeIf { it.trackId == trackId } ?: return null
+    return LyricsAnchor(
+        positionSec = heard.positionSec,
+        atMs = heard.readAtMs,
+        playing = heard.playing && on.playing && !on.reconnecting,
+        durationSec = heard.durationSec,
+    )
 }
 
 internal val PLAYER_LYRICS_HEIGHT = 280.dp
@@ -282,6 +311,7 @@ internal fun rememberLyricsPosition(load: LyricsLoad, follow: LyricsFollow): Lyr
         when (follow) {
             LyricsFollow.Local -> followLocal(app.player, position, load.staleTickSec)
             is LyricsFollow.Room -> followRoom(app, follow.roomId, load, position)
+            is LyricsFollow.Listening -> followListening(app, follow, load, position)
         }
     }
     return position
@@ -339,7 +369,21 @@ private suspend fun followRoom(app: AppContainer, roomId: String, load: LyricsLo
     }
     val fromDoc = snapshotFlow { load.roomAnchor }
     val nudges = app.prefs.lyricsRoomNudge.map { it[roomId] ?: 0L }
-    combine(polls, fromDoc, nudges) { poll, doc, nudge -> newest(poll, doc) to nudge }
+    runFrom(combine(polls, fromDoc, nudges) { poll, doc, nudge -> newest(poll, doc) to nudge }, out)
+}
+
+/** Listening along: the listening session's own readings of the room. */
+private suspend fun followListening(
+    app: AppContainer, follow: LyricsFollow.Listening, load: LyricsLoad, out: LyricsPosition,
+) {
+    val anchors = app.listenAlong.state.map { listeningAnchor(it, load.trackId) }
+    val nudges = app.prefs.lyricsRoomNudge.map { it[follow.nudgeKey] ?: 0L }
+    runFrom(combine(anchors, nudges) { anchor, nudge -> anchor to nudge }, out)
+}
+
+/** Run the position on from each anchor until the next one. */
+private suspend fun runFrom(readings: Flow<Pair<LyricsAnchor?, Long>>, out: LyricsPosition) {
+    readings
         .distinctUntilChanged()
         .collectLatest { (anchor, nudge) ->
             if (anchor == null) return@collectLatest
@@ -501,8 +545,8 @@ private fun TimedLyrics(
             }
     }
 
-    val roomId = (follow as? LyricsFollow.Room)?.roomId
-    val footer = if (roomId != null) FOOTER_ROW * 2 else FOOTER_ROW
+    val nudgeKey = follow.nudgeKey
+    val footer = if (nudgeKey != null) FOOTER_ROW * 2 else FOOTER_ROW
     val listHeight = (height - footer).coerceAtLeast(FOOTER_ROW)
     Column(modifier.fillMaxWidth().height(height)) {
         // The list's padding (the line being sung sits a third of the way
@@ -531,7 +575,7 @@ private fun TimedLyrics(
                 }
             }
         }
-        LyricsFooter(sourceLabel, roomId, following = !paused, onFollow = { paused = false })
+        LyricsFooter(sourceLabel, nudgeKey, following = !paused, onFollow = { paused = false })
     }
 }
 
@@ -581,12 +625,12 @@ private fun PlainLyrics(text: String, sourceLabel: String?, height: Dp, modifier
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
             )
         }
-        LyricsFooter(sourceLabel, roomId = null, following = true, onFollow = {})
+        LyricsFooter(sourceLabel, nudgeKey = null, following = true, onFollow = {})
     }
 }
 
 @Composable
-private fun LyricsFooter(sourceLabel: String?, roomId: String?, following: Boolean, onFollow: () -> Unit) {
+private fun LyricsFooter(sourceLabel: String?, nudgeKey: String?, following: Boolean, onFollow: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().height(FOOTER_ROW),
@@ -603,7 +647,7 @@ private fun LyricsFooter(sourceLabel: String?, roomId: String?, following: Boole
             )
             if (!following) LyricsChip("follow", "follow the song again", onClick = onFollow)
         }
-        if (roomId != null) RoomNudge(roomId)
+        if (nudgeKey != null) RoomNudge(nudgeKey)
     }
 }
 

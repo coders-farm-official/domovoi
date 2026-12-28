@@ -417,12 +417,32 @@ chat or wake-word recording took the microphone before it began) says so at
 once, when `ready.features` lists `"capture_cancel"`. A command that began
 during a call (the wake word, "hang up") is not cancelled by that call, and
 neither is one the server has already ended. The frame:
-`{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"}`.
+`{"type": "capture_cancel", "claim": N, "utt": N, "reason": "muted"|"call"|"stopped"}`.
+`muted` is for a person's Mute only; a device that is only stopping (room mode
+ending) says `stopped`, which the server takes as a plain cancel.
 `utt` is sent once `utterance_start` has gone, `claim` when the wake was
 claimed; either may be alone. With neither (a wake given up before its
 capture, nothing claimed) the server only brings back what the wake paused.
 Nothing of it is answered, kept or used (early speech recognition may have
 decoded its start in memory).
+
+**A muted microphone is never opened.** A device whose `supports` lists
+`mic_state` is told so in `ready.features` and sends
+`{"type": "mic_state", "muted": true|false}` after every `ready` and at every
+change. Until the first one after `ready`, the server holds a drop-in or a
+call to that device for up to 2 s; `capture_cancel`, `quiet_end`, health
+samples and wake words don't change what it knows of such a device. For the
+others it takes `capture_cancel` / `quiet_end` with reason
+`muted`, the health sample's `mic_expected` (older devices, up to a minute
+late: its `muted` field, else `mic_expected`), and, for a device without
+`mic_state`, a wake word as proof the microphone is open. The last known state is
+kept per device across reconnects (after a server restart, from the last stored
+health sample). A drop-in, a call to the room or a listen-in to it is refused
+(`target_muted`, or `listen_stopped` with that code and a `detail` for a
+listen-in) unless another device of the room can take it; a mute during one
+ends it (`dropin_end` reason `target_muted` to a phone); a call a person
+answered stays up, and the phone gets `peer_mic` `{muted, detail}` and hears
+it said.
 
 **Mute ends listening.** A device that is muted while in chat mode, awaiting
 a reply or a follow-up, or recording wake-word clips sends `chat_end`
@@ -463,7 +483,10 @@ its greeting (up to 4 s) before `utterance_start`, after another device's
 command has already ended. Its `wake_ms` says when it heard the wake: heard
 before that capture ended (give or take 0.25 s), the start is dropped as a
 duplicate (`end_capture`, then `ignored`) and the answer goes on. A wake heard
-after it is a new one and interrupts the answer as ever.
+after it is a new one and interrupts the answer as ever. A turn that turns out
+to need no answer and says nothing (talk not meant for the house, a false wake,
+a blank capture with no apology) is forgotten, and a late start for that wake
+that arrives afterwards is served.
 
 **The pick.** Each stream is scored on its first 1.5 s (50 frames): the
 90th-percentile frame level (dBFS) minus that device's own `floor_dbfs` —

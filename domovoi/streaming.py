@@ -129,6 +129,10 @@ Client → Server
                            Full contract: docs/uml/satellite-protocol.md,
                            "One turn per wake word"; domovoi/wake_claims.py.
   text  quiet_end          see wake_claim.
+  text  mic_state          {"type":"mic_state","muted":bool} — ONLY when
+                           `ready.features` lists "mic_state": after `ready` and
+                           at every change of the device's Mute
+                           (domovoi/mic_state.py).
   text  capture_cancel     {"type":"capture_cancel","claim":N,"utt":N,"reason":...}
                            — ONLY when `ready.features` lists "capture_cancel":
                            the device stopped a capture it owns (muted) and
@@ -646,7 +650,8 @@ from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy import text
 
 from domovoi.clients.ollama import SpokenGuard
-from domovoi import model_place
+from domovoi import model_place, outside_gate
+from domovoi.untrusted_text import shown
 from domovoi import ai_features, asking, command_captures, feature_flags, join_problems, lan_address
 from domovoi import fast_lane
 from domovoi import room_ids
@@ -712,7 +717,7 @@ from domovoi.turn_timings import (
 )
 from domovoi.log_privacy import said
 from domovoi import link_history, loud_room, overheard, room_devices, room_display, room_invites, room_sound, stt_denoise
-from domovoi import turn_history, turn_watchdog, wake_claims, wake_default
+from domovoi import mic_state, turn_history, turn_watchdog, wake_claims, wake_default
 from domovoi.turn_watchdog import (
     STAGE_IDENTIFY,
     STAGE_REPLY,
@@ -1220,6 +1225,20 @@ EARLY_COMMIT_TRIGGERS = frozenset({"wake_word", "followup"})
 _WAKE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 
 
+def _shown_mac(raw: object) -> str | None:
+    """A first hello's ``mac`` as the approval card may show it: a hardware
+    address, else nothing. The device has proved nothing yet."""
+    if isinstance(raw, str) and re.fullmatch(r"[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}", raw):
+        return raw
+    return None
+
+
+def _shown_sat_type(raw: object) -> str:
+    """A first hello's ``sat_type`` as the card may show it: one of the two
+    there are."""
+    return raw if raw in ("voice", "video") else "voice"
+
+
 def _clean_wake_slug(raw: object) -> str | None:
     """A hello's ``wake_word``: an openWakeWord model stem ("hey_jarvis", a
     trained word's slug), or None for anything else (absent, not a string,
@@ -1605,7 +1624,9 @@ async def send_music_start(
     return True
 
 
-async def consume_music_failed(app: Any, room_id: str, ctrl: dict[str, Any]) -> None:
+async def consume_music_failed(
+    app: Any, room_id: str, ctrl: dict[str, Any], *, proved: bool = False,
+) -> None:
     """Handle a ``music_failed`` frame: the satellite could not play the
     stream, or dropped a start before it played (a wake word or a reply
     stopped it while it waited, or the speaker never came free), and has
@@ -1643,11 +1664,17 @@ async def consume_music_failed(app: Any, room_id: str, ctrl: dict[str, Any]) -> 
     # out matches no resumable entry below either.
     from domovoi.player_relay import url_hash
 
+    # A warning only for a device that proved its key: otherwise the words
+    # are anybody's (domovoi/untrusted_text.py).
+    # ``proved``: the device that SENT this showed its pairing key (not the
+    # room's speaker, which may be another one).
+    log.info("music: the satellite's reason: %r", reason or "?")
     log.warning(
         "music: satellite in room=%s could not play %s (%s attempt(s)): %r",
         room_id, url_hash(url) if url else "?",
-        attempts if isinstance(attempts, int) and not isinstance(attempts, bool) else "?",
-        reason or "?",
+        attempts if proved and isinstance(attempts, int) and not isinstance(attempts, bool)
+        else "?",
+        (reason or "?") if proved else "not shown: the satellite hasn't proved its key",
     )
     if not url:
         return
@@ -2603,6 +2630,9 @@ class StreamSession:
         self.quiet_claim: int | None = None
         # The room this capture's microphone was in when it opened.
         self._utt_room_id: str | None = None
+        # The arbiter's turn whose capture just ended with an answer to come.
+        self.ended_mark: str | None = None
+        self._said_didnt_catch = False
         # A call took this device mid-command: between the pairing and its
         # `dropin_start`, the claim that was waiting for its capture, and how
         # long a stopped quiet stream's last frames are thrown away.
@@ -2621,9 +2651,13 @@ class StreamSession:
         # The reply task of a turn passed on from this muted device, while it
         # still waits for the other device's audio.
         self._passed_task: asyncio.Task | None = None
+        # The running turn has reached routing (or chat): it may have acted.
+        self._turn_acted = False
         # The device said it was muted, and no wake word has been heard since:
         # nothing that listens without one may go on or start.
         self._mute_heard = False
+        # Muted since the last chat check: a stored chat flag is from before.
+        self._chat_muted_out = False
         # The capture in flight is a duplicate of another device's turn:
         # nothing of it is kept; its utterance_end gets `ignored`.
         self._dup_capture = False
@@ -2691,6 +2725,8 @@ class StreamSession:
         # unless another device of the room already does
         # (domovoi/room_devices.py).
         self._connected_at = time.monotonic()
+        # Before anything can find this session: a call waits for its Mute.
+        mic_state.expect_report(self)
         existing = room_devices.registry(self.ws.app).register(self)
         # CORE-43: the address of a room that passed pairing may fetch the
         # household's own wake models (domovoi/wake_model_access.py).
@@ -2741,6 +2777,8 @@ class StreamSession:
             # that this session is the room's, and said here so the device
             # mirrors that voice's greeting clips (None: the server's own).
             ready["room_voice"] = await self._restore_room_voice()
+        # A device that says its Mute says it next: the wait counts from here.
+        mic_state.expect_report(self)
         await self._safe_send_text(ready)
         self._connected_at = time.monotonic()
         self._ready_sent = True
@@ -2996,6 +3034,10 @@ class StreamSession:
             gate = float(getattr(settings, "dropin_relay_gate_dbfs", -120.0))
             if gate > -120.0 and _pcm_dbfs(data) < gate:
                 return
+            # A device that says when it is unmuted again. An older one stops
+            # sending by itself, and its audio coming back is the unmute.
+            if mic_state.is_muted(self) and self.abilities.allows(mic_state.ABILITY):
+                return  # muted: a call it stays in gets none of it
             self._dropin_last_audio = asyncio.get_running_loop().time()
             if now < max(self._call_mic_muted_until, self._timer_mic_muted_until):
                 return  # an alarm is being said in this room
@@ -3569,7 +3611,9 @@ class StreamSession:
         received_at = time.perf_counter()
         self.utterance_active = False
         # The turn's capture is over here, before any `utterance_end`.
+        self.ended_mark = None
         wake_claims.arbiter(self.ws.app).capture_over(self, answered=True)
+        arbiter_turn = self.ended_mark
         # No utterance_end to time: the server ended this one itself.
         clock = self._take_clock(end_rx=None, end_sat={})
         # The fast lane's capture ends here too (its lead is measured to
@@ -3626,6 +3670,7 @@ class StreamSession:
                 capture_clock=clock,
                 wake_score=self._wake_score, wake_word=self._wake_fired,
                 audio_room_id=self._utt_room_id,
+                arbiter_turn=arbiter_turn,
             )
         )
 
@@ -3704,6 +3749,21 @@ class StreamSession:
         )
         self._hold_write(write)
 
+    def _named(self) -> str:
+        """This socket's device, for a warning: its name when the house has a
+        satellite of that name or the socket proved its pairing, never a name
+        only the caller vouches for (domovoi/untrusted_text.py)."""
+        if getattr(self, "token_authenticated", False) or link_history.is_known(
+                getattr(self.ws, "app", None), self.satellite_id):
+            return self.satellite_id
+        log.info("the device not named above: %s", shown(self.satellite_id, 40))
+        return "(a device this house doesn't know)"
+
+    async def _read_names(self) -> None:
+        """Before :meth:`_named` judges a name: the house's satellites, as of
+        now (just after a start they haven't been read yet). Never raises."""
+        await link_history.refresh_for(getattr(self.ws, "app", None), self.satellite_id)
+
     async def _await_hello(self) -> bool:
         """Block until the client's FIRST frame arrives and is an accepted
         `hello`.
@@ -3740,10 +3800,11 @@ class StreamSession:
             # cancelled receive can never swallow a frame we then act on.
             ctrl = await asyncio.wait_for(_first_frame(), timeout)
         except asyncio.TimeoutError:
+            await self._read_names()
             log.warning(
                 "ws %s sent no hello within %.1fs; closing without "
                 "provisioning or registering the room",
-                self.room_id, timeout,
+                self._named(), timeout,
             )
             await self._close_quietly(1008)
             return False
@@ -3753,10 +3814,9 @@ class StreamSession:
             log.info("ws %s disconnected before hello", self.room_id)
             return False
         if ctrl.get("type") != "hello":
-            log.warning(
-                "ws %s first frame was %r, not hello; closing",
-                self.room_id, ctrl.get("type"),
-            )
+            await self._read_names()
+            log.warning("ws %s first frame was not hello; closing", self._named())
+            log.info("ws first frame was %s", shown(ctrl.get("type"), 32))
             await self._safe_send_text({
                 "type": "error",
                 "reason": "hello_required",
@@ -3848,7 +3908,7 @@ class StreamSession:
             log.warning(
                 "pairing: room=%s approval request refused — the code it "
                 "brought is not %d digits (or the %d of an older satellite)",
-                self.satellite_id, APPROVAL_CODE_DIGITS, LEGACY_APPROVAL_CODE_DIGITS,
+                self._named(), APPROVAL_CODE_DIGITS, LEGACY_APPROVAL_CODE_DIGITS,
             )
             await self._safe_send_text({
                 "type": "error",
@@ -3863,7 +3923,7 @@ class StreamSession:
             join_problems.throttled(self._hello_source())
             log.warning(
                 "pairing: room=%s approval request throttled for this source",
-                self.satellite_id,
+                self._named(),
             )
             await self._safe_send_text({
                 "type": "error",
@@ -3880,11 +3940,11 @@ class StreamSession:
             self.satellite_id,
             token_hash=token_hash,
             code=code,
-            mac=ctrl.get("mac"),
+            mac=_shown_mac(ctrl.get("mac")),
             # Bounded like the accepted hello's (it is shown on the
             # approval card and kept on approval).
             board=satellite_abilities.clean_board(ctrl.get("board")),
-            sat_type=ctrl.get("sat_type") or "voice",
+            sat_type=_shown_sat_type(ctrl.get("sat_type")),
             takeover_after_sec=APPROVAL_TAKEOVER_SEC,
             requested_room=(_requested_room(ctrl)
                                 or await _invited_room(s, self.satellite_id)),
@@ -3901,7 +3961,7 @@ class StreamSession:
             log.warning(
                 "pairing: room=%s REFUSED — a different device is already "
                 "waiting for approval under that room name",
-                self.satellite_id,
+                self._named(),
             )
             await self._safe_send_text({
                 "type": "error",
@@ -3936,7 +3996,7 @@ class StreamSession:
         try again later, the way a throttled request is."""
         log.warning(
             "pairing: room=%s approval request refused — too many requests "
-            "are already waiting", self.room_id,
+            "are already waiting", self._named(),
         )
         await self._safe_send_text({
             "type": "error",
@@ -3995,7 +4055,7 @@ class StreamSession:
         if not limiter.allow(source):
             join_problems.throttled(source)
             log.warning(
-                "pairing: room=%s approval %s throttled for this source", self.satellite_id,
+                "pairing: room=%s approval %s throttled for this source", self._named(),
                 "withdrawal" if withdraw else "request",
             )
             await self._safe_send_text({
@@ -4024,7 +4084,7 @@ class StreamSession:
                 or proof_version not in pairing_proof.SUPPORTED):
             log.warning(
                 "pairing: room=%s approval request refused — it asks for an "
-                "approval exchange version this server does not run", self.satellite_id,
+                "approval exchange version this server does not run", self._named(),
             )
             await self._safe_send_text({
                 "type": "error", "reason": "approval_pake_invalid",
@@ -4034,7 +4094,7 @@ class StreamSession:
         if await asyncio.to_thread(pairing_proof.decode, pake) is None:
             log.warning(
                 "pairing: room=%s approval request refused — its approval_pake "
-                "is not a valid exchange message", self.satellite_id,
+                "is not a valid exchange message", self._named(),
             )
             await self._safe_send_text({
                 "type": "error", "reason": "approval_pake_invalid",
@@ -4049,9 +4109,9 @@ class StreamSession:
                     self.satellite_id,
                     token_hash=token_hash,
                     code=None,
-                    mac=ctrl.get("mac"),
+                    mac=_shown_mac(ctrl.get("mac")),
                     board=satellite_abilities.clean_board(ctrl.get("board")),
-                    sat_type=ctrl.get("sat_type") or "voice",
+                    sat_type=_shown_sat_type(ctrl.get("sat_type")),
                     takeover_after_sec=APPROVAL_TAKEOVER_SEC,
                     proof=True,
                     requested_room=(_requested_room(ctrl)
@@ -4065,7 +4125,7 @@ class StreamSession:
                     join_problems.name_taken(self.satellite_id)
                     log.warning(
                         "pairing: room=%s REFUSED — a different device is already "
-                        "waiting for approval under that room name", self.satellite_id,
+                        "waiting for approval under that room name", self._named(),
                     )
                     await self._safe_send_text({
                         "type": "error", "reason": "approval_conflict",
@@ -4097,7 +4157,7 @@ class StreamSession:
                                           support_key=ctrl.get("support_key"))
 
     async def _proof_unavailable(self, e: BaseException) -> bool:
-        log.warning("pairing: room=%s proof request failed: %s", self.satellite_id, e)
+        log.warning("pairing: room=%s proof request failed: %s", self._named(), type(e).__name__)
         await self._safe_send_text({
             "type": "error", "reason": "approval_unavailable",
             "message": "the server could not record the approval request",
@@ -4178,7 +4238,7 @@ class StreamSession:
         except (OSError, ValueError) as e:
             await self._put_code_back(token_hash, code, entered_at)
             log.warning("pairing: room=%s cannot run the approval exchange: %s",
-                        self.satellite_id, e)
+                        self._named(), e)
             await self._safe_send_text({
                 "type": "error", "reason": "approval_unavailable",
                 "message": "the server could not run the approval exchange",
@@ -4208,7 +4268,7 @@ class StreamSession:
                 log.debug("pairing: could not count the failed exchange: %s", e)
             log.warning(
                 "pairing: room=%s the device did not confirm the code typed on "
-                "the dashboard — the request stays parked", self.satellite_id,
+                "the dashboard — the request stays parked", self._named(),
             )
             await self._safe_send_text({
                 "type": "error", "reason": "approval_code_mismatch",
@@ -4225,7 +4285,7 @@ class StreamSession:
                     support_key=_clean_support_key(bound_key),
                 )
         except Exception as e:  # noqa: BLE001 — fail closed
-            log.warning("pairing: room=%s could not record the approval: %s", self.satellite_id, e)
+            log.warning("pairing: room=%s could not record the approval: %s", self._named(), e)
             result = "error"
         if result != "approved":
             await self._safe_send_text({
@@ -4275,13 +4335,38 @@ class StreamSession:
         raw = ctrl.get("pairing_token")
         presented = raw.strip() if isinstance(raw, str) and raw.strip() else None
 
+        refused: list[bool] = []
+
         async def _reject(reason_log: str) -> bool:
-            log.warning("pairing: REFUSED room=%s — %s", self.satellite_id, reason_log)
+            # Remembered: a refusal made inside the database session stands
+            # even if closing that session then fails.
+            refused.append(True)
+            await self._read_names()
+            log.warning("pairing: REFUSED room=%s — %s", self._named(), reason_log)
             await self._safe_send_text(
                 {"type": "error", "reason": "pairing_rejected",
                  "message": "pairing rejected"}
             )
             return False
+
+        # From outside the home network (domovoi/outside_gate.py) only a
+        # device already paired: no first pairing, no approval request, no
+        # tokenless hello, and no accepting on a failed check.
+        scope = getattr(self.ws, "scope", None) or {}
+        if scope.get(outside_gate.SCOPE_KEY):
+            try:
+                async with session_scope() as s:
+                    repo = SatellitePairingRepository(s)
+                    row = await repo.get_pairing(self.satellite_id)
+                    if (presented is not None and row is not None
+                            and secrets.compare_digest(row[0], token_sha256(presented))):
+                        await repo.touch_last_seen(self.satellite_id)
+                        self.token_authenticated = True
+                        return True
+            except Exception as e:  # noqa: BLE001 — can't check: refused
+                log.warning("pairing: couldn't check a room from outside: %s", type(e).__name__)
+            outside_gate.note_refusal()
+            return await _reject("not an already paired device, from outside the home network")
 
         # 1.4.0 — a device that proves approvals (``approval_pake``) or asks
         # to withdraw a request (``approval_withdraw``). Outside the try
@@ -4400,8 +4485,18 @@ class StreamSession:
                     )
             else:
                 log.warning(
-                    "pairing: validation error for room=%s: %s", self.satellite_id, e
+                    "pairing: validation error for room=%s: %s",
+                    self._named(), type(e).__name__,
                 )
+                log.debug("pairing: the validation error: %s", shown(e, 300))
+            if refused:
+                return False
+            # A check that couldn't run never puts a newcomer in a connected
+            # satellite's place.
+            state = getattr(getattr(self.ws, "app", None), "state", None)
+            live = (getattr(state, "active_satellites", None) or {}).get(self.satellite_id)
+            if live is not None and live is not self:
+                return False
             return not settings.satellite_pairing_strict
 
     async def _bind_room(self) -> bool:
@@ -4494,6 +4589,13 @@ class StreamSession:
             if told is None or told == claims.claim_flag(sess.room_id):
                 continue
             await sess._safe_send_text({"type": "room", "room": await sess._room_info()})
+
+    def swallow_stream_tail(self) -> None:
+        """A quiet stream of this device was let go while it was still
+        sending (wake_claims): what follows, up to its `quiet_end`, goes
+        nowhere. Bounded, for a device that never sends one."""
+        self._call_swallow_until = max(
+            self._call_swallow_until, time.monotonic() + CALL_DROPPED_STREAM_SEC)
 
     def room_speech_playing(self) -> bool:
         """This device's latest answer or announcement is still playing on
@@ -4776,7 +4878,7 @@ class StreamSession:
             # satellite already sent would verify again. Nothing of this
             # session changes: the socket is closed, and a real satellite
             # reconnects with its own fresh hello.
-            log.warning("ws %s sent a second hello on a live connection; closing", self.room_id)
+            log.warning("ws %s sent a second hello on a live connection; closing", self._named())
             await self._safe_send_text({
                 "type": "error", "reason": "hello_repeated",
                 "message": "a connection sends one hello; reconnect to start again",
@@ -4794,8 +4896,7 @@ class StreamSession:
             if named is not None and named != self.satellite_id:
                 # 1.5.0: the hello may name the device; it is the path's id
                 # or nothing. A device never speaks for another one.
-                log.warning("hello: path %s named satellite_id %r; refused",
-                            self.satellite_id, named)
+                log.warning("hello: path %s named another satellite_id; refused", self._named())
                 await self._safe_send_text({
                     "type": "error", "reason": "satellite_id_mismatch",
                     "message": "the hello's satellite_id is not the one in the path",
@@ -4850,8 +4951,10 @@ class StreamSession:
             from domovoi.satellite_health import clean_notes
             self.settings_ignored = clean_notes(ctrl.get("settings_ignored"))
             if self.settings_ignored:
-                log.warning("hello: room=%s ignored settings: %s", self.room_id,
-                            "; ".join(self.settings_ignored))
+                # The device's own words: a warning only once it proved its key.
+                say = log.warning if self.token_authenticated else log.info
+                say("hello: room=%s ignored settings: %s", self.room_id,
+                    "; ".join(self.settings_ignored))
             if raw_board is not None and self.board is None:
                 log.warning(
                     "hello: room=%s sent a board that is not a short slug — ignored",
@@ -4865,6 +4968,8 @@ class StreamSession:
             # Cache whether this room's board has on-chip AEC (full duplex),
             # so drop-in / open-mic gating can refuse a no-AEC board rather
             # than let it howl. Cleared on disconnect.
+            # Its Mute first: from the next line on a call may pick it.
+            await mic_state.recall(self)
             self.ws.app.state.satellite_full_duplex[self.satellite_id] = (
                 self.abilities.allows("full_duplex")
             )
@@ -4881,6 +4986,7 @@ class StreamSession:
             # after a disconnect, unlike the live caches around it: it is
             # the room's last known word, and an offline room still has one.
             wake = _clean_wake_slug(ctrl.get("wake_word"))
+            self.wake_word_reported = wake
             if wake is not None:
                 words = getattr(self.ws.app.state, "satellite_wake_word", None)
                 if words is None:
@@ -4912,7 +5018,8 @@ class StreamSession:
             # live mic. Cleared on disconnect.
             raw_sat_type = ctrl.get("sat_type")
             if raw_sat_type is not None and raw_sat_type not in ("voice", "video"):
-                log.warning(
+                say = log.warning if self.token_authenticated else log.info
+                say(
                     "hello: room=%s reported unknown sat_type %r — treating as "
                     "'voice'", self.room_id, raw_sat_type,
                 )
@@ -4969,6 +5076,10 @@ class StreamSession:
             return
         if t == "wake_claim":
             self._mute_heard = False
+            await mic_state.woke(self)
+            # A device claims only once its earlier stream is over: what
+            # comes now is new (frames arrive in order).
+            self._call_swallow_until = 0.0
             # One turn per wake word (1.5.0): answered at once. A device
             # that never declared the ability is ignored quietly (an
             # `error` would end its turn).
@@ -4984,6 +5095,11 @@ class StreamSession:
                     # once per house; a quiet claim never preloads.
                     smart_memory.preload("wake word")
             return
+        if t == "mic_state":
+            if self.abilities.allows(mic_state.ABILITY) and isinstance(ctrl.get("muted"), bool):
+                await mic_state.heard(self, ctrl["muted"])
+                mic_state.reported(self)
+            return
         if t == "quiet_end":
             self._call_swallow_until = 0.0
             if ctrl.get("reason") == "muted":
@@ -4996,16 +5112,19 @@ class StreamSession:
             # Every form, whatever it turns out to end: audio behind it is
             # from before the cancel.
             self._cancelled_tail_bytes = CANCELLED_TAIL_BYTES
+            # Read before the mute ends the call.
+            in_call = self.dropin_peer is not None
             if ctrl.get("reason") == "muted":
                 await self._on_device_muted()
             if self.abilities.allows(wake_claims.ABILITY):
-                await self._on_capture_cancel(ctrl)
+                await self._on_capture_cancel(ctrl, in_call=in_call)
             return
         if t == "utterance_start":
             self._wake_ack_over()  # its wake sound is over
             # Frames arrive in order: nothing older can follow this.
             self._cancelled_tail_bytes = 0
             self._tail_until = 0.0
+            self._call_swallow_until = 0.0
             self._hang_up_only = False
             self._dup_capture = False
             self._dropped_followup_utt = None
@@ -5015,6 +5134,7 @@ class StreamSession:
             self._timer_mic_muted_until = 0.0
             if ctrl.get("trigger") in ("wake_word", "barge_in", "push_to_talk"):
                 self._mute_heard = False
+                await mic_state.woke(self)
             elif self._mute_heard and ctrl.get("trigger") in ("followup", "chat"):
                 # A satellite not yet upgraded may go on listening after its
                 # Mute: none of it is used until a wake word.
@@ -5207,8 +5327,10 @@ class StreamSession:
             # 1.5.0: another device of the room heard this command best
             # (wake_claims): the turn is transcribed from its stream, once,
             # and this capture's early copies are of the wrong audio.
+            self.ended_mark = None
             handover = await wake_claims.arbiter(self.ws.app).on_owner_end(
                 self, answered=ctrl.get("exit_reason") != "no_speech_after_wake")
+            arbiter_turn = self.ended_mark
             if handover is not None:
                 reuse, speculations = None, []
             self._spec = None
@@ -5262,6 +5384,7 @@ class StreamSession:
                     handover=handover,
                     stt_window=stt_window,
                     audio_room_id=self._utt_room_id,
+                    arbiter_turn=arbiter_turn,
                     # Should the picked stream turn out unusable (muted,
                     # cut off), what this capture's own end said.
                     owner_fallback=None if handover is None else {
@@ -5297,7 +5420,8 @@ class StreamSession:
         if t == "music_failed":
             # The Pi's stream player was refused (or dropped) and it has
             # stopped retrying. Sent only because `ready.features` lists it.
-            await consume_music_failed(self.ws.app, self.room_id, ctrl)
+            await consume_music_failed(
+                self.ws.app, self.room_id, ctrl, proved=self.token_authenticated)
             return
         if t == "health":
             # One sample a minute from the satellite's health monitor, sent
@@ -5581,6 +5705,9 @@ class StreamSession:
         # `mic_dsp_state` (an older core would answer it with `error`).
         if self.abilities.allows("mic_dsp"):
             features.append("mic_dsp")
+        # A device with a software Mute says when it changes.
+        if self.abilities.allows(mic_state.ABILITY):
+            features.append(mic_state.ABILITY)
         # One turn per wake word (1.5.0): a device that declared it claims.
         if self.abilities.allows(wake_claims.ABILITY):
             features.append(wake_claims.ABILITY)
@@ -5624,6 +5751,9 @@ class StreamSession:
             "received_at": now, "sample": sample,
         }
         self._health_samples += 1
+        # The only word an older device sends of its Mute. One built without a
+        # microphone never expects one: that is not Mute.
+        await mic_state.from_health(self, sample)
         if self._health_samples % satellite_health.LOG_EVERY_SAMPLES == 1:
             log.info("%s", satellite_health.format_health_line(self.satellite_id, sample))
         # A phone room's battery (domovoi/room_battery.py): its last report
@@ -6028,6 +6158,7 @@ class StreamSession:
                 # Someone spoke and nothing came of it: never a silent end.
                 # (Not a barge-in: those blanks are the room's own echo.)
                 if await self._speak_system_line(asking.DIDNT_CATCH, matched_handler="didnt_catch"):
+                    self._said_didnt_catch = True  # that was an answer
                     await self._resume_music_after_failed_turn(trigger)
                     return None
         # End the turn with no speech and no DB row. interrupted=True (not
@@ -6532,7 +6663,7 @@ class StreamSession:
                 log.warning("stream %s: session context unreadable for the long-capture "
                             "check: %s", self.room_id, e)
                 ctx_data = {}
-            if ctx_data.get("conversational_mode"):
+            if ctx_data.get("conversational_mode") and not self._chat_muted_out:
                 return overheard.Verdict(overheard.ROUTE, transcript)
             pending = ctx_data.get("pending_confirmation")
         return overheard.screen(
@@ -6747,6 +6878,12 @@ class StreamSession:
         if timing_write is not None:
             await asyncio.shield(timing_write)
 
+    def _turn_discarded(self, arbiter_turn: str | None) -> None:
+        """The turn ends with nothing said back. Told before anything more is
+        sent, so a late start behind it isn't taken for a duplicate."""
+        if arbiter_turn is not None:
+            wake_claims.arbiter(self.ws.app).unanswered(arbiter_turn)
+
     async def _process_utterance(self, pcm_bytes: bytes, **kw: Any) -> None:
         """One utterance's turn, marked in progress for its whole length
         (domovoi/voice_activity.py): a document job on the home server
@@ -6770,6 +6907,7 @@ class StreamSession:
                 # Nothing of the muted owner's to fall back on.
                 log.info("stream %s: the passed-on turn heard no whole command; "
                          "ending quietly", self.room_id)
+                self._turn_discarded(kw.get("arbiter_turn"))
                 if self.dropin_peer is None:
                     await self._music_after_given_up_turn()
                 return
@@ -6777,6 +6915,7 @@ class StreamSession:
                 # The owner's own capture instead; one that heard nothing
                 # is a false wake, not silence to make words from.
                 if fallback.get("silent"):
+                    self._turn_discarded(kw.get("arbiter_turn"))
                     await self._end_false_wake(kw.get("trigger"), audio_bytes=len(pcm_bytes))
                     return
                 kw["stt_window"] = fallback.get("stt_window")
@@ -6815,6 +6954,7 @@ class StreamSession:
         mic_satellite_id: str | None = None,
         stt_window: tuple[int, int] | None = None,
         audio_room_id: str | None = None,
+        arbiter_turn: str | None = None,
         passed_on: bool = False,
     ) -> None:
         interrupted = False
@@ -6910,6 +7050,7 @@ class StreamSession:
                             wake_score=wake_score, wake_word=wake_word,
                         ))
                     return
+                self._said_didnt_catch = False
                 transcript = await self._clean_transcript(
                     heard.text, greeting_played=greeting_played, trigger=trigger,
                     audio_bytes=len(stt_pcm), greeting_clip=greeting_clip,
@@ -6917,8 +7058,12 @@ class StreamSession:
                     heard_speech=(capture_meta or {}).get("end_reason") == "vad_silence_after_speech",
                 )
                 if transcript is None:
+                    if not self._said_didnt_catch:
+                        self._turn_discarded(arbiter_turn)
                     return
                 if hang_up_only and not dropin_handler.is_hang_up(transcript):
+                    # Still counted: a second satellite of the room, not in
+                    # the call, would run the very words held back here.
                     await self._safe_send_text({
                         "type": "response_end", "interrupted": True,
                         "expect_followup": False, "ignored": True,
@@ -6951,6 +7096,7 @@ class StreamSession:
                 # first when it would change the house (loud_room).
                 loud_command = verdict.capped and verdict.action == overheard.COMMAND
                 if verdict.action == overheard.IGNORE:
+                    self._turn_discarded(arbiter_turn)
                     await self._ignore_overheard(
                         transcript, verdict=verdict, trigger=trigger,
                         audio_ms=audio_ms, turn_at=turn_at, wake_score=wake_score, wake_word=wake_word,
@@ -7142,14 +7288,39 @@ class StreamSession:
                 # falsey and we fall straight through to the normal route() path,
                 # so the only added cost on a command turn is one cheap
                 # session-context read.
+                # From here a command may be carried out, answered or not.
+                self._turn_acted = True
+                # Taken on every turn, with a session or not: a new
+                # connection has none yet, and a mark kept until later would
+                # end a chat opened after the mute.
+                muted_out, self._chat_muted_out = self._chat_muted_out, False
                 if self.session_id is not None:
-                    async with session_scope() as s:
-                        chat_ctx = await SessionRepository(s).get_context(
-                            self.session_id
-                        )
+                    try:
+                        async with session_scope() as s:
+                            chat_ctx = await SessionRepository(s).get_context(
+                                self.session_id
+                            )
+                        if muted_out and chat_ctx.get("conversational_mode"):
+                            # A talked-over "let's chat" left it stored: the
+                            # mute ended that chat, on the device too.
+                            chat_ctx = {**chat_ctx, "conversational_mode": None}
+                            if await self._clear_chat_mode() is False:
+                                self._chat_muted_out = True     # again next turn
+                            await self.send_chat_end(reason="muted")
+                    except BaseException as e:
+                        # Whatever fails, the chat ends: the mark is kept.
+                        if muted_out:
+                            self._chat_muted_out = True
+                            self.conversational_mode = False
+                            if isinstance(e, Exception):
+                                await self.send_chat_end(reason="muted")
+                        raise
                     # Refresh the in-memory mirror from the authoritative DB flag
                     # (covers a reconnect that re-bound this session mid-chat).
-                    self.conversational_mode = bool(chat_ctx.get("conversational_mode"))
+                    # Not put back by a turn that read it before a mute.
+                    self.conversational_mode = (
+                        bool(chat_ctx.get("conversational_mode")) and not self._mute_heard
+                    )
                     if chat_ctx.get("conversational_mode"):
                         # Chat mode is outside the reply limit: Letta has
                         # its own timeout, and the chat turn swallows a
@@ -7593,6 +7764,9 @@ class StreamSession:
                 if target is None or target is self:
                     continue
                 try:
+                    # announce() leaves wake phrases out itself. Nothing is
+                    # awaited before it here: the speaker may hang up right
+                    # after its reply, and the message must still go.
                     await target.announce(
                         response.announce_text, kind="user",
                         origin=held_announcements.Origin("voice", ask_room=self.room_id))
@@ -8107,7 +8281,7 @@ class StreamSession:
             if not self._may_reach_other_rooms("drop-in"):
                 return
             target_room = response.dropin_room
-            target = sessions.get(target_room) if target_room else None
+            target = mic_state.target_for(self.ws.app, target_room) if target_room else None
             if target is None or target.dropin_peer is not None:
                 # Raced — the target dropped or entered another call in the
                 # ms between routing (where feasibility was gated) and here.
@@ -8158,7 +8332,10 @@ class StreamSession:
                 # stopped comes back (this turn's own resume skips calls).
                 if self.room_id not in self.ws.app.state.active_dropins:
                     await self._restore_music_for(self)
-                if refusal == "kids_room":
+                if refusal == mic_state.CODE:
+                    self._say_after_this_turn(
+                        mic_state.refusal(self.ws.app, target_room) or mic_state.ONE)
+                elif refusal == "kids_room":
                     self._say_after_this_turn(
                         "The call didn't connect, because one of those rooms is a kids' room now.")
                 elif refusal == dropin_common.LOG_UNAVAILABLE:
@@ -8274,7 +8451,16 @@ class StreamSession:
                 ask["outcome"] = dropin_common.ASK_DECLINED
             ask["done"] = True
             if self.dropin_peer is None:
-                if refusal == dropin_common.LOG_UNAVAILABLE:
+                if refusal == mic_state.CODE:
+                    # This room just spoke, so the asker's was muted: both
+                    # ends hear why.
+                    words = (mic_state.refusal(self.ws.app, initiator_room)
+                             or mic_state.refusal(self.ws.app, answered_in) or mic_state.ONE)
+                    if ask.get("outcome") == dropin_common.ASK_ACCEPTED and asker_id is None:
+                        ask["outcome"] = dropin_common.ASK_DECLINED
+                    self._say_after_this_turn(words)
+                    await self._dropin_yes_came_to_nothing(initiator, line=words)
+                elif refusal == dropin_common.LOG_UNAVAILABLE:
                     # Both ends hear why; a calling phone is told by its
                     # own ring loop (phone_dropin).
                     if ask.get("outcome") == dropin_common.ASK_ACCEPTED and asker_id is None:
@@ -8407,11 +8593,12 @@ class StreamSession:
 
     # ── Conversational chat mode (Feature 8) ─────────────────────────────
 
-    async def _clear_chat_mode(self) -> None:
+    async def _clear_chat_mode(self) -> bool:
         """Tear down conversational chat mode for this session: cancel the
         silence watchdog, drop the in-memory mirror, and clear the
         ``sessions.context`` flags so the next turn routes as a normal command.
         Idempotent + best-effort (a context-write hiccup never crashes a turn).
+        False when the stored flags could not be cleared.
         The single teardown path used by the exit phrase, the inbound
         ``chat_end`` frame, the silence watchdog, and an ensure_agent failure."""
         self.conversational_mode = False
@@ -8427,7 +8614,7 @@ class StreamSession:
         if sil is not None and not sil.done() and sil is not asyncio.current_task():
             sil.cancel()
         if self.session_id is None:
-            return
+            return True
         try:
             async with session_scope() as s:
                 repo = SessionRepository(s)
@@ -8436,6 +8623,8 @@ class StreamSession:
                 await repo.set_context_key(self.session_id, "chat_start_pending", None)
         except Exception as e:
             log.warning("chat: clearing chat mode failed: %s", e)
+            return False
+        return True
 
     async def _chat_silence_watchdog(self, timeout: float) -> None:
         """Auto-exit an abandoned chat open-mic after ``timeout`` seconds with no
@@ -8552,7 +8741,8 @@ class StreamSession:
         t0 = time.monotonic()
         # Any conversational turn (including the exit) resets the abandoned-chat
         # clock so the silence watchdog only fires on a genuinely idle open mic.
-        self.conversational_mode = True
+        # A mute during this turn ended the chat: it stays ended.
+        self.conversational_mode = not self._mute_heard
         self._chat_last_activity = asyncio.get_running_loop().time()
         if exiting:
             spoken = "Okay, talk to you later."
@@ -8770,7 +8960,7 @@ class StreamSession:
             await self._safe_send_text({
                 "type": "response_end",
                 "interrupted": interrupted,
-                "expect_followup": not interrupted,
+                "expect_followup": not interrupted and not self._mute_heard,
             })
         return "".join(full_parts).strip()
 
@@ -9525,8 +9715,15 @@ class StreamSession:
         during_call: bool = False,
         hold: bool = True,
         origin: "held_announcements.Origin | None" = None,
+        own_words: bool = False,
     ) -> bool | None:
         """Inject a TTS-synthesized announcement into this Pi's stream.
+
+        A wake phrase in use in the house is left out of ``text``, so a new
+        caller is safe without thinking about it. ``own_words=True``: a
+        fixed line of the house's own that has to say such a word, with
+        nothing outside, stored or model-written left unfiltered in it
+        (every such call is listed in tests/test_wake_own_words.py).
 
         A satellite that is itself on a call doesn't say it then: it is held
         and said once the room's call is over (``_hold_announcement``), and
@@ -9626,6 +9823,11 @@ class StreamSession:
         ``announced_to`` list. The dead session is also removed from
         ``active_sessions`` so the next broadcast doesn't try again.
         """
+        if text and not own_words:
+            from domovoi.friend_houses import messages as wake_words
+
+            # The last read, no await: nothing here may wait on a database.
+            text = wake_words.unheard(text, wake_words.known_wake_phrases()) or "."
         # A device whose hello declared `supports` without
         # "announce_after_session_end" never said it plays out-of-turn
         # speech: nothing is sent, and `reason='unsupported'` tells the
@@ -10962,6 +11164,11 @@ class StreamSession:
         is told to stop, and nothing it streams without a new wake word is
         used. A parked question stays (answering it takes a wake word)."""
         self._mute_heard = True
+        # A device that sends mic_state says it itself: this frame may be a
+        # late one, sent after it was already unmuted again.
+        if not mic_state.declares(self):
+            await mic_state.heard(self, True)
+        self._chat_muted_out = True
         self._followup_hold_until = 0.0
         if self.wake_recording is not None:
             try:
@@ -10972,7 +11179,7 @@ class StreamSession:
             await self._clear_chat_mode()
             await self.send_chat_end(reason="muted")
 
-    async def _on_capture_cancel(self, ctrl: dict[str, Any]) -> None:
+    async def _on_capture_cancel(self, ctrl: dict[str, Any], *, in_call: bool = False) -> None:
         """`capture_cancel`: the device stopped a capture it owns (muted, or
         something else took its microphone) and sends no `utterance_end`.
         `utt` names the capture it had started, `claim` the turn it owns;
@@ -10987,7 +11194,7 @@ class StreamSession:
         # other streams go.
         live = utt is not None and self.utterance_active and utt == self._utt_id
         if (
-            ctrl.get("reason") == "muted" and self.dropin_peer is None
+            ctrl.get("reason") == "muted" and self.dropin_peer is None and not in_call
             and not self._dup_capture
             and (live and self._utterance_trigger in ("wake_word", "barge_in")
                  or utt is None and claim is not None)
@@ -11052,9 +11259,26 @@ class StreamSession:
                 greeting_played=True,
                 capture_meta=command_captures.capture_meta({}, in_call=False),
                 wake_score=self._wake_score, wake_word=self._wake_fired,
+                # Counted as answered when it passed on; taken back like any
+                # turn that turns out to need none.
+                arbiter_turn=handover.turn.id,
             )
         )
-        self._response_task.add_done_callback(lambda _t, h=handover: h.close())
+        said_before = self._audio_sent_sec
+        self._turn_acted = False
+
+        def over(task: asyncio.Task, h: "wake_claims.Handover" = handover) -> None:
+            h.close()
+            # Cancelled before it did or said anything (a call took the
+            # device, a new wake): never answered, so it no longer counts as
+            # answered. Once routed it still counts, or a late start would
+            # run the command again. The turn catches its own cancel, hence
+            # `cancelling()`.
+            if ((task.cancelled() or task.cancelling()) and not self._turn_acted
+                    and self._audio_sent_sec == said_before):
+                self._turn_discarded(h.turn.id)
+
+        self._response_task.add_done_callback(over)
         # Until its audio has arrived, it is a command still being said.
         self._passed_task = self._response_task
 
@@ -11195,6 +11419,15 @@ class StreamSession:
                 return "one of them can't cancel echo"
             return None
 
+        def muted() -> bool:
+            return mic_state.is_muted(self) or mic_state.is_muted(peer)
+
+        # A device just connected may not have said yet.
+        await mic_state.settled(self, peer)
+        if muted():
+            log.info("drop-in: begin refused — %s with %s: a muted microphone",
+                     self.room_id, peer.room_id)
+            return mic_state.CODE
         why = in_the_way()
         if why is not None:
             log.warning("drop-in: begin refused — %s with %s: %s", self.room_id, peer.room_id, why)
@@ -11221,7 +11454,7 @@ class StreamSession:
                 log.warning("drop-in: begin refused — %s with %s: %s", *asked_as, refusal)
                 return refusal
             async with app.state.dropin_lock:
-                why = in_the_way()
+                why = in_the_way() or ("a muted microphone" if muted() else None)
                 if why is not None:
                     log.warning("drop-in: begin refused — %s with %s: %s", self.room_id, peer.room_id, why)
                 else:
@@ -11278,13 +11511,15 @@ class StreamSession:
                 await _uncancellable(self._finish_unopened_row(call_id),
                                      name=f"dropin-unopened-{self.room_id}")
         if not paired:
-            return
+            return mic_state.CODE if muted() else None
 
         # Paired: from here it opens whole (both ends told, the log, the
         # chime, the watchdog) even if the turn that asked is cancelled.
         await _uncancellable(
             self._open_paired_call(peer, token, call_id, stale_followups, stops),
             name=f"dropin-open-{self.room_id}")
+        if self.dropin_peer is not peer and muted():
+            return mic_state.CODE  # ended while it opened, not "busy"
 
     async def _open_paired_call(
         self, peer: Any, token: object, call_id: int, stale_followups: list[Any],
@@ -11505,6 +11740,7 @@ class StreamSession:
 
     async def _end_dropin(
         self, *, ended_by: str, status: str = "ended", only: object | None = None,
+        reason: str | None = None,
     ) -> None:
         """Tear down the call this session is in (``only``: just the call
         with that mark, see ``_begin_dropin``). Safe to call from either
@@ -11561,7 +11797,7 @@ class StreamSession:
         closing = _detached(
             self._tell_call_over(
                 peer, call_id, sil, ready_tasks, never_opened, asyncio.current_task(),
-                ended_by=ended_by, status=status),
+                ended_by=ended_by, status=status, reason=reason),
             name=f"dropin-close-{self.room_id}")
 
         async def restore_after() -> None:
@@ -11579,7 +11815,7 @@ class StreamSession:
     async def _tell_call_over(
         self, peer: Any, call_id: int | None, sil: Any, ready_tasks: list[Any],
         never_opened: set[str], ender: "asyncio.Task[Any] | None", *,
-        ended_by: str, status: str,
+        ended_by: str, status: str, reason: str | None = None,
     ) -> None:
         """``_end_dropin`` once the pairing is cleared: stop the call's
         tasks, tell both ends and finish the log row."""
@@ -11615,7 +11851,7 @@ class StreamSession:
                 continue
             try:
                 await sess.ws.send_text(
-                    json.dumps({"type": "dropin_end", "reason": status})
+                    json.dumps({"type": "dropin_end", "reason": reason or status})
                 )
             except Exception as e:
                 log.debug(
@@ -12101,6 +12337,15 @@ def pretty_room_name(room_id: str) -> str:
 
     return pretty_room(room_id)
 
+
+
+async def spoken_call_audio(session: "StreamSession", text: str) -> bytes:
+    """``text`` in the room's voice, as call audio (16 kHz PCM)."""
+    engine, voice = await resolve_voice(
+        session.ws.app.state.satellite_voice.get(session.room_id))
+    audio, rate = _wav_to_pcm(
+        await get_tts_client().synthesize(text, engine=engine, voice=voice))
+    return _resample_pcm(audio, rate, PCM_INPUT_SAMPLE_RATE)
 
 
 async def ring_target_for_dropin(

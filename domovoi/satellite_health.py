@@ -250,6 +250,8 @@ SAMPLE_FIELDS: dict[str, Any] = {
     "uptime_s": _num, "proc_uptime_s": _num, "boot_id": lambda v: _str(v, 64),
     "nm_state": _nm, "gateway": lambda v: _str(v, 64),
     "gateway_ok": _bool, "core_ok": _bool, "core_host_ok": _bool, "default_route": _bool,
+    # Its Mute is on (not merely "not capturing"): domovoi/mic_state.py.
+    "muted": _bool,
     "mic_expected": _bool, "mic_fps": _num, "mic_q": _int, "playback_q": _int,
     "send_q": _int, "wake_loop_age_s": _num,
     "awaiting_response_s": _num, "idle": _bool,

@@ -257,8 +257,11 @@ SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     # A stored file served from /api/files/raw is data, never a page.
     (b"x-content-type-options", b"nosniff"),
     # Media reads may carry the household token in the query
-    # (require_device_read's ?device_token=), so send no referrer anywhere.
-    (b"referrer-policy", b"no-referrer"),
+    # (require_device_read's ?device_token=), so no other site is ever sent a
+    # referrer. This server is: a browser sends no Origin on a same-origin
+    # read, and the Referer is how a public page behind a proxy that hides
+    # its visitors is told apart (domovoi/local_peer.py).
+    (b"referrer-policy", b"same-origin"),
 )
 
 

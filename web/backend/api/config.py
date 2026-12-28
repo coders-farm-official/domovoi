@@ -645,7 +645,7 @@ async def media_folders_open(request: Request, body: MediaOpenRequest):
     tray does it). Refused (403) from any browser but one on that PC: the
     window would open where nobody is looking."""
     if not local_peer.from_this_pc(request):
-        raise HTTPException(status_code=403, detail="only a browser on the Domovoi PC can open its folders")
+        raise HTTPException(status_code=403, detail="Open Domovoi on the Domovoi PC itself (http://localhost:6369) to do this.")
     return bridge_response(
         *await post_admin("/v1/admin/media-folders/open", body.model_dump(), headers=auth_forward_headers(request))
     )

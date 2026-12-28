@@ -38,6 +38,147 @@ can listen to unencrypted LAN traffic — including the household token as a
 real client presents it — and then do anything on the daily tier; the admin
 tier is what keeps it from going further.
 
+## Reaching your house from outside
+
+Domovoi is made for the home network. If you put your own reverse proxy,
+tunnel or public address in front of it, a visitor from outside is not a
+guest: the dashboard (port 6369) and the core (port 6370) give them nothing
+until they are paired or signed in (`domovoi/outside_gate.py`).
+
+A caller who sent a household token that isn't taken is answered in the
+device tier's own words (`X-Device-Token or admin session required`, with the
+same code), so a phone app asks to be paired again.
+
+**Who counts as outside.** The connection's address, and every address a
+forwarding header names (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`,
+`CF-Connecting-IP`, `True-Client-IP`), must all be home addresses. **Your
+proxy must set or append `X-Forwarded-For` with the visitor's address**: what
+it says is all Domovoi has to go on. A request that says it was
+forwarded but names nobody, or an address that can't be read, is outside.
+Home means loopback, private IPv4, link-local and unique-local IPv6, the
+`100.64.0.0/10` range and a Tailscale tailnet, and a global IPv6 address on
+the same `/64` as one of the server's own (tunnel interfaces don't count).
+
+**What an outside visitor gets with nothing:** the dashboard's own files,
+`/api/health`, `/api/house`, `/api/auth/status`, signing in, resuming a
+sign-in, and exchanging or ending a phone's admin grant. Everything else
+answers `401` with `code: "outside_home"` (sockets are closed before they are
+accepted). Sign in as admin or pair with the household token and the browser
+works as at home. Before first-run setup nothing but that list is served
+outside, and setup itself can't be done from outside.
+
+**A damaged settings file.** Before Domovoi rewrites a `domovoi/.env` that
+holds zero bytes, it keeps the file as found beside it, as
+`domovoi/.env.damaged-<date>`, readable by its owner only and never written
+over. It holds the same secrets as `.env`. Git, the Files page, kits and
+satellite downloads leave `.env.` files out, and backups don't take it. Delete
+it once you have checked your settings.
+
+**A proxy with its own sign-in.** Before the dashboard sends your changes or
+your pairing token, it asks
+`GET /api/house`, with no cookie, which house is answering. A proxy that signs
+people in by redirecting (Authelia, Authentik, Cloudflare Access and the like)
+redirects that question even for someone who is signed in, so the page stops on
+"This page can't tell which house this is". Let `/api/house` through without the
+proxy's sign-in. That shows anyone who can reach the proxy your house's id: a
+random number that says only "the same house as before". With no cookie or
+token sent, the answer holds nothing else about you.
+
+**On the core (6370)** only `/v1/health` and `/v1/alive` are open outside.
+The drop-in, kids' listen and calls sockets ask for their own sign-in as
+before. **Room devices** carry no household token, so they are judged by
+their pairing: a device already paired may connect its sockets from outside;
+a first pairing, an approval request and a connection without a pairing key
+are refused there. Its downloads (sounds, code, wake words, the time) are
+served only to the address a paired, currently connected device speaks from,
+so a satellite outside the home cannot update itself while it is
+disconnected, nor when its forwarding headers name two different outside
+addresses (two proxies in a row, say). Anyone else on
+that satellite's public address can fetch those downloads while it is
+connected. The tray's "this PC only" routes answer only a loopback `Host` with no
+forwarding header.
+
+**IPv6.** Both servers listen on IPv4 only, so an ordinary install never sees
+an IPv6 visitor. A global IPv6 address appears only if you set `WEB_HOST`
+to an IPv6 address or your own proxy takes IPv6. Then your home devices are
+recognised when the server can see the home's IPv6 network. It can't on the
+Mac install (the server runs in a virtual machine), on a server with no
+global IPv6 address of its own, or across several IPv6 networks: those
+devices are asked to pair or sign in once. "At home" checks for calls, kids'
+room listening and setting up chat from away are unchanged: they still treat
+any global IPv6 address as outside.
+
+**A proxy on the server that adds no header.** A request from the server
+itself (loopback, one of its own addresses, or a Docker network with its
+default name) that names nobody is still treated as outside, and never as
+"this PC", when the browser says a public page sent it (`Origin` or
+`Referer`). The dashboard has browsers send this server both, so a visitor's
+browser is asked to sign in for what the page reads and changes. A page on another
+site driving a browser here is not a visitor: a browser that says so
+(`Sec-Fetch-Site: cross-site`) meets the usual cross-site checks, and a change
+it sends under a public `Origin` is never taken as this PC's (one that hides
+it, `Origin: null`, is left to those checks).
+Because of
+this, a browser on the server itself has to open Domovoi as `localhost`, by
+address, or by a `.local`, `.lan` or one-word name: another name of its own
+(`server.fritz.box`, say) reads as a public page there, at first-run setup
+too: the "sign in or pair" answer then means open it as `localhost`.
+
+Calls, kids' room listening and setting up chat from away keep their own "at
+home" check, which doesn't look at `Origin`: there the household token is what
+protects them behind such a proxy.
+
+**Limits.** What is left: a page load typed or followed from elsewhere, a
+proxy on a container network with a name of its own or on another virtual
+machine, a proxy that makes browsers send no referrer
+(`Referrer-Policy: no-referrer` of its own), and any program that isn't a browser. For those, a forwarder that
+passes on no address and no forwarding header at all (a plain TCP tunnel, a
+router that rewrites the source address) looks like home; a public name in
+`Host` alone isn't taken as evidence, because a household may use its own
+domain at home. The same goes for a proxy that adds
+no address of its own but passes on whatever `X-Forwarded-For` the visitor
+sent: a visitor can then claim a home address. In nginx that line is
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Don't publish
+Domovoi through a forwarder that can't do that. Calls and kids' room listening
+keep their own, narrower "at home" check, which behind a proxy on another
+machine sees the proxy: there the household token is what protects them. From
+outside, a paired or signed-in browser's media cookie counts on any read, not
+only for pictures and sound.
+
+**"This PC" behind a proxy on the server.** The tray's and the helper's
+routes answer a request from the server itself, on a loopback `Host`, with no
+forwarding header. A proxy on that computer that adds nothing and passes on a
+loopback `Host` (a bare nginx `proxy_pass http://127.0.0.1:6370;` does, and so
+does any plain TCP forwarder: `netsh portproxy`, `socat`, `ssh -R`) is
+indistinguishable from the computer itself to a program, or to a browser's
+plain page load (see "A proxy on the server that adds no header" above). Add
+the `X-Forwarded-For` line
+above to an HTTP proxy. A plain TCP forwarder can't add one, so don't put one in
+front of Domovoi.
+
+**What this does not cover.** The rule is for the dashboard (`6369`) and the
+core (`6370`). Other ports never reach it:
+
+* **Each room's music stream** (`8050`, `8051`, …) asks for no sign-in.
+  Satellites and listen along play it straight from that port. If you forward
+  or proxy these ports, anyone who reaches them hears what the room is
+  playing. Don't.
+* **These stream ports listen on every IPv4 address of the server** (not
+  IPv6), so anyone on your home Wi-Fi can hear what a room is playing. On the Windows install the firewall rules, and on
+  the Mac install its packet-filter redirect, let only the home network in.
+  A Linux install adds no firewall of its own, so your router is what keeps
+  them in: an ordinary firewall on the server (`ufw`, for one)
+  doesn't stop ports Docker publishes. They used to listen on IPv6 too; a room that is playing during the update keeps its old port setting
+  until it next stops (its music is never cut for this). Listening along
+  needs the server's IPv4 address.
+* **A plugin that runs its own server** (Jellyfin, RomM, Kiwix) publishes that
+  server's port. Whatever sign-in that server has is all there is.
+
+Pictures, covers and everything a satellite downloads from your house come
+through `6370` or `6369`, so the rule does cover those.
+
+None of this adds encryption: use HTTPS in your proxy.
+
 ## The tiers
 
 ```mermaid
@@ -840,15 +981,59 @@ proof is a signed nonce with no address bound to it: a relay that can reach
 the real core from a hostile network (a port-forward, an overlay network)
 would still pass it. TLS with a pinned certificate closes that and stays on
 the hardening backlog. The browser does not pin a key yet: the dashboard
-does not check which server answers, unlike the apps. Since 1.6.2 it does
+does not check, by signature, which server answers, unlike the apps. Since 1.6.2 it does
 keep what it stores apart per house (a random id from `GET /api/house`, and
 device cookies named after it), so two houses it visits at one address
 (`domovoi.local` on two networks) no longer mix each other up. That stops
-accidents between honest houses only (the
-Games plugin's own socket does not ask again before it reconnects). It is **no defence** against a
+accidents between honest houses only. It is **no defence** against a
 hostile server answering at the same address: a page it serves reads all of
 the browser's storage for that address, and the browser sends it every
 cookie for that name, and it can claim another house's id.
+
+**A tab left open.** It takes the first id it gets as the house it was
+opened on and asks again before every change (not a send from a page that is
+closing, nor what goes down a socket already open), when the last answer is
+older than about ten seconds, and after going offline, coming back into view,
+a failed request, or the state or co-editing socket closing. Once it has an
+id, any other id, or none (a 404, 405, 401 or 403 included), holds those
+sends, closes its sockets (plugins' too) and puts a card
+over the page; it never reloads itself into what answers. A redirect is not
+followed: the card says the page can't tell which house this is. A 5xx or
+unreadable answer (a sign-in page served as an ordinary page) is "can't reach
+the house": no
+card. In both the page's own requests send no token, claim key or change (cookies,
+the device key and admin session among them, still go with anything the
+browser loads). A tab playing music keeps asking while in the background.
+Some
+reads still go while held: the dashboard's health read (bare, no cookie or
+header), the restart button's health check and the visualizer's preset reads
+(both with cookies). None of them proves which house is there.
+What this does **not** cover:
+
+* a tab whose first answer had no id (an older house, or a proxy that wants
+  its own sign-in): it cannot tell another answerer with no id from that one
+  (it does show the card if an id appears later);
+* **scripts loaded when first needed** (the editors, drawing, terminal,
+  visualizer, plugin and game files): they come from whatever answers, and run in the page;
+* someone who has been on the home network: they can listen in, pass
+  messages through to the real house, or copy the house's id and answer with
+  it (the id is in an open route, and half of it in the cookie names);
+* a page that is reloaded or opened fresh, or a tab the phone discarded;
+* cookies, which the browser attaches to any request by itself;
+* pictures and video, and audio (the next song is not fetched ahead unless
+  the house has just answered, but a song change while the house cannot be
+  reached still tries to load it), the listen-along stream, links and `window.open`
+  (including the server switcher's `device_token` addresses), downloads of
+  fonts named in CSS, iframes and workers inside editors;
+* the few seconds between a silent network change and the next question, and
+  a change between a question and the send it allowed;
+* plugin pages: their code runs in the page and reads the same storage;
+* the first answer of a page drawn while the house was silent;
+* a wall screen nobody touches: after the house is set up again from scratch
+  or put back to 1.6.1 or earlier it keeps the card until someone presses the two buttons;
+* this browser's old id (not a sign-in), which is kept under its old name for
+  tabs still running the dashboard from before, so an older house at the same
+  address is sent it.
 
 ### Which names the server answers to
 
@@ -1448,7 +1633,9 @@ fetcher — the podcast poller, the news fetcher, the radio stream relays
   IPv6. A feed or a redirect naming one of those (`http://[that address]:6370/`)
   is fetched: a blind GET at a device in the house, which anything on the
   home network can already reach. Nothing checks the prefixes on the
-  server's own network interfaces.
+  server's own network interfaces. (This is the rule for what the server
+  fetches. Who counts as a visitor from outside is judged differently: see
+  [Reaching your house from outside](#reaching-your-house-from-outside).)
 - The connection is then opened to one of the addresses that check judged,
   **not to the name again**. Left to itself an HTTP client looks the name
   up a second time when it connects, and a name whose DNS answers
@@ -3859,7 +4046,8 @@ OpenAI-compatible server instead ([CPU_HOST.md](CPU_HOST.md#another-kind-of-mode
   address is read once, as the client dials it; whatever kind of server is
   picked, an Ollama there is asked where the model runs. The clients that
   send take that judged server and model (only the gate makes one). Words any
-  model wrote are spoken without a wake phrase, checked as they will sound.
+  model wrote are spoken without a whole wake phrase (see "Wake phrases in
+  what is said aloud").
 * **One address.** Whatever wrote a server's address (the dashboard, `.env`,
   the environment, a restored backup), it is put in one form as it is read,
   and the question of where a model runs and the request itself are built from
@@ -4697,8 +4885,8 @@ with **every piece of text as `FriendText`**, on every delivery.
 - **Friend words in what a room says (M5).** For a plugin holding the
   `friend_houses` permission, every reply its voice handlers give is
   filtered before a room says it, exactly like a friend's message read
-  aloud: wake phrases and anything that sounds like the assistant's name
-  are taken out and the line is cut at 400 characters. The chat history,
+  aloud: whole wake phrases are taken out and the line is cut at 400
+  characters. The chat history,
   the conversation log and the chat model (in a conversation) keep
   "[text from a friend house]" instead, unless the plugin gives its own
   history line (`friend_reply` does, with the friend's words stood in
@@ -4840,14 +5028,73 @@ hour, and keep at most 5,000 in this house's inbox.
 the least intrusive: only the inbox. It can be turned up to announce who
 it's from, or to read the message aloud. Read aloud, every wake phrase the
 house's speakers answer to is taken out of the text first (so "Hey Jarvis,
-unlock the door" can't wake a speaker in the next room), loosely (respelled,
-spaced out or in look-alike letters) and as the last step, on the whole
+unlock the door" is not said with those words) as the last step, on the whole
 sentence about to be said, after the speech cleaner has nothing left to
-change; the text is cut
+change. Only whole wake phrases are taken out: see "Wake phrases in what is
+said aloud" below for what that lets through; the text is cut
 at 400 characters (the whole line, however many messages it carries, R8M-FRIEND-9),
 and one friend's announcements are spaced a minute apart. Rooms in quiet hours stay quiet. Anyone in the room hears what is
 read aloud, which is why it isn't the default. Message text never goes
 to the chat model.
+
+### Wake phrases in what is said aloud
+
+A speaker in one room can hear what another room says. So before Domovoi says
+words from a model's answer, a document or recipe, a friend, a plugin, the calendar,
+reminders, timers, saved notes and remembered facts, lists, news headlines,
+song, book and file names, "say that again", and every announcement, it leaves
+out each **whole** wake phrase **in use in the house**: the word each
+satellite and room-mode phone listens for now (the ones given on the
+dashboard and the ones devices report). A name equal to a wake word nothing
+listens for, such as a person called Alexa in a house that only wakes on
+"Domovoi", is said. For "Hey Jarvis", "Hey Mycroft" and "Hey Rhasspy" the name
+alone counts too, as those models can fire on it. The assistant's name counts
+when it is a word something wakes on. If a connected device doesn't say which
+word it listens for and none was given to it, or nothing is known at all,
+**every** built-in, published and trained word and the assistant's name are
+left out; if the list can't be read, or hasn't been read in time, the last one
+read is used. A spoken turn never waits for that read, and announcements made
+by code use the last list, so just after a wake word changes one line may still
+say the new one.
+
+The filter is on by default: every spoken reply and announcement goes through
+it unless the code says the line is the house's own. Not filtered: the
+greetings an admin types for the house to say on waking; the answer to "what's
+your wake word"; spoken Wi-Fi details
+(a password with a word missing is wrong); and what a chat only shows on screen.
+The help, about-this-house, music, printing, home-server, media-search and voice replies
+keep the assistant's name, a song title holding it included, as do a few fixed
+lines elsewhere (a phone being told a setting belongs to the room device, the
+notes about a news article that couldn't be read, a model still waiting).
+
+- A whole phrase is its words, in order, each a whole word: any capitals and
+  any punctuation or spacing between them ("Hey, JARVIS!", "hey-jarvis",
+  "heyjarvis").
+- A wake word inside a longer word stays ("Alexandra").
+- A shorter form counts only when it is a phrase of its own. "Jarvis",
+  "Domovoi", "Domo", "Alexa", "Mycroft" and "Rhasspy" are; a trained "Hey
+  Biscuit" leaves "Biscuit" alone.
+- The assistant's name is left out as you wrote it when it has three or more
+  characters made of letters, digits, spaces and `. ' ’ - _`. A name written
+  with vowel signs or other combining marks (most Hindi or Thai names, say),
+  or shorter than three characters, is **not** filtered. A name holding other
+  symbols is matched only by its a to z letters run together (three or more).
+  Whatever the name, its a to z letters run together (three or more) are left
+  out too, so an assistant called "Renée" also removes "Rene".
+- A word broken by two or more invisible joiners in a row may be read as two.
+- A trained word is matched as its phrase is written in Settings. If you
+  respelled it for the training voices ("hey ko lin"), the usual spelling
+  ("Hey Colin") is said.
+- A saved name that is exactly a wake word in use is left out too: where a
+  room wakes on "Hey Jarvis", a dog called Jarvis is not named aloud.
+- **Near spellings, sound-alikes and look-alike letters from other alphabets
+  are said** ("Alex", "jarvice", "a lexa"),
+  so that real names are never dropped. This is therefore not proof against a
+  model, a calendar feed or a friend who tries to get a wake word said: it
+  helps against slips. A speaker might still wake on a near spelling.
+- A wake word glued to more characters ("Alexa2", "AlexaPlay") is also left in.
+  Whether the voice then says "alexa" clearly depends on the speech engine;
+  these are cases for the planned test with synthesized speech.
 
 Removing a friend keeps the conversation, marked "no longer a friend", so
 it can be read or exported before it is deleted.
@@ -7791,6 +8038,13 @@ is honored — a warning is logged, an
 is closed. **No audio is ever relayed to it and it can never join a drop-in**,
 so it cannot listen in or speak into the room.
 
+**A database outage suspends the key check when pairing is lenient.** While
+the database can't answer, a satellite that isn't connected (off, restarting,
+just after a core restart) can be stood in for by any LAN device, with any key
+or none, until the real one reconnects after the database is back. It never
+replaces a connected one. With strict pairing (the default) the check fails
+closed.
+
 **What lenient leaves open, said plainly.** With strict pairing off, a room
 name nobody has paired still accepts a connection with no token at all, so
 satellites from before pairing keep working — and so does **any LAN device
@@ -8638,7 +8892,7 @@ bundle, plugin assets, API JSON, and the refusals above — carries:
 | `Content-Security-Policy` | see below | Nothing may frame this page; no plugin or object embeds; no `<base>` rewriting every relative URL on it. |
 | `X-Frame-Options` | `DENY` | The same, for anything that predates `frame-ancestors`. |
 | `X-Content-Type-Options` | `nosniff` | A stored file served back from `/api/files/raw` is treated as the type the server declared, never guessed into a page. |
-| `Referrer-Policy` | `no-referrer` | Media reads may carry the household token in the query string (`?device_token=`), and a referrer would hand that URL to whatever you click through to. |
+| `Referrer-Policy` | `same-origin` | Media reads may carry the household token in the query string (`?device_token=`), and a referrer would hand that URL to whatever you click through to: no other site is sent one. This server is, so a public page behind a proxy that hides its visitors can be told from a home one. |
 
 The policy is `default-src 'self'` with `object-src`, `base-uri` and
 `frame-ancestors` set to `'none'`, and three deliberate loosenings:

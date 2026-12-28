@@ -2,7 +2,6 @@ package com.domovoi.app.away
 
 import com.domovoi.app.ui.screens.chat.LiveMessage
 import com.domovoi.app.ui.screens.chat.awayAnswered
-import com.domovoi.app.ui.screens.chat.awayTopLine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -12,7 +11,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -40,16 +38,6 @@ class AwayConnectingLineTest {
         assertEquals(AwayLink.Idle, session.link.value)
         dial.cancelAndJoin()
         session.release()
-    }
-
-    @Test fun connectingIsNotSaidOverAReplyOnScreen() {
-        assertNull(awayTopLine(AwayLink.Connecting(), null, failedUnderMessage = false, answered = true))
-        assertEquals(AwayText.CONNECTING, awayTopLine(AwayLink.Connecting(), null, failedUnderMessage = false))
-        assertEquals(
-            "a failure is still said",
-            AwayText.UNREACHABLE,
-            awayTopLine(AwayLink.Failed(AwayText.UNREACHABLE), null, failedUnderMessage = false, answered = true),
-        )
     }
 
     @Test fun onlyAReplyWithTextCountsAsAnswered() {

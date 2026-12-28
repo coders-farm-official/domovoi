@@ -22,6 +22,61 @@ fun advertisedCorePort(info: JsonObject): Int? {
 /** What this phone knows about reaching its house from away. */
 enum class AwayReach { Unknown, Checking, Reachable, Unreachable }
 
+/** What is known of the house after the app's server became [server]:
+ *  nothing, once it is another one than [before] (null: the first seen). */
+fun awayHouseFor(before: String?, server: String, known: AwayHouse): AwayHouse =
+    if (before != null && before != server) AwayHouse() else known
+
+/**
+ * Writes about one house, kept off another's screen. A listen answers on its
+ * own thread, and the person can switch houses between its check and its
+ * write: [write] does both at once, and [reset] (a switch) waits for a write
+ * already under way and then has the last word.
+ */
+class ForHouse(private val current: () -> String) {
+    /** False: [house] isn't the one the app is on, and [block] didn't run. */
+    @Synchronized
+    fun write(house: String, block: () -> Unit): Boolean {
+        if (house != current()) return false
+        block()
+        return true
+    }
+
+    @Synchronized
+    fun reset(block: () -> Unit) = block()
+}
+
+/** Whether the home line, ending or retrying, takes down the ring [shown]:
+ *  only one it raised itself ([raisedAtHome]), and never one that also came
+ *  from away ([fromAway]), which can still be answered there. */
+fun homeLineClears(shown: String?, raisedAtHome: String?, fromAway: String?): Boolean =
+    shown != null && shown == raisedAtHome && shown != fromAway
+
+/** How long a ring is held before it is given up on: the house's own ring
+ *  time ([seconds], 0 when unsaid; at most its own limit of 300) and a few
+ *  seconds for its cancel to arrive, never under [floorMs]. */
+fun ringWaitMs(seconds: Int, floorMs: Long): Long = maxOf(floorMs, seconds.coerceIn(0, 300) * 1_000L + 5_000)
+
+/** Whether a ring from away may be given to a home line that never got it:
+ *  the away side was [deliberate]ly replaced or stopped, or the line began
+ *  listening after the ring came, so it is surely alive. A line from before
+ *  may be a socket left behind with the home Wi-Fi. */
+fun mayHandOver(deliberate: Boolean, homeSince: Long, ringAt: Long): Boolean = deliberate || homeSince > ringAt
+
+/** Each call is said as missed once: the first word wins, so a later one
+ *  without the caller's name doesn't write over "Kitchen called". */
+class MissedOnce(private val keep: Int = 32) {
+    private val said = LinkedHashSet<String>()
+
+    /** True the first time [callId] is named. */
+    @Synchronized
+    fun first(callId: String): Boolean {
+        if (!said.add(callId)) return false
+        if (said.size > keep) said.remove(said.first())
+        return true
+    }
+}
+
 /** The away link's last word: [audio] is `call.listen`'s (null: not heard),
  *  [refused] the house's own sentence for refusing the listen. */
 data class AwayHouse(

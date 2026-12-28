@@ -2023,6 +2023,7 @@ img { max-width: 100%; height: auto; }
           const doc = await apiFetch(`/api/documents/doc/${encodeURIComponent(rel)}`);
           let content = doc.format === 'md' ? doc.markdown : (doc.html || '');
           if (doc.format === 'docx') {
+            if (typeof _houseNeeds === 'function' && _houseNeeds(false)) await houseReady(false);
             const r = await fetch(withDeviceToken(`${API_BASE}/api/documents/raw/${encodeURIComponent(rel)}`),
               { credentials: 'include', cache: 'no-store', headers: apiHeaders() });
             if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);

@@ -72,17 +72,7 @@ class AwayChatFixesTest {
         assertTrue(com.domovoi.app.ui.screens.settings.AWAY_SET_UP_AGAIN_IN_SETTINGS.contains("Settings → Chat & AI → Chat"))
     }
 
-    @Test fun aSendFailureIsSaidUnderItsMessageNotAtTheTop() {
-        // The link's failure stays off the top while the newest message says it.
-        assertNull(awayTopLine(AwayLink.Failed(AwayText.UNREACHABLE), null, failedUnderMessage = true))
-        assertEquals(AwayText.UNREACHABLE, awayTopLine(AwayLink.Failed(AwayText.UNREACHABLE), null, failedUnderMessage = false))
-        assertEquals(AwayText.CONNECTING, awayTopLine(AwayLink.Connecting(), null, failedUnderMessage = true))
-        assertEquals(AwayText.STARTING, awayTopLine(AwayLink.Connecting(starting = true), null, failedUnderMessage = false))
-        assertEquals("a history that couldn't be read", awayTopLine(AwayLink.Connected, "a history that couldn't be read", false))
-        assertNull(awayTopLine(AwayLink.Connected, null, false))
-        // A session reset with the screen off: the saved note, as the list says it.
-        assertEquals(AwayText.AWAY_OFF, awayTopLine(AwayLink.Idle, null, false, note = AwayText.AWAY_OFF))
-        assertNull(awayTopLine(AwayLink.Idle, null, failedUnderMessage = true, note = AwayText.AWAY_OFF))
+    @Test fun aSendFailureIsSaidUnderItsMessage() {
         // Each code its own words under the message.
         assertEquals(AwayText.BUSY, awaySendRefusalLine("busy", ""))
         assertEquals(AwayText.RATE, awaySendRefusalLine("rate", ""))

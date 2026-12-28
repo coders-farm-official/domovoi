@@ -600,10 +600,27 @@ async def gather(app: Any, *, admin: bool = False, visibility: str | None = None
         "notes": notes,
         "attention": None if who == "none" else count,
         "checks": [c.public() for c in found] if who in ("all", "open") else [],
+        # The turn watchdog's whole answer, with when a request last timed
+        # out: here because this read needs a sign-in; /v1/health doesn't.
+        "speech": _speech_detail() if who in ("all", "open") else None,
         "admin": bool(admin),
         "audience": who,
         "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+
+
+def _speech_detail() -> dict[str, Any]:
+    """What ``/v1/health`` leaves out because it says when someone spoke: the
+    turn watchdog's whole answer, and on a Mac with the speech service, who
+    heard the latest request and why."""
+    from domovoi import turn_watchdog
+    from domovoi.clients.whisper import engine_status
+
+    detail = turn_watchdog.speech_health()
+    engine = engine_status()
+    if engine is not None:
+        detail["engine_last"] = {k: engine.get(k) for k in ("last_engine", "last_reason")}
+    return detail
 
 
 async def gather_checks(app: Any, *, admin: bool = False) -> list[Check]:

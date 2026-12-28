@@ -305,6 +305,7 @@ fun AppShell() {
     LaunchedEffect(app.player) {
         app.player.playFailures.collect { toast(playFailureText(it, homeOutOfReach)) }
     }
+    LaunchedEffect(app.player) { app.player.roomNotes.collect { toast(it) } }
     // Forgetting the active server (Settings, or the server list) leaves
     // the app with none and asks for the list: open the connection dialog.
     // It is owned here, above both shells, so it survives the shell swap

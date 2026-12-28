@@ -226,6 +226,9 @@ def _put(name: str, value: object) -> bool:
 
 def hold(name: str, value: object) -> None:
     if _put(name, value):
+        from domovoi import remembered_settings
+
+        remembered_settings.held(name, value)
         _changed()
 
 

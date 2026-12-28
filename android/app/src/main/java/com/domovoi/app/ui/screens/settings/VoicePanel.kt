@@ -128,7 +128,7 @@ internal fun VoiceCard() {
         voice.messages.collect { toast(it) }
     }
     LaunchedEffect(serverUrl) { voice.fetchFromServer() }
-    // Load the converter (and the voice, once downloaded) while the card is read.
+    // A downloaded voice loads while the card is read; without one, nothing does.
     LaunchedEffect(ui.effective, ui.effectiveInstalled) { voice.prepare() }
 
     // The download runs as a foreground job with a progress notification;

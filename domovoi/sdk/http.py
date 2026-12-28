@@ -15,8 +15,8 @@ its own raw ``httpx`` client is outside this gate — its author's job
 
 The household's AI switch is enforced here too (SDK 1.7): while AI
 features are off (``domovoi/ai_features.py``) every request to this box's
-Ollama (port 11434, or the configured ``OLLAMA_URL``) but its read-only
-listings raises ``ai_features.AITurnedOffConnectError`` before anything is
+Ollama (port 11434, or the configured ``OLLAMA_URL``), its read-only
+listings included, raises ``ai_features.AITurnedOffConnectError`` before anything is
 sent — denied by host and port, so the OpenAI-compatible ``/v1/...`` paths
 are covered as well as the native ones — so a plugin's
 summary or answer step fails cleanly, the way it fails when Ollama is
@@ -152,7 +152,9 @@ def _touch_url(url: str) -> str:
     """The same Ollama's native generate path, where :func:`_send_touch`
     sends its body of ``{model, keep_alive}`` (always with keep_alive)."""
     parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}/api/generate"
+    cut = max(parts.path.rfind("/api/"), parts.path.rfind("/v1/"))
+    prefix = parts.path[:cut] if cut >= 0 else ""
+    return f"{parts.scheme}://{parts.netloc}{prefix}/api/generate"
 
 
 async def _send_touch(model: str, keep_alive: Any, url: str) -> None:
@@ -164,8 +166,10 @@ async def _send_touch(model: str, keep_alive: Any, url: str) -> None:
     import httpx
 
     try:
-        from domovoi import model_place
+        from domovoi import ai_features, model_place
 
+        if ai_features.turned_off():  # switched off since the answer began
+            return
         async with httpx.AsyncClient(timeout=10.0, **model_place.route(url)) as c:
             await c.post(_touch_url(url), json={"model": model, "keep_alive": keep_alive})
     except Exception as e:  # noqa: BLE001 - the next call sets it anyway

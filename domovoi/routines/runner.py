@@ -83,6 +83,9 @@ async def _deliver(app: Any, room_id: str, text: str, origin: Any = None) -> str
     sess = sessions.get(room_id)
     if sess is None:
         return f"{spoken_room(room_id).capitalize()} isn't connected, so it didn't hear it."
+    from domovoi.friend_houses.messages import say_saved
+
+    text = await say_saved(text) or "."     # no wake word one listens for
     for attempt in range(_ANNOUNCE_TRIES):
         try:
             if await sess.announce(text, kind="user", origin=origin) is True:
