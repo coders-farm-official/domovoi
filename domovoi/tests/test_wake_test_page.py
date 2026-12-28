@@ -90,7 +90,7 @@ def test_the_page_asks_again_where_nothing_would_tell_it():
 
 def test_stop_stays_while_a_training_waits_for_the_test():
     got = _view(status="training", pending="running")
-    assert got["shown"] and got["can_stop"] and "Training starts when" in got["message"]
+    assert got["shown"] and got["can_stop"] and "Training waits until" in got["message"]
 
 
 def test_nothing_is_shown_where_nothing_can_be_done_or_said():

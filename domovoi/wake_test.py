@@ -346,7 +346,7 @@ OLD_TRAINER_OFFLINE = ("Not tested. The trainer on this server needs an update t
                        "and internet access is turned off.")
 NO_MODEL = "Not tested. This word's model file is missing from the server."
 TESTING = "Testing the word. This usually takes a few minutes; you can use it already."
-TESTING_BEFORE_TRAINING = ("The last model is still being tested. Training starts when the "
+TESTING_BEFORE_TRAINING = ("The last model is still being tested. Training waits until the "
                            "test ends.")
 WAITING = "Waiting to test this word. It starts when the trainer is free; you can use it already."
 EARLIER = "The figures shown are from an earlier test."
@@ -472,7 +472,7 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
         if view["result"] is not None:
             view["result"]["notes"].append(EARLIER)
         return {**view, "shown": True, "message": DID_NOT_FINISH, "can_test": able,
-                "test_again": True}
+                "test_again": True, "poll": why in (SETTING_UP, UPDATING)}
     if report is not None:
         return {**view, "shown": True}
     if not supported:

@@ -530,7 +530,8 @@ def _ask_image_test_state() -> str:
             state = "missing" if _docker_info().get("ok") else "no_docker"
     except (OSError, subprocess.SubprocessError):
         state = "no_docker"
-    _CAN_TEST = (now, state)
+    # Stamped after the ask: a slow Docker's answer still counts.
+    _CAN_TEST = (time.monotonic(), state)
     return state
 
 
