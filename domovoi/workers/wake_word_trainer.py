@@ -62,10 +62,12 @@ template (see :class:`domovoi.workers.timer_watcher.TimerWatcher`).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -149,6 +151,12 @@ _INTERNET_OFF_MSG = (
     "training data); " + egress.TURNED_OFF_REASON
 )
 
+# The wake-word test (domovoi/wake_test.py): a run of its own, after a word
+# is ready or when the dashboard asks. Words asked for wait here (in memory:
+# after a restart the page offers it again).
+_TEST_QUEUE: list[int] = []
+_TESTING: dict = {"id": None, "slug": None, "cancel": None}
+
 # A training is running in this process (read by the setup job and the
 # dashboard's status).
 _ACTIVE = threading.Event()
@@ -184,6 +192,40 @@ def request_stop(wake_word_id: int) -> bool:
     return True
 
 
+def testing_active() -> bool:
+    return _TESTING["id"] is not None
+
+
+def test_pending(wake_word_id: int) -> str | None:
+    """"running", "waiting" or None for this word's test."""
+    if _TESTING["id"] == wake_word_id:
+        return "running"
+    return "waiting" if wake_word_id in _TEST_QUEUE else None
+
+
+def request_test(wake_word_id: int) -> None:
+    """The dashboard's "Test this word": queue it (once). The worker takes
+    it after the trainings that are waiting."""
+    if test_pending(wake_word_id) is None:
+        _TEST_QUEUE.append(wake_word_id)
+
+
+def request_stop_test(wake_word_id: int) -> bool:
+    """Stop the test of this word, running or waiting."""
+    if wake_word_id in _TEST_QUEUE:
+        _TEST_QUEUE.remove(wake_word_id)
+        return True
+    cancel = _TESTING["cancel"]
+    if _TESTING["id"] != wake_word_id or cancel is None:
+        return False
+    cancel.set()
+    return True
+
+
+def _test_dir(slug: str) -> Path:
+    return Path(settings.wake_models_dir).parent / "wake_trainer" / "test" / slug
+
+
 def forget_word(slug: str, wait_sec: float = 120.0) -> bool:
     """A deleted word's training files leave the cache volume (``--forget``).
     When it is the word training right now, that run is stopped first (its
@@ -194,6 +236,13 @@ def forget_word(slug: str, wait_sec: float = 120.0) -> bool:
         deadline = time.monotonic() + wait_sec
         while _ACTIVE.is_set() and time.monotonic() < deadline:
             time.sleep(0.5)
+    tested = _TESTING["id"]
+    if tested is not None and _TESTING["slug"] == slug and request_stop_test(tested):
+        deadline = time.monotonic() + wait_sec
+        while _TESTING["slug"] == slug and time.monotonic() < deadline:
+            time.sleep(0.5)
+    if re.fullmatch(r"[a-z0-9_]{1,80}", slug or ""):
+        shutil.rmtree(_test_dir(slug), ignore_errors=True)
     return run_wrapper_maintenance("--forget", slug)
 
 
@@ -432,8 +481,6 @@ def empty_clips_dir() -> Path:
     clips (``~/.domovoi/wake_trainer/no_clips``): the command template
     always names a clips folder, and this one never holds a recording.
     Anything found in it is removed first. Blocking."""
-    import shutil
-
     d = Path(settings.wake_models_dir).parent / "wake_trainer" / "no_clips"
     if d.is_dir():
         for child in d.iterdir():
@@ -549,6 +596,23 @@ def _record_for_card(slug: str, *, synthetic_only: bool, recordings: int,
     )
 
 
+def _read_report(trace_file: Path, digest: str, threshold: float) -> dict:
+    """Blocking. The container's trace through the room's gate. Raises
+    OSError or ValueError."""
+    from domovoi import wake_test
+
+    if not trace_file.is_file():        # never open a pipe: it would wait forever
+        raise ValueError("there is no trace")
+    with open(trace_file, "rb") as f:
+        raw = f.read(wake_test.TRACE_MAX_BYTES + 1)
+    if len(raw) > wake_test.TRACE_MAX_BYTES:
+        raise ValueError("the trace is too large")
+    trace = wake_test.parse_trace(json.loads(raw))
+    if trace["model_sha256"] != digest:
+        raise ValueError("the trace is of another model")
+    return wake_test.build_report(trace, threshold)
+
+
 def _log_dir() -> Path:
     return Path(settings.wake_models_dir).parent / "wake_trainer" / "logs"
 
@@ -612,7 +676,8 @@ class WakeWordTrainer(Worker):
         self._in_tick, self._borrowed = True, False
         try:
             while True:
-                n = await self._train_one()
+                # Trainings first; then the tests the dashboard asked for.
+                n = await self._train_one() or await self._test_requested()
                 processed += n
                 if not n or not settings.wake_word_trainer_enabled:
                     return processed
@@ -894,6 +959,11 @@ class WakeWordTrainer(Worker):
                     await wake_tuning.after_trained(slug)
                 except Exception as e:  # noqa: BLE001 - never fails a trained word
                     log.warning("wake-word trainer: rooms not moved to %s (%s)", slug, e)
+            # The word is ready and in use: now its test, which can only
+            # ever add a report (never touches the word).
+            if wake_word_id in _TEST_QUEUE:
+                _TEST_QUEUE.remove(wake_word_id)
+            await self._test_word(wake_word_id)
         else:
             # Surface the tail of the output so the dashboard shows
             # something diagnosable without exposing the full multi-MB log
@@ -911,6 +981,129 @@ class WakeWordTrainer(Worker):
             await self._mark_failed(wake_word_id, detail)
             log.warning("wake-word trainer: slug=%s failed: %s", slug, detail[:300])
         return 1
+
+    async def _test_requested(self) -> int:
+        """Run the oldest test the dashboard asked for; 0 when none waits."""
+        if not _TEST_QUEUE or lifecycle.shutting_down():
+            return 0
+        wake_word_id = _TEST_QUEUE.pop(0)
+        await self._test_word(wake_word_id)
+        return 1
+
+    async def _test_word(self, wake_word_id: int) -> None:
+        """Test a ready word. Whatever goes wrong stays here: the word, its
+        model and the training queue are left as they are."""
+        # Claimed before the first await, so Stop, a second "Test this word"
+        # and "Turn off" all see it while it is still getting ready.
+        cancel = threading.Event()
+        _TESTING.update(id=wake_word_id, slug=None, cancel=cancel)
+        try:
+            await self._run_test(wake_word_id, cancel)
+        except Exception as e:  # noqa: BLE001 - a test never fails a word
+            log.warning("wake-word test of word %s did not finish: %s", wake_word_id, e)
+        finally:
+            _TESTING.update(id=None, slug=None, cancel=None)
+
+    async def _run_test(self, wake_word_id: int, cancel: threading.Event) -> None:
+        from domovoi import wake_model_card, wake_trainer_setup
+
+        if lifecycle.shutting_down():
+            return
+        async with session_scope() as s:
+            from domovoi.db.repositories import WakeWordsRepository
+
+            row = await WakeWordsRepository(s).get(wake_word_id)
+        if row is None or row["status"] != "ready" or not phrase_is_speakable(row["phrase"]):
+            return
+        slug = row["slug"]
+        _TESTING["slug"] = slug
+        cmd_template = (settings.wake_word_train_command or "").strip()
+        out_dir = _test_dir(slug)
+        argv = wake_trainer_setup.test_argv(
+            cmd_template, slug=slug, phrase=row["phrase"],
+            models=str(Path(settings.wake_models_dir)), out=str(out_dir))
+        if argv is None or not await asyncio.to_thread(wake_trainer_setup.image_can_test):
+            return                      # this server can't test: nothing to report
+        if await asyncio.to_thread(wake_model_card.imported, slug) is not None:
+            return                      # added from a file: never run here
+        digest = await asyncio.to_thread(wake_model_card.model_sha256, slug)
+        if digest is None:
+            return
+        await asyncio.to_thread(wake_model_card.record_test_run, slug, "running", digest)
+        state = "failed"
+        try:
+            await self._notify(wake_word_id)
+            state = await self._score_word(row, digest, argv, out_dir, cancel)
+        except Exception as e:  # noqa: BLE001 - recorded as failed below
+            log.warning("wake-word test: slug=%s did not finish: %s", slug, e)
+        if state is None:
+            return                      # shutting down: stays "running"
+        if state != "done":
+            await asyncio.to_thread(wake_model_card.record_test_run, slug, state, digest)
+        log.info("wake-word test: slug=%s %s", slug, state)
+        await self._notify(wake_word_id)
+
+    async def _score_word(self, row: dict, digest: str, argv: list[str], out_dir: Path,
+                          cancel: threading.Event) -> str | None:
+        """Run the container and keep its report. How it ended: done,
+        failed, timed_out, stopped, or None for a shutdown."""
+        from domovoi import wake_model_card, wake_trainer_setup, wake_tuning
+
+        slug, phrase = row["slug"], row["phrase"]
+        cmd_template = (settings.wake_word_train_command or "").strip()
+        await self._begin_borrow()
+        trace_file = out_dir / "trace.json"
+        await asyncio.to_thread(trace_file.unlink, missing_ok=True)
+        timeout = wake_trainer_setup.test_timeout_sec()
+        pron = await asyncio.to_thread(phrase_pronunciations, phrase)
+        synth = await asyncio.to_thread(synthesis_ipa, phrase)
+        env = trainer_env(timeout, pron, synth,
+                          extra_negatives=wake_tuning.extra_negatives_env(slug))
+        if cancel.is_set():
+            return "stopped"
+        log.info("wake-word test: slug=%s (limit %d s)", slug, timeout)
+        fut = asyncio.ensure_future(asyncio.to_thread(
+            run_train_command, argv, env=env, timeout=timeout, cancel=cancel,
+            log_path=_log_dir() / f"{slug}.test.log",
+            stop_argv=wake_trainer_setup.wrapper_stop_argv(cmd_template),
+        ))
+        try:
+            result = await asyncio.shield(fut)
+        except asyncio.CancelledError:
+            # The core is stopping: stop the container.
+            cancel.set()
+            try:
+                await asyncio.wait_for(fut, timeout=_STOP_GRACE_SEC + 5)
+            except BaseException:  # noqa: BLE001 - shutting down regardless
+                pass
+            raise
+        try:
+            if result.cancelled:
+                return "stopped"
+            # 124: the wrapper's own deadline, a minute before this limit.
+            if result.timed_out or result.returncode == 124:
+                return "timed_out"
+            if result.returncode in _STOPPED_CODES:
+                # systemd's SIGTERM can reach the wrapper before the cancel.
+                for _ in range(30):
+                    if lifecycle.shutting_down():
+                        return None
+                    await asyncio.sleep(0.1)
+            if result.returncode == 0:
+                report = await asyncio.to_thread(
+                    _read_report, trace_file, digest, float(row["threshold"]))
+                if await asyncio.to_thread(wake_model_card.record_test, slug, report):
+                    return "done"
+                return "failed"
+            log.warning("wake-word test: slug=%s: %s", slug, error_tail(result.output, 300))
+            return "failed"
+        finally:
+            await asyncio.to_thread(trace_file.unlink, missing_ok=True)
+
+    async def _notify(self, wake_word_id: int) -> None:
+        async with session_scope() as s:
+            await s.execute(text("SELECT pg_notify('wake_words_changed', :p)"),
+                            {"p": str(wake_word_id)})
 
     async def _mark_ready(self, wake_word_id: int, model_ref: str,
                           trained_clips: int | None = None) -> None:
