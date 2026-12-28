@@ -209,6 +209,19 @@ def speech_health(*, now: float | None = None) -> dict[str, Any]:
     return doc
 
 
+def open_speech_health() -> dict[str, Any]:
+    """:func:`speech_health` as ``/v1/health`` says it to anyone: whether a
+    speech worker is stuck, and nothing that says when somebody spoke (no
+    timeout's time or stage, no "slow", no length of a stall). The signed-in
+    house check carries the rest."""
+    full = speech_health()
+    return {
+        "state": "stalled" if full["state"] == "stalled" else "ok",
+        "workers": full["workers"],
+        "stuck_workers": full["stuck_workers"],
+    }
+
+
 def restart_reason(*, now: float | None = None) -> str | None:
     """Why the core should restart itself for speech recognition, or None.
     Asked by the loop watchdog's thread (it only acts on it under a

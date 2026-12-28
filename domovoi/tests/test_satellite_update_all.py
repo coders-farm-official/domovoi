@@ -1194,3 +1194,181 @@ async def test_backing_off_an_ask_leaves_nothing_saved_as_upgrading(raises) -> N
     assert saved_after_back_off == ["waiting"]
     assert house.asked == ["kitchen"]
 
+
+
+# ─── clocks, old choices, a dropped choice and a late Stop ────────────────
+
+
+async def test_a_dropped_choice_leaves_a_run_that_is_going_alone() -> None:
+    house = _House("kitchen", "office")
+    m = house.manager()
+    real = house.upgrade
+    seen: list[tuple[str, bool]] = []
+
+    async def upgrade(sid, expect=None):
+        out = await real(sid, expect)
+        if sid == "kitchen":
+            await m.remember(True)
+            await m._drop_pending("house_update_failed")
+            seen.append((m._state["run"]["state"], "pending" in m._state))
+        return out
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert seen == [("running", False)]
+    assert run["state"] == "done" and house.asked == ["kitchen", "office"]
+
+
+@pytest.mark.parametrize("seconds", [ua.PENDING_MAX_SEC + 60, -3600])
+async def test_a_stale_choice_does_not_refuse_the_button(seconds) -> None:
+    house = _House("kitchen")
+    at = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+    house.stored = {"pending": {"target": TARGET, "at": at, "connected": []}}
+    m = house.manager()
+
+    async def still_needed(since):
+        return "wait"
+
+    m.host_half = still_needed
+    await m.start()
+    await _finish(m)
+    assert house.asked == ["kitchen"] and "pending" not in house.stored
+
+
+async def test_a_run_saved_in_the_clocks_future_is_not_resumed() -> None:
+    house = _House("kitchen", "office")
+    house.stored = _interrupted(NEW)
+    later = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    house.stored["run"]["started_at"] = house.stored["run"]["updated_at"] = later
+    m = house.manager()
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == [] and house.stored["run"]["stop_reason"] == "interrupted"
+
+
+async def test_stop_pressed_at_the_last_look_sends_nothing() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+
+    async def holdoff():
+        run = (m._state or {}).get("run") or {}
+        if any(i["state"] == ua.UPGRADING for i in run.get("items", [])):
+            run["stopping"] = True
+        return None
+
+    m.holdoff = holdoff
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == [] and run["stop_reason"] == "stopped_by_admin"
+
+
+def test_a_clock_stepped_back_does_not_leave_an_upgrade_running_for_ever() -> None:
+    table: dict = {}
+    su.start(table, "kitchen", expected_sha=NEW, from_sha=OLD, now=100_000.0, window=300.0)
+    assert su.running(table, "kitchen", 10_000.0) is not None
+    assert su.running(table, "kitchen", 10_299.0) is not None
+    assert su.running(table, "kitchen", 10_301.0) is None
+
+
+async def test_restart_is_refused_while_a_satellite_is_mid_upgrade(monkeypatch) -> None:
+    from domovoi import main
+    from domovoi.container_guard import freeze
+
+    async def thawed():
+        return False
+
+    calls: list[bool] = []
+
+    async def restart(*, restart_anyway: bool = False) -> dict:
+        calls.append(restart_anyway)
+        return {"ok": True}
+
+    house = _House("kitchen")
+    m = house.manager()
+    monkeypatch.setattr(freeze, "is_frozen", thawed)
+    monkeypatch.setattr(self_restart, "restart", restart)
+    monkeypatch.setattr(main, "_update_all", lambda: m)
+    m._state = _interrupted(NEW)
+    m._state["run"]["items"][0]["state"] = ua.UPGRADING
+    m._task = asyncio.get_running_loop().create_future()     # a run going
+    refused = await main.admin_version_restart()
+    assert refused["ok"] is False and "satellite" in refused["error"] and calls == []
+    m._task.set_result(None)
+    table = house.state.satellite_upgrades
+    su.start(table, "kitchen", expected_sha=NEW, from_sha=OLD, now=_now(), window=60.0)
+    assert (await main.admin_version_restart())["ok"] is False      # one room's own
+    table.clear()
+    assert (await main.admin_version_restart())["ok"] is True
+
+
+@pytest.mark.parametrize(("held", "changing", "want"), [
+    (None, False, None), ("tray", False, "computer is updating"),
+    (None, True, "finish updating the house first"),
+])
+async def test_one_rooms_upgrade_is_held_like_a_run(held, changing, want) -> None:
+    m = _House("kitchen").manager()
+
+    async def holdoff():
+        return held
+
+    async def house_changing():
+        return changing
+
+    m.holdoff, m.house_changing = holdoff, house_changing
+    why = await m.single_refusal()
+    assert why is None if want is None else want in why
+    async with m.house_moving():
+        assert "being updated" in await m.single_refusal()
+        assert m.moving_now(0.0) is True
+
+
+async def test_one_rooms_upgrade_waits_for_the_windows_part() -> None:
+    house = _House("kitchen")
+    house.stored = _waiting_choice()
+    m = house.manager()
+
+    async def waiting(since):
+        return "wait"
+
+    async def settled():
+        return False
+
+    m.host_half, m.house_changing = waiting, settled
+    assert "Windows or Mac part" in await m.single_refusal()
+
+
+async def test_a_clock_that_stepped_back_is_said_as_that() -> None:
+    house = _House("kitchen")
+    later = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    house.stored = {"pending": {"target": TARGET, "at": later, "connected": []}}
+    m = house.manager()
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.stored["run"]["stop_reason"] == "clock_changed" and house.asked == []
+
+
+async def test_the_tray_still_waits_when_the_clock_stepped_back(monkeypatch) -> None:
+    stored = _interrupted(NEW)
+    stored["run"]["updated_at"] = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+
+    async def load():
+        return stored
+
+    monkeypatch.setattr(ua, "_db_load", load)
+    assert await ua.mid_upgrade_elsewhere() is True
+
+
+async def test_one_rooms_upgrade_holds_the_houses_files() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    su.start(house.state.satellite_upgrades, "kitchen", expected_sha=NEW, from_sha=OLD,
+             now=_now(), window=60.0)
+    with pytest.raises(ua.Refused):
+        async with m.house_moving():
+            pass
+
+
+def test_only_a_restart_accepted_since_the_look_counts_as_moving(monkeypatch) -> None:
+    m = _House("kitchen").manager()
+    monkeypatch.setattr(self_restart, "_REQUEST", (100.0, 0.0, "update"))
+    assert m.moving_now(101.0) is False
+    assert m.moving_now(99.0) is True

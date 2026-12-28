@@ -75,7 +75,9 @@ def home_dir() -> Path:
 
 def home_skipped(rel: str) -> bool:
     """Whether ``rel`` (a POSIX path under ~/.domovoi) stays out."""
-    if rel.startswith(("held-unkept.", ".held.")):
+    # And the copy of the settings this machine remembers: a backup's could be
+    # more open than what the house chose since (remembered_settings.py).
+    if rel.startswith(("held-unkept.", ".held.", "remembered-settings-", ".remembered.")):
         return True
     for skip in HOME_SKIP:
         if rel == skip or rel.startswith(skip + "/"):

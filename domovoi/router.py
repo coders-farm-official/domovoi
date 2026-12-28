@@ -18,6 +18,7 @@ from domovoi.mic_words import mic_hint
 from domovoi import ai_features, asking, interim, loud_room, registered_values, typed_chat
 from domovoi.clients.mpd import MPDNotProvisioned
 from domovoi.clients.ollama import QAWithUncertainty, SearchSubject, get_ollama_client
+from domovoi.clients.ollama import _sayable
 from domovoi.clients.ollama import known_unreachable as _ollama_known_down
 from domovoi.config import settings
 from domovoi.confirmations import (
@@ -35,6 +36,7 @@ from domovoi.db.repositories import (
     WebSearchPrefsRepository,
 )
 from domovoi.dropin_common import END_STOP, END_WEAK, end_call_kind, room_in_call
+from domovoi.friend_houses.messages import say_saved
 from domovoi.handlers import HANDLER_BY_NAME, HANDLERS
 from domovoi.handlers.base import FastPath, Handler, as_fast_path, satellite_setting_refusal
 from domovoi.handlers.music_misheard import misheard_play_rest
@@ -875,6 +877,21 @@ async def _without_wake_phrases(args: Any) -> Any:
         return {**args, **{k: "" for k in named}}
 
 
+#: The longest text a model on another server may put in one argument: it is
+#: stored and read aloud.
+_REMOTE_ARG_CHARS = 4000
+
+
+def _capped(value: Any) -> Any:
+    if isinstance(value, str):
+        return value[:_REMOTE_ARG_CHARS]
+    if isinstance(value, dict):
+        return {k: _capped(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_capped(v) for v in value[:100]]
+    return value
+
+
 async def _reply_without_wake_phrases(text: str) -> str:
     from domovoi.friend_houses import messages
 
@@ -945,7 +962,8 @@ async def _food_safety_note(
         return ""
     mine = [b for pid, b in rows if pid == ctx.person_id]
     others = [b for pid, b in rows if pid != ctx.person_id]
-    return food_safety.household_note(ctx.person_id is not None, mine, others)
+    # Remembered facts are said aloud: never with a wake phrase.
+    return await say_saved(food_safety.household_note(ctx.person_id is not None, mine, others))
 
 
 async def _maybe_offer_pending_memory(
@@ -986,7 +1004,7 @@ async def _maybe_offer_pending_memory(
             # become "your" (domovoi/memory_wording.py). Word for word, a
             # fact like "Biscuit and Pepper are their pets" sounded like
             # Domovoi talking about someone else.
-            offer_text = _word_offer(body)
+            offer_text = await say_saved(_word_offer(body) or "")
             if not offer_text:
                 continue
             await repo.mark_offered(memory_id)
@@ -1139,6 +1157,63 @@ async def _answer_loud(
     return response
 
 
+#: Reads of the wake words still going (held so they aren't dropped).
+_WAKE_READS: set[asyncio.Task] = set()
+
+
+def _start_wake_read() -> asyncio.Task:
+    """Start reading the wake words beside the turn. Nothing waits for it:
+    "stop" is never held up by the database."""
+    from domovoi.friend_houses import messages
+
+    task = asyncio.create_task(messages.wake_phrases(), name="turn-wake-words")
+    _WAKE_READS.add(task)
+    task.add_done_callback(_WAKE_READS.discard)
+    return task
+
+
+async def _turn_wake_phrases(reading: asyncio.Task) -> list[str]:
+    """What the read answered if it has, else the last answer (every word
+    when there never was one). One pass of the loop, never a wait."""
+    from domovoi.friend_houses import messages
+
+    await asyncio.sleep(0)
+    if reading.done() and not reading.cancelled() and reading.exception() is None:
+        return reading.result()
+    return messages.known_wake_phrases()
+
+
+def _unheard_around(text_: str, own_lines: list[str], phrases: list[str]) -> str:
+    """``text_`` filtered, but for the house's own fixed lines in it."""
+    from domovoi.friend_houses import messages
+
+    for line in own_lines:
+        before, found, after = text_.partition(line)
+        if line and found:
+            rest = [_unheard_around(p.strip(), own_lines, phrases) for p in (before, after)]
+            return " ".join(p for p in (rest[0], line, rest[1]) if p)
+    return messages.unheard(text_, phrases) if text_ else ""
+
+
+def _unheard_reply(response: Response, phrases: list[str]) -> None:
+    """Every reply that is said loses the wake phrases in use in the house,
+    whoever made it, unless its handler or the reply itself says it is the
+    house's own fixed words (:attr:`Handler.own_words`,
+    :attr:`Handler.says_own_name`, :attr:`Response.own_words`)."""
+    handler = HANDLER_BY_NAME.get(response.matched_handler or "")
+    if not response.text or response.own_words or getattr(handler, "own_words", False) is True:
+        return
+    from domovoi.friend_houses import messages
+
+    try:
+        if getattr(handler, "says_own_name", False) is True:
+            phrases = messages.without_assistant_name(phrases)
+        response.text = _unheard_around(response.text, response.own_lines, phrases) or "Okay."
+    except Exception as e:  # noqa: BLE001 — never said unfiltered
+        log.warning("couldn't take wake phrases out of a reply: %s", type(e).__name__)
+        response.text = "Okay."
+
+
 async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response:
     """Route one turn and record it (`_route_turn`). A turn that raises —
     a handler's or a plugin's bug, the database gone mid-turn — is
@@ -1158,7 +1233,14 @@ async def route(intent: Intent, ctx: Context, session: AsyncSession) -> Response
         ctx.fast_paths_only = True
     try:
         with stream_watchdog.turn(ctx):
-            return await _route_turn(intent, ctx, session)
+            # Read beside the handler: nothing waits on it, before (a "stop")
+            # or after (a letter's quiet-room timer is already running). A
+            # typed reply is shown, not said.
+            reading = None if ctx.trigger == "typed" else _start_wake_read()
+            response = await _route_turn(intent, ctx, session)
+            if reading is not None:
+                _unheard_reply(response, await _turn_wake_phrases(reading))
+            return response
     except Exception:
         log.exception("turn %r failed while routing; saying so", said(intent.transcript))
         return await _record_failed_turn(
@@ -1904,7 +1986,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     if refused_model is not None:
         response = Response(
             text=refused_model, session_id=session_id, matched_handler=None, matched_path="qa",
-            online=ctx.online, expect_followup=False,
+            online=ctx.online, expect_followup=False, own_words=True,
         )
         await _persist_turn(
             session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,
@@ -1996,6 +2078,8 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 ctx.model_call_remote = tool_remote
                 # Words any model wrote that are spoken later (a reminder)
                 # carry no wake phrase: another room could act on it.
+                if tool_remote:
+                    tool_call = {**tool_call, "args": _capped(tool_call.get("args"))}
                 tool_call = {**tool_call, "args": await _without_wake_phrases(tool_call.get("args"))}
                 try:
                     response, weather_plugin_failed = await weather.plugin_attempt(
@@ -2048,7 +2132,7 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
     if qa_waiting is not None:
         response = Response(
             text=qa_waiting, session_id=session_id, matched_handler=None, matched_path="qa",
-            online=ctx.online, expect_followup=False,
+            online=ctx.online, expect_followup=False, own_words=True,
         )
         await _persist_turn(
             session=session, session_id=session_id, intent=intent, ctx=ctx, response=response,
@@ -2165,10 +2249,12 @@ async def _route_turn(intent: Intent, ctx: Context, session: AsyncSession) -> Re
                 subj = await _waiting_for_model(ctx, warmth, ollama_client.extract_search_subject(
                     intent.transcript, history=history,
                 ))
-            phrase = (subj.subject or "").strip() or _VOLATILE_SUBJECT_FALLBACK.get(
-                category, "that"
+            # The subject is a model's words: said without a wake phrase.
+            phrase = (await _sayable((subj.subject or "").strip())).strip()
+            phrase = phrase or _VOLATILE_SUBJECT_FALLBACK.get(category, "that")
+            answer = asking.ask(
+                ctx, await _sayable(f"I'd need the internet to get you that. Should I check {phrase}?"),
             )
-            answer = asking.ask(ctx, f"I'd need the internet to get you that. Should I check {phrase}?")
             parked = False
             try:
                 await request_confirmation(

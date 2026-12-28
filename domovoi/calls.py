@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from domovoi import calls_store, dropin_common
+from domovoi import calls_store, dropin_common, mic_state
 from domovoi.calls_store import b64url, unb64url
 from domovoi.config import settings
 from domovoi.phone_dropin import PhoneDropinSession
@@ -769,6 +769,8 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             else:
                 peer.call_log_id = call.log_id
                 peer.call_peer_label = who
+                # A call a person answered: a mute leaves it up (mic_state).
+                peer.person_call = True
                 gone = getattr(peer, "_gave_up", None)
 
                 def still_wanted() -> bool:
@@ -781,6 +783,9 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
                 if not opened:
                     if call.outcome != "cancelled":
                         call.outcome = "not_connected"
+                    if refusal == mic_state.CODE:
+                        await peer._safe_send_text(
+                            {"type": "error", "code": refusal, "detail": mic_state.ONE})
                     peer.give_up()
                 else:
                     peer.bridged.set()
@@ -794,6 +799,8 @@ async def run_person_call(app: Any, room: Any, call: PersonCall) -> None:
             words = outcome_words(outcome, name)
             if refusal == dropin_common.LOG_UNAVAILABLE and outcome != "cancelled":
                 words = dropin_common.LOG_UNAVAILABLE_WORDS
+            if refusal == mic_state.CODE and outcome != "cancelled":
+                words = "This room's microphone is muted, so the call didn't connect."
             if words:
                 await _say(room, words)
             restore = getattr(room, "_restore_music_for", None)

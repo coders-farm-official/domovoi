@@ -262,8 +262,8 @@ async def speakable_for(text: Any, *, always: bool = False) -> str:
     ``always`` (a plugin with the ``friend_houses`` permission: every line
     it says is filtered, in case friend words reached it as a plain
     string). That plain line gets the friend text's whole filter (M5): the
-    wake phrases, the assistant's name by sound, and at most
-    :data:`SPOKEN_MAX` characters."""
+    whole wake phrases taken out, and at most :data:`SPOKEN_MAX`
+    characters."""
     if isinstance(text, (FriendText, FriendSentence)):
         return await FriendSentence([text]).spoken()
     if text is None:
@@ -277,7 +277,7 @@ async def speakable_for(text: Any, *, always: bool = False) -> str:
 
 async def said_whole(text: str) -> str:
     """A plain line from a ``friend_houses`` plugin as a room may say it:
-    ``safe_to_say`` (wake phrases, the name pass, the cap) over the whole
+    ``safe_to_say`` (whole wake phrases, the cap) over the whole
     line, then ``speakable`` (M5)."""
     from domovoi.friend_houses import messages
 

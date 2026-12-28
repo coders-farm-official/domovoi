@@ -3558,12 +3558,9 @@ Postgres (`6432`), Letta (`6283`), SearXNG (`6888`) and every room's MPD
 no firewall rule is needed to keep them off the LAN — Docker never binds
 them to a LAN interface in the first place. The per-room MPD *stream*
 ports (`8050`, `8051`, …) are the exception: satellites pull the audio
-from them, so they stay LAN-published, and `ufw` must allow them alongside
-`6369`/`6370`:
-
-```bash
-sudo ufw allow from 192.168.0.0/16 to any port 8050:8099 proto tcp
-```
+from them, so they are published on every IPv4 address of the server (not
+IPv6), with no sign-in. Docker publishes them past `ufw`, so a `ufw` rule
+neither opens nor closes them: your router is what keeps them in.
 
 The network name (below) and the printers' multicast look both need
 mDNS, UDP `5353`, from the LAN:

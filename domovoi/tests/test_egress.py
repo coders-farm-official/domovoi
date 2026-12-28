@@ -143,7 +143,9 @@ def test_is_local_host_true(host) -> None:
 
 
 @pytest.mark.parametrize(
-    "host", ["example.com", "1.1.1.1", "8.8.8.8", "2606:4700::1111", "huggingface.co", "", "lan.example.com"],
+    "host", ["example.com", "1.1.1.1", "8.8.8.8", "2606:4700::1111", "huggingface.co", "", "lan.example.com",
+             # A dot that only looks like none, and names not in plain ASCII.
+             "evil\u3002com", "evil\uff0ecom", "evil\uff61com", "\uff4eas", "b\u00fcro", "b\u00fcro.lan"],
 )
 def test_is_local_host_false(host) -> None:
     assert not egress.is_local_host(host)

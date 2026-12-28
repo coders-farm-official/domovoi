@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from domovoi import recent_problems
+from domovoi import outside_gate, recent_problems
 from domovoi.admin_auth import require_admin_security_read
 
 router = APIRouter()
@@ -26,5 +26,10 @@ async def admin_recent_problems(
     limit: int | None = Query(None, ge=1, le=recent_problems.MAX_LINES),
 ) -> dict[str, Any]:
     """``{"lines": [{at, level, logger, message}], "max": N}``, newest
-    first; at most ``limit`` lines when given."""
-    return recent_problems.payload(limit)
+    first; at most ``limit`` lines when given. ``outside_refused_at`` once a
+    caller from outside the home has been asked to sign in."""
+    answer = recent_problems.payload(limit)
+    refused = outside_gate.last_refused_at()
+    if refused:
+        answer["outside_refused_at"] = refused
+    return answer

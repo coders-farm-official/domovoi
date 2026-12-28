@@ -85,6 +85,10 @@ def phone_dropin_feasibility(app: Any, phone_id: str, target_room: str) -> str:
         return "target_offline"
     if not room_cancels_echo(state, target_room):
         return "target_no_aec"
+    from domovoi import mic_state
+
+    if mic_state.refusal(app, target_room) is not None:
+        return mic_state.CODE
     if target_room in state.active_dropins or target_room in (getattr(state, "calls_ringing", None) or {}):
         return "target_busy"
     if phone_id in state.active_dropins:
@@ -99,6 +103,16 @@ def _control(msg: dict[str, Any]) -> dict[str, Any]:
     except (ValueError, RecursionError):
         return {}
     return ctrl if isinstance(ctrl, dict) else {}
+
+
+def _error_frame(app: Any, code: str, room_id: str) -> dict[str, Any]:
+    """A refused call: the code, and for a muted room the words."""
+    from domovoi import mic_state
+
+    frame = {"type": "error", "code": code}
+    if code == mic_state.CODE:
+        frame["detail"] = mic_state.refusal(app, room_id) or mic_state.ONE
+    return frame
 
 
 def _log_unavailable_frame() -> dict[str, Any]:
@@ -301,7 +315,7 @@ class PhoneDropinSession:
     async def run(self) -> None:
         # Before anything is awaited: a "hang up" in the room from here on
         # opens nothing.
-        from domovoi import dropin_common
+        from domovoi import dropin_common, mic_state
 
         mark = dropin_common.hang_up_counts(self.ws.app, self.target_room)
         await self.ws.accept()
@@ -309,11 +323,11 @@ class PhoneDropinSession:
 
         code = phone_dropin_feasibility(app, self.room_id, self.target_room)
         if code != OK:
-            await self._safe_send_text({"type": "error", "code": code})
+            await self._safe_send_text(_error_frame(app, code, self.target_room))
             await self._close()
             return
 
-        target = app.state.active_sessions[self.target_room]
+        target = mic_state.target_for(app, self.target_room)
 
         # Assert the phone's AEC capability for the duration of the call so
         # _begin_dropin's full_duplex fan-out (and the Pi client's own
@@ -399,9 +413,9 @@ class PhoneDropinSession:
                     # Lost a race (target got into another call, or moved,
                     # between the feasibility check and the lock).
                     moved = target.room_id != self.target_room
-                    await self._safe_send_text(
-                        {"type": "error", "code": refusal or ("target_offline" if moved else "target_busy")}
-                    )
+                    await self._safe_send_text(_error_frame(
+                        app, refusal or ("target_offline" if moved else "target_busy"),
+                        self.target_room))
                     return
 
             await self._pump()

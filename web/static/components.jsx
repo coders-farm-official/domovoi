@@ -4266,6 +4266,12 @@ const PairModal = ({ onClose }) => {
               house's household token to use it here.
             </div>
           )}
+          {Auth.outsideHome && (
+            <div className="hint" data-pair-outside="1">
+              <strong>You're connecting from outside your home network.</strong> Sign
+              in or pair this browser to continue.
+            </div>
+          )}
           <div className="hint">
             This Domovoi asks devices to prove they belong to the household
             before they can change things. It normally wants the household
@@ -4349,8 +4355,15 @@ const ModelWaitingCard = ({ admin }) => {
   // It clears by itself once the server answers.
   React.useEffect(() => {
     if (!unchecked) return undefined;
-    const timer = setInterval(refresh, 10000);
-    return () => clearInterval(timer);
+    // One at a time: a server that hangs would otherwise collect questions.
+    let stopped = false;
+    let timer;
+    const again = async () => {
+      try { await refresh(); } catch (e) { /* asked again */ }
+      if (!stopped) timer = setTimeout(again, 10000);
+    };
+    timer = setTimeout(again, 10000);
+    return () => { stopped = true; clearTimeout(timer); };
   }, [!!unchecked]);
   if (!admin || (!waiting.length && !note && !unchecked)) return null;
   if (!waiting.length && !note) {
@@ -4374,14 +4387,18 @@ const ModelWaitingCard = ({ admin }) => {
   }
   const names = [...new Set(waiting.map((m) => m.model))].join(', ');
   const agree = async () => {
-    for (const ask of new Map(waiting.map((m) => [m.model, m.ask])).values()) {
+    const asks = [...new Map(waiting.map((m) => [m.ask.key, m.ask])).values()];
+    for (const ask of asks) {
       if (!await askConfirm(ask.text, { title: ask.title, confirmLabel: 'yes, use it' })) return;
     }
     setErr(null);
     try {
-      await apiPatch('/api/config/editable', {
-        changes: { model_agreement_give: [...new Set(waiting.map((m) => m.model))] },
+      // The server records exactly what was shown, or says it changed.
+      const res = await apiPatch('/api/config/editable', {
+        changes: { model_agreement_give_keys: asks.map((a) => a.key) },
       });
+      const why = res && res.rejected && (res.rejected.model_agreement || res.rejected.__persist__);
+      if (why) setErr(why);
     } catch (e) {
       setErr(mutationErrorText(e, 'Saving your answer'));
     }

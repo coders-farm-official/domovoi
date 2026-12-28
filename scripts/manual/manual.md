@@ -142,6 +142,7 @@ says about where its models run: a gateway or relay at home that passes
 requests on to the internet counts as at home, photos included, even with
 your internet answer No. A name with a dot in it counts as the internet, even
 for a computer in your house, unless it ends in `.local`, `.lan` or the like.
+So does a name with accented or other non-English letters.
 
 **A model on the internet waits for your yes.** Nothing is sent to it until
 an admin agrees, even one the house was using before an update. Until then
@@ -609,6 +610,16 @@ one thing to say for each; this page has them all.
 
 Wait for the greeting or chime after the wake word, then speak. Words said
 over the greeting aren't heard.
+
+So that one room doesn't set off another, Domovoi leaves out any whole wake
+word your satellites listen for when it says an answer, a reminder, a title, a
+headline, an announcement or a message. A word nothing listens for is said, so
+someone called Alexa is named unless a room wakes on "Alexa". Names that only
+sound close, such as "Alex", are kept. A name that is exactly a wake word in
+use, such as a dog called Jarvis where a room wakes on "Hey Jarvis", is left
+out. If Domovoi can't tell what a device listens for, it leaves out every wake
+word it knows. Just after you change a wake word, one line may still say the
+new one.
 
 **If something's wrong**
 
@@ -2421,7 +2432,7 @@ and why it last dropped off.
   **Upgrade satellite**, in the same place, or **Upgrade all** on the
   room's **Satellites** tab for every satellite there that needs it. For
   every room at once: [Keeping it running](#node:updates), **Upgrade all
-  satellites**. Each is out for a minute or so, then comes back on the
+  satellites**. None of these works while Domovoi is being updated or restarted. Each is out for a minute or so, then comes back on the
   house's version; if the new software won't start, it goes back by itself.
 - A room's satellite replaced with new hardware: **Reset pairing** (also
   under the satellite's **maintenance**), then approve the new device.
@@ -2441,6 +2452,10 @@ and why it last dropped off.
   Muting a moment after the wake word works; later on, only one spare is
   kept, so muting that one too ends the turn with no answer. The satellite
   you mute needs **Upgrade satellite** for this.
+- A muted microphone is never opened by someone else: a drop-in or a
+  listen-in to it is refused, and one already on ends. A call a room made to a
+  person stays up once answered. Phones and tablets used as rooms can take up
+  to a minute to tell the house. A hardware mute button can't be seen.
 - Mute also ends a chat, a question waiting for your answer and a
   wake-word recording; after unmuting, say the wake word. A satellite needs
   **Upgrade satellite** for this.
@@ -2852,6 +2867,10 @@ turning it off deletes every face.
 - **Admin**: whoever has the admin password. Changes settings, installs
   plugins, approves rooms, deletes files.
 
+If you reach your house from outside through your own proxy or tunnel, there
+are no guests out there: a phone or browser has to be paired or signed in
+before Domovoi shows it anything.
+
 **How to** *(admin)*
 
 - Sign in: [Settings → System → Advanced](#settings/advanced), the
@@ -3030,12 +3049,15 @@ others keep listening. You can close the page. If the house update fails or
 rolls back, no satellite is touched. Any time a satellite is behind, this
 card also offers **Upgrade all satellites** (an admin) and then says how each
 room went. **Stop** lets the satellite being upgraded finish and starts no
-more. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once
+more. On this card, **Restart Domovoi** can't be pressed until the run is
+over. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once
 more. One that is switched off is offered again when it's back. Music in a
 room stops while its satellite restarts, then starts again. Phones and
 tablets used as rooms update through their app. On a Windows PC or Mac, the
 satellites wait until that part of the update is done too; if it doesn't
-finish, none is upgraded.
+finish, none is upgraded. If you start Setup from the Domovoi icon on the PC,
+Domovoi only notices once it is installing: let it finish before you press
+**Upgrade all satellites**.
 
 **Not applied, and the files weren't installed?** An update can be refused
 (for example, a commit nobody signed). If the program files were changed
@@ -3289,6 +3311,18 @@ off](#node:ai-off).
   server switcher may need turning on again. If 1.6.1 is put back, pair again,
   pick your name again and turn a guest Wi-Fi screen on again. This is a help
   against mix-ups, not protection from a house you don't trust.
+- **"This isn't the house this page was opened on"**: something else is
+  answering at the address, usually because the computer changed Wi-Fi. The
+  page has stopped sending and keeps what you typed; it carries on by itself
+  when your house answers again. A hotel or proxy sign-in page may instead bring
+  up **This page can't tell which house this is**, or leave the page unable to
+  reach the house with no message. For your own proxy, let `/api/house` through
+  without its sign-in. If your house was set up again
+  from scratch, or put back to 1.6.1 or earlier, the message stays: if so, and you're on
+  your home network, open what's here. If you meant to use the other house, press
+  **Open what's here**, then **Yes, open it**, and only on a Wi-Fi you trust.
+  It is not protection against someone who has been on your home network, or
+  against a plugin you installed, and it does not cover a page you reload.
 - **A word is said wrong**: [Say it like](#node:voice).
 - **It hears a person's or room's name when nobody spoke**: the names and
   command words Domovoi gives speech recognition as a hint came back on

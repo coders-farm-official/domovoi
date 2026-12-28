@@ -83,6 +83,7 @@ def people_allowed(ctx: Context) -> bool:
 
 
 class MediaSearchHandler(Handler):
+    says_own_name = True        # its fixed lines say the name
     name = "media_search"
     # band rationale: anchored media (270-349). Every pattern starts with an
     #   asking verb (show me / find / search / do we have / are there) AND

@@ -782,7 +782,8 @@ def step_running() -> bool:
             at = datetime.fromisoformat(str(doc.get("at")).replace("Z", "+00:00"))
         except ValueError:
             continue
-        if rid != answered and 0 <= _now() - at.timestamp() < STEP_RUNNING_MAX_SEC:
+        # A clock that has stepped back a little doesn't end the hold.
+        if rid != answered and -600 <= _now() - at.timestamp() < STEP_RUNNING_MAX_SEC:
             return True
     return False
 
@@ -911,7 +912,7 @@ def linux_update_running() -> bool:
     core starts no satellite upgrade meanwhile."""
     doc = _read_json(_MARK)
     at = doc.get("at") if isinstance(doc, dict) else None
-    return isinstance(at, (int, float)) and 0 <= _now() - at < LINUX_UPDATE_MARK_SEC
+    return isinstance(at, (int, float)) and -600 <= _now() - at < LINUX_UPDATE_MARK_SEC
 
 
 def _applied_sha() -> str | None:

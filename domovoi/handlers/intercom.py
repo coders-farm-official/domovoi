@@ -1415,7 +1415,8 @@ class IntercomHandler(Handler):
             return self._cant_make_one(kind, ctx)
         waiting = await asyncio.to_thread(model_place.waiting_line, "qa")
         if waiting is not None:
-            return Response(text=waiting, session_id=ctx.session_id, matched_handler=self.name)
+            return Response(text=waiting, session_id=ctx.session_id, matched_handler=self.name,
+                            own_words=True)      # a fixed line naming the assistant
         if model_place.is_remote("qa"):
             return self._cant_make_one(kind, ctx)
         try:

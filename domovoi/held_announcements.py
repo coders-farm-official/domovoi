@@ -280,7 +280,13 @@ async def _tell_room(app: Any, row: dict[str, Any], words: str) -> bool:
         return False
     try:
         # Never held: a call there, and this waits for the next try.
-        await sess.announce(words, kind="user", defer_to_capture=True, hold=False)
+        # The reason may name the assistant ("Domovoi restarted"); the room
+        # name in the line is still filtered.
+        from domovoi.friend_houses import messages
+
+        said = messages.unheard(
+            words, messages.without_assistant_name(messages.known_wake_phrases()))
+        await sess.announce(said, kind="user", defer_to_capture=True, hold=False, own_words=True)
     except Exception as e:  # noqa: BLE001
         if type(e).__name__ == "AnnounceInterrupted":
             return True

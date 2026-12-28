@@ -408,6 +408,7 @@
         manifest = await apiGet('/api/plugins/manifest');
       } catch (e) {
         console.warn('plugin manifest unavailable — core pages only:', e);
+        window.DomovoiManifestMissed = true;
       }
       const scriptErrors = await loadPluginScripts(manifest);
       adoptManifest(manifest, scriptErrors);
@@ -513,6 +514,17 @@
           else setManifestTick((n) => n + 1);   // the nav re-reads the manifest
         });
       });
+
+      // A page drawn before the house answered has no plugin pages yet: read
+      // the manifest once it does (it used to reload the page for this).
+      React.useEffect(() => {
+        if (!window.DomovoiManifestMissed || typeof House === 'undefined' || !House.onSettle) return;
+        House.onSettle(() => {
+          if (!window.DomovoiManifestMissed) return;
+          window.DomovoiManifestMissed = false;
+          refreshPlugins().then(() => setManifestTick((n) => n + 1));
+        });
+      }, []);
 
       // Re-render Lucide icons whenever route changes — Babel-in-browser
       // creates fresh <i data-lucide> elements that lucide.createIcons
@@ -673,6 +685,10 @@
     var last = 0;
     var done = false;
 
+    // Only asked of this page's own house (auth.js House).
+    function houseSafe() { return !window.DomovoiHouseSafe || window.DomovoiHouseSafe(); }
+    var again = null;       // one more try shortly, while the house is asked
+
     function show() {
       if (done || document.getElementById('bundle-stale')) return;
       done = true;
@@ -729,6 +745,10 @@
 
     function check() {
       if (done) return;
+      if (!houseSafe()) {
+        if (!again) again = setTimeout(function () { again = null; if (houseSafe()) check(); }, 3000);
+        return;
+      }
       last = Date.now();
       // no-store, so this question is never answered by the cache that is
       // the subject of the question.

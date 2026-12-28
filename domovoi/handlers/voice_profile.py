@@ -1367,6 +1367,7 @@ async def maybe_ask_room_check(
 
 
 class VoiceProfileHandler(Handler):
+    says_own_name = True        # its fixed lines say the name
     name = "voice_profile"
     # band rationale: "i'm Sarah" / "forget me" / "who am I" win over any greedy capture
     #   (especially "this is X" vs music's "play X"). Sits right after

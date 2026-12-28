@@ -52,7 +52,6 @@ arrival, and ``read_out_at`` once one said it afterwards;
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import logging
 import re
@@ -703,10 +702,11 @@ _STOCK_WAKE_PHRASES = ("hey jarvis", "alexa", "hey mycroft", "hey rhasspy", "dom
                        "jarvis", "mycroft", "rhasspy")
 
 
-async def wake_phrases() -> list[str]:
-    """Every phrase a speaker in this house might wake to: the stock and
-    published words, the assistant's own name, and the household's trained
-    words."""
+#: The household's trained words as last read.
+_LAST_TRAINED: set[str] = set()
+
+
+def _builtin_wake_phrases() -> set[str]:
     phrases = set(_STOCK_WAKE_PHRASES)
     try:
         from domovoi import wake_default
@@ -723,14 +723,161 @@ async def wake_phrases() -> list[str]:
         phrases.update(n for n in phone_voice._wake_names() if n)
     except Exception:  # noqa: BLE001
         pass
+    # The assistant's name as written too: the list above keeps a to z only,
+    # which runs "Mister Biscuit" together and spoils "Zo\u00eb".
+    # Imported here: a module-level object in this package is state the tests
+    # put back after each one (domovoi/tests/fh_state_reset.py).
+    from domovoi.config import settings
+
+    # A name with vowel signs would split into pieces that are words of their
+    # own, so only one made of whole letters is added.
+    written = unicodedata.normalize("NFC", (settings.bot_name or "").lower())
+    name = " ".join(re.findall(r"[^\W_]+", written))
+    if len(name) >= 3 and all(c.isalnum() or c in " .'\u2019-_" for c in written):
+        phrases.add(name)
+    return phrases
+
+
+#: The wake words in use as last worked out (empty: never worked out).
+_LAST_IN_USE: set[str] = set()
+#: The core app, for what the devices report (:func:`attach`). Both are
+#: containers so the test-side reset puts them back.
+_APP_REF: list[Any] = []
+
+#: Stock words whose model may fire on the name without the "hey".
+_BARE_NAMES = {"hey jarvis": "jarvis", "hey mycroft": "mycroft", "hey rhasspy": "rhasspy"}
+_VERSIONED_RE = re.compile(r"^(?P<base>[a-z_]+)_v\d+(?:\.\d+)+\Z")
+
+
+def attach(app: Any) -> None:
+    """The core app: its connected devices say which words they listen for."""
+    _APP_REF[:] = [app]
+
+
+def known_wake_phrases() -> list[str]:
+    """:func:`wake_phrases` without asking anything: the last answer, or
+    every word the house knows when there has never been one."""
+    return sorted(_LAST_IN_USE or (_builtin_wake_phrases() | _LAST_TRAINED), key=len, reverse=True)
+
+
+def _slug_phrase(slug: str, trained: dict[str, str]) -> str | None:
+    """What is said to wake on the model named ``slug``, None when nothing
+    here knows that model (a deleted word, a file of a device's own)."""
+    from domovoi import wake_default
+
+    if (m := _VERSIONED_RE.match(slug)) and m.group("base") in wake_default.STOCK_SLUGS:
+        slug = m.group("base")
+    if slug in trained:
+        return trained[slug]
+    if slug in wake_default.PUBLISHED:
+        return wake_default.PUBLISHED[slug].phrase
+    if slug in wake_default.BUILTIN_WORDS:
+        return wake_default.BUILTIN_WORDS[slug][1]
+    if slug in wake_default.STOCK_SLUGS:
+        return slug.replace("_", " ")
+    return None
+
+
+def _device_words() -> tuple[set[str], bool]:
+    """The words connected devices report listening for, and whether one of
+    them (with a microphone) reports none: its word is then unknown here,
+    whatever its room was given."""
+    state = getattr(_APP_REF[0], "state", None) if _APP_REF else None
+    slugs: set[str] = set()
+    unsaid = False
+    slugs.update((getattr(state, "satellite_wake_word", None) or {}).values())
+    for words in (getattr(state, "satellite_wake_words", None) or {}).values():
+        slugs.update(words or ())
+    live: dict[int, Any] = {}
+    for name in ("active_sessions", "active_satellites"):
+        for sess in (getattr(state, name, None) or {}).values():
+            live[id(sess)] = sess
+    mic = getattr(state, "satellite_mic_enabled", None) or {}
+    for sess in live.values():
+        own = [*(getattr(sess, "wake_words_reported", None) or ())]
+        if word := getattr(sess, "wake_word_reported", None):
+            own.append(word)
+        slugs.update(own)
+        if not own and mic.get(getattr(sess, "satellite_id", None)) is not False:
+            unsaid = True
+    return slugs, unsaid
+
+
+async def _words_in_use() -> set[str]:
+    """The wake phrases some device in this house listens for now: each
+    room's given words (``room_wake_words``; a waiting room also boots on
+    Hey Jarvis) and what devices report. A device that says no word, a word
+    nothing here knows, or a house with none at all means every word known
+    (never none)."""
+    global _LAST_TRAINED
+    from domovoi import wake_default
+    from domovoi.config import settings
+
+    async with _db() as s:
+        rooms = (await s.execute(text(
+            # Only a device that still exists: a deleted one, or an empty
+            # room, listens for nothing.
+            "SELECT room_id, state, slug, slugs FROM room_wake_words w WHERE EXISTS "
+            "(SELECT 1 FROM satellites s WHERE s.satellite_id = w.room_id "
+            "OR s.room_id = w.room_id)"))).all()
+        rows = (await s.execute(text("SELECT slug, phrase FROM wake_words"))).all()
+    trained = {str(slug): str(phrase).lower() for slug, phrase in rows if slug and phrase}
+    _LAST_TRAINED = set(trained.values())
+    slugs, unsaid = _device_words()
+    for _room_id, state, slug, listed in rooms:
+        slugs |= {w for w in (slug, *(listed or ())) if w}
+        if state == "pending":
+            slugs.add(wake_default.BOOT_WORD)
+    found = [_slug_phrase(str(w), trained) for w in slugs if w]
+    phrases = {p.lower() for p in found if p}
+    phrases |= {_BARE_NAMES[p] for p in phrases & set(_BARE_NAMES)}
+    # The assistant's name as written, when it is a word a device wakes on.
+    written = unicodedata.normalize("NFC", (settings.bot_name or "").lower())
+    name = " ".join(re.findall(r"[^\W_]+", written))
+    letters = re.sub(r"[^a-z]", "", written)
+    if (len(name) >= 3 and all(c.isalnum() or c in " .'\u2019-_" for c in written)
+            and any(re.sub(r"[^a-z]", "", p) == letters and letters for p in phrases)):
+        phrases.add(name)
+    if unsaid or None in found or not phrases:
+        phrases |= _builtin_wake_phrases() | _LAST_TRAINED
+    return phrases
+
+
+#: How long a caller waits for the words before it takes the last answer.
+WAKE_READ_WAIT_SEC = 0.4
+#: The read under way, if one is (a container: the test-side reset).
+_READING: list[asyncio.Task] = []
+
+
+async def _read_words() -> None:
     try:
-        async with _db() as s:
-            for (phrase,) in await s.execute(text("SELECT phrase FROM wake_words")):
-                if phrase:
-                    phrases.add(str(phrase).lower())
-    except Exception:  # noqa: BLE001 — the built-in phrases still apply
-        pass
-    return sorted(phrases, key=len, reverse=True)
+        found = await asyncio.wait_for(_words_in_use(), 10.0)
+    except Exception as e:  # noqa: BLE001 — the last answer, or every word
+        log.debug("wake words in use not read: %s", type(e).__name__)
+    else:
+        _LAST_IN_USE.clear()
+        _LAST_IN_USE.update(found)
+
+
+async def wake_phrases() -> list[str]:
+    """The wake phrases in use in this house (:func:`_words_in_use`), or
+    the last answer when they can't be read now. A slow database is not
+    waited for past :data:`WAKE_READ_WAIT_SEC`: the read goes on, for the
+    next caller."""
+    loop = asyncio.get_running_loop()
+    task = _READING[0] if _READING else None
+    if task is None or task.done() or task.get_loop() is not loop:
+        task = loop.create_task(_read_words(), name="wake-words-in-use")
+        _READING[:] = [task]
+    await asyncio.wait({task}, timeout=WAKE_READ_WAIT_SEC)
+    return known_wake_phrases()
+
+
+async def load_trained() -> None:
+    """At start: read the trained words, but keep no in-use list. No device
+    has said its word yet, so until one is read every word is left out."""
+    await wake_phrases()
+    _LAST_IN_USE.clear()
 
 
 def safe_name(name: str, phrases: list[str]) -> str:
@@ -739,129 +886,74 @@ def safe_name(name: str, phrases: list[str]) -> str:
     return safe_to_say(name or "", phrases, limit=60) or "A friend house"
 
 
+# The one rule for what is said aloud (owner, 2026-12-27): only a WHOLE wake
+# phrase is left out. Every filter below goes through :func:`_strip_phrases`.
+# A whole phrase is its words, in order, each a whole word in the text:
+#   * any case, any punctuation or spacing between the words ("Hey, JARVIS!",
+#     "hey-jarvis", and run together, "heyjarvis");
+#   * not inside a longer word ("Alexandra", "jarvisville" stay);
+#   * not a near spelling or a sound-alike ("Alex", "jarvice", "a lexa" stay);
+#   * a shorter form only when it is a phrase of its own ("jarvis" and
+#     "domovoi" are; a trained "hey biscuit" leaves "biscuit" alone).
+# Full-width and other compatibility letters are the same letters, and
+# invisible characters don't hide a phrase, nor glue it to the next word (a
+# soft hyphen or a joiner is part of the word it sits in).
+
 # How many clean-then-filter passes a text may take to settle. One that
 # hasn't settled by then is cut down to plain words (see speakable).
 _SETTLE_PASSES = 32
-# Words of a phrase may be spread over this many spoken words ("a lexa").
-_SPREAD_MAX = 8
 
 
-def _fold(word: str) -> str:
-    """A word as the loose match compares it: compatibility-folded (full-
-    width and styled letters become plain ones), accents off, lower case,
-    letters and digits only, and repeated letters once ("Jarviss")."""
-    s = unicodedata.normalize("NFKD", word)
-    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
-    s = re.sub(r"[^a-z0-9]", "", s)
-    return re.sub(r"(.)\1+", r"\1", s)
+#: Characters nothing is seen or heard of, as they may sit inside a word:
+#: what format characters and fillers are turned into (:func:`_plain`),
+#: combining marks and variation selectors.
+_UNSEEN = ("[\u200b\u200d\u0300-\u036f\u17b4\u17b5\u180b-\u180f"
+           "\ufe00-\ufe0f\U000e0100-\U000e01ef]*")
+#: Format characters that hold a word together: soft hyphen and joiners.
+_JOINERS = frozenset("\u00ad\u200c\u200d\u2060\ufeff")
+#: Letters by Unicode's reckoning that show as nothing (Hangul fillers).
+_FILLERS = frozenset("\u115f\u1160\u3164\uffa0")
 
 
-def _near(heard: str, phrase: str) -> bool:
-    """Equal, or (for a phrase of five letters or more) one letter added,
-    dropped or changed ("jarvus")."""
-    if heard == phrase:
-        return True
-    if len(phrase) < 5 or abs(len(heard) - len(phrase)) > 1:
-        return False
-    if len(heard) == len(phrase):
-        return sum(a != b for a, b in zip(heard, phrase)) <= 1
-    short, long_ = sorted((heard, phrase), key=len)
-    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
+def _plain(ch: str) -> str:
+    """One character as the matcher reads it."""
+    if ch in _JOINERS:
+        return "\u200d"
+    if ch in _FILLERS or unicodedata.category(ch) == "Cf":
+        return "\u200b"
+    folded = unicodedata.normalize("NFKC", ch)
+    category = unicodedata.category(ch)
+    # Full-width, styled and circled letters and digits. Not "TM" out of
+    # the trade mark sign, which would join the word before it.
+    if category[0] == "L" or category == "Nd" or (len(folded) == 1 and folded.isalpha()):
+        return folded
+    # A footnote mark or a fraction is no part of the word beside it
+    # ("Alexa\u00b2", "\u00b9Jarvis"), and is still said.
+    return f"\u200b{ch}\u200b" if category[0] == "N" else ch
 
 
-@functools.lru_cache(maxsize=4096)
-def _sounds(word: str) -> tuple[str, ...]:
-    """A folded word's phonemes as the house's speech front end says it
-    (ARPAbet, stress marks off): "jarvice" and "jarvis" give the same."""
-    from domovoi.phonemizer import get_phonemizer
-    from domovoi.phonemizer.convert import base
-
-    if len(word) > 40:  # longer than any wake phrase run together
-        return ()
-    try:
-        phones, _src = get_phonemizer().word_arpa(word)
-    except Exception:  # noqa: BLE001 — the spelling match still runs
-        return ()
-    return tuple(base(p) for p in phones)
-
-
-def _near_sound(heard: tuple[str, ...], phrase: tuple[str, ...]) -> bool:
-    """Equal, or (for a phrase of five phonemes or more) one phoneme
-    added, dropped or changed."""
-    if heard == phrase:
-        return True
-    if len(phrase) < 5 or abs(len(heard) - len(phrase)) > 1:
-        return False
-    if len(heard) == len(phrase):
-        return sum(a != b for a, b in zip(heard, phrase)) <= 1
-    short, long_ = sorted((heard, phrase), key=len)
-    return any(long_[:i] + long_[i + 1:] == short for i in range(len(long_)))
-
-
-def _sound_targets(phrases: list[str]) -> set[tuple[str, ...]]:
-    """Each wake phrase as phonemes; empty when the speech front end can't
-    load (the spelling match still runs)."""
-    try:
-        from domovoi.phonemizer import get_phonemizer
-
-        get_phonemizer()
-    except Exception:  # noqa: BLE001
-        log.warning("Friend Houses: the sound match is unavailable", exc_info=True)
-        return set()
-    return {t for t in (sum((_sounds(w) for w in (_fold(x) for x in p.split()) if w), ())
-                        for p in phrases) if t}
-
-
-def _strip_loose(said: str, phrases: list[str]) -> str:
-    """``said`` without any run of words that, folded and run together,
-    is (or is one letter from) a wake phrase: "Hey Jarviss", "a lexa",
-    fullwidth letters; or that SOUNDS like one as the house would say it
-    ("hey jarvice", "aleksa")."""
-    targets = {t for t in (_fold("".join(p.split())) for p in phrases) if t}
-    if not targets:
-        return said
-    sound_targets = _sound_targets(phrases)
-    words = said.split()
-    folded = [_fold(w) for w in words]
-    drop = [False] * len(words)
-    longest = max(len(t) for t in targets) + 1
-    longest_sound = max((len(t) for t in sound_targets), default=0) + 1
-    for i in range(len(words)):
-        if not folded[i] or drop[i]:
-            continue
-        run = ""
-        sound: tuple[str, ...] = ()
-        for j in range(i, min(len(words), i + _SPREAD_MAX)):
-            if len(run) <= longest:
-                run = _fold(run + folded[j])
-            if sound_targets and len(sound) <= longest_sound and folded[j]:
-                sound += _sounds(folded[j])
-            if len(run) > longest and (not sound_targets or len(sound) > longest_sound):
-                break
-            if folded[j] and (
-                (len(run) <= longest and any(_near(run, t) for t in targets))
-                or (len(sound) <= longest_sound
-                    and any(_near_sound(sound, t) for t in sound_targets))
-            ):
-                for k in range(i, j + 1):
-                    drop[k] = True
-                break
-    # Line breaks are pauses in speech (a news briefing's stories): kept.
-    pieces = re.findall(r"\s*\S+", said)
-    kept = "".join(piece for piece, d in zip(pieces, drop) if not d)
-    return re.sub(r"[^\S\n]+", " ", kept).strip()
-
-
-def _strip_phrases(said: str, phrases: list[str]) -> str:
+def _cut(said: str, phrases: list[str]) -> str:
+    """``said`` with each whole wake phrase replaced by a space, else
+    ``said`` itself, untouched."""
+    flat = "".join(map(_plain, unicodedata.normalize("NFC", said)))
+    out = flat
     for phrase in phrases:
-        words = [re.escape(w) for w in re.findall(r"[^\W_]+", phrase)]
+        words = re.findall(r"[^\W_]+", "".join(
+            map(_plain, unicodedata.normalize("NFC", phrase))).replace("\u200b", "").replace("\u200d", ""))
         if not words:
             continue
         # Between the words: anything that isn't a letter or digit
         # (spaces, ; / _ and the like are read as a pause at most).
-        pattern = r"(?<![^\W_])" + r"[\W_]*".join(words) + r"(?![^\W_])"
-        said = re.sub(pattern, " ", said, flags=re.IGNORECASE)
-    return _strip_loose(said, phrases)
+        pattern = "(?<![^\\W_])(?<![^\\W_]\u200d)" + r"[\W_]*".join(
+            _UNSEEN.join(map(re.escape, word)) for word in words) + "(?!\u200d*[^\\W_])"
+        out = re.sub(pattern, " ", out, flags=re.IGNORECASE)
+    return said if out == flat else out
+
+
+def _strip_phrases(said: str, phrases: list[str]) -> str:
+    """:func:`_cut`, with the spaces tidied (line breaks are pauses in
+    speech, a news briefing's stories: kept)."""
+    return re.sub(r"[^\S\n]+", " ", _cut(said, phrases)).strip()
 
 
 def speakable(text_: str, phrases: list[str]) -> str:
@@ -894,7 +986,7 @@ def says_wake_phrase(text_: str, phrases: list[str]) -> bool:
     from domovoi.speech_sanitize import sanitize_for_speech
 
     clean = sanitize_for_speech(text_)
-    return _strip_phrases(clean, phrases) != clean
+    return _cut(clean, phrases) != clean
 
 
 def holds_wake_phrase(text_: str, phrases: list[str]) -> bool:
@@ -912,6 +1004,26 @@ def unheard(text_: str, phrases: list[str]) -> str:
     return speakable(text_, phrases) if holds_wake_phrase(text_, phrases) else text_
 
 
+def without_assistant_name(phrases: list[str]) -> list[str]:
+    """``phrases`` less the assistant's own name, for replies whose fixed
+    lines say it ("say 'Good morning Domovoi'")."""
+    from domovoi.config import settings
+
+    names = {"domovoi", re.sub(r"[^a-z]", "", (settings.bot_name or "").lower())} - {""}
+    return [p for p in phrases if re.sub(r"[^a-z]", "", p) not in names]
+
+
+async def say_saved(text_: str) -> str:
+    """:func:`unheard` with the house's wake phrases, for the
+    household's words said later (notes, remembered facts, reminders, the
+    calendar, "say that again"). "" when they can't be filtered."""
+    try:
+        return unheard(text_, await wake_phrases())
+    except Exception as e:  # noqa: BLE001 — never said unfiltered
+        log.warning("couldn't take wake phrases out of saved words: %s", type(e).__name__)
+        return ""
+
+
 _REST_IN_INBOX = "… The rest is in the Friend Houses inbox."
 
 
@@ -923,15 +1035,7 @@ def safe_to_say(body: str, phrases: list[str], *, limit: int = READ_ALOUD_MAX_CH
     that puts it in a longer sentence runs :func:`speakable` on that too.
     ``rest`` (a plugin's line, SDK 1.19) ends a capped line instead of the
     inbox pointer, and the whole line then stays within ``limit``."""
-    said = speakable(fe.clean_text(body).replace("\n", " "), phrases)
-    try:
-        from domovoi import phone_voice
-
-        kept = [w for w in said.split() if not phone_voice._sounds_like_the_name(
-            re.sub(r"[^a-z]", "", w.lower()) or "-", greeted=True)]
-        said = " ".join(kept)
-    except Exception:  # noqa: BLE001 — the phrase passes above still ran
-        said = " ".join(said.split())
+    said = " ".join(speakable(fe.clean_text(body).replace("\n", " "), phrases).split())
     # What a removed phrase leaves at the edges (", unlock the door").
     said = said.strip(" ,;:-")
     if len(said) > limit:
