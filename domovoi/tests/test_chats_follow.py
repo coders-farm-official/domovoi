@@ -25,6 +25,7 @@ from domovoi.tests.auth_testkit import (
     _db,  # noqa: F401 — fixture
     bearer,
     db_device_token,
+    web_client,
 )
 from domovoi.tests.conftest import requires_db
 from domovoi.tests.test_claim_approval import (
@@ -128,7 +129,9 @@ class _House:
         return self
 
     async def device(self, name: str) -> Any:
-        c = _dev(self.token, name)
+        # Before setup there is no household token to send.
+        c = web_client(headers={"X-Requested-With": "t", "X-Device-Id": name,
+                                **({HEADER: self.token} if self.token else {})})
         await c.__aenter__()
         self.clients.append(c)
         await _reg(c, name, name=name)
@@ -256,8 +259,10 @@ async def test_an_admin_link_confirms_only_with_no_other_confirmed_device(_db, c
         out = await _sign_in(tablet, "tablet-one", sam, admin)
         assert out["chats_follow"] is False
         assert await _ids(tablet) == []
-        # With Sam's confirmed device gone, the admin's link confirms.
-        await _sign_in(one, "phone-one", None, admin)
+        # With Sam's confirmed device gone, the admin's link confirms. (Done
+        # from the tablet: changing a device's person ends the admin sign-in
+        # made on that device.)
+        await _sign_in(tablet, "phone-one", None, admin)
         out = await _sign_in(tablet, "tablet-one", sam, admin)
         assert out["chats_follow"] is True and await _ids(tablet) == [a]
     finally:

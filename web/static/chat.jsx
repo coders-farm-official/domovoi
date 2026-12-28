@@ -476,7 +476,6 @@ const ChatMessage = ({ m, threadId, onCopy, admin, onLookup, onHeadsUp, busy, st
 
   const headsUp = !isUser && m.doc && m.doc.mode === 'heads_up' ? m.doc.heads_up : null;
   const stamp = ChatDetails.stamp(m.created_at);
-  const line = [stamp, !isUser && !m.pending ? m.model : null].filter(Boolean).join(' · ');
   // Who Domovoi heard, on a message said into the app's chat mic.
   const speaker = !m.pending ? ChatDetails.speakerMark(m) : null;
 
@@ -593,7 +592,7 @@ const ChatMessage = ({ m, threadId, onCopy, admin, onLookup, onHeadsUp, busy, st
       )}
       {!m.pending && (
         <div className={`chat-stamp${isUser ? ' mine' : ''}`}>
-          {line && <span className="mono">{line}</span>}
+          {stamp && <span className="mono">{stamp}</span>}
           <button type="button" className="chat-more" title="message actions" aria-label="message actions"
                   aria-haspopup="menu" onClick={openFromButton}>
             <Icon name="ellipsis" size={14}/>
