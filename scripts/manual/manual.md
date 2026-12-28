@@ -2730,8 +2730,8 @@ listens.
   woke it, women's and men's voices apart, with noise, music and other talk
   under **Show details**, and **All test voices** lists every test clip;
   a few that were kept can be played. It takes a few extra minutes (the first
-  test on a server also gets the speech recordings ready, which can take up to
-  an hour over a few goes); you can use the word
+  test on a server also gets the speech recordings ready, which can take an
+  hour or more over a few goes); you can use the word
   meanwhile. **Test this word** tests a word you trained here before (some of its
   test voices were partly heard in training, and the row says so). These are
   computer voices of adults, not people in your rooms: no children or accents.

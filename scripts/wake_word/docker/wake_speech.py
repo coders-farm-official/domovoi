@@ -238,7 +238,9 @@ def score(cache: Path, *, head, frames: int, deadline: float,
             blocks = [folder(cache) / f"{name}.{k:04d}.npy" for k in range(parts)]
             if not all(b.is_file() for b in blocks):
                 raise ValueError("a part of the speech features is missing")
-        except (OSError, ValueError, KeyError, TypeError):
+            for b in blocks:                    # a cut-off part fails here
+                np.load(b, allow_pickle=False, mmap_mode="r")
+        except (OSError, ValueError, KeyError, TypeError, EOFError):
             discard(cache)
             raise
         for path in blocks:
