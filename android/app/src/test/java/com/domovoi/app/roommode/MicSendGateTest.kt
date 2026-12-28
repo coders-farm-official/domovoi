@@ -179,6 +179,42 @@ class MicSendGateTest {
         assertEquals(MicSend.FAILED, gate.send(gate.mutes) { false })
     }
 
+    @Test
+    fun aReportSaysTheMuteAsItStands() {
+        val said = mutableListOf<Boolean>()
+        gate.report { said += it }
+        gate.set(true)
+        gate.report { said += it }
+        // A phone restarted while muted says so from its first report.
+        MicSendGate(true).report { said += it }
+        gate.set(false)
+        gate.report { said += it }
+        assertEquals(listOf(false, true, true, false), said)
+    }
+
+    /** Mute goes to the house on every change and after every `ready`, and
+     *  nothing that reads as "open" is queued behind a Mute. */
+    @Test
+    fun theEngineTellsTheHouseItsMute() {
+        val repo = System.getProperty("domovoi.repo.dir")?.let(::File)
+        val src = listOfNotNull(
+            repo?.let { File(it, "android/app/src/main/java/com/domovoi/app/roommode/RoomEngine.kt") },
+            File("src/main/java/com/domovoi/app/roommode/RoomEngine.kt"),
+        ).first { it.isFile }.readText().replace("\r\n", "\n")
+        val setMuted = src.substringAfter("fun setMuted(").substringBefore("\n    }\n")
+        assertTrue("tellMicState()" in setMuted)
+        val onReady = src.substringAfter("private fun onReady(").substringBefore("\n    }\n")
+        assertTrue("tellMicState()" in onReady.substringBefore("lateMute.onReady("))
+        assertTrue("ready = true" in onReady.substringBefore("tellMicState()"))
+        assertTrue("gate.report { send(RoomProtocol.micState(it)) }" in src)
+        // The gate's mute is the stored one from the engine's start.
+        assertTrue("MicSendGate(store.muted)" in src)
+        assertTrue("gate.send(gate.mutes) { send(RoomProtocol.wakeClaim(" in src)
+        assertTrue("gate.send(mutes) {\n            send(RoomProtocol.utteranceStart(" in src)
+        val battery = src.substringAfter("private fun sendBattery(").substringBefore("\n    }\n")
+        assertTrue("micExpected = !muted" in battery)
+    }
+
     /** The engine needs a phone, so only its wiring is read here: each use
      *  of `sendAudio` goes through the gate, and Mute closes it first. */
     @Test
