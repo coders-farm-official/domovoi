@@ -2704,3 +2704,29 @@ def test_an_unchecked_yes_cannot_be_confirmed_without_its_card(model_server, mon
     url, _ = model_server
     key = _agree_while_down(url, monkeypatch)
     assert key not in model_place.answerable_keys()
+
+
+def test_a_server_that_only_errors_about_it_asks_once_more(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    key = _agree_while_down(url, monkeypatch)
+    monkeypatch.setattr(model_place, "_UNSAID_TRIES", 1)
+    monkeypatch.setattr(model_place, "_UNSAID_SEC", 0.0)
+    ollama_at_root.append(True)  # it otherwise serves
+    _server_now(url, (500, b"boom"))
+    assert model_place.refusal_for(ALIAS) == model_place.WAITING_LINE
+    assert _ask_card()["key"] == key
+    model_place.remember_keys([key])
+    assert model_place.refusal_for(ALIAS) is None
+
+
+def test_an_old_cannot_say_does_not_pass_as_a_check(model_server, monkeypatch) -> None:
+    url, _ = model_server
+    _server_now(url, CANT_SAY)
+    model_place.placement("qa", ALIAS, url=url)
+    _agree_while_down(url, monkeypatch)
+    assert (model_place._agreement(ALIAS, url), True) in model_place.agreement_marks()
+
+
+def test_only_a_home_address_lets_the_servers_word_confirm() -> None:
+    assert model_place._address_is_home("http://127.0.0.1:11434")
+    assert not model_place._address_is_home("http://models.example.com:11434")

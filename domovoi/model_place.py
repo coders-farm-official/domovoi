@@ -462,7 +462,16 @@ def _ask(url: str, model: str, deadline: float) -> bool | str | None:
                 if other_kind:
                     return _other_server_says(client, key, response, target, headers, extensions, deadline)
                 if status >= 500 or status in (408, 429):
+                    # An unchecked "yes" waits for an answer. Errors every
+                    # time from a server that otherwise serves count as one
+                    # that can't say, so the card is shown again.
+                    if _unchecked(model, url):
+                        serving = status in (500, 502) and _serves(
+                            client, base.rstrip("/") + "/api/version", headers, extensions, deadline)
+                        if _never_says(key, status, serving):
+                            _broken.add(key)
                     return None
+                _unsaid.pop(key, None)
                 if status != 200 and not 400 <= status < 500:
                     return None
                 body = b""
@@ -1012,6 +1021,20 @@ def _server_said_cloud(model: str, url: str) -> bool:
                for key, said in list(_said.items()))
 
 
+def _ask_afresh(model: str, url: str) -> None:
+    """Forget what the server said about ``model`` without settling it, so
+    that a "yes" given now is not taken as checked on an old "can't say"."""
+    server = server_id(url)
+    for key in [k for k in list(_odd) if k[1] == model and server_id(k[0]) == server]:
+        _odd.discard(key)
+        _said.pop(key, None)
+
+
+def agreement_marks() -> set[tuple[str, bool]]:
+    """(key, unchecked) of every agreement, for telling what a save added."""
+    return {(key, entry[2]) for key, entry in _kept().items()}
+
+
 def _settle_unchecked(model: str, url: str, where: str | None) -> bool:
     """An unchecked agreement meets ``where``, just found. True when it is
     now confirmed. Unknown leaves it as it is."""
@@ -1133,7 +1156,8 @@ def refusal_for(model: str, url: str | None = None) -> str | None:
         return None
     if egress.internet_turned_off():
         return UNSURE_LINE if where is None else INTERNET_OFF_LINE
-    if name and _settle_unchecked(name, at, where):
+    # (agreed again: another request may have confirmed it while this one asked)
+    if name and (_settle_unchecked(name, at, where) or agreed(name, at)):
         return None
     if where is None and redirected(url if url is not None else server_url()):
         return REDIRECT_LINE
@@ -1165,7 +1189,7 @@ def waiting_line(role: str) -> str | None:
     # every turn, and the request itself asks (L1). Nor on one that stopped
     # answering after it was judged: the gate waits for it once, not twice.
     where = placement(role, wait=False, remembered=True)
-    if role != "chat_voice" and _settle_unchecked(name, server_url(), where):
+    if role != "chat_voice" and (_settle_unchecked(name, server_url(), where) or agreed(name)):
         return None
     if where == INTERNET or (where is None and unclear(name)):
         return WAITING_LINE
@@ -1582,6 +1606,7 @@ def config_consent(changes: dict, confirmed: bool, who: str = "",
         server = url if url is not None else saved_url
         if name == getattr(settings, field_name) and server == saved_url:
             continue
+        _ask_afresh(name, server)
         where = placement(role, name, url=server)
         if where in (COMPUTER, HOME):
             continue
