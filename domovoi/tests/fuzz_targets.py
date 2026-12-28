@@ -696,8 +696,8 @@ _CARD_SHA = "a" * 64
 def _card_samples() -> list[bytes]:
     from domovoi import wake_test
 
-    conditions = [{"noise": "none", "snr_db": None, "level": "normal", "speed": 1.0,
-                   "echo": False} for _ in range(12)]
+    conditions = [dict(zip(("noise", "snr_db", "level", "speed", "echo"), c))
+                  for c in wake_test.TEST_SET_1]
     report = {
         "schema": 1, "model_sha256": _CARD_SHA, "tested_at": "2026-12-28", "test_set": 1,
         "gate": {"threshold": 0.7, "patience": 2, "cooldown_s": 2.0},
@@ -713,7 +713,7 @@ def _card_samples() -> list[bytes]:
     body = json.dumps(report, separators=(",", ":"))
     fence = wake_test.CARD_FENCE
     return [f"# card\n\n{fence}\n{body}\n```\n".encode(),
-            f"{fence}\n{'[' * 5000}\n```".encode()]
+            f"{fence}\n{'[' * 30000}\n```".encode()]
 
 
 def wake_card(data: bytes) -> None:
@@ -733,6 +733,9 @@ def wake_card(data: bytes) -> None:
             assert view["verdict"] in wake_test.VERDICT_TEXT
             for part in view["headline"].values():
                 assert 0 <= part["woke"] <= part["total"] <= 100, "a figure out of range"
+            # What a route sends must encode.
+            every = wake_test.voices_view(report, [], threshold)
+            json.dumps([view, every], ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 TARGETS: dict[str, Target] = {t.name: t for t in (

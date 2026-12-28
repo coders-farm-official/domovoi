@@ -162,7 +162,8 @@ def parse_report(obj: Any) -> dict | None:
         if obj["schema"] != SCHEMA or type(obj["schema"]) is not int:
             raise _bad("another report format")
         _common(obj)
-        if type(obj["tested_at"]) is not str or len(obj["tested_at"]) > 40:
+        if (type(obj["tested_at"]) is not str or len(obj["tested_at"]) > 40
+                or not obj["tested_at"].isascii()):
             raise _bad("no time")
         datetime.fromisoformat(obj["tested_at"])
         gate = _keys(obj["gate"], ("threshold", "patience", "cooldown_s"))
@@ -468,7 +469,7 @@ def next_step(verdict_key: str, *, synthetic_only: bool, can_train: bool, can_re
 def imported_view(report: dict, *, threshold: float, sensitivity: float | None,
                   can_train: bool) -> dict:
     """A reported result: the same figures, labelled as the sender's, with
-    nothing to do about them here but ask or train one's own."""
+    no test of it here."""
     now = summarize(report, threshold)
     notes = [ADULTS + "."]
     if not report["held_out"]["voices"]:
@@ -800,6 +801,21 @@ UNREADABLE = "The test results in this file couldn't be read."
 IMPORTED_NEXT_STEP = "Ask whoever made it, or train your own."
 IMPORTED_NEXT_STEP_NO_TRAINING = "Ask whoever made it."
 TEST_VOICES_EACH = 50
+#: A card carries the day of the test and nothing else.
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
+#: More speech than the trainer's set could hold (5,000,000 chunks).
+MAX_REPORTED_HOURS = 112.0
+#: Test set 1's twelve clips (noise, dB, level, speed, echo), as
+#: scripts/wake_word/docker/wake_testset.py makes them; a server with no
+#: room files makes them all without echo.
+TEST_SET_1 = (
+    ("none", None, "normal", 0.75, False), ("none", None, "normal", 1.0, True),
+    ("none", None, "normal", 1.25, False), ("noise", 10, "normal", 1.0, False),
+    ("noise", 0, "normal", 0.75, True), ("music", 10, "normal", 1.25, True),
+    ("music", 0, "normal", 1.0, False), ("talk", 5, "normal", 1.0, True),
+    ("none", None, "quiet", 1.0, False), ("noise", 10, "quiet", 1.25, True),
+    ("music", 10, "quiet", 0.75, False), ("talk", 5, "quiet", 1.0, True),
+)
 
 
 def _unique_keys(pairs: list) -> dict:
@@ -816,6 +832,13 @@ def _no_constants(name: str) -> None:
 def _plausible(report: dict) -> bool:
     """The limits a report made here always meets, past parse_report's
     types and ranges."""
+    if not _DAY.match(report["tested_at"]):
+        return False
+    # The test's own clips: a sender can't leave the noise or music out.
+    clips = [(c["noise"], c["snr_db"], c["level"], c["speed"], c["echo"])
+             for c in report["conditions"]]
+    if clips not in (list(TEST_SET_1), [c[:4] + (False,) for c in TEST_SET_1]):
+        return False
     voices = report["voices"]
     if len({v["voice"] for v in voices}) != len(voices):
         return False
@@ -827,7 +850,8 @@ def _plausible(report: dict) -> bool:
         return False
     fw = report["false_wakes"]
     if fw is not None:
-        if fw["hours"] < 0.1 or set(fw["count"]) != {f"{k / 100:.2f}" for k in FALSE_WAKE_STEPS}:
+        if (not 0.1 <= fw["hours"] <= MAX_REPORTED_HOURS
+                or round(fw["hours"], 1) != fw["hours"]) or set(fw["count"]) != {f"{k / 100:.2f}" for k in FALSE_WAKE_STEPS}:
             return False
         # A room can't wake more often than its cooldown allows.
         most = fw["hours"] * 3600 / COOLDOWN_SEC_DEFAULT + 1

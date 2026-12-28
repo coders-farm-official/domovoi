@@ -3926,7 +3926,8 @@ const WakeTest = ({ w, fire, trainerState }) => {
           {r.reported && <div style={{ fontSize: 12, fontWeight: 600 }}>{r.reported}</div>}
           <WakeTestFigures result={r}/>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600 }}>
-            <StatusDot tone={r.verdict === 'works' ? 'ok' : 'warn'}/>
+            {/* Someone else's claim gets no green light. */}
+            <StatusDot tone={r.reported ? 'idle' : r.verdict === 'works' ? 'ok' : 'warn'}/>
             <span>{r.verdict_text}{r.next_step ? ` ${r.next_step}` : ''}</span>
           </div>
           {r.notes.map((n) => (
