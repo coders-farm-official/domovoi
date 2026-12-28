@@ -325,6 +325,7 @@ async def test_a_requested_test_writes_a_report(house, monkeypatch):
 @pytest.mark.parametrize("result, trace, state", [
     (wwt.TrainRun(1, "boom"), None, "failed"),
     (wwt.TrainRun(None, "", timed_out=True), None, "timed_out"),
+    (wwt.TrainRun(124, "[wake-trainer] stopped after 3540 s"), None, "timed_out"),
     (wwt.TrainRun(None, "", cancelled=True), None, "stopped"),
     (wwt.TrainRun(0, "ok"), None, "failed"),                   # wrote nothing
     (wwt.TrainRun(0, "ok"), "not json", "failed"),
@@ -351,6 +352,7 @@ async def test_a_command_that_cannot_start_does_not_block_the_queue(house, monke
     wwt.request_test(3)
     assert await wwt.WakeWordTrainer().tick() == 1
     assert not wwt.testing_active() and not wwt._TEST_QUEUE
+    assert card.read_test("hey_alex") == (None, "failed")      # not left "running"
     assert _Words.writes == []
 
 
@@ -365,6 +367,20 @@ async def test_a_server_that_cannot_test_runs_nothing(house, monkeypatch):
     wwt.request_test(3)
     await wwt.WakeWordTrainer().tick()
     assert card.read_test("hey_alex") == (None, None)
+
+
+async def test_stop_is_heard_while_the_test_is_getting_ready(house, monkeypatch):
+    monkeypatch.setattr(wwt, "run_train_command", lambda *a, **k: pytest.fail("ran"))
+
+    def stop_now():
+        assert wwt.testing_active() and wwt.test_pending(3) == "running"
+        assert wwt.request_stop_test(3) is True
+        return True
+
+    monkeypatch.setattr(wts, "image_can_test", stop_now)
+    wwt.request_test(3)
+    await wwt.WakeWordTrainer().tick()
+    assert card.read_test("hey_alex") == (None, "stopped")
 
 
 def test_stopping_a_waiting_test_takes_it_out_of_the_queue(house):

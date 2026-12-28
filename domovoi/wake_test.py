@@ -166,7 +166,7 @@ def parse_report(obj: Any) -> dict | None:
                     raise _bad("unknown sensitivity")
                 _int(n, 0, 10_000_000)
         _bool(obj["complete"])
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, OverflowError):
         return None
     return obj
 
