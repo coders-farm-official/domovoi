@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **The dashboard's chat no longer shows a model name under each reply.** <!-- manual: chat -->
+  It is still in the reply's **details**: press the **…** under it, or
+  right-click it.
+
 * **A slow disk is much less likely to freeze the house.** <!-- manual: none (internal reliability, nothing to do differently) -->
   While Domovoi checked your audiobooks and other files, or wrote down an
   error, a disk that paused could stop everything until it woke up. Much of
