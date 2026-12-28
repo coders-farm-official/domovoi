@@ -196,6 +196,10 @@ class Device(BaseModel):
     # When this device last said "this is me" itself (it holds a claim key
     # since then); null after an admin set its person, or for nobody.
     owner_claimed_at: Any = None
+    # True while this device's sign-in is confirmed (V133): its person's new
+    # chats are listed on it, and the ones it makes follow them. False for
+    # an unconfirmed sign-in, nobody, a shared screen or a keyless device.
+    chats_follow: bool = False
     # The claim key, ONLY in the answer to the claim that minted it: the
     # device keeps it and sends it as X-Domovoi-Claim-Key to act as its
     # person. The server keeps its SHA-256 alone and never shows it again.
@@ -325,6 +329,7 @@ def _row_to_device(r: Any) -> Device:
         owner_person_id=int(r[7]) if len(r) > 7 and r[7] is not None else None,
         owner_person_name=r[8] if len(r) > 8 else None,
         owner_claimed_at=r[9] if len(r) > 9 else None,
+        chats_follow=bool(r[10]) if len(r) > 10 else False,
     )
 
 
@@ -417,7 +422,13 @@ async def _columns(s: Any) -> str:
         if await _has_owner(s)
         else "NULL AS owner_person_id, NULL AS owner_person_name, NULL AS owner_claimed_at"
     )
-    return f"{_BASE_COLUMNS}, {flag}, {owner}"
+    # CONFIRMED_SQL names the row ``d``; here it is the row's own columns
+    # (a subquery in a RETURNING list would read the row as it was).
+    follow = (
+        f"COALESCE({chat_access.CONFIRMED_SQL.replace('d.', 'devices.')}, false) AS chats_follow"
+        if await chat_access.has_follow_columns(s) else "FALSE AS chats_follow"
+    )
+    return f"{_BASE_COLUMNS}, {flag}, {owner}, {follow}"
 
 
 # ─── Whose device this is: the claim rules ───────────────────────────────
@@ -699,8 +710,58 @@ async def _is_kids_room_parent(s: Any, person_id: int) -> bool:
     )).first())
 
 
+async def _confirms_chats(
+    s: Any, device_id: str, person_id: int, *, live_admin: bool, approver: str | None,
+) -> bool:
+    """Whether a claim of ``person_id`` by ``device_id`` may be CONFIRMED,
+    so that chats follow onto it (V133). The one rule; any of:
+
+    * nothing to disclose: no other device is linked to the person, and no
+      following chat of theirs was made on another device;
+    * the yes came from ``approver``, a device of that person that is itself
+      confirmed now;
+    * ``live_admin`` (a live admin sign-in: NEVER the pre-setup grace, which
+      after a --reset-admin is the whole LAN) and the person has no other
+      confirmed device.
+
+    Never for a device that holds no device key or is a shared screen. The
+    caller holds the person row (``claim_decision`` / ``_collect``), so two
+    claims take turns."""
+    args = {"p": person_id, "d": device_id}
+    keyed = (await s.execute(
+        text("SELECT 1 FROM devices WHERE device_id = :d AND device_key_hash IS NOT NULL "
+             "AND NOT COALESCE(shared_screen, false)"), args,
+    )).first()
+    if keyed is None:
+        return False
+    if approver and approver != device_id:
+        said_yes = (await s.execute(
+            text(f"SELECT 1 FROM devices d WHERE d.device_id = :a AND d.owner_person_id = :p "
+                 f"AND {chat_access.CONFIRMED_SQL}"), {"a": approver, "p": person_id},
+        )).first()
+        if said_yes is not None:
+            return True
+    linked = (await s.execute(
+        text("SELECT 1 FROM devices WHERE owner_person_id = :p AND device_id <> :d LIMIT 1"), args,
+    )).first()
+    elsewhere = (await s.execute(
+        text("SELECT 1 FROM chat_threads WHERE follow_person_id = :p "
+             "AND owner_device_id IS DISTINCT FROM :d LIMIT 1"), args,
+    )).first()
+    if linked is None and elsewhere is None:
+        return True
+    if live_admin:
+        confirmed = (await s.execute(
+            text(f"SELECT 1 FROM devices d WHERE d.owner_person_id = :p AND d.device_id <> :d "
+                 f"AND {chat_access.CONFIRMED_SQL} LIMIT 1"), args,
+        )).first()
+        return confirmed is None
+    return False
+
+
 async def apply_claim(
     s: Any, device_id: str, person_id: int | None, decision: ClaimDecision, *, stamp: bool = False,
+    live_admin: bool = False, approver: str | None = None,
 ) -> str | None:
     """Write a decided claim. Returns the new claim key when one was minted
     (shown to the device once; only its hash is kept), else None and the
@@ -711,7 +772,20 @@ async def apply_claim(
     how kids_room.TRUSTED_CLAIM_SQL reads it). ``stamp`` sets it anyway:
     the callers pass it while the house has no admin, so a link made then
     never reads as an admin's, even after that person becomes a kids'
-    room parent (R8F-KIDS-1a)."""
+    room parent (R8F-KIDS-1a).
+
+    Also decides whether the sign-in is CONFIRMED for following chats
+    (``devices.chats_person_id``, :func:`_confirms_chats`): ``live_admin``
+    a live admin sign-in made this link, ``approver`` the device whose yes
+    it was. A device already confirmed for this same person stays so; any
+    other change clears it."""
+    follow = await chat_access.has_follow_columns(s)
+    was = None
+    if follow:
+        was = (await s.execute(
+            text("SELECT owner_person_id, chats_person_id FROM devices WHERE device_id = :id FOR UPDATE"),
+            {"id": device_id},
+        )).first()
     key = secrets.token_urlsafe(32) if decision.mint else None
     shared_guard = " AND NOT shared_screen" if await _has_shared_screen(s) else ""
     result = await s.execute(
@@ -728,6 +802,15 @@ async def apply_claim(
     if not (result.rowcount or 0):
         # Marked a shared screen between the decision and the write.
         raise HTTPException(status_code=409, detail=SHARED_SCREEN_CLAIM_DETAIL)
+    if follow:
+        kept = bool(was is not None and person_id is not None
+                    and was[0] == person_id and was[1] == person_id)
+        confirmed = person_id is not None and (kept or await _confirms_chats(
+            s, device_id, person_id, live_admin=live_admin, approver=approver))
+        await s.execute(
+            text("UPDATE devices SET chats_person_id = CAST(:c AS BIGINT) WHERE device_id = :id"),
+            {"c": person_id if confirmed else None, "id": device_id},
+        )
     return key
 
 
@@ -910,9 +993,10 @@ async def register_device(
             if decision.refusal is None:
                 before = _owner_of(result)
                 try:
+                    state = await check_admin_request(request)
                     minted = await apply_claim(
-                        s, ident, owner, decision,
-                        stamp=await check_admin_request(request) == "pre-setup")
+                        s, ident, owner, decision, stamp=state == "pre-setup",
+                        live_admin=state == "ok")
                 except HTTPException as e:
                     log.info("device %s: owner from its registration lost a race: %s", ident, e.detail)
                 result = await _read_device(s, ident)
@@ -1019,6 +1103,7 @@ async def _device_key(
     key = secrets.token_urlsafe(32)
     # A key minted now is in use now (V090's device_key_used_at).
     used = ", device_key_used_at = now()" if await chat_access.has_key_used(s) else ""
+    used += await _clear_confirmed(s)
     won = (
         await s.execute(
             text(
@@ -1034,16 +1119,24 @@ async def _device_key(
     return key, True, None
 
 
+async def _clear_confirmed(s: Any) -> str:
+    """The SET fragment that ends a sign-in's confirmation (V133)."""
+    return ", chats_person_id = NULL" if await chat_access.has_follow_columns(s) else ""
+
+
 async def place_device_key(
     s: Any, device_id: str, key_hash: str, prior_hash: str | None, owner_person_id: int | None,
 ) -> bool:
     """Make ``key_hash`` the row's device key, if the row still holds
     ``prior_hash`` (None: no key) and is still ``owner_person_id``'s (None:
     nobody's). A key placed now is in use now (its mint). Shared by an
-    admin's yes to a ``device_key`` ask and :func:`admin_browser_key`."""
+    admin's yes to a ``device_key`` ask and :func:`admin_browser_key`. A new
+    key ends the sign-in's confirmation (V133): whoever holds it now is not
+    known to be the person who was confirmed."""
+    cleared = await _clear_confirmed(s)
     return bool((await s.execute(
         text(
-            "UPDATE devices SET device_key_hash = :h, device_key_at = now(), device_key_used_at = now() "
+            f"UPDATE devices SET device_key_hash = :h, device_key_at = now(), device_key_used_at = now(){cleared} "
             "WHERE device_id = :d AND device_key_hash IS NOT DISTINCT FROM CAST(:prior AS TEXT) "
             "AND owner_person_id IS NOT DISTINCT FROM CAST(:p AS INT)"
         ),
@@ -1270,7 +1363,7 @@ async def set_device_person(device_id: str, payload: DevicePerson, request: Requ
         before = _owner_of(await _read_device(s, ident))
         minted = await apply_claim(
             s, ident, payload.person_id, decision,
-            stamp=await check_admin_request(request) == "pre-setup")
+            stamp=await check_admin_request(request) == "pre-setup", live_admin=naming)
         result = await _read_device(s, ident)
         after = _owner_of(result)
         ended = await end_admin_on_owner_change(
@@ -1349,6 +1442,8 @@ async def set_shared_screen(device_id: str, payload: DeviceSharedScreen, request
                if await _has_claim_keys(s) else "")
             if await _has_owner(s) else ""
         )
+        if await chat_access.has_follow_columns(s):
+            owner_reset += ", chats_person_id = CASE WHEN :shared THEN NULL ELSE chats_person_id END"
         row = await s.execute(
             text(
                 f"""
