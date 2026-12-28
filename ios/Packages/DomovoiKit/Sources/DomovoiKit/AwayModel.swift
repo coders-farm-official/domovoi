@@ -776,9 +776,6 @@ public final class AwayModel {
     public var offerRetryEvery: Double = 5
     public var offerTries = 36
 
-    /// A Yes is being carried out (waiting for the connection, or trying
-    /// again after a house that is starting). Settings reads it as busy.
-    public private(set) var offerWorking = false
     private var offerTask: Task<Void, Never>?
 
     /// What a Yes does: wait for the connection and the token, set the house
@@ -801,8 +798,6 @@ public final class AwayModel {
     public func carryOutOffer() async {
         let at = server()
         guard !ServerCredentials.isBlank(at) else { return }
-        offerWorking = true
-        defer { offerWorking = false }
         var toldWaiting = false
         var toldStarting = false
         var last: String?
@@ -832,6 +827,12 @@ public final class AwayModel {
                         return
                     }
                 } else {
+                    // Nothing was refused and nothing was kept (the keys were
+                    // wiped mid-flight, or could not be stored): never silent.
+                    // A server switch meanwhile stays quiet: not this Yes.
+                    if ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) {
+                        say(line ?? AwayStrings.somethingWrong)
+                    }
                     return
                 }
             }

@@ -134,11 +134,18 @@ public protocol TokenGate: Sendable {
     /// Whether a refusal from `base` may raise the pairing screen: a server
     /// that has not proved itself must not invite a paste of the token.
     func admitsPairingPrompt(_ base: ServerURL?) -> Bool
+
+    /// See the extension's default.
+    func cachedVerdictForPrompt(_ base: ServerURL) -> IdentityVerdict?
 }
 
 public extension TokenGate {
     /// Kotlin's default body, verbatim: `base != null`.
     func admitsPairingPrompt(_ base: ServerURL?) -> Bool { base != nil }
+
+    /// The cached verdict for `base`, for the shell's automatic token prompt.
+    /// Nil: none cached (or a gate with no cache).
+    func cachedVerdictForPrompt(_ base: ServerURL) -> IdentityVerdict? { nil }
 
     /// A gate with nothing to take: the shape the tests' stubs want, and the
     /// reason adding ``prepare(_:)`` did not break them.

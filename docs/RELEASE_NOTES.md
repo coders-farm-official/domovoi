@@ -16,8 +16,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   while a try is under way and "pairing…" while a pasted token is checked;
   "not connected" shows only when nothing is being tried and the last try
   failed. Saying Yes to "Chat with your house when you're away?" now waits for
-  the connection, tries again by itself while the house is starting, and says
-  the result where it was tapped. "Who's using this phone?" no longer stays
+  the connection, tries again by itself for about 3 minutes while the house
+  is starting (Android shows a Try again dialog instead), and says the result
+  where it was tapped. "Who's using this phone?" no longer stays
   empty after a read that failed before the token existed: it says "Couldn't
   load the names. Try again." and reads again when the token arrives.
 

@@ -381,7 +381,7 @@ struct PhonesAndBrowsersPanel: View {
                 // (``ShellModel/connectionStatus``).
                 let status = model.connectionStatus
                 Circle()
-                    .fill(status == .connected ? Color.green : (status.isTrying ? Color.orange : Color.red))
+                    .fill(status == .connected ? Color.green : (status.isTrying ? Color.warnInk : Color.red))
                     .frame(width: 8, height: 8)
                 Text(status.serverWord)
                     .font(.caption)

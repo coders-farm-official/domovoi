@@ -633,18 +633,31 @@ public final class ShellModel {
     /// starts over; it stops counting the moment a token is held.
     public private(set) var tokenNeededServer: String?
 
-    /// The active server needs a token this phone does not have.
+    /// The active server needs a token this phone does not have, **and still
+    /// qualifies to be asked now**.
+    ///
+    /// The flag outlives the identity cache's expiry (so ten idle minutes do
+    /// not take the pairing screen away), but it is only honoured while the
+    /// house is not out of reach and the gate has not since said no: a phone
+    /// that joined another network, where something else answers at the same
+    /// address, must fall back to local media, not keep a paste box up
+    /// (`pairingRequired` outranks `unreachable` in ``shellMode``).
     public var tokenNeeded: Bool {
-        tokenNeededServer == inputs.serverURL && !isPaired
+        tokenNeededServer == inputs.serverURL && !isPaired && !unreachable
+            && container.client.automaticPairingPrompt() != .no
     }
 
-    /// Notice that the active server answered, is ours, and wants a token.
-    /// Called wherever one of those can have just become true.
+    /// Notice that the active server answered, offered an identity, and wants
+    /// a token; and withdraw the flag when the gate says no. Called wherever
+    /// one of those can have just changed.
     func noticeTokenNeeded() {
         let url = inputs.serverURL
+        if tokenNeededServer == url, container.client.automaticPairingPrompt() == .no {
+            tokenNeededServer = nil
+        }
         guard !ServerCredentials.isBlank(url), tokenNeededServer != url, answeredOnce,
               !isPaired, !inputs.preferLocal, !container.lock.roomModeActive,
-              container.client.serverAdmitsAPairingPrompt()
+              container.client.automaticPairingPrompt() == .yes
         else { return }
         tokenNeededServer = url
     }

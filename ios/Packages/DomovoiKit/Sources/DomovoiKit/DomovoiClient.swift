@@ -221,13 +221,36 @@ public final class DomovoiClient: Sendable {
         return gate.admitsPairingPrompt(TokenScope.baseOf(baseURL))
     }
 
-    /// Whether the active server has already proved itself to this phone, so
-    /// that a request of its own may ask for the household token. Reads the
-    /// identity gate's cache and sends nothing; the reachability probe warms
-    /// it (``prepareIdentity(for:wsUpgrade:)``). The shell uses it to ask for
-    /// the token on its own when the house answers and none is held.
-    public func serverAdmitsAPairingPrompt() -> Bool {
-        gate.admitsPairingPrompt(TokenScope.baseOf(baseURL))
+    /// What the identity gate's cache says about asking the active server for
+    /// the token **on its own** (no 401 involved). Reads the cache and sends
+    /// nothing; the reachability probe warms it.
+    ///
+    /// Stricter than ``TokenGate/admitsPairingPrompt(_:)``: the house must have
+    /// *offered* an identity, either a verified one or a legacy one that
+    /// offers a key. A server that offers none (`legacy(offered: nil)`) is
+    /// admitted for the token as it always was, but is never the reason a
+    /// paste box opens by itself: an impostor on the LAN that offers nothing
+    /// would get one for free. The 401 path and the manual "pair" link keep
+    /// their own rule.
+    public enum AutomaticPrompt: Equatable, Sendable {
+        /// Proved, or offered an identity: may ask.
+        case yes
+        /// The cache holds a verdict that does not qualify: must not ask.
+        case no
+        /// Nothing cached (expired, new network): not known; do not start
+        /// asking, and do not withdraw either.
+        case unknown
+    }
+
+    public func automaticPairingPrompt() -> AutomaticPrompt {
+        guard let base = TokenScope.baseOf(baseURL), let verdict = gate.cachedVerdictForPrompt(base) else {
+            return .unknown
+        }
+        switch verdict {
+        case .verified: return .yes
+        case .legacy(let offered): return offered != nil ? .yes : .no
+        case .mismatch, .unproven, .unavailable: return .no
+        }
     }
 
     public func absolute(_ path: String) -> String {

@@ -595,6 +595,8 @@ public final class IdentityGate: TokenGate {
     /// might have been. The cost of answering yes without a verdict is a
     /// rogue asking a person to paste the household token into it. So no
     /// verdict stays a no.
+    public func cachedVerdictForPrompt(_ base: ServerURL) -> IdentityVerdict? { cachedVerdict(base) }
+
     public func admitsPairingPrompt(_ base: ServerURL?) -> Bool {
         guard let base else { return false }
         return cachedVerdict(base)?.admitsToken == true
