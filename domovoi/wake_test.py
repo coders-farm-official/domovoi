@@ -707,25 +707,29 @@ def voices_view(report: dict, samples: list[dict], sensitivity: float) -> dict:
 
 # ── the results inside a download's model card ────────────────────────────
 # One fenced block at the very end of MODEL_CARD.md, not a file of its own:
-# a house from before 1.6.2 refuses a zip with a file it doesn't know, and
-# shows the block as text.
+# a house whose "Add from a file" is from before this refuses a zip with a
+# file it doesn't know, and shows the block as text.
 
 CARD_FENCE = "```domovoi-wake-test"
 CARD_BLOCK_MAX_BYTES = 32 * 1024
 
 
-def card_section(report: dict, threshold: float) -> str:
+def card_section(report: dict, threshold: float, *, respelled: bool = False) -> str:
     """The "Test results" part of a model card: a table for people, then the
-    report for Domovoi. "" when it wouldn't fit."""
+    report for Domovoi. "" when it wouldn't fit. ``respelled``: the test said
+    another spelling than the card's phrase. The copy carries the day of the
+    test, not the time."""
     now = summarize(report, threshold)
     h = now["headline"]
     fw = now["false_wakes"]
+    nearest = fw is not None and percent(fw["sensitivity"]) != percent(threshold)
     false_line = "not tested" if fw is None else (
-        f"{fw['count']} in {fw['hours']} hours (at sensitivity {fw['sensitivity']:.2f}); "
-        "TV and music are not covered")
+        f"{fw['count']} in {fw['hours']} hours ({'nearest measured, ' if nearest else ''}"
+        f"at sensitivity {fw['sensitivity']:.2f}); TV and music are not covered")
     fresh = "yes" if report["held_out"]["voices"] else (
         "no: some were partly heard in training, so these figures may read better than it is")
-    data = json.dumps(report, separators=(",", ":"), allow_nan=False)
+    data = json.dumps({**report, "tested_at": report["tested_at"][:10]},
+                      separators=(",", ":"), allow_nan=False)
     if len(data.encode("utf-8")) > CARD_BLOCK_MAX_BYTES:
         return ""
     return "\n".join([
@@ -733,6 +737,8 @@ def card_section(report: dict, threshold: float) -> str:
         "",
         "Computer voices of adults said the phrase. No children or accents are tested, and "
         "real people in a room can differ.",
+        *(["", "The test said the phrase as the model was trained on it, under an earlier "
+           "spelling than the one above."] if respelled else []),
         "",
         "| | |",
         "|---|---|",

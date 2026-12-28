@@ -6,8 +6,8 @@ import io
 import json
 import zipfile
 
+from domovoi import wake_import, wake_test
 from domovoi import wake_model_card as card
-from domovoi import wake_test
 from domovoi.tests.test_wake_model_export import _plant, _row, dirs  # noqa: F401
 from domovoi.tests.test_wake_test_core import _report
 
@@ -47,8 +47,26 @@ def test_the_results_travel_at_the_end_of_the_card(dirs):  # noqa: F811
     assert md.count(wake_test.CARD_FENCE) == 1 and md.endswith("```\n")
     block = md.split(wake_test.CARD_FENCE + "\n", 1)[1].rsplit("\n```", 1)[0]
     assert len(block.encode()) <= wake_test.CARD_BLOCK_MAX_BYTES
-    assert wake_test.parse_report(json.loads(block)) == report
+    # The day it was tested, not the time.
+    assert wake_test.parse_report(json.loads(block)) == {
+        **report, "tested_at": report["tested_at"][:10]}
     assert "False wakes per hour: not recorded" not in md
+    assert "nearest measured" not in md and "earlier spelling" not in md
+    assert len(md.encode()) < wake_import.MAX_DOC_BYTES
+
+
+def test_what_was_not_measured_is_said(dirs):  # noqa: F811
+    models, clips = dirs
+    _plant(models, clips, "domovoi", recordings=False)
+    report = _report()
+    report["model_sha256"] = card.model_sha256("domovoi")
+    report["held_out"]["voices"] = False
+    card.note_respelled("domovoi", "a private nickname")
+    assert card.record_test("domovoi", report)
+    md = _md()
+    assert "| False wakes, people reading aloud | not tested |" in md
+    assert "partly heard in training" in md and "earlier spelling" in md
+    assert "nickname" not in md
 
 
 def test_another_model_s_results_never_travel(dirs):  # noqa: F811

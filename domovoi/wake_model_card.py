@@ -752,7 +752,13 @@ def build_card(row: dict[str, Any], *, model: Path, companion: Path | None,
     card = "\n".join(L)
     # Last, so it is found at the very end of the card.
     if tested:
-        card += "\n" + wake_test.card_section(tested, float(row.get("threshold") or 0.7))
+        # The spelling itself stays here: it may not be something to share.
+        said = next((h.get("phrase") for h in (record.get("training"), record.get("trained_as"))
+                     if isinstance(h, dict) and h.get("model_sha256") == digest
+                     and h.get("phrase")), None)
+        card += "\n" + wake_test.card_section(
+            tested, float(row.get("threshold") or 0.7),
+            respelled=said is not None and said != row["phrase"])
     return card
 
 
