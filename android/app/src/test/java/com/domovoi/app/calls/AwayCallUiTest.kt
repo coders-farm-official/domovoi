@@ -121,6 +121,19 @@ class AwayCallUiTest {
         assertEquals("Call Kitchen", callButtonLabel(rooms[0]))
     }
 
+    @Test fun callButtonsNeedThePhonesInternetAndNothingElseOfTheHouse() {
+        val rooms = listOf(CallRoom("kitchen", "Kitchen"))
+        assertTrue(awayCallButtonsShown(true, rooms, internet = true))
+        assertFalse(awayCallButtonsShown(true, rooms, internet = false))
+        assertTrue(awayCallsNeedInternetLine(internet = false, rooms = rooms))
+        assertFalse(awayCallsNeedInternetLine(internet = true, rooms = rooms))
+        assertFalse(awayCallsNeedInternetLine(internet = false, rooms = emptyList()))
+        assertEquals("Calls need an internet connection.", CALLS_NEED_INTERNET)
+        assertTrue(internetWorks(hasInternet = true, validated = true))
+        assertFalse(internetWorks(hasInternet = true, validated = false))
+        assertFalse(internetWorks(hasInternet = false, validated = true))
+    }
+
     @Test fun aLinkFailureIsSaidPlainly() {
         assertEquals("The call couldn't connect in time.", AwayCallText.linkFailed("timeout"))
         // The phone's own link heard nothing: never "no address".
