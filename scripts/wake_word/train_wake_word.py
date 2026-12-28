@@ -733,7 +733,7 @@ def _reap(proc: subprocess.Popen) -> None:
 TEST_IMAGE_LABEL = "org.domovoi.wake-trainer.test"
 # The test container's value of LABEL: --stop takes it with every other
 # training container; its own clean-up takes only it.
-TEST_LABEL_VALUE = "test"
+TEST_LABEL_VALUE = "wake-test"   # a "-", so never a wake word's slug
 EXIT_NO_TEST = 76   # the image is too old to test (or isn't there)
 
 
@@ -772,6 +772,9 @@ def build_test_argv(models_src: str, out_src: str, phrase: str, slug: str,
         "-v", f"{models_src}:/data/models:ro",
         "-v", f"{out_src}:/data/test",
         "-v", f"{CACHE_VOLUME}:/data/cache",
+        # The words' run folders (copies of recordings, features made from
+        # them) are covered with an empty one: a test never sees them.
+        "--tmpfs", CACHE_ROOT,
         # Not WAKE_SLUG / WAKE_PHRASE: nothing here may look like a training.
         "-e", f"WAKE_TEST_PHRASE={phrase}",
         "-e", f"WAKE_TEST_SLUG={slug}",

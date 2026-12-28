@@ -1324,6 +1324,11 @@ def run_test() -> int:
     gs, generator, config, phonemizer, resampler = load_generator(device)
     import torch
 
+    # The same model gives the same figures again (the voice generator and
+    # openWakeWord's reset both draw random numbers).
+    torch.manual_seed(1)
+    np.random.seed(1)
+
     def speak(voice: int, text: str, speed: float):
         ids = gs.get_phonemes(phonemizer, config, text, False)
         with torch.no_grad():

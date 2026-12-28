@@ -128,8 +128,8 @@ def test_the_image_patch_applies_and_is_checked(tmp_path):
     assert block.count("grep -q") == 2                  # a missed patch fails the build
     assert "COPY wake_holdout.py voices.json /opt/piper-sample-generator/" in df
     sed = shutil.which("sed")
-    if sed is None or os.name == "nt":
-        pytest.skip("needs a POSIX sed")
+    if sed is None or not sys.platform.startswith("linux"):
+        pytest.skip("needs GNU sed, as in the image")
     for eol in ("\n", "\r\n"):
         src = tmp_path / "generate_samples.py"
         src.write_bytes(eol.join((
@@ -351,7 +351,8 @@ def test_the_test_container_is_isolated(wrapper):
     assert argv[-2:] == [wrapper.IMAGE, "--test"]
     assert argv[argv.index("--network") + 1] == "none"
     assert argv[argv.index("--name") + 1] == wrapper.CONTAINER
-    assert f"{wrapper.LABEL}=test" in argv
+    assert f"{wrapper.LABEL}=wake-test" in argv
+    assert argv[argv.index("--tmpfs") + 1] == "/data/cache/runs"
     assert "/home/alex/models:/data/models:ro" in argv and "/home/alex/test:/data/test" in argv
     assert not any("/data/clips" in a for a in argv)
     assert not any(a.startswith(("WAKE_SLUG=", "WAKE_PHRASE=")) for a in argv)
