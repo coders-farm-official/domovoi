@@ -216,6 +216,10 @@ final class FirstConnectShellTests: XCTestCase {
     /// The way back: after the core answers unavailable and the prompt is
     /// withdrawn, the core answering verified again and the next "answered"
     /// event bring the pairing screen back.
+    /// Keep the container's clock fixed here: the unavailable answer and the
+    /// later verified one then share a time, and a tie goes to the
+    /// non-verdict. So this fails if `record()` stopped clearing it. With a
+    /// clock that moves, the newer-of rule would hide that.
     func testThePromptComesBackWhenTheCoreRecovers() async {
         let (model, container, _) = make(token: nil)
         defer { model.stop() }
