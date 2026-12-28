@@ -63,6 +63,7 @@ M" until they meet (web/backend/api/music_genres.py).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from pathlib import Path
@@ -242,7 +243,7 @@ class LibraryTagBackfill(Worker):
             return result
         self._idle_until = None
         music_dir = Path(settings.music_dir).expanduser()
-        if not music_dir.is_dir():
+        if not await asyncio.to_thread(music_dir.is_dir):
             if not self._warned_no_dir:
                 log.warning("tag backfill: MUSIC_DIR %s is not there; waiting for it", music_dir)
                 self._warned_no_dir = True

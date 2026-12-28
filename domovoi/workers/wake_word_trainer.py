@@ -749,7 +749,7 @@ class WakeWordTrainer(Worker):
         # says it was made from ("synthetic + N of your recordings").
         n_used = 0 if synthetic_only else await asyncio.to_thread(count_wavs, clips_dir)
         out_path = Path(settings.wake_models_dir) / f"{slug}.onnx"
-        out_path.parent.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(out_path.parent.mkdir, parents=True, exist_ok=True)
 
         try:
             argv = build_train_argv(
@@ -861,7 +861,7 @@ class WakeWordTrainer(Worker):
             log.warning("wake-word trainer: slug=%s timed out after %d s", slug, timeout)
             return 1
 
-        if result.returncode == 0 and out_path.is_file():
+        if result.returncode == 0 and await asyncio.to_thread(out_path.is_file):
             # model_ref is the slug — the served <slug>.onnx, the Pi's
             # effective wake word, and the openWakeWord prediction-dict key all
             # equal it (the load-bearing slug invariant).

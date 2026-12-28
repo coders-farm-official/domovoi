@@ -49,14 +49,22 @@ Starlette's) and exceptions among the arguments, and a traceback's text.
 The shape of ``record.args`` is kept (uvicorn's access formatter unpacks it
 into five fields); only strings are replaced by strings.
 
-Pure string work, no I/O; a failure inside it leaves the record as it was
-rather than losing the line.
+A traceback is turned into text here, once, and every handler prints that
+scrubbed text. On the event loop's thread it is made without source lines
+(file, line number and function only): reading them opens and stats source
+files, and a stalled disk then froze the whole house (2026-12-25).
+
+Otherwise pure string work, no I/O. A failure while scrubbing the message or
+arguments leaves them as they were rather than losing the line; a failure
+while preparing a traceback leaves the traceback out.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+from collections import deque
 from typing import Any
 
 #: What a credential's parameter name looks like. Matched only where a
@@ -196,6 +204,115 @@ def _scrub_arg(arg: Any) -> Any:
     return arg
 
 
+#: Limits on a traceback made without source lines: frames per exception
+#: (the newest are kept), and exceptions per traceback (chain and groups).
+_MAX_FRAMES = 100
+_MAX_EXCEPTIONS = 40
+
+_CAUSE = "\nThe above exception was the direct cause of the following exception:\n"
+_CONTEXT = "\nDuring handling of the above exception, another exception occurred:\n"
+
+
+def exception_line(exc_type: type[BaseException], value: BaseException | None) -> str:
+    """``Type: message``, as a traceback's last line says it. Reads no file
+    (the ``traceback`` module does for a chained exception)."""
+    name = exc_type.__qualname__
+    if exc_type.__module__ not in ("builtins", "__main__"):
+        name = f"{exc_type.__module__}.{name}"
+    if value is None:
+        return name
+    try:
+        text = str(value)
+    except Exception:  # noqa: BLE001
+        text = "<exception str() failed>"
+    return f"{name}: {text}" if text else name
+
+
+def _traceback_without_source(
+    exc_type: type[BaseException], value: BaseException | None, tb: Any,
+) -> str:
+    """A traceback's text from what is already in memory: the same shape as
+    Python's, chained and grouped exceptions included, without the source
+    lines."""
+    seen: set[int] = set()
+
+    def one(exc_type: type, value: BaseException | None, tb: Any) -> list[str]:
+        frames: deque[str] = deque(maxlen=_MAX_FRAMES)
+        total = 0
+        while tb is not None:
+            code = tb.tb_frame.f_code
+            frames.append(f'  File "{code.co_filename}", line {tb.tb_lineno}, in {code.co_name}')
+            tb = tb.tb_next
+            total += 1
+        lines: list[str] = []
+        if total:
+            lines.append("Traceback (most recent call last):")
+            if total > len(frames):
+                lines.append(f"  [{total - len(frames)} earlier frames left out]")
+            lines.extend(frames)
+        lines.append(exception_line(exc_type, value))
+        notes = getattr(value, "__notes__", None)
+        if isinstance(notes, (list, tuple)):
+            lines.extend(str(n) for n in notes)
+        return lines
+
+    def chain(exc_type: type, value: BaseException | None, tb: Any, depth: int) -> list[str]:
+        # Newest first, following __cause__ / __context__; printed oldest first.
+        links: list[tuple[type, BaseException | None, Any, str | None]] = []
+        link: str | None = None
+        while True:
+            seen.add(id(value))
+            links.append((exc_type, value, tb, link))
+            if value is None or len(seen) >= _MAX_EXCEPTIONS:
+                break
+            if value.__cause__ is not None:
+                older, link = value.__cause__, _CAUSE
+            elif value.__context__ is not None and not value.__suppress_context__:
+                older, link = value.__context__, _CONTEXT
+            else:
+                break
+            if id(older) in seen:
+                break
+            exc_type, value, tb = type(older), older, older.__traceback__
+        lines: list[str] = []
+        for exc_type, value, tb, link in reversed(links):
+            lines.extend(one(exc_type, value, tb))
+            if isinstance(value, BaseExceptionGroup) and depth < 10:
+                for n, sub in enumerate(value.exceptions, 1):
+                    if id(sub) in seen or len(seen) >= _MAX_EXCEPTIONS:
+                        continue
+                    lines.append(f"  Sub-exception {n}:")
+                    inner = chain(type(sub), sub, sub.__traceback__, depth + 1)
+                    lines.extend("    " + ln for ln in "\n".join(inner).split("\n"))
+            if link is not None:
+                # What joins this exception to the newer one printed next.
+                lines.append(link)
+        return lines
+
+    return "\n".join(chain(exc_type, value, tb, 0))
+
+
+def _exception_text(exc_info: Any) -> str:
+    """``exc_info`` as traceback text, not yet scrubbed."""
+    if asyncio._get_running_loop() is not None:
+        return _traceback_without_source(*exc_info)
+    return logging.Formatter().formatException(exc_info)
+
+
+def _scrub_traceback(record: logging.LogRecord) -> None:
+    """Set ``record.exc_text`` to the scrubbed traceback. It is always set
+    for an exception: formatters print it instead of formatting their own,
+    so no handler sees an unscrubbed one, or reads source files to make
+    it. Never raises."""
+    if not record.exc_info or record.exc_text:
+        return
+    try:
+        if record.exc_info[0] is not None:
+            record.exc_text = scrub(_exception_text(record.exc_info))
+    except Exception:  # noqa: BLE001 — leave it out rather than print it unscrubbed
+        record.exc_text = "(traceback left out: it could not be prepared)"
+
+
 def scrub_record(record: logging.LogRecord) -> None:
     """Blank credentials in ``record`` in place (message, arguments and
     traceback text). Never raises."""
@@ -214,15 +331,10 @@ def scrub_record(record: logging.LogRecord) -> None:
             clean_map = {k: _scrub_arg(v) for k, v in args.items()}
             if any(clean_map[k] is not v for k, v in args.items()):
                 record.args = clean_map
-        if record.exc_info and record.exc_info[0] is not None and not record.exc_text:
-            text = logging.Formatter().formatException(record.exc_info)
-            clean_text = scrub(text)
-            if clean_text != text:
-                # Formatters use exc_text when it is set, so the traceback
-                # they print is the scrubbed one.
-                record.exc_text = clean_text
     except Exception:  # noqa: BLE001 — never lose the line over this
         pass
+    # On its own, so a failure above can't leave a traceback unscrubbed.
+    _scrub_traceback(record)
 
 
 def install() -> None:

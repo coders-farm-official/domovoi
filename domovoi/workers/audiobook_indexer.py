@@ -315,7 +315,7 @@ async def _resolve_book_folder(folder: Path) -> dict[str, Any] | None:
     """Metadata for a per-chapter folder. One chapter per audio file, in
     filename order; each chapter's ``start_sec`` is the cumulative duration
     of the files before it. Returns None if the folder has no audio."""
-    files = chapter_files(folder)
+    files = await asyncio.to_thread(chapter_files, folder)
     if not files:
         return None
     chapters: list[dict[str, Any]] = []
@@ -411,6 +411,17 @@ def _path_key(p: str | os.PathLike[str]) -> str:
     return os.path.normcase(os.path.normpath(os.fspath(p)))
 
 
+def _resolved_key(p: str | os.PathLike[str]) -> str:
+    """:func:`_path_key` of where ``p`` resolves to. Blocking."""
+    return _path_key(Path(p).resolve(strict=False))
+
+
+def _removed_keys(removed: Iterable[str | os.PathLike[str]]) -> set[str]:
+    """Each just-deleted path as given and as it resolves. Blocking."""
+    paths = list(removed)
+    return {_resolved_key(p) for p in paths} | {_path_key(p) for p in paths}
+
+
 def _still_a_book(file_path: str, is_folder: bool) -> bool:
     """Is the book a stored row names still on disk? A file book: its file
     is there. A folder book: its folder is there and holds a chapter."""
@@ -444,7 +455,7 @@ async def _prune(session, seen: set[str], *, walked_any: bool, removed: set[str]
         if key in seen:
             continue
         if not walked_any and key not in removed and (
-            _path_key(Path(file_path).resolve(strict=False)) not in removed
+            await asyncio.to_thread(_resolved_key, file_path) not in removed
         ):
             continue
         if await asyncio.to_thread(_still_a_book, file_path, bool(is_folder)):
@@ -475,6 +486,24 @@ def received_here(name: str, raw: set[str]) -> bool:
     return k in raw or any(r.startswith(k + "/") for r in raw)
 
 
+def _list_library(root: Path) -> tuple[Path, list[Path]]:
+    """Where AUDIOBOOKS_DIR resolves to, and its entries by name. Blocking."""
+    return root.resolve(strict=False), sorted(root.iterdir(), key=lambda p: p.name.lower())
+
+
+def _entry_kind(entry: Path, library: Path, raw: set[str]) -> str:
+    """What a top-level entry is to the walk: ``outside`` (a link out of the
+    library), ``received`` (from a friend house), ``file`` (a single-file
+    book), ``folder`` or ``other``. Reads no file's contents. Blocking."""
+    if not inside_library(entry, library):
+        return "outside"
+    if received_here(entry.name, raw):
+        return "received"
+    if entry.is_file() and entry.suffix.lower() in _BOOK_FILE_EXTENSIONS:
+        return "file"
+    return "folder" if entry.is_dir() else "other"
+
+
 async def index_audiobooks_dir(*, removed: Iterable[str | os.PathLike[str]] = ()) -> dict[str, int]:
     """Walk ``AUDIOBOOKS_DIR``, upsert every book and prune the ones that
     are gone. Top-level ``.m4b``/audio files are single-file books;
@@ -483,7 +512,9 @@ async def index_audiobooks_dir(*, removed: Iterable[str | os.PathLike[str]] = ()
     see :func:`_prune`). Returns ``{"scanned": N, "inserted": M,
     "errors": E, "pruned": P}``."""
     root = Path(settings.audiobooks_dir).expanduser()
-    if not root.exists() or not root.is_dir():
+    # Every look at the disk is off the event loop: a stalled drive must
+    # not stall the house.
+    if not await asyncio.to_thread(root.is_dir):
         log.info("audiobook indexer: AUDIOBOOKS_DIR=%s missing; skipping", root)
         return {"scanned": 0, "inserted": 0, "errors": 0, "pruned": 0}
 
@@ -502,22 +533,23 @@ async def index_audiobooks_dir(*, removed: Iterable[str | os.PathLike[str]] = ()
     scanned = inserted = errors = pruned = 0
     added: list[Path] = []
     seen: set[str] = set()
-    library = root.resolve(strict=False)
     async with session_scope() as session:
-        for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        library, entries = await asyncio.to_thread(_list_library, root)
+        for entry in entries:
             try:
-                if not inside_library(entry, library):
+                kind = await asyncio.to_thread(_entry_kind, entry, library, raw)
+                if kind == "outside":
                     # A book file or folder linked in from outside the
                     # library: the audio route would refuse to play it.
                     log.info("audiobook indexer: %s links out of AUDIOBOOKS_DIR; skipped", entry)
                     continue
-                if received_here(entry.name, raw):
+                if kind == "received":
                     continue      # from a friend: not read, and no longer listed
-                if entry.is_file() and entry.suffix.lower() in _BOOK_FILE_EXTENSIONS:
+                if kind == "file":
                     seen.add(_path_key(entry))
                     meta = await _resolve_book_file(entry)
                     fp = str(entry)
-                elif entry.is_dir():
+                elif kind == "folder":
                     meta = await _resolve_book_folder(entry)
                     if meta is None:
                         continue
@@ -541,8 +573,7 @@ async def index_audiobooks_dir(*, removed: Iterable[str | os.PathLike[str]] = ()
         try:
             pruned = await _prune(
                 session, seen, walked_any=bool(seen),
-                removed={_path_key(Path(p).resolve(strict=False)) for p in removed}
-                | {_path_key(p) for p in removed},
+                removed=await asyncio.to_thread(_removed_keys, removed),
             )
         except Exception as e:  # noqa: BLE001 — the books just indexed still count
             log.warning("audiobook indexer: pruning failed: %s", e)
