@@ -62,7 +62,10 @@ public final class ChatMoreHeadsUpStore: Sendable {
     /// Only kinds the book knows are kept (``AiSettingsHeadsUpKinds/kinds``,
     /// the same eight Android keeps: `HeadsUpStore.kt:29`; a newer server's
     /// kind outside them is dropped on both phones, on purpose). The old
-    /// `off` was never drawn anywhere, so it is not carried over.
+    /// `off` was never drawn anywhere, so it is not carried over. The
+    /// `legacy` state must really delete on ``SavedState/remove()`` (the
+    /// protocol's default does nothing): otherwise the merge would run again
+    /// on every launch and undo a "warn again" made in Settings.
     private static func migrate(from legacy: any SavedState, into book: AiSettingsHeadsUpBook) {
         guard let blob = legacy.read() else { return }
         if let old = try? JSONDecoder().decode(ChatMoreHeadsUpPrefs.self, from: blob) {

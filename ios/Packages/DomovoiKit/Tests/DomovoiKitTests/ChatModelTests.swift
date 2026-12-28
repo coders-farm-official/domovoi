@@ -704,7 +704,7 @@ final class ChatModelTests: XCTestCase {
     /// and the kinds silenced go with it, sorted.
     func testEveryHomeMessageCarriesTheHeadsUpAnswer() async throws {
         let book = AiSettingsHeadsUpBook(place: SavedStateBox())
-        let (model, _, _) = rig(headsUp: ChatMoreHeadsUpStore(book: book))
+        let (model, _, _) = rig(headsUp: ChatMoreHeadsUpStore(book: book, legacy: nil))
         model.start()
         await settleUntil({ model.threads.data != nil })
         model.startNewChat()

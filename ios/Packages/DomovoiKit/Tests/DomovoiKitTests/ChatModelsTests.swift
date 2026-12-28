@@ -241,7 +241,7 @@ final class ChatModelsTests: XCTestCase {
     /// and pick read.
     func testSettingsAndTheChatShareOneHeadsUpAnswer() {
         let book = AiSettingsHeadsUpBook(place: SavedStateBox())
-        let store = ChatMoreHeadsUpStore(book: book)
+        let store = ChatMoreHeadsUpStore(book: book, legacy: nil)
         book.setOff(true)
         book.neverWarn("rewrite")
         XCTAssertEqual(true, store.prefs.off)
