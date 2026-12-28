@@ -48,6 +48,11 @@ class DropinCallClient(
     private val _state = MutableStateFlow<CallState>(CallState.Idle)
     val state: StateFlow<CallState> = _state
 
+    private val _peerNote = MutableStateFlow<String?>(null)
+    /** What the house says of the other end during a person's call (the room
+     *  muted its microphone), or null. */
+    val peerNote: StateFlow<String?> = _peerNote
+
     private val audio = CallAudio(context)
     val muted: StateFlow<Boolean> = audio.muted
 
@@ -165,6 +170,7 @@ class DropinCallClient(
                             _state.value = CallState.Live(peer)
                             if (proof != null) startMic(mine)
                         }
+                        "peer_mic" -> _peerNote.value = peerMicNote(obj)
                         "dropin_end" -> {
                             val reason = obj["reason"]?.jsonPrimitive?.contentOrNull ?: "ended"
                             teardown()
@@ -247,6 +253,7 @@ class DropinCallClient(
 
     @Synchronized
     private fun teardown() {
+        _peerNote.value = null
         generation++
         micLease?.close()
         micLease = null
@@ -273,6 +280,19 @@ internal fun houseRefusalSentence(detail: String?): String? =
 
 private const val MAX_REFUSAL_SENTENCE = 200
 
+/** A room that can't be dropped in on for its Mute, from a house that sent
+ *  no sentence. */
+internal const val ROOM_MUTED = "That room's microphone is muted."
+
+/** The `peer_mic` frame in words: the house's own, or ours; null once the
+ *  room is open again, or for a frame that doesn't say. */
+internal fun peerMicNote(frame: kotlinx.serialization.json.JsonObject): String? {
+    val muted = (frame["muted"] as? JsonPrimitive)?.takeUnless { it.isString }?.content == "true"
+    if (!muted) return null
+    val detail = (frame["detail"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    return houseRefusalSentence(detail) ?: "The room muted its microphone."
+}
+
 /** What a refusal this phone has no words for says: never the code. */
 internal const val DROPIN_REFUSED = "the house couldn't start the call"
 
@@ -289,6 +309,7 @@ internal fun dropinRefusalWords(code: String, roomName: String): String = when (
     "disabled" -> "drop-in is turned off in settings"
     "kids_room" -> KidsListenWords.kidsRoomCall(roomName)
     "log_unavailable", "unavailable" -> "the call couldn't start. try again in a moment"
+    "target_muted" -> ROOM_MUTED
     "unauthorized" -> "the house didn't accept this phone. pair it with the house again"
     else -> DROPIN_REFUSED
 }

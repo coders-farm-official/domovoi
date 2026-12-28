@@ -19,6 +19,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   minute or more). While it can't be reached, is busy or starting, or won't let
   Domovoi in, the AI waits. Until then the model can show in the list of what
   you have agreed to.
+* **Android: a muted phone or tablet used as a room says so at once** (next <!-- manual: none (nothing new to do; Mute is used as before) -->
+  Android app release). With the matching server update, the house hears of its
+  Mute right away, instead of up to a minute later, so nobody can drop in on it
+  in the meantime. The app also says why when a drop-in or call is refused or
+  ended because a room's microphone is muted.
 * **A broken or emptied settings file no longer switches these back on.** <!-- manual: none (a fix; Health says it) -->
   Drop-in, calls from away, USB room adoption, guests changing the music, who
   sees problems, the memory extractor and the update check keep what you chose

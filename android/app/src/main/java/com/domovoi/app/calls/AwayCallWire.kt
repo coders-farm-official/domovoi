@@ -246,7 +246,10 @@ object AwayCallText {
     fun forErr(code: String, detail: String): String = detail.trim().ifEmpty { REASONS[code] ?: "The call couldn't connect." }
 
     /** An `ended` event's reason, in plain words. */
-    fun ended(reason: String): String = if (reason == "no_direct_path") NO_WAY_THROUGH else REASONS[reason] ?: when (reason) {
+    fun ended(reason: String): String = if (reason == "no_direct_path") NO_WAY_THROUGH
+    // A call that was stopped by a mute, not one refused for it.
+    else if (reason == "target_muted") CallsText.MUTED_ENDED
+    else REASONS[reason] ?: when (reason) {
         "ended" -> "Call ended."
         "damaged" -> "The call's connection was damaged, so it ended."
         "declined" -> "The room said no."
@@ -283,6 +286,7 @@ object AwayCallText {
         "room_offline" to "That room isn't connected right now.",
         "room_no_aec" to "That room can't take calls. It needs a microphone that cancels echo.",
         "room_busy" to "That room is already in a call.",
+        "target_muted" to "That room's microphone is muted.",
         "kids_room" to "That's a kids' room. Only its parents or an admin can listen in, at home.",
         "not_allowed" to "This connection can't do that.",
         "no_direct_path" to "This network doesn't give the phone an address the house can reach.",
