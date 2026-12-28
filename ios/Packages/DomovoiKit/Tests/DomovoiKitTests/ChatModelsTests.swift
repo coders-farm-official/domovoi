@@ -251,4 +251,22 @@ final class ChatModelsTests: XCTestCase {
         book.warnAgain("calc")
         XCTAssertEqual(["rewrite"], store.prefs.skip)
     }
+
+    /// A kind silenced on a card before the two stores became one is kept:
+    /// merged into the book (known kinds only), and the old key is gone.
+    func testTheOldChatKeyIsMergedIntoTheBookAndDeleted() throws {
+        let old = try JSONEncoder().encode(ChatMoreHeadsUpPrefs(off: true, skip: ["scanned", "no-such-kind"]))
+        let legacy = SavedStateBox(old)
+        let book = AiSettingsHeadsUpBook(place: SavedStateBox())
+        book.neverWarn("calc")
+        let store = ChatMoreHeadsUpStore(book: book, legacy: legacy)
+        XCTAssertEqual(["calc", "scanned"], book.prefs.skip.sorted(), "known kinds merge, unknown ones drop")
+        XCTAssertFalse(book.prefs.off, "the old off was never drawn anywhere")
+        XCTAssertEqual(["calc", "scanned"], store.prefs.skip.sorted())
+        XCTAssertNil(legacy.read(), "the old key is deleted")
+        // A second store finds nothing left to merge.
+        book.warnAgain("scanned")
+        _ = ChatMoreHeadsUpStore(book: book, legacy: legacy)
+        XCTAssertEqual(["calc"], book.prefs.skip.sorted())
+    }
 }

@@ -38,19 +38,45 @@ public struct ChatMoreHeadsUpPrefs: Equatable, Sendable, Codable {
 /// **There is no route that stores it.** `HeadsUpBody`
 /// (`chat_documents.py:567`) rides on a send or a pick and the server keeps
 /// nothing, so this is the device's own preference.
+///
+/// Nothing is cached here: every read goes to the book, so Settings and any
+/// number of chat models always agree.
 public final class ChatMoreHeadsUpStore: Sendable {
 
     private let book: AiSettingsHeadsUpBook
 
     /// The phone's one book by default; tests hand their own.
-    public init(book: AiSettingsHeadsUpBook = .shared) {
+    ///
+    /// `legacy` is where this store used to keep its own copy
+    /// (``UserDefaultsSavedState/chatHeadsUpKey``). The kinds silenced there
+    /// are merged into the book once, and the old key is deleted, so a kind a
+    /// person silenced on a card before this change stays silenced.
+    public init(
+        book: AiSettingsHeadsUpBook = .shared,
+        legacy: (any SavedState)? = UserDefaultsSavedState(key: UserDefaultsSavedState.chatHeadsUpKey)
+    ) {
         self.book = book
+        if let legacy { Self.migrate(from: legacy, into: book) }
+    }
+
+    /// Only kinds the book knows are kept (``AiSettingsHeadsUpKinds/kinds``,
+    /// the same eight Android keeps: `HeadsUpStore.kt:29`; a newer server's
+    /// kind outside them is dropped on both phones, on purpose). The old
+    /// `off` was never drawn anywhere, so it is not carried over.
+    private static func migrate(from legacy: any SavedState, into book: AiSettingsHeadsUpBook) {
+        guard let blob = legacy.read() else { return }
+        if let old = try? JSONDecoder().decode(ChatMoreHeadsUpPrefs.self, from: blob) {
+            for kind in old.skip where AiSettingsHeadsUpKinds.kinds.contains(kind) {
+                book.neverWarn(kind)
+            }
+        }
+        legacy.remove()
     }
 
     /// A book of its own over `place`: for tests, which must not share the
     /// process's one.
     public convenience init(place: any SavedState) {
-        self.init(book: AiSettingsHeadsUpBook(place: place))
+        self.init(book: AiSettingsHeadsUpBook(place: place), legacy: nil)
     }
 
     public var prefs: ChatMoreHeadsUpPrefs {

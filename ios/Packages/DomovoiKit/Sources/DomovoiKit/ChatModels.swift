@@ -660,7 +660,7 @@ public enum ChatPath {
         headsUp: ChatMoreHeadsUpPrefs? = nil
     ) -> Data {
         var object: [String: Any] = ["content": content]
-        if let headsUp { object["heads_up"] = ["off": headsUp.off, "skip": headsUp.skip.sorted()] }
+        if let headsUp { object["heads_up"] = ["off": headsUp.off, "skip": headsUp.skip.sorted()] as [String: Any] }
         if let deviceID, !deviceID.isEmpty { object["device_id"] = deviceID }
         if let videoToken, !videoToken.isEmpty { object["videos"] = [["token": videoToken]] }
         return json(object)

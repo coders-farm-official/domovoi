@@ -726,7 +726,7 @@ final class ChatModelTests: XCTestCase {
         XCTAssertEqual(heads["off"] as? Bool, true, "off is sent as off, not left out (Android sends it always)")
         XCTAssertEqual(heads["skip"] as? [String], ["calc", "scanned"])
 
-        // A "yes" button's word goes the same road (`send(answer:)`).
+        // Back on: the next send says so.
         book.setOff(false)
         XCTAssertTrue(model.send("third"))
         await settleUntil({ !model.sending }, "the third reply")
@@ -867,6 +867,9 @@ final class ChatModelTests: XCTestCase {
         let body = StubURLProtocol.recorded.last { $0.url?.path.hasSuffix("/messages") == true && $0.httpMethod == "POST" }?.httpBody ?? Data()
         let sent = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
         XCTAssertEqual(sent["content"] as? String, "yes")
+        // A Yes / No button's word goes the same road as typed words, so it
+        // carries the heads-up answer too (`send(answer:)`, `ChatScreen.kt:994`).
+        XCTAssertNotNil(sent["heads_up"] as? [String: Any], "the yes/no send carried no heads_up")
         let plain = ChatLiveMessage(role: "assistant", content: "ok", stats: ChatStats())
         XCTAssertFalse(model.offersYesNo(plain))
     }
@@ -895,7 +898,7 @@ final class ChatModelTests: XCTestCase {
         XCTAssertTrue(house.seen.current.contains("POST /api/chat/threads/1/retry"))
         XCTAssertNil(
             StubURLProtocol.recorded.last { $0.url?.path.hasSuffix("/retry") == true }?.httpBody,
-            "the route takes no body (chat.py:1069)"
+            "the route takes no body (chat.py:1069), so a retry carries no heads_up either, as on Android (ChatScreen.kt:415)"
         )
     }
 
