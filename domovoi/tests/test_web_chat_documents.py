@@ -96,8 +96,14 @@ await h.click((el) => el.type === 'button' && el.props.className === 'chat-doc-s
 const sheet = !!h.find((el) => el.props.className === 'chat-passage-text');
 const link = h.find((el) => el.type === 'a' && String(el.props.href || '').includes('#page='));
 const mark = h.find((el) => el.type === 'mark');
+// "details" on the second reply, the one that records its model.
+await h.fire({ type: 'button', title: 'message actions', nth: 3 }, 'onClick',
+             { currentTarget: { getBoundingClientRect: () => ({ left: 0, right: 0, bottom: 0 }) } });
+await h.click((el) => el.type === 'button' && el.props.className === 'chat-menu-item'
+                      && has(el.props.children, 'details'));
+const details = h.findAll((el) => el.type === 'dd').map((el) => el.text);
 return { before, sources, accept, sheet, href: link && link.props.href,
-         mark: mark ? h.plain(mark).text : null };
+         mark: mark ? h.plain(mark).text : null, details };
 """
 
 
@@ -134,3 +140,8 @@ def test_a_source_opens_the_passage_with_its_sentence_marked_and_the_pdf_page(dr
 
 def test_the_paperclip_takes_documents(driven):
     assert ".pdf" in driven["accept"] and ".docx" in driven["accept"] and "image/*" in driven["accept"]
+
+
+def test_the_model_is_named_in_a_replys_details_not_under_it(driven):
+    assert not any("llama3.2:3b" in x for x in driven["before"]), driven["before"]
+    assert "llama3.2:3b (chat model: answered from the attached documents)" in driven["details"]
