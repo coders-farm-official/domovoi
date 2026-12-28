@@ -9,6 +9,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Your chats follow you.** <!-- manual: chat -->
+  A new chat you type while signed in as yourself now shows wherever else you're
+  signed in, on your phone and in the browser. Older chats, chats made without
+  signing in and ones made by voice stay where they are. Sign-ins you already
+  had count; an admin-set one needs confirming.
+
 * **A slow disk is much less likely to freeze the house.** <!-- manual: none (internal reliability, nothing to do differently) -->
   While Domovoi checked your audiobooks and other files, or wrote down an
   error, a disk that paused could stop everything until it woke up. Much of
