@@ -487,7 +487,7 @@ TEST_TIMEOUT_GPU_SEC = 30 * 60
 TEST_TIMEOUT_CPU_SEC = 60 * 60
 # An image that can run entrypoint.py --test says so (Dockerfile).
 LABEL_TEST = "org.domovoi.wake-trainer.test"
-_CAN_TEST: tuple[float, bool | None] | None = None
+_CAN_TEST: tuple[float, str] | None = None
 
 
 def test_timeout_sec() -> int:
@@ -505,10 +505,10 @@ def test_argv(cmd_template: str, *, slug: str, phrase: str, models: str,
             "--models", models, "--out", out]
 
 
-def image_can_test() -> bool | None:
-    """Blocking. Whether the trainer image has the test: False for an image
-    from before it (the next update rebuilds it), None when Docker can't
-    say (no image, Docker down). Asked at most every few seconds."""
+def image_test_state() -> str:
+    """Blocking. What the trainer image can do for a test: "yes"; "old"
+    (built before the test existed); "missing" (not there); "no_docker"
+    (Docker doesn't answer). Asked at most every few seconds."""
     global _CAN_TEST
     now = time.monotonic()
     if _CAN_TEST is not None and now - _CAN_TEST[0] < _REQ_TTL_SEC:
@@ -517,12 +517,23 @@ def image_can_test() -> bool | None:
         r = _run(["docker", "image", "inspect", "-f",
                   '{{ index .Config.Labels "' + LABEL_TEST + '" }}',
                   settings.wake_trainer_image], 30)
-        ok = (r.stdout or "").strip() == "1" if r.returncode == 0 else None
+        if r.returncode == 0:
+            state = "yes" if (r.stdout or "").strip() == "1" else "old"
+        else:
+            state = "missing" if _docker_info().get("ok") else "no_docker"
     except (OSError, subprocess.SubprocessError):
-        ok = None
-    _CAN_TEST = (now, ok)
-    return ok
+        state = "no_docker"
+    _CAN_TEST = (now, state)
+    return state
 
+
+def background_rebuild_running() -> bool:
+    """Blocking. An update's rebuild of the trainer image is going on."""
+    try:
+        r = _run(["systemctl", "show", "-p", "MainPID", "--value", REBUILD_UNIT], 15)
+        return r.returncode == 0 and int((r.stdout or "0").strip() or 0) > 1
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
 
 # ── what the page shows ──────────────────────────────────────────────────
 

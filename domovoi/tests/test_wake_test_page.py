@@ -23,34 +23,56 @@ HARNESS = Path(__file__).with_name("jsx_interact_harness.js")
 
 def _view(**kw) -> dict:
     args = dict(status="ready", report=None, run_state=None, pending=None, imported=False,
-                has_model=True,
-                supported=True, trainer_on=True, image_can_test=True, threshold=0.7,
-                sensitivity=None, synthetic_only=False, can_train=True, has_score=True)
+                has_model=True, supported=True, trainer_on=True, image="yes", refusals=[],
+                setting_up=False, updating=False, internet_off=False, threshold=0.7,
+                sensitivity=None, synthetic_only=False, can_train=True, has_score=True,
+                can_record=True, selected=20, min_clips=15, retrain_holds_out=True)
     args.update(kw)
     return wake_test.page_view(**args)
 
 
 # ── the states ────────────────────────────────────────────────────────────
 
+_OFF = {"trainer_on": False, "image": None}
+_FAILED = "The test didn't finish. The word is trained and ready."
+
+
 @pytest.mark.parametrize("kw, message, can_test, can_stop", [
     ({}, "Not tested.", True, False),
-    ({"trainer_on": False, "image_can_test": None},
-     "Not tested. Turn on wake-word training above to test it.", False, False),
-    ({"image_can_test": False},
-     "Not tested. The next update makes testing available.", False, False),
-    ({"image_can_test": None}, "Not tested.", False, False),
+    (_OFF, "Not tested. Turn on wake-word training above to test it.", False, False),
+    ({**_OFF, "refusals": ["Docker is not available: training runs in a Docker container."]},
+     "Not tested. Wake-word training can't be turned on here: Docker is not available: "
+     "training runs in a Docker container.", False, False),
+    ({**_OFF, "setting_up": True},
+     "Not tested. The trainer is being set up; you can test when it's done.", False, False),
+    ({"image": "old"},
+     "Not tested. The trainer on this server can't test words yet.", False, False),
+    ({"image": "old", "internet_off": True},
+     "Not tested. The trainer on this server needs an update to test words, and internet "
+     "access is turned off.", False, False),
+    ({"image": "old", "updating": True},
+     "Not tested. The trainer is being updated; you can test when it's done.", False, False),
+    ({"image": "old", "setting_up": True},
+     "Not tested. The trainer is being set up; you can test when it's done.", False, False),
+    ({"image": "missing"}, "Not tested. The trainer isn't installed on this server.",
+     False, False),
+    ({"image": "no_docker", "updating": True},
+     "Not tested. Docker isn't answering on this server, so words can't be tested.",
+     False, False),
+    # An image that can test does so whatever the internet answer.
+    ({"internet_off": True}, "Not tested.", True, False),
+    ({"has_model": False}, "Not tested. This word's model file is missing from the server.",
+     False, False),
     ({"pending": "running"},
      "Testing the word. This takes a few minutes; you can use it already.", False, True),
     ({"pending": "waiting"},
      "Waiting to test this word. It starts when the trainer is free; you can use it already.",
      False, True),
-    ({"has_model": False}, "Not tested.", False, False),
-    ({"run_state": "failed"},
-     "The test didn't finish. The word is trained and ready.", True, False),
-    ({"run_state": "running"},
-     "The test didn't finish. The word is trained and ready.", True, False),
-    ({"run_state": "stopped", "trainer_on": False},
-     "The test didn't finish. The word is trained and ready.", False, False),
+    ({**_OFF, "pending": "waiting"},
+     "Not tested. Turn on wake-word training above to test it.", False, False),
+    ({"run_state": "failed"}, _FAILED, True, False),
+    ({"run_state": "running"}, _FAILED, True, False),
+    ({**_OFF, "run_state": "stopped"}, _FAILED, False, False),
     ({"imported": True}, "No test results came with this file.", False, False),
 ])
 def test_each_state_s_words_and_buttons(kw, message, can_test, can_stop):
@@ -82,19 +104,40 @@ def test_an_old_words_voices_and_a_changed_sensitivity_are_said():
     report = _report()
     report["held_out"]["voices"] = False
     r = _view(report=report, threshold=0.6, sensitivity=0.95)["result"]
-    assert any("partly heard in training" in n for n in r["notes"])
+    assert any(n.endswith("Train again for a fairer test.") for n in r["notes"])
     assert "Figures shown at today's wake sensitivity, 0.60." in r["notes"]
     assert r["sensitivity"] == 0.6
     assert r["at"]["sensitivity"] == 0.95 and r["at"]["headline"]["all"]["woke"] == 0
 
 
-def test_the_next_step_only_where_it_can_be_taken():
+@pytest.mark.parametrize("kw", [
+    {"can_train": False},
+    {"retrain_holds_out": False},
+    {"can_record": False, "selected": 3},
+])
+def test_train_again_is_not_offered_where_it_cannot_help(kw):
+    report = _report()
+    report["held_out"]["voices"] = False
+    notes = _view(report=report, **kw)["result"]["notes"]
+    (note,) = [n for n in notes if "partly heard" in n]
+    assert "Train again" not in note
+
+
+def test_the_next_step_only_what_can_be_done():
     weak = _report(women={"quiet": 30}, men={"quiet": 48})
-    r = _view(report=weak)["result"]
-    assert r["verdict_text"] == "Weak for women's voices."
-    assert r["next_step"] == "Record a few clips from the people it misses, then train again."
-    assert "second word" in _view(report=weak, synthetic_only=True)["result"]["next_step"]
-    assert _view(report=weak, can_train=False)["result"]["next_step"] is None
+
+    def step(**kw):
+        return _view(report=weak, **kw)["result"]["next_step"]
+
+    assert _view(report=weak)["result"]["verdict_text"] == "Weak for women's voices."
+    assert step() == "Record a few clips from the people it misses, then train again."
+    assert step(selected=12) == ("Training needs 3 more selected clips. Record them from the "
+                                 "people it misses, then train again.")
+    assert step(can_record=False) == ("No room can record right now. When one can, record the "
+                                      "people it misses, then train again.")
+    assert step(synthetic_only=True).startswith("To help it, make a second word")
+    assert step(synthetic_only=True, can_record=False).startswith("No room can record right now.")
+    assert step(can_train=False) is None
 
 
 def test_old_figures_say_so_after_a_run_that_did_not_finish():

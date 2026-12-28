@@ -3860,7 +3860,7 @@ const WakeTest = ({ w, fire }) => {
           {r.sound_alikes.total > 0 && (
             <div style={{ fontSize: 12 }}>
               Sound-alike words: woke on {r.sound_alikes.woke} of {r.sound_alikes.total}.
-              The word was trained against these phrases, said by other voices.
+              Training teaches words to ignore phrases like these.
             </div>
           )}
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>

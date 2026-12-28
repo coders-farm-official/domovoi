@@ -270,7 +270,7 @@ def house(monkeypatch, models):
                         f'python "{WRAPPER}" --clips "{{clips_dir}}" --phrase "{{phrase}}" '
                         f'--slug "{{slug}}" --out "{{out}}"')
     monkeypatch.setattr(wwt, "_SWEPT", True)
-    monkeypatch.setattr(wts, "image_can_test", lambda: True)
+    monkeypatch.setattr(wts, "image_test_state", lambda: "yes")
     monkeypatch.setattr(wts, "job_running", lambda: False)
     wwt._TEST_QUEUE.clear()
     wts.reset_for_tests()
@@ -359,10 +359,10 @@ async def test_a_command_that_cannot_start_does_not_block_the_queue(house, monke
 @pytest.mark.asyncio
 async def test_a_server_that_cannot_test_runs_nothing(house, monkeypatch):
     monkeypatch.setattr(wwt, "run_train_command", lambda *a, **k: pytest.fail("ran"))
-    monkeypatch.setattr(wts, "image_can_test", lambda: False)
+    monkeypatch.setattr(wts, "image_test_state", lambda: "old")
     wwt.request_test(3)
     await wwt.WakeWordTrainer().tick()
-    monkeypatch.setattr(wts, "image_can_test", lambda: True)
+    monkeypatch.setattr(wts, "image_test_state", lambda: "yes")
     monkeypatch.setattr(settings, "wake_word_train_command", "my-trainer {slug}")
     wwt.request_test(3)
     await wwt.WakeWordTrainer().tick()
@@ -375,9 +375,9 @@ async def test_stop_is_heard_while_the_test_is_getting_ready(house, monkeypatch)
     def stop_now():
         assert wwt.testing_active() and wwt.test_pending(3) == "running"
         assert wwt.request_stop_test(3) is True
-        return True
+        return "yes"
 
-    monkeypatch.setattr(wts, "image_can_test", stop_now)
+    monkeypatch.setattr(wts, "image_test_state", stop_now)
     wwt.request_test(3)
     await wwt.WakeWordTrainer().tick()
     assert card.read_test("hey_alex") == (None, "stopped")
