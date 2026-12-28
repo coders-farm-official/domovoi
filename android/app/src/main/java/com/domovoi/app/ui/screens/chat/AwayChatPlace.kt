@@ -84,6 +84,7 @@ import com.domovoi.app.away.AwayRefused
 import com.domovoi.app.away.AwaySession
 import com.domovoi.app.away.AwayText
 import com.domovoi.app.away.SendUpdate
+import com.domovoi.app.data.ServerCredentials
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.ui.components.Pill
 import com.domovoi.app.ui.components.Tone
@@ -200,26 +201,54 @@ internal fun rememberAwayChatPlace(): ChatPlace {
     AwayRecheckEffect(session, hooks, enabled = enrolled) {
         linkNow is AwayLink.Failed || notesNow[com.domovoi.app.data.ServerCredentials.normalize(server)] != null
     }
+    // The saved copy: shown at once, and for as long as the house hasn't
+    // answered (no connection, or a slow one). The live list replaces it.
+    var savedAt by remember { mutableStateOf<Long?>(null) }
+    var live by remember { mutableStateOf(false) }
+    val houseKey = ServerCredentials.normalize(server)
+    LaunchedEffect(enrolled, houseKey) {
+        if (!enrolled) {
+            savedAt = null
+            return@LaunchedEffect
+        }
+        val saved = withContext(Dispatchers.IO) { runCatching { awaySavedList(app.awayChats.read(houseKey)) }.getOrNull() }
+        if (saved != null && !live && app.prefs.holdsAway(houseKey)) {
+            threads = saved.threads
+            savedAt = saved.savedAt
+            loaded = true
+        }
+    }
+    // Back online after a failed read: read the list again.
+    LaunchedEffect(linkNow) { if (linkNow is AwayLink.Connected && savedAt != null) reads++ }
     LaunchedEffect(reads, enrolled) {
         // Not set up (any more): nothing to ask; the list says why.
         if (!enrolled) {
             threads = emptyList()
             loaded = true
+            savedAt = null
+            live = false
             return@LaunchedEffect
         }
         try {
+            val wipesSeen = app.awayChats.wipes(houseKey)
             val open = session.client.listAll(archived = false)
             val archived = session.client.listAll(archived = true)
-            threads = (open + archived).mapNotNull { runCatching { DomovoiJson.decodeFromJsonElement(ThreadRow.serializer(), it) }.getOrNull() }
+            val all = open + archived
+            threads = all.mapNotNull { runCatching { DomovoiJson.decodeFromJsonElement(ThreadRow.serializer(), it) }.getOrNull() }
             loaded = true
+            live = true
+            savedAt = null
+            // Replaces the copy (never after a wipe, never without an enrolment).
+            withContext(Dispatchers.IO) { runCatching { app.awayChats.saveList(houseKey, all, wipesSeen) } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // Not read: the line under the list says why (the session's
             // link), and Chat doesn't open a new chat as if there were none.
+            // The saved copy, if there is one, stays on show.
         }
     }
-    return AwayChatPlace(app, session, threads, loaded, hooks) { reads++ }
+    return AwayChatPlace(app, session, threads, loaded, hooks, savedAt?.let(::awaySavedLine)) { reads++ }
 }
 
 private class AwayChatPlace(
@@ -228,6 +257,7 @@ private class AwayChatPlace(
     private val threads: List<ThreadRow>,
     override val loaded: Boolean,
     private val hooks: AwayRecheckHooks,
+    override val savedLine: String?,
     private val reread: () -> Unit,
 ) : ChatPlace {
     override val kind = ChatPlaceKind.Server
@@ -291,6 +321,8 @@ internal class AwayEntry(
     val clientId: String? = null,
     val text: String = "",
     val picture: ByteArray? = null,
+    /** A line of the saved copy (read-only; replaced when the house answers). */
+    val saved: Boolean = false,
 ) {
     /** Not sent: why (core-0098), shown under it with "Not sent. Tap to retry". */
     var failed by mutableStateOf<String?>(null)
@@ -363,6 +395,11 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         mutableStateListOf<AwayEntry>().also { awayRestoreShelved(awayUnsentShelf, house, thread?.id, it, identityAtOpen) }
     }
     var askDelete by remember { mutableStateOf<AwayEntry?>(null) }
+    // The saved copy of this chat is what shows (no live read yet): when it
+    // was read. Replaced by the house's answer.
+    var savedAt by remember { mutableStateOf<Long?>(null) }
+    var liveHistory by remember { mutableStateOf(false) }
+    val copyWipesAtOpen = remember { app.awayChats.wipes(house) }
     // Deleted on this screen: a read still on its way must not bring them back.
     val deletedHere = remember { mutableSetOf<String>() }
     // The last send waiting for its save: the next is queued after it.
@@ -469,6 +506,11 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
             entries.clear()
             entries.addAll(page)
             entries.addAll(unsent)
+            liveHistory = true
+            savedAt = null
+            // The newest of it is the saved copy now (never after a wipe).
+            val raw = (h["messages"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            app.scope.launch(Dispatchers.IO) { runCatching { app.awayChats.saveHistory(house, id, raw, copyWipesAtOpen) } }
         } else {
             entries.addAll(0, page)
         }
@@ -500,6 +542,17 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         return replies.resume(id, session.client.stream(id, via), via)
     }
 
+    // A saved chat shows its saved messages at once, read-only, until the
+    // house's own answer replaces them.
+    LaunchedEffect(thread?.id) {
+        val id = thread?.id ?: return@LaunchedEffect
+        val saved = withContext(Dispatchers.IO) {
+            runCatching { awaySavedEntries(app.awayChats.read(house), id, app.prefs.deviceId) }.getOrNull()
+        } ?: return@LaunchedEffect
+        if (liveHistory || stale() || !app.prefs.holdsAway(house)) return@LaunchedEffect
+        entries.addAll(0, saved.second)
+        savedAt = saved.first
+    }
     // A chat opened from the list: its newest page, then any reply still running.
     LaunchedEffect(thread?.id) {
         val id = thread?.id ?: return@LaunchedEffect
@@ -739,6 +792,9 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     val enrolledNow = remember(serverNow, awayTick) { app.prefs.holdsAway(serverNow) }
     LaunchedEffect(enrolledNow) {
         if (!enrolledNow) {
+            // The saved copy went with the enrolment: it is not shown any more.
+            entries.removeAll { it.saved }
+            savedAt = null
             outbox.close()
             val kept = app.awayKept.submit { forHouse(house).map { it.clientId }.toSet() }.await()
             entries.filter { it.sending }.forEach {
@@ -833,10 +889,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         // store refuses it): a screen left up must not put a copy back. The
         // save runs on the store's queue even if this screen closes.
         val saving = if (app.prefs.holdsAway(house) && app.awayKept.wipes(house) == wipesAtOpen) {
-            val message = KeptMessage(
-                house = house, clientId = entry.clientId!!, text = entry.text, queuedAt = System.currentTimeMillis(),
-                chatId = chatId, chatTitle = title, writtenAt = entry.writtenAt,
-            )
+            val message = awayKeptFor(house, entry, chatId, title, System.currentTimeMillis())
             val jpeg = entry.picture
             // A new message's words are on disk before this tap returns: a
             // kill before the queued save keeps them (AwayKeptStore.writeAhead).
@@ -1007,6 +1060,14 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                 modifier = Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
+        savedAt?.let {
+            Text(
+                awaySavedLine(it),
+                style = MaterialTheme.typography.bodySmall,
+                color = Domovoi.colors.fgMuted,
+                modifier = Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         // "Don't send" on the stage only when there is one waiting message to mean.
         val onlyWaiting = entries.singleOrNull { it.sending }
         var dismissed by remember(stage?.stage) { mutableStateOf(false) }
@@ -1067,7 +1128,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
                             // away; an older one only at home (core-0099).
                             com.domovoi.app.ui.screens.assistant.LookupCardView(
                                 card,
-                                enabled = !sending && !waiting,
+                                enabled = !sending && !waiting && !e.saved,
                                 unanswerable = AwayText.lookupUnanswerable(lookupCards, writable),
                             ) { d -> decideLookup(e, d) }
                         } else if (e.m.content.isNotEmpty() || e.m.pending || e.m.error != null || e.pictures == 0) {

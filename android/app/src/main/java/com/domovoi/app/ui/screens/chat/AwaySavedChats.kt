@@ -1,0 +1,57 @@
+package com.domovoi.app.ui.screens.chat
+
+import com.domovoi.app.away.AwayChatSnapshot
+import com.domovoi.app.away.KeptMessage
+import com.domovoi.app.net.DomovoiJson
+import com.domovoi.app.ui.components.relTime
+import kotlinx.serialization.json.JsonObject
+import java.time.Instant
+
+/*
+ * The saved copy of the away chats, as the chat screens use it (the store is
+ * away/AwayChatCopy.kt). Plain functions, so they are tested without the UI.
+ */
+
+/** The one line under the list (and over a chat) while the saved copy is what shows. */
+internal fun awaySavedLine(savedAtMs: Long): String =
+    "Saved copy from ${relTime(Instant.ofEpochMilli(savedAtMs).toString())}. New messages will show when you're back online."
+
+/** What the list shows from [copy]: its chats, and when they were read. */
+internal class AwaySavedList(val threads: List<ThreadRow>, val savedAt: Long) {
+    override fun toString(): String = "AwaySavedList(…)"
+}
+
+internal fun awaySavedList(copy: AwayChatSnapshot?): AwaySavedList? = copy?.let { c ->
+    AwaySavedList(
+        c.threads.mapNotNull { runCatching { DomovoiJson.decodeFromJsonElement(ThreadRow.serializer(), it) }.getOrNull() },
+        c.savedAt,
+    )
+}
+
+/** What a saved chat shows read-only: its saved messages (a web-lookup card
+ *  has no buttons: answering one needs the house), and when they were read. */
+internal fun awaySavedEntries(copy: AwayChatSnapshot?, chatId: Long, thisDevice: String?): Pair<Long, List<AwayEntry>>? =
+    copy?.messagesOf(chatId)?.let { (at, messages) ->
+        at to messages.map { awaySavedEntry(it, thisDevice) }
+    }
+
+internal fun awaySavedEntry(o: JsonObject, thisDevice: String?): AwayEntry {
+    val r = awayMessageRow(o)
+    val m = LiveMessage(
+        r.role, r.content, emptyList(), r.model, r.error,
+        id = r.id.takeIf { it > 0 }, createdAt = r.created_at, stats = r.stats?.let { it.copy(lookup_card = null) },
+        errorCode = r.stats?.error_code,
+        device = if (r.device_id != null && r.device_id == thisDevice) "this phone" else r.device_name ?: r.device_id,
+        source = r.source, speakerPersonId = r.speaker_person_id, speakerName = r.speaker_name,
+        speakerConfident = r.speaker_confident, documents = r.documents.orEmpty(), doc = r.doc,
+    )
+    return AwayEntry(m, awayPictures(o), saved = true)
+}
+
+/** The record a message written into chat [chatId] is kept as (AwayKeptStore):
+ *  the same for a live chat and a saved one, so an existing thread's id goes with it. */
+internal fun awayKeptFor(house: String, entry: AwayEntry, chatId: Long?, title: String?, now: Long): KeptMessage =
+    KeptMessage(
+        house = house, clientId = entry.clientId!!, text = entry.text, queuedAt = now,
+        chatId = chatId, chatTitle = title, writtenAt = entry.writtenAt,
+    )
