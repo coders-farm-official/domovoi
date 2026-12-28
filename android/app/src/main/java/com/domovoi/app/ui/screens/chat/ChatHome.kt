@@ -307,7 +307,7 @@ internal fun chatSubtitle(startable: List<ChatPlaceKind>): String = when {
 
 /** The empty list's hint: how to start, or why nothing can start here. */
 internal fun emptyHint(startable: List<ChatPlaceKind>, unsupported: String?): String? = when {
-    ChatPlaceKind.Server in startable -> "start one — attach an image and the vision model reads it"
+    ChatPlaceKind.Server in startable -> "start one — attach a picture and it reads it"
     ChatPlaceKind.Phone in startable -> "start one — it runs on this phone, with no internet"
     else -> unsupported
 }

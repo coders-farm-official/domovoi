@@ -77,6 +77,25 @@ class ChatMessageActionsTest {
         assertEquals("thread #7 (not saved yet)", rows["message"])
     }
 
+    @Test fun theModelRowSaysWhyEachRoleWasUsed() {
+        fun row(role: String?, model: String? = "llama3.2:3b", vm: String? = null, from: String = "assistant") = modelRow(
+            MessageFacts(
+                id = 1, threadId = 1, role = from, content = "x", createdAt = null, model = model,
+                error = null, imageNames = emptyList(), stats = ChatStats(model_role = role, vision_model = vm),
+            ),
+        )
+        assertEquals("llama3.2:3b (chat model: answered from what was looked up)", row("lookup"))
+        assertEquals("llama3.2:3b (chat model: wrote the draft)", row("draft"))
+        assertEquals("llama3.2:3b (chat model: about the video)", row("video"))
+        assertEquals("llama3.2:3b (chat model: answered from the attached documents)", row("documents"))
+        assertEquals(
+            "qwen2.5vl:7b (vision model: read the picture) · llama3.2:3b (chat model: explained it)",
+            row("letter", vm = "qwen2.5vl:7b"),
+        )
+        assertEquals("llama3.2:3b (vision model: letter photo, not finished)", row("letter"))
+        assertNull(row("chat", from = "user"))
+    }
+
     @Test fun lengthOfNothing() {
         assertEquals("0 characters · 0 words · 0 lines", lengthLine(""))
         assertEquals("1 character · 1 word · 1 line", lengthLine("a"))

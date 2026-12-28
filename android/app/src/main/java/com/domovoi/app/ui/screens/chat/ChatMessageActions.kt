@@ -54,6 +54,8 @@ internal data class ChatStats(
     val context_limit: Int? = null,
     val num_ctx: Long? = null,
     val model_role: String? = null,
+    /** A letter photo's reader: the picture model that read it (the reply's own model explained it). */
+    val vision_model: String? = null,
     /** Why a reply has an error, for the clients' own wording (ChatErrors.kt). */
     val error_code: String? = null,
     /** The oldest message the model was sent, when it didn't see the whole
@@ -129,6 +131,35 @@ internal fun chatStamp(iso: String?, now: Instant = Instant.now(), zone: ZoneId 
 internal fun messageStampLine(m: LiveMessage, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String? =
     chatStamp(m.createdAt, now, zone)
 
+/** The details dialog's one "model" row: the only place a model is named in
+ *  chat (owner's rule 2026-12-28), with why it was used. A letter photo names
+ *  both: the one that read the picture and the one that explained it. */
+internal fun modelRow(f: MessageFacts): String? {
+    if (f.role == "user") return null
+    val st = f.stats
+    val model = f.model?.takeIf { it.isNotBlank() }
+    if (st?.model_role == "letter") {
+        val reader = st.vision_model?.takeIf { it.isNotBlank() }?.let { "$it (vision model: read the picture)" }
+        return when {
+            model == null -> reader
+            reader == null -> "$model (vision model: letter photo, not finished)"
+            else -> "$reader · $model (chat model: explained it)"
+        }
+    }
+    model ?: return null
+    val why = when (st?.model_role) {
+        "chat" -> " (chat model)"
+        "vision" -> " (vision model: images attached)"
+        "override" -> " (chosen for this message)"
+        "documents" -> " (chat model: answered from the attached documents)"
+        "lookup" -> " (chat model: answered from what was looked up)"
+        "draft" -> " (chat model: wrote the draft)"
+        "video" -> " (chat model: about the video)"
+        else -> ""
+    }
+    return model + why
+}
+
 /** The details dialog's rows, in order; a fact the message lacks is left out. */
 internal fun detailRows(f: MessageFacts, zone: ZoneId = ZoneId.systemDefault()): List<Pair<String, String>> {
     val rows = mutableListOf<Pair<String, String>>()
@@ -152,15 +183,7 @@ internal fun detailRows(f: MessageFacts, zone: ZoneId = ZoneId.systemDefault()):
         )
         if (parts.isNotEmpty()) rows += "time spent" to parts.joinToString(" · ")
     }
-    if (f.role != "user") f.model?.takeIf { it.isNotBlank() }?.let { model ->
-        val why = when (st?.model_role) {
-            "chat" -> " (chat model)"
-            "vision" -> " (vision model: images attached)"
-            "override" -> " (chosen for this message)"
-            else -> ""
-        }
-        rows += "model" to model + why
-    }
+    modelRow(f)?.let { rows += "model" to it }
     // Reply time: the server's own measurement when it kept one, else the
     // one this phone took while the reply streamed.
     val firstMs = st?.first_token_ms?.toLong() ?: f.firstWordsMs

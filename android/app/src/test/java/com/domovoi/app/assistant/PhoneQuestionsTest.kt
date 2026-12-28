@@ -115,7 +115,10 @@ class PhoneQuestionsTest {
         val phone = FakePhone()
         assertEquals("This is a Google Pixel 7 on Android 15, with 8 GB of memory.", say(PhoneQuestion.PHONE_MODEL, phone))
         assertEquals("This phone runs Android 15.", say(PhoneQuestion.ANDROID_VERSION, phone))
-        assertEquals("I'm Domovoi, running Gemma 4 E2B on this phone's CPU, with no internet.", say(PhoneQuestion.WHICH_MODEL, phone))
+        val which = say(PhoneQuestion.WHICH_MODEL, phone)
+        // A model's name is shown only in a reply's details, and in the phone's model settings.
+        assertFalse(which, which.contains("Gemma"))
+        assertEquals("I'm Domovoi, running on this phone's CPU, with no internet. The model's name is under \"model settings\" at the top of this chat.", which)
         phone.reader.device = DeviceReading("samsung", "SM-F946B", "16", 36, 11_500_000_000)
         assertEquals("This is a Samsung SM-F946B on Android 16, with 12 GB of memory.", say(PhoneQuestion.PHONE_MODEL, phone))
     }

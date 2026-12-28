@@ -1446,7 +1446,7 @@ internal fun ConversationPane(
 
         val visionMissing = visionMissing(models.data)
         if (visionMissing && (pictureNote || attachments.isNotEmpty())) {
-            PictureNote(models.data?.vision_model, onClose = { pictureNote = false })
+            PictureNote(onClose = { pictureNote = false })
         }
         uploadNote?.let { UploadNote(it, onClose = { uploadNote = null }) }
         docUploading?.let { ReadingLine(it) }
@@ -1505,7 +1505,7 @@ internal fun ConversationPane(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                if (visionMissing) "a picture (the vision model isn't installed)" else "a picture",
+                                if (visionMissing) "a picture (pictures aren't set up)" else "a picture",
                                 color = if (action == AttachAction.Pick) Domovoi.colors.fg else Domovoi.colors.fgMuted,
                             )
                         },
@@ -1865,7 +1865,7 @@ internal fun MessageBubble(
                             carryOnLeft?.let { left -> CarryOnButton(left, onCarryOn) }
                         }
                     }
-                    chatErrorView(m.error, m.errorCode, m.model)?.let { err ->
+                    chatErrorView(m.error, m.errorCode)?.let { err ->
                         if (err.code != null) {
                             ChatErrorNote(err)
                         } else {

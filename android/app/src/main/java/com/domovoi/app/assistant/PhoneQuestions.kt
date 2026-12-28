@@ -268,7 +268,7 @@ object PhoneQuestions {
                 ?: "I can't read this phone's memory."
             PhoneQuestion.ANDROID_VERSION -> r.device()?.let { d -> "This phone runs Android ${d.android}." }
                 ?: "I can't read the Android version."
-            PhoneQuestion.WHICH_MODEL -> "I'm Domovoi, running ${inputs.modelName.substringBefore(" (")} on this phone's ${inputs.backend.name}, with no internet."
+            PhoneQuestion.WHICH_MODEL -> "I'm Domovoi, running on this phone's ${inputs.backend.name}, with no internet. The model's name is under \"model settings\" at the top of this chat."
             PhoneQuestion.CALENDAR_TODAY -> {
                 val end = inputs.now.truncatedTo(ChronoUnit.DAYS).plusDays(1).toInstant().toEpochMilli()
                 calendar(r.calendar(nowMs, end), inputs, "today", rest = true)

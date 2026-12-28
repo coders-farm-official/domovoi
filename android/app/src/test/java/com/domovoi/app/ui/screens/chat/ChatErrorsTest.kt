@@ -23,18 +23,12 @@ class ChatErrorsTest {
         vision_installed = false,
     )
 
-    @Test fun theVisionRefusalIsWordedLikeTheServer() {
+    @Test fun theVisionRefusalNamesNoModel() {
         assertEquals(
-            "Pictures need the vision model qwen2.5vl:7b, which isn't installed on this Domovoi. " +
-                "An admin can install it in Settings → Models, or pick another vision model there.",
-            visionMissingText("qwen2.5vl:7b"),
+            "Pictures aren't set up on this Domovoi yet. An admin can turn them on in Settings → Models.",
+            VISION_MISSING_TEXT,
         )
-        assertEquals(
-            "Pictures need a vision model, and none is set on this Domovoi. " +
-                "An admin can pick one in Settings → Models.",
-            visionMissingText(" "),
-        )
-        assertEquals(visionMissingText(""), visionMissingText(null))
+        assertFalse(VISION_MISSING_TEXT.contains("vision model"))
     }
 
     @Test fun theServerSaysWhetherAPictureWouldBeRefused() {
@@ -79,31 +73,36 @@ class ChatErrorsTest {
     }
 
     @Test fun aVisionRefusalRendersAsTheExplanation() {
-        val view = chatErrorView("anything the server said", "vision_model_missing", "qwen2.5vl:7b")!!
-        assertEquals(visionMissingText("qwen2.5vl:7b"), view.text)
+        val view = chatErrorView("The vision model qwen2.5vl:7b isn't installed", "vision_model_missing")!!
+        assertEquals(VISION_MISSING_TEXT, view.text)
         assertEquals("vision_model_missing", view.code)
         assertTrue(view.models)
     }
 
+    @Test fun noErrorUnderAReplyNamesAModel() {
+        for (code in listOf("vision_model_missing", "model_missing", "vision_unsupported", "model_memory")) {
+            val view = chatErrorView("The model llama3.2:3b isn't installed. qwen2.5vl:7b too.", code)!!
+            assertFalse(code, view.text.contains("llama") || view.text.contains("qwen"))
+            assertTrue(code, view.models)
+        }
+    }
+
     @Test fun otherCodedErrorsKeepTheServersSentence() {
-        val gone = chatErrorView("Domovoi couldn't reach its language model.", "model_unreachable", "m")!!
+        val gone = chatErrorView("Domovoi couldn't reach its language model.", "model_unreachable")!!
         assertEquals("Domovoi couldn't reach its language model.", gone.text)
         assertFalse(gone.models)
-        for (code in listOf("model_missing", "vision_unsupported", "model_memory")) {
-            assertTrue(code, chatErrorView("x", code, "m")!!.models)
-        }
         for (code in listOf("model_timeout", "model_error", "empty_reply")) {
-            assertFalse(code, chatErrorView("x", code, "m")!!.models)
+            assertFalse(code, chatErrorView("x", code)!!.models)
         }
     }
 
     @Test fun anUncodedErrorIsShownAsItIs() {
-        val own = chatErrorView("send failed (offline?)", null, null)!!
+        val own = chatErrorView("send failed (offline?)", null)!!
         assertEquals("send failed (offline?)", own.text)
         assertNull(own.code)
         assertFalse(own.models)
-        assertNull(chatErrorView(null, "model_error", "m"))
-        assertNull(chatErrorView(" ", null, null))
+        assertNull(chatErrorView(null, "model_error"))
+        assertNull(chatErrorView(" ", null))
     }
 
     @Test fun theRowsCodeAndTheModelsReadDecode() {
