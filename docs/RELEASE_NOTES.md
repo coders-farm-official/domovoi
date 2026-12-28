@@ -9,15 +9,18 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A stalled disk is waited out instead of restarted into.** <!-- manual: restart -->
+  When the server's disk is so busy that Domovoi stops answering, it now waits
+  for the disk, usually up to about three minutes, before restarting itself (a
+  restart then only froze it again). A house that is truly hung still restarts, and
+  Health says how long it waited.
 * **The dashboard's chat no longer shows a model name under each reply.** <!-- manual: chat -->
   It is still in the reply's **details**: press the **…** under it, or
   right-click it.
-
 * **A slow disk is much less likely to freeze the house.** <!-- manual: none (internal reliability, nothing to do differently) -->
   While Domovoi checked your audiobooks and other files, or wrote down an
   error, a disk that paused could stop everything until it woke up. Much of
   that work now happens to the side, so the house can keep answering.
-
 * **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
   If you agreed to a model while Domovoi couldn't reach its server, nothing is
   sent on that yes until the server answers. If it then says the model runs on
