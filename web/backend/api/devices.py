@@ -711,7 +711,7 @@ async def _is_kids_room_parent(s: Any, person_id: int) -> bool:
 
 
 async def _confirms_chats(
-    s: Any, device_id: str, person_id: int, *, live_admin: bool, approver: str | None, pre_setup: bool,
+    s: Any, device_id: str, person_id: int, *, live_admin: bool, approver: str | None,
 ) -> bool:
     """Whether a claim of ``person_id`` by ``device_id`` may be CONFIRMED,
     so that chats follow onto it (V133). The one rule; any of:
@@ -724,7 +724,7 @@ async def _confirms_chats(
       after a --reset-admin is the whole LAN) and the person has no other
       confirmed device.
 
-    While the house has no admin (``pre_setup``), only ``approver`` confirms:
+    While the house has no admin yet, only ``approver`` confirms:
     everyone counts as an admin for the claim rules then, so anyone on the
     LAN could first unlink a person's devices.
 
@@ -745,7 +745,9 @@ async def _confirms_chats(
         )).first()
         if said_yes is not None:
             return True
-    if pre_setup:
+    from domovoi import admin_auth
+
+    if not await admin_auth.has_admin_auth(s):
         return False
     linked = (await s.execute(
         text("SELECT 1 FROM devices WHERE owner_person_id = :p AND device_id <> :d LIMIT 1"), args,
@@ -812,7 +814,7 @@ async def apply_claim(
         kept = bool(was is not None and person_id is not None
                     and was[0] == person_id and was[1] == person_id)
         confirmed = person_id is not None and (kept or await _confirms_chats(
-            s, device_id, person_id, live_admin=live_admin, approver=approver, pre_setup=stamp))
+            s, device_id, person_id, live_admin=live_admin, approver=approver))
         await s.execute(
             text("UPDATE devices SET chats_person_id = CAST(:c AS BIGINT) WHERE device_id = :id"),
             {"c": person_id if confirmed else None, "id": device_id},
