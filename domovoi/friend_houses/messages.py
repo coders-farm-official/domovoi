@@ -762,28 +762,42 @@ def known_wake_phrases() -> list[str]:
 
 
 #: A wake phrase may start with one of these; its usual spelling then starts
-#: the same way.
+#: the same way ("ok" and "okay" are one).
 _GREETINGS = frozenset({"hey", "hi", "hello", "ok", "okay"})
+
+
+def _spelled_words(text: str) -> list[str]:
+    """The words of a wake word's name or phrase, for comparing them."""
+    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", text).lower())
+    return ["ok" if w == "okay" else w for w in words]
 
 
 def _usual_spelling(name: str, phrase: str) -> str | None:
     """The word's name, when it is how ``phrase`` is normally written ("Hey
     Colin" for a phrase respelled "hey ko lin" so the training voices say it
-    right). None for a name that is only a label ("Kitchen"), which is not a
-    wake word and must not be cut out of what is said: after a greeting the
-    name starts with the same one and has a word more; otherwise it is
-    written much like the phrase."""
-    written = unicodedata.normalize("NFC", re.sub(r"\([^)]*\)", " ", name or "").lower()).strip()
-    if not all(c.isalnum() or c in " .'\u2019-_" for c in written):
+    right). The name is a free label, so it is taken only when it reads as a
+    spelling of the phrase, never a piece of it ("Alex" for "alexa",
+    "Kitchen" for "kitchen helper") nor the other way round: after the same
+    greeting the rest is somewhat alike; without one the whole is much alike."""
+    # A "(synthetic voices)" note, even cut short, and a trailing number.
+    written = re.sub(r"\(.*", " ", name or "")
+    written = re.sub(r"\s+\d+\s*$", "", written)
+    if any(unicodedata.category(c)[0] == "M" for c in unicodedata.normalize("NFC", written)):
         return None         # vowel signs would split it into words of their own
-    named = re.findall(r"[^\W_]+", written)
-    said = re.findall(r"[^\W_]+", unicodedata.normalize("NFC", phrase.lower()))
-    if not named or not said or named == said or len("".join(named)) < 3:
+    named, said = _spelled_words(written), _spelled_words(phrase)
+    if not named or not said or len("".join(named)) < 3:
         return None
     if said[0] in _GREETINGS:
-        alike = len(named) > 1 and named[0] == said[0]
+        if len(named) < 2 or named[0] != said[0]:
+            return None
+        ours, theirs, least = "".join(named[1:]), "".join(said[1:]), 0.4
     else:
-        alike = difflib.SequenceMatcher(None, "".join(named), "".join(said)).ratio() >= 0.6
+        ours, theirs, least = "".join(named), "".join(said), 0.7
+    if ours == theirs:
+        return None if named == said else " ".join(named)
+    if ours in theirs or theirs in ours:
+        return None
+    alike = difflib.SequenceMatcher(None, ours, theirs).ratio() >= least
     return " ".join(named) if alike else None
 
 

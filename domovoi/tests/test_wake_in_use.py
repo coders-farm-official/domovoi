@@ -173,6 +173,19 @@ def test_a_reply_keeps_only_its_own_fixed_line() -> None:
     ("Kitchen", "hey ko lin", None),                # a label
     ("Ryan's word", "computer", None),
     ("Kitchen", "computer", None),
+    ("Alex", "alexa", None),                        # a piece of the phrase
+    ("Kitchen", "kitchen helper", None),
+    ("Biscuit", "yo biscuit", None),
+    ("House", "wake up house", None),
+    ("Alexandra", "alex", None),
+    ("Den", "garden", None),
+    ("Ryan", "brian", None),
+    ("Hey Mom", "hey ko lin", None),                # a label after a greeting
+    ("Hey Dad", "hey ko lin", None),
+    ("Hey, Colin!", "hey ko lin", "hey colin"),
+    ("Hey Colin 2", "hey ko lin", "hey colin"),
+    ("Hey Colin (synthet", "hey ko lin", "hey colin"),
+    ("Okay Colin", "ok ko lin", "ok colin"),
 ])
 def test_the_usual_spelling_of_a_respelled_word(name, phrase, usual) -> None:
     assert fm._usual_spelling(name, phrase) == usual

@@ -233,10 +233,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   only sounds like a wake word is now said, and might wake a speaker. A name
   that is exactly a wake word one of your rooms uses, such as a dog called
   Jarvis where a room wakes on "Hey Jarvis", is still left out.
-  A wake word you respelled for the training voices is left out in both
-  spellings, when its name is the usual one. Words trained before this only
-  have what you typed: if a word's name isn't how it is normally written
-  ("Hey Colin"), rename it under Settings → Voice → Wake words.
+  A wake word you respelled for the training voices is also left out as its
+  name, when the name is its usual spelling ("Hey Colin" for "hey ko lin"),
+  words trained before this included. If a word's name isn't that, rename it
+  under Settings → Voice → Wake words. A respelling that looks very unlike
+  the name may still be said in its usual spelling.
 * **Reminders and calendar titles don't say the wake word either.** A whole <!-- manual: talk, updates -->
   wake word is left out when Domovoi says a reminder, a calendar event, a
   saved note or an earlier answer; names that only sound close, such as

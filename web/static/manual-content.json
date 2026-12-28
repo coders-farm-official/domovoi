@@ -5715,7 +5715,7 @@
        "text": "The steps: **Create** the word, **Record** 15 or more clips on the room's satellite itself (or create it with **synthetic voices only**, which needs no recordings; you can hear those voices first), press **Train**, then **Push to room**. The button shows the wake sensitivity the room gets with the word; the room's Settings tab shows it after the push, and you can change it there."
       },
       {
-       "text": "Name the word as it is normally written (\"Hey Colin\"). The spoken phrase may be spelled out so the training voices say it right (\"hey ko lin\"); Domovoi leaves both out of what it says aloud."
+       "text": "Name the word as it is normally written (\"Hey Colin\"). The spoken phrase may be spelled out so the training voices say it right (\"hey ko lin\"); Domovoi then leaves the name out of what it says aloud as well, when it clearly reads as a spelling of the phrase."
       },
       {
        "text": "Each **Record** adds to the clips already there, from any room, until you train; each clip shows the room it came from. **Delete all clips** starts over."
