@@ -10,13 +10,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 ## Unreleased
 
 * **A new wake word now comes with a test result.** <!-- manual: wake-word -->
-  After training, Domovoi has computer voices it kept out of training say the
+  Where this server trains words: after training, Domovoi has computer voices it kept out of training say the
   word, and the word's row on Settings → Voice → Wake words shows how many woke
   it, women's and men's apart, in a quiet room and with noise or music, with a
-  plain verdict. Words you already have get **Test this word**. These are
+  plain verdict. A word you trained here before gets **Test this word**. These are
   computer voices of adults, not real people: children and accents aren't
   tested, and false wakes aren't measured yet. The test adds a few minutes and
-  the word works while it runs. The trainer is rebuilt with this update, and the
+  the word works while it runs. The trainer needs rebuilding for this (updates
+  do it where Domovoi manages the trainer and internet access is on), and the
   next training of each word speaks its practice clips again, so it takes as
   long as a first one.
 * **A stalled disk is waited out instead of restarted into.** <!-- manual: restart -->

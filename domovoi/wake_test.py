@@ -345,7 +345,9 @@ OLD_TRAINER = "Not tested. The trainer on this server can't test words yet."
 OLD_TRAINER_OFFLINE = ("Not tested. The trainer on this server needs an update to test words, "
                        "and internet access is turned off.")
 NO_MODEL = "Not tested. This word's model file is missing from the server."
-TESTING = "Testing the word. This takes a few minutes; you can use it already."
+TESTING = "Testing the word. This usually takes a few minutes; you can use it already."
+TESTING_BEFORE_TRAINING = ("The last model is still being tested. Training starts when the "
+                           "test ends.")
 WAITING = "Waiting to test this word. It starts when the trainer is free; you can use it already."
 EARLIER = "The figures shown are from an earlier test."
 DID_NOT_FINISH = "The test didn't finish. The word is trained and ready."
@@ -388,7 +390,8 @@ def result_view(report: dict, *, threshold: float, sensitivity: float | None,
     now = summarize(report, threshold)
     notes = [ADULTS + (SCORE_CLIPS if has_score else "") + "."]
     if not report["held_out"]["voices"]:
-        possible = can_train and (synthetic_only or can_record or selected >= min_clips)
+        # "Train again" as it stands: enough clips are selected already.
+        possible = can_train and (synthetic_only or selected >= min_clips)
         notes.append(PARTLY_HEARD + (TRAIN_AGAIN if possible and retrain_holds_out else ""))
     if percent(report["gate"]["threshold"]) != percent(threshold):
         notes.append(f"Figures shown at today's wake sensitivity, {now['sensitivity']:.2f}.")
@@ -413,6 +416,8 @@ def why_not_testable(*, trainer_on: bool, refusals: list[str], setting_up: bool,
     None when it can. ``image``: "yes", "old" (from before the test),
     "missing" or "no_docker". ``refusals``: the trainer card's reasons it
     has no "Turn on" button."""
+    if not has_model:                 # nothing else would help
+        return NO_MODEL
     if not trainer_on:
         if setting_up:
             return SETTING_UP
@@ -429,8 +434,6 @@ def why_not_testable(*, trainer_on: bool, refusals: list[str], setting_up: bool,
         if image == "missing":
             return NO_TRAINER
         return OLD_TRAINER_OFFLINE if internet_off else OLD_TRAINER
-    if not has_model:
-        return NO_MODEL
     return None
 
 
@@ -444,7 +447,11 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
     ``supported``: this server can train and test at all. ``pending``:
     "running", "waiting" or None. The rest: :func:`why_not_testable`."""
     view = {"shown": False, "message": None, "can_test": False, "can_stop": False,
-            "test_again": False, "result": None}
+            "test_again": False, "poll": False, "result": None}
+    # "Train again" while a test runs: the training waits, so Stop stays.
+    if status == "training" and pending == "running":
+        return {**view, "shown": True, "can_stop": True, "poll": True,
+                "message": TESTING_BEFORE_TRAINING}
     if status != "ready":
         return view
     if imported:
@@ -453,7 +460,7 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
         view["result"] = result_view(report, **result_args)
     # A waiting test never starts while training is off.
     if pending == "running" or (pending == "waiting" and trainer_on):
-        return {**view, "shown": True, "can_stop": True,
+        return {**view, "shown": True, "can_stop": True, "poll": True,
                 "message": WAITING if pending == "waiting" else TESTING}
     why = why_not_testable(trainer_on=trainer_on, refusals=refusals, setting_up=setting_up,
                            updating=updating, image=image, internet_off=internet_off,
@@ -470,4 +477,6 @@ def page_view(*, status: str, report: dict | None, run_state: str | None, pendin
         return {**view, "shown": True}
     if not supported:
         return view
-    return {**view, "shown": True, "message": why or NOT_TESTED, "can_test": able}
+    # Nothing announces the end of a setup or a rebuild: the page asks again.
+    return {**view, "shown": True, "message": why or NOT_TESTED, "can_test": able,
+            "poll": why in (SETTING_UP, UPDATING)}

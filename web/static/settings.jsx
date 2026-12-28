@@ -3776,22 +3776,24 @@ const WAKE_TEST_SENSITIVITIES = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
 const _wakeCellStyle = { padding: '3px 10px 3px 0', fontSize: 12, textAlign: 'left',
                          borderBottom: '1px solid var(--border-soft)' };
 
-const WakeTest = ({ w, fire }) => {
+const WakeTest = ({ w, fire, trainerState }) => {
   const [asked, setAsked] = React.useState('');
   const [open, setOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const { data, refresh } = useApiObject(
     `/api/wake-words/${w.id}/test${asked ? `?sensitivity=${asked}` : ''}`,
-    { quiet: true, refetchOnAuth: true, eventTypes: ['wake_words.changed'] });
+    // A satellite coming or going changes what can be advised (recording).
+    { quiet: true, refetchOnAuth: true,
+      eventTypes: ['wake_words.changed', 'satellites.presence.changed'] });
   const st = data;
-  const testing = !!(st && st.can_stop);
+  const polling = !!(st && st.poll);
   React.useEffect(() => {
-    if (!testing) return undefined;
+    if (!polling) return undefined;
     const t = setInterval(refresh, 5000);
     return () => clearInterval(t);
-  }, [testing, refresh]);
-  // A new sensitivity, a new test: ask again.
-  React.useEffect(() => { refresh(); }, [w.threshold, refresh]);
+  }, [polling, refresh]);
+  // A new sensitivity, or training turned on, set up or off: ask again.
+  React.useEffect(() => { refresh(); }, [w.threshold, trainerState, refresh]);
   if (!st || !st.shown) return null;
   const run = async (path, label) => {
     setBusy(true);
@@ -3889,7 +3891,7 @@ const WakeTest = ({ w, fire }) => {
 const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onRecordStop, onTrain,
                    onRename, onThreshold, onSetDefault, onPush, onDelete, internetOff = false,
                    trainerOn = true, trainable = true, onTrainStop, preview, onPhrase, onSyntheticCopy,
-                   syntheticCopy = null, onDownload }) => {
+                   syntheticCopy = null, onDownload, trainerState = '' }) => {
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(w.name);
   // "How the voices say it": the phrase the trainer's synthetic voices
@@ -4039,7 +4041,8 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
         <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{madeFrom}</div>
       )}
 
-      {w.status === 'ready' && <WakeTest w={w} fire={fire}/>}
+      {(w.status === 'ready' || w.status === 'training')
+        && <WakeTest w={w} fire={fire} trainerState={trainerState}/>}
 
       {sayEditing && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px',
@@ -5177,7 +5180,8 @@ const WakeWordsPanel = () => {
                      onPush={push} onDelete={remove} internetOff={internetOff}
                      trainerOn={trainerOn || !trainer} trainable={trainable} onTrainStop={trainStop}
                      preview={preview} onPhrase={sayAs} onSyntheticCopy={syntheticCopy}
-                     syntheticCopy={copyOf(w)} onDownload={download}/>
+                     syntheticCopy={copyOf(w)} onDownload={download}
+                     trainerState={`${trainerOn}:${(trainer && trainer.job && trainer.job.state) || ''}`}/>
           ))}
         </Card>
       )}

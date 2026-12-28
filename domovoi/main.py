@@ -6754,6 +6754,10 @@ async def _wake_test_facts(row: dict) -> dict[str, Any]:
     from domovoi import egress, wake_clip_quality, wake_model_card, wake_trainer_setup
     from domovoi.workers import wake_word_trainer as wwt
 
+    # Before the record is read: a test that ends in between then reads as
+    # still going, never as one that didn't finish.
+    pending = wwt.test_pending(int(row["id"]))
+
     def read() -> dict[str, Any]:
         slug = row["slug"]
         report, run_state = wake_model_card.read_test(slug)
@@ -6789,7 +6793,7 @@ async def _wake_test_facts(row: dict) -> dict[str, Any]:
         facts["refusals"] = list((await wake_trainer_setup.requirements()).get("refusals") or [])
     facts["setting_up"] = wake_trainer_setup.job_running()
     facts["internet_off"] = egress.internet_turned_off()
-    facts["pending"] = wwt.test_pending(int(row["id"]))
+    facts["pending"] = pending
     facts["status"] = row["status"]
     return facts
 

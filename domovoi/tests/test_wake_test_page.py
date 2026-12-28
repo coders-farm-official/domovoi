@@ -64,7 +64,7 @@ _FAILED = "The test didn't finish. The word is trained and ready."
     ({"has_model": False}, "Not tested. This word's model file is missing from the server.",
      False, False),
     ({"pending": "running"},
-     "Testing the word. This takes a few minutes; you can use it already.", False, True),
+     "Testing the word. This usually takes a few minutes; you can use it already.", False, True),
     ({"pending": "waiting"},
      "Waiting to test this word. It starts when the trainer is free; you can use it already.",
      False, True),
@@ -79,6 +79,18 @@ def test_each_state_s_words_and_buttons(kw, message, can_test, can_stop):
     got = _view(**kw)
     assert got["shown"] is True
     assert (got["message"], got["can_test"], got["can_stop"]) == (message, can_test, can_stop)
+
+
+def test_the_page_asks_again_where_nothing_would_tell_it():
+    for kw in ({"pending": "running"}, {"image": "old", "updating": True},
+               {"trainer_on": False, "setting_up": True}):
+        assert _view(**kw)["poll"] is True, kw
+    assert _view()["poll"] is False and _view(image="old")["poll"] is False
+
+
+def test_stop_stays_while_a_training_waits_for_the_test():
+    got = _view(status="training", pending="running")
+    assert got["shown"] and got["can_stop"] and "Training starts when" in got["message"]
 
 
 def test_nothing_is_shown_where_nothing_can_be_done_or_said():
@@ -113,7 +125,7 @@ def test_an_old_words_voices_and_a_changed_sensitivity_are_said():
 @pytest.mark.parametrize("kw", [
     {"can_train": False},
     {"retrain_holds_out": False},
-    {"can_record": False, "selected": 3},
+    {"selected": 3},
 ])
 def test_train_again_is_not_offered_where_it_cannot_help(kw):
     report = _report()
