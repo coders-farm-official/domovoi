@@ -37,14 +37,18 @@ struct ChatPrivacyBand: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let line = chat.privacyLine {
-                Label {
-                    Text(line)
-                } icon: {
+                // A row, not a `Label`: the line is a sentence and wraps to as
+                // many lines as it needs, never "…" (finding 10).
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: chat.privacyShared ? "person.2" : "lock")
                         .accessibilityHidden(true)
+                    Text(line)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                 }
                 .font(.footnote)
                 .foregroundStyle(Color.fgMuted)
+                .accessibilityElement(children: .combine)
             }
             if chat.showsShareSwitch {
                 Toggle(isOn: Binding(

@@ -40,6 +40,8 @@ struct AwayChatView: View {
     /// change of person, ends this screen).
     @State private var wasOpen = false
     @State private var typed = ""
+    /// The composer's focus, so a send or a tap on the conversation can close the keyboard.
+    @FocusState private var composerFocused: Bool
     @State private var picture: AwayPicture?
     @State private var photoItem: PhotosPickerItem?
     @State private var pickingPhoto = false
@@ -438,6 +440,10 @@ struct AwayChatView: View {
                     .padding(12)
                 }
                 .scrollDismissesKeyboard(.immediately)
+                // A tap on the conversation, outside the field, closes the
+                // keyboard too. `simultaneousGesture` so the rows' own
+                // buttons still get their taps.
+                .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
                 // Every new row, a growing reply, a thread opened or returned
                 // to (``ChatTranscript/followKey``).
                 .onChange(of: chat.transcript.followKey) { _, _ in follow(proxy) }
@@ -593,6 +599,7 @@ struct AwayChatView: View {
                         .disabled(chat.sending || preparing)
                     }
                     TextField(ChatStrings.composerHint, text: $typed, axis: .vertical)
+                        .focused($composerFocused)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1...5)
                         .accessibilityLabel(ChatStrings.composerHint)
@@ -604,6 +611,9 @@ struct AwayChatView: View {
                             if chat.send(typed, picture: picture) {
                                 typed = ""
                                 picture = nil
+                                // The keyboard goes with the send, so the reply
+                                // can be read (finding 9).
+                                composerFocused = false
                             }
                         } label: {
                             Image(systemName: "arrow.up.circle.fill")

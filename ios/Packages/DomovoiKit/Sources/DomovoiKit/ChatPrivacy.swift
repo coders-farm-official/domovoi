@@ -31,6 +31,10 @@ public enum ChatPrivacyStrings {
     /// The admin's list filter.
     public static let scopeMine = "My chats"
     public static let scopeAll = "All chats in the house"
+    /// Where the filter is when this phone is not signed in as admin: say why
+    /// it isn't there, and where to get it.
+    public static let scopeSignedOutLine = "Signing in as admin shows all chats in the house."
+    public static let scopeSignIn = "Sign in as admin"
     /// Phones only, once: the fully private place, where this build has one.
     public static let trulyPrivateNote = "Want it truly private? Chat with Domovoi on this phone: it never leaves the phone."
     /// Save to Documents from a private chat asks first.
@@ -150,6 +154,26 @@ public enum ChatPrivacyRules {
     /// never sent its admin session and the server sends `owner_name` to
     /// admins only (``ChatCaller``).
     public static func offersScope(adminSignedIn: Bool) -> Bool { adminSignedIn }
+
+    /// The least height the conversation needs left over, with the keyboard
+    /// up, for the privacy band (the "Private" line and the share card) to
+    /// stay above it. Below that the band waits until the keyboard is down:
+    /// on an iPhone SE it is most of what is left (finding 10).
+    public static let bandMinimumHeightWithKeyboard: Double = 480
+
+    /// Whether the privacy band is drawn: always with the keyboard down, and
+    /// with it up only where the screen has room for both.
+    public static func showsBand(keyboardHeight: Double, screenHeight: Double) -> Bool {
+        keyboardHeight <= 0 || screenHeight - keyboardHeight >= bandMinimumHeightWithKeyboard
+    }
+
+    /// Whether the list says that signing in as admin shows every chat in
+    /// the house, in the place the filter is: at home, with no admin session.
+    /// (Android draws nothing there; the iPhone said nothing too, and the
+    /// switch simply vanished after a restart: 2026-12-28, finding 8.)
+    public static func offersScopeSignIn(adminSignedIn: Bool, onAway: Bool) -> Bool {
+        !adminSignedIn && !onAway
+    }
 
     /// Whether the list asks for every chat in the house: only an admin may
     /// (the server answers 403 `admin_required` otherwise), so a filter left
