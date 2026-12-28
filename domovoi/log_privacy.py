@@ -281,8 +281,13 @@ def _traceback_without_source(
         lines: list[str] = ["[older exceptions left out]"] if cut else []
         for exc_type, value, tb, link in reversed(links):
             lines.extend(one(exc_type, value, tb))
-            if isinstance(value, BaseExceptionGroup) and depth < 10:
-                for n, sub in enumerate(value.exceptions, 1):
+            if isinstance(value, BaseExceptionGroup):
+                if depth >= 10:
+                    lines.append("  [more exceptions left out]")
+                    members: tuple = ()
+                else:
+                    members = value.exceptions
+                for n, sub in enumerate(members, 1):
                     if id(sub) in seen:
                         continue
                     if len(seen) >= _MAX_EXCEPTIONS:

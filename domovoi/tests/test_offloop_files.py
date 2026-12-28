@@ -153,6 +153,8 @@ def test_the_hosts_changed_paths_are_looked_at_off_the_loop(monkeypatch, tmp_pat
 
     assert asyncio.run(go())["queued"] == 2
     assert on_loop == []
+    # The batch ran to its end (the runner only logs a failure).
+    assert {"music", "audiobooks"} <= set(host_media._runner.last_result or {})
 
 
 def _raise_chain() -> None:
@@ -260,3 +262,11 @@ def test_a_very_long_chain_says_that_it_was_cut() -> None:
     text = log_privacy._traceback_without_source(type(error), error, None)
     assert text.startswith("[older exceptions left out]")
     assert text.endswith("ValueError: link 59") and "the root" not in text
+
+
+def test_a_group_nested_too_deep_says_that_it_was_cut() -> None:
+    group: BaseException = OSError("innermost")
+    for n in range(14):
+        group = ExceptionGroup(f"level {n}", [group])
+    text = log_privacy._traceback_without_source(type(group), group, None)
+    assert "[more exceptions left out]" in text and "innermost" not in text
