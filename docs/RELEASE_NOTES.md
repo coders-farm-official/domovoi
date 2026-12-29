@@ -9,6 +9,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A model that needs a newer Ollama now says so in plain words.** <!-- manual: none (wording only, installing a model works as before) -->
+  Install showed Ollama's own error, which told you to download Ollama by
+  hand. It now says what applies to your house instead.
 * **Health no longer sounds as if rooms are waiting when you're signed out.** <!-- manual: none (wording only, the manual already lists these checks) -->
   The line now says signing in as the admin also checks that. Each thing the
   page counts as needing attention has its own row, and rows a signed-out
