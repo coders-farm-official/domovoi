@@ -1052,9 +1052,9 @@ by voice (a chat you start with the mic stays on that device).
   An admin sets it to nobody under
   [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
   If you still have it, press **not me** on it.
-- Just after updating, if you were signed in on more than one phone or
-  browser, some may need confirming again, as above. Your chats on them are
-  still there.
+- Just after updating, some places you were already signed in may need
+  confirming again, as above (mostly if you're signed in on more than one).
+  Your chats on them are still there.
 
 **How to**
 

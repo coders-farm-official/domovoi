@@ -2538,7 +2538,7 @@
        "text": "**Lost or stolen?** It keeps getting your new chats until it is unlinked. An admin sets it to nobody under [Settings → Household → Phones & browsers](route:settings/phones-and-browsers). If you still have it, press **not me** on it."
       },
       {
-       "text": "Just after updating, if you were signed in on more than one phone or browser, some may need confirming again, as above. Your chats on them are still there."
+       "text": "Just after updating, some places you were already signed in may need confirming again, as above (mostly if you're signed in on more than one). Your chats on them are still there."
       }
      ]
     },

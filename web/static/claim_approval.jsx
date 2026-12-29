@@ -814,7 +814,7 @@ const ClaimAdminCard = ({ fire }) => {
               {`${q.asker_name} (${q.asker_kind}) asks to ${what(q)}`}
               {q.replaces_key && ` · yes signs out the device called ${q.asker_name} that uses this key now`}
               {q.kind === 'claim' && ' · yes lets it see and write in the chats they make while signed in, '
-                + 'unless another of theirs already shows them'}
+                + 'if the yes comes from a phone or browser of theirs that shows them, or none does yet'}
             </span>
             <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
               {q.kind === 'device_key' ? 'type its code' : `code ${q.match_code}`}
