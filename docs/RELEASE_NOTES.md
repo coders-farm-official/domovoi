@@ -9,6 +9,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Upgrading a plugin from a file works for big plugins.** <!-- manual: plugins -->
+  A plugin zip over about 1 MB can now be upgraded from a file; the limit is
+  the same 100 MB as installing (through the dashboard it was about 64 MB). A
+  long document handed to the home server from a phone chat is no longer
+  refused over 1 MB either.
 * **A new wake word now comes with a test result.** <!-- manual: wake-word -->
   Where this server trains words: after training, Domovoi has computer voices it kept out of training say the
   word, and the word's row on Settings → Voice → Wake words shows how many woke

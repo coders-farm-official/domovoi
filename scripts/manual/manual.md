@@ -3310,6 +3310,9 @@ your own server) → **fetch & preview**. Read the trust screen: it names
 the host and the commit. **A plugin runs with full access to your
 server**, so install only from publishers you trust.
 
+**Upgrade from zip** on a plugin's card puts a newer file over the one you
+have. A plugin zip can be up to 100 MB, to install or to upgrade.
+
 A repo on your own server needs an https certificate the house trusts. A
 home Gitea or NAS with a self-signed certificate can't be used yet: give it
 a certificate from a public authority, or install the plugin from its zip.

@@ -833,7 +833,7 @@ async def test_the_other_attachment_routes_refuse_too(monkeypatch, tmp_path) -> 
     monkeypatch.setattr(settings, "ollama_model", CLOUD)
     monkeypatch.setattr(settings, "ollama_vision_model", CLOUD)
     for answer in (
-        await chat_doc_jobs.start_private_job(file=None, question=""),
+        await chat_doc_jobs._reserve_private(None, ""),
         await chat_letters.read_letter(None),
     ):
         assert answer.status_code == 409 and b"model_waiting" in answer.body

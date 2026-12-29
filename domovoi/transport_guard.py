@@ -235,6 +235,31 @@ class LanHostMiddleware:
 # how much RAM the process uses.
 DEFAULT_MAX_BODY_BYTES = 1024 * 1024
 
+MB = 1024 * 1024
+
+#: The largest plugin zip the house accepts (installer.MAX_ZIP_BYTES is
+#: this number), and the request that carries it: the zip plus its form.
+#: Install and upgrade take both from here, at every hop (core guard, web
+#: guard, web upload middleware, web proxy), so a zip that can be installed
+#: can be upgraded.
+PLUGIN_ZIP_MAX_BYTES = 100 * MB
+PLUGIN_UPLOAD_BODY_BYTES = PLUGIN_ZIP_MAX_BYTES + MB
+PLUGIN_TOO_LARGE = f"That plugin file is too large: plugin zips can be up to {PLUGIN_ZIP_MAX_BYTES // MB} MB."
+
+#: The upgrade route has the plugin's slug (manifest.py SLUG_RE) in its
+#: middle, so no prefix can name it. Matched whole, never as a prefix: a
+#: plugin's own routes under /api/plugins/<slug>/... keep the default.
+PLUGIN_UPGRADE_PATH = re.compile(r"/(?:v1|api)/plugins/[a-z][a-z0-9_]{1,31}/upgrade")
+
+#: POST routes matched whole (the pattern must cover the entire path).
+POST_UPLOAD_LIMITS: tuple[tuple[re.Pattern[str], int], ...] = (
+    (PLUGIN_UPGRADE_PATH, PLUGIN_UPLOAD_BODY_BYTES),
+    # A phone's private long-document job: a document, as
+    # /api/chat/documents (chat_documents.py caps the file at 100 MB).
+    # Only the upload: the job's own routes under it are small.
+    (re.compile(r"/api/chat/doc-jobs"), 101 * MB),
+)
+
 # The routes that legitimately carry a big body, longest-prefix first.
 # Each one already enforces its own domain limit further in (a member
 # cap on a zip, a byte cap on a model); these are the transport-level
@@ -278,8 +303,8 @@ UPLOAD_LIMITS: tuple[tuple[str, int], ...] = (
     # handler reads it into memory, never spooled.
     ("/api/chat/letters/read", 8 * 1024 * 1024 + 64 * 1024),
     # A plugin zip, on both the core route and the web proxy in front of it.
-    ("/v1/plugins/install", 256 * 1024 * 1024),
-    ("/api/plugins/install", 256 * 1024 * 1024),
+    ("/v1/plugins/install", PLUGIN_UPLOAD_BODY_BYTES),
+    ("/api/plugins/install", PLUGIN_UPLOAD_BODY_BYTES),
     # One release APK an admin hands the server (domovoi/android_app.py
     # caps an APK at 200 MiB; the route at the release's largest file).
     ("/v1/admin/android-app/upload", 210 * 1024 * 1024),
@@ -310,8 +335,12 @@ def default_body_limit() -> int:
         return DEFAULT_MAX_BODY_BYTES
 
 
-def body_limit_for(path: str) -> int:
-    """The largest body ``path`` may carry, in bytes."""
+def body_limit_for(path: str, method: str = "POST") -> int:
+    """The largest body ``method path`` may carry, in bytes."""
+    if method == "POST":
+        for pattern, limit in POST_UPLOAD_LIMITS:
+            if pattern.fullmatch(path):
+                return limit
     best: int | None = None
     best_len = -1
     for prefix, limit in UPLOAD_LIMITS:
@@ -327,10 +356,26 @@ JSON_413 = {
 }
 
 
-async def _send_413(send: Any, limit: int, path: str = "") -> None:
+def is_plugin_upload(path: str) -> bool:
+    """Whether ``path`` takes a plugin zip (install or upgrade)."""
+    return bool(PLUGIN_UPGRADE_PATH.fullmatch(path)) or any(
+        path == p or path.startswith(p + "/") for p in ("/v1/plugins/install", "/api/plugins/install"))
+
+
+def coded_413(path: str, limit: int) -> dict[str, Any] | None:
+    """The JSON refusal for a route whose caller words it, else None."""
+    if is_plugin_upload(path):
+        return {"detail": PLUGIN_TOO_LARGE, "code": "zip_too_large", "max_mb": PLUGIN_ZIP_MAX_BYTES // MB}
     detail = JSON_413.get(path)
-    if detail is not None:
-        body = json.dumps({"detail": detail, "code": "file_too_large", "max_mb": limit // (1024 * 1024)}).encode()
+    if detail is None:
+        return None
+    return {"detail": detail, "code": "file_too_large", "max_mb": limit // MB}
+
+
+async def _send_413(send: Any, limit: int, path: str = "") -> None:
+    coded = coded_413(path, limit)
+    if coded is not None:
+        body = json.dumps(coded).encode()
         kind = b"application/json"
     else:
         body = f"request body exceeds the {limit}-byte limit for this route".encode()
@@ -376,7 +421,7 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        limit = body_limit_for(scope.get("path", "") or "")
+        limit = body_limit_for(scope.get("path", "") or "", scope.get("method", ""))
         declared = None
         for key, value in scope.get("headers") or ():
             if key == b"content-length":
