@@ -14,9 +14,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   for the disk, usually up to about three minutes, before restarting itself (a
   restart then only froze it again). A house that is truly hung still restarts, and
   Health says how long it waited.
-* **The dashboard's chat no longer shows a model name under each reply.** <!-- manual: chat -->
-  It is still in the reply's **details**: press the **…** under it, or
-  right-click it.
+* **The dashboard's chat no longer shows model names around the chat.** <!-- manual: chat -->
+  Nothing under a reply, at the top of the chat or beside a picture you
+  attach. Which model answered, and why, is in the reply's **details**:
+  press the **…** under it, or right-click it.
 * **A slow disk is much less likely to freeze the house.** <!-- manual: none (internal reliability, nothing to do differently) -->
   While Domovoi checked your audiobooks and other files, or wrote down an
   error, a disk that paused could stop everything until it woke up. Much of

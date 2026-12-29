@@ -2160,11 +2160,9 @@ a.sat-hicon:hover, .sat-hmore:hover { background: var(--brand-soft); }
 .chat-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 /* The chat's header row wraps onto more lines when it's narrow (a phone):
  * nothing in it shrinks under its own text, so nothing is drawn on top of
- * anything else. The title keeps at least 8em of its line; the model name
- * is the one that gives way (it truncates, and on a new line takes it whole). */
+ * anything else. The title keeps at least 8em of its line. */
 .chat-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
 .chat-head-title { font-size: 14px; font-weight: 600; flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-head-model { font-size: 11px; color: var(--fg-faint); flex: 1 1 0; min-width: 6em; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Private chats (1.5.0): who can see the open chat, and the share switch. */
 .chat-privacy { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; min-width: 0; max-width: 100%; }
 .chat-privacy-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--fg-muted);

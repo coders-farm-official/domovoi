@@ -1034,7 +1034,8 @@ see [Chat on the phone](#node:phone-chat).
 - Beside each chat: **rename**, **archive** and **delete** (the bin).
   **search chats** is above the list, and **archived** is at its end.
 - **Which model answered:** press the **…** under a reply (or right-click
-  it), then **details**.
+  it), then **details**. It is named only there, with why it was used (for
+  a picture, the vision model).
 - **Share with household** (the chat's header) lets every phone and
   browser in the house read it and add to it. Turn it off and the other
   devices don't see it any more, including anything they wrote in it. Only
