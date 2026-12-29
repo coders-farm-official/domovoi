@@ -25,6 +25,8 @@ from starlette.responses import JSONResponse, Response
 
 from domovoi import admin_auth
 from domovoi.transport_guard import (
+    CALENDAR_SHARE_BODY_BYTES,
+    CALENDAR_SHARE_PATH,
     PLUGIN_UPGRADE_PATH,
     PLUGIN_UPLOAD_BODY_BYTES,
     coded_413,
@@ -68,9 +70,6 @@ BODY_LIMITS: tuple[tuple[str, int], ...] = (
     # One release APK on its way to the core, which checks it against
     # android/release.json (domovoi/android_app.py caps an APK at 200 MiB).
     ("/api/satellites/android-app/upload", 210 * MB),
-    # A phone's shared calendars (api/calendar.py, at most 20,000 events
-    # of a few hundred bytes each).
-    ("/api/calendar/phones", 8 * MB),
     # An update from an offline kit: kit.json (at most 64 MiB), then each
     # file in chunks of at most 16 MiB (domovoi/kit_update.py CHUNK_MAX).
     ("/api/offline-kit/update", 65 * MB),
@@ -83,6 +82,8 @@ BODY_LIMITS: tuple[tuple[str, int], ...] = (
 def body_limit_for(path: str, method: str = "POST") -> int | None:
     if method == "POST" and PLUGIN_UPGRADE_PATH.fullmatch(path):
         return PLUGIN_UPLOAD_BODY_BYTES
+    if method == "PUT" and CALENDAR_SHARE_PATH.fullmatch(path):
+        return CALENDAR_SHARE_BODY_BYTES
     for prefix, limit in BODY_LIMITS:
         if path == prefix or path.startswith(prefix + "/"):
             return limit

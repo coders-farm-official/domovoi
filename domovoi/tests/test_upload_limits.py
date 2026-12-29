@@ -126,10 +126,99 @@ async def test_a_big_plugin_upload_is_forwarded_for_an_admin_only(
     install_fake_db(monkeypatch, admin=True, sessions={"admin-token"})
     body = b"P" * (3 * MB)
     headers = {**BROWSER, **(bearer(token) if token else {})}
-    async with client(transport=ASGITransport(app=web_app), base_url="http://test") as c:
+    read = 0
+
+    async def counting(scope, receive, send):
+        async def counted():
+            nonlocal read
+            message = await receive()
+            if message.get("type") == "http.request":
+                read += len(message.get("body") or b"")
+            return message
+
+        await web_app(scope, counted, send)
+
+    async with client(transport=ASGITransport(app=counting), base_url="http://test") as c:
         r = await c.post(path, content=body, headers=headers)
     assert r.status_code == 200  # the stub's answer: the core is who refuses
     assert sent == [body if forwarded else b""]
+    assert read == (len(body) if forwarded else 0)
+
+
+# ─── The two limit tables agree ───────────────────────────────────────────
+#
+# The web app has two: the outer transport guard (the core has only that one)
+# and, inside it, web/backend/middleware.py. A limit the inner one raises
+# means nothing unless the outer one lets the body reach it.
+
+
+def test_every_prefix_the_web_table_raises_gets_as_much_from_the_outer_guard() -> None:
+    short = [
+        f"{method} {path}: {tg.body_limit_for(path, method)} < {limit}"
+        for prefix, limit in mw.BODY_LIMITS
+        for path in (prefix, prefix + "/abc")
+        for method in ("POST", "PUT", "PATCH", "DELETE")
+        if tg.body_limit_for(path, method) < limit
+    ]
+    assert short == []
+
+
+def test_every_web_route_gets_as_much_from_the_outer_guard_as_the_web_table_says() -> None:
+    """The same over the app's own routes, which also reaches the limits
+    matched by a whole-path pattern."""
+    seen, short = set(), []
+    for rc in iter_route_contexts(web_app.routes):
+        path = getattr(rc, "path", None)
+        if not path:
+            continue
+        for method in (getattr(rc, "methods", None) or set()) & {"POST", "PUT", "PATCH", "DELETE"}:
+            limit = mw.body_limit_for(_concrete(path), method)
+            if limit is None:
+                continue
+            seen.add((method, path))
+            if tg.body_limit_for(_concrete(path), method) < limit:
+                short.append(f"{method} {path}")
+    assert {("PUT", "/api/calendar/phones/{device_id}"), ("POST", "/api/plugins/{slug}/upgrade")} <= seen
+    assert short == []
+
+
+def test_a_phone_s_calendar_share_gets_eight_mb_at_both_web_hops_for_put_only() -> None:
+    path = "/api/calendar/phones/phone-1"
+    assert tg.body_limit_for(path, "PUT") == mw.body_limit_for(path, "PUT") == 8 * MB
+    for method in ("POST", "PATCH", "DELETE"):
+        assert tg.body_limit_for(path, method) == tg.default_body_limit()
+        assert mw.body_limit_for(path, method) is None
+    for other in (path + "/", path + "/more", "/api/calendar/phones"):
+        assert tg.body_limit_for(other, "PUT") == tg.default_body_limit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"calendars": [' + b"0," * MB + b"0]}",
+        b'{"calendars": [{"calendar_id": "1", "name": "a", "events": [' + b"0," * MB + b"0]}]}",
+    ],
+    ids=["junk calendars", "junk events"],
+)
+async def test_a_2_mb_snapshot_gets_in_and_junk_in_it_is_one_error(body, monkeypatch) -> None:
+    """Past both web guards and the sign-in to the validator (422, not 413),
+    which stops at the first bad element."""
+    install_fake_db(monkeypatch, admin=True, device_token="house-token")
+    headers = {**BROWSER, "Content-Type": "application/json", "X-Device-Token": "house-token"}
+    async with AsyncClient(transport=ASGITransport(app=web_app), base_url="http://test") as c:
+        r = await c.put("/api/calendar/phones/phone-1", content=body, headers=headers)
+    assert r.status_code == 422
+    assert len(r.json()["detail"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_over_8_mb_is_413(monkeypatch) -> None:
+    install_fake_db(monkeypatch, admin=True, device_token="house-token")
+    headers = {**BROWSER, "Content-Type": "application/json", "X-Device-Token": "house-token"}
+    async with AsyncClient(transport=ASGITransport(app=web_app), base_url="http://test") as c:
+        r = await c.put("/api/calendar/phones/phone-1", content=b" " * (8 * MB + 1), headers=headers)
+    assert r.status_code == 413
 
 
 # ─── A route that takes a file has a limit ────────────────────────────────
@@ -305,7 +394,7 @@ async def test_a_refused_caller_s_body_is_never_read(caller, monkeypatch) -> Non
 
 def test_every_upload_route_has_a_limit_of_its_own() -> None:
     """A new route that takes a file needs an entry in
-    ``transport_guard.UPLOAD_LIMITS`` (or ``POST_UPLOAD_LIMITS`` when its
+    ``transport_guard.UPLOAD_LIMITS`` (or ``ROUTE_UPLOAD_LIMITS`` when its
     path has a name in the middle), or a reason in ``SMALL_ON_PURPOSE``.
     Before raising a limit, see that the route reads its body after its
     sign-in check (the tests above)."""

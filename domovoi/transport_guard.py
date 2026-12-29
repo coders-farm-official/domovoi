@@ -251,13 +251,20 @@ PLUGIN_TOO_LARGE = f"That plugin file is too large: plugin zips can be up to {PL
 #: plugin's own routes under /api/plugins/<slug>/... keep the default.
 PLUGIN_UPGRADE_PATH = re.compile(r"/(?:v1|api)/plugins/[a-z][a-z0-9_]{1,31}/upgrade")
 
-#: POST routes matched whole (the pattern must cover the entire path).
-POST_UPLOAD_LIMITS: tuple[tuple[re.Pattern[str], int], ...] = (
-    (PLUGIN_UPGRADE_PATH, PLUGIN_UPLOAD_BODY_BYTES),
+#: A phone's shared calendars (web/backend/api/calendar.py). 8 MB is what the
+#: phones hold themselves to (both send at most 9/10 of it).
+CALENDAR_SHARE_PATH = re.compile(r"/api/calendar/phones/[^/]+")
+CALENDAR_SHARE_BODY_BYTES = 8 * MB
+
+#: One method on one route, matched whole (the pattern must cover the entire
+#: path).
+ROUTE_UPLOAD_LIMITS: tuple[tuple[str, re.Pattern[str], int], ...] = (
+    ("POST", PLUGIN_UPGRADE_PATH, PLUGIN_UPLOAD_BODY_BYTES),
+    ("PUT", CALENDAR_SHARE_PATH, CALENDAR_SHARE_BODY_BYTES),
     # A phone's private long-document job: a document, as
     # /api/chat/documents (chat_documents.py caps the file at 100 MB).
     # Only the upload: the job's own routes under it are small.
-    (re.compile(r"/api/chat/doc-jobs"), 101 * MB),
+    ("POST", re.compile(r"/api/chat/doc-jobs"), 101 * MB),
 )
 
 # The routes that legitimately carry a big body, longest-prefix first.
@@ -335,10 +342,9 @@ def default_body_limit() -> int:
 
 def body_limit_for(path: str, method: str = "POST") -> int:
     """The largest body ``method path`` may carry, in bytes."""
-    if method == "POST":
-        for pattern, limit in POST_UPLOAD_LIMITS:
-            if pattern.fullmatch(path):
-                return limit
+    for route_method, pattern, limit in ROUTE_UPLOAD_LIMITS:
+        if method == route_method and pattern.fullmatch(path):
+            return limit
     best: int | None = None
     best_len = -1
     for prefix, limit in UPLOAD_LIMITS:

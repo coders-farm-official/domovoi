@@ -9,9 +9,9 @@ discoverable.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, FailFast, Field, field_validator, model_validator
 
 from domovoi.config import Settings as _CoreSettings
 from domovoi.models import MAX_CONFIG_CHANGES
@@ -1199,7 +1199,9 @@ class PhoneCalendar(BaseModel):
     # Accepted and ignored (V057: never stored or shown).
     account_name: str | None = Field(default=None, max_length=200)
     color: str | None = Field(default=None, max_length=9)
-    events: list[PhoneCalendarEvent] = Field(default_factory=list)
+    # FailFast on both lists: an 8 MB body of junk elements is one error,
+    # not millions of them built and sent back.
+    events: Annotated[list[PhoneCalendarEvent], FailFast()] = Field(default_factory=list)
 
 
 class PhoneCalendarSnapshot(BaseModel):
@@ -1218,7 +1220,7 @@ class PhoneCalendarSnapshot(BaseModel):
     # a stored one too (409).
     generation: int | None = Field(default=None, ge=0)
     # Caps (25 calendars, 5000 events each, 20000 in all) answer 413 in the route.
-    calendars: list[PhoneCalendar] = Field(default_factory=list)
+    calendars: Annotated[list[PhoneCalendar], FailFast()] = Field(default_factory=list)
 
 
 class PhoneCalendarStored(BaseModel):
