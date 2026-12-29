@@ -3673,8 +3673,8 @@ both the web and the core use it):
   client reads its list again.
 ### Chats follow the person
 
-Owner decision 2026-12-28: a chat made while signed in as a person shows
-everywhere that person is signed in. There is no per-person password or PIN,
+Owner decision 2026-12-28: a new chat typed while signed in as a person shows
+wherever that person is signed in. There is no per-person password or PIN,
 so a sign-in has to be **confirmed** before it shows chats from other devices.
 `devices.chats_person_id` (V133) records it and counts only while it equals
 `owner_person_id`. The claim writer (`apply_claim`) sets it when any of

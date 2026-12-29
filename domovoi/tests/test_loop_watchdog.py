@@ -1214,8 +1214,8 @@ def test_a_frozen_loop_on_a_stalled_disk_is_restarted_at_the_cap(tmp_path, monke
 
 @pytest.mark.parametrize("behind", [False, True], ids=["not-started", "task-made"])
 def test_a_probe_dropped_on_a_stalled_loop_is_never_awaited_twice(tmp_path, behind) -> None:
-    """2026-12-25: "Task exception was never retrieved ... db_probe() ...
-    cannot reuse already awaited coroutine". The loop was stalled past the
+    """Guards against "Task exception was never retrieved ... db_probe() ...
+    cannot reuse already awaited coroutine". A loop stalled past the
     probe's timeout, so the drop was queued right behind the callback that
     makes the probe's task, and closed the coroutine before its first step."""
     errors: list[dict] = []

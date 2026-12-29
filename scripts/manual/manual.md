@@ -1023,13 +1023,13 @@ online, and it answers questions about itself.
 
 Type to Domovoi in [Chat](#chat). A chat on the dashboard runs on your
 home server, with its models. It is private: the phone or browser that
-started it shows it, the house's admins can see it, and a chat you make
-while signed in also shows everywhere else you're signed in (see below). The app
+started it shows it, the house's admins can see it, and a new chat you type
+while signed in also shows on your other confirmed sign-ins (see below). The app
 also has chats that run on the phone itself, which never leave the phone:
 see [Chat on the phone](#node:phone-chat).
 
-**Chats follow you.** Chats you make while signed in as Sam show up
-wherever you're signed in as Sam. Chats made without signing in stay on
+**Chats follow you.** New chats you type while signed in as Sam show up
+wherever Sam's sign-in is confirmed. Chats made without signing in stay on
 that device. Signing in here doesn't move older chats. They stay on the
 device where you made them. Only chats you type follow you, not ones made
 by voice (a chat you start with the mic stays on that device).
@@ -2868,7 +2868,7 @@ are personal.
   included, which is how you make your own profile on a new house). What you
   play on it then counts as your listening, your private
   chats are yours there, and the player's "listening as" starts at you. New
-  chats you make also show wherever else you're signed in; a yes on the card
+  chats you type also show on your other confirmed sign-ins; a yes on the card
   from your own confirmed phone or browser shows them on the new one.
   Someone who already has a phone or browser presses **ask Sam's
   devices** on the second one: a card asks on Sam's other phones and

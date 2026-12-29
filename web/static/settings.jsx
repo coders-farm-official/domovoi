@@ -4674,12 +4674,14 @@ const WakeTrainerCard = ({ status, error, refresh, fire }) => {
   const job = (status && status.job) || {};
   const running = job.state === 'running';
 
-  // Poll while the job works; the page's other data doesn't move with it.
+  // Poll while the job works, or while a word is tested (the buttons come
+  // back when it finishes); the page's other data doesn't move with it.
+  const testing = !!(status && status.testing_active);
   React.useEffect(() => {
-    if (!running) return undefined;
-    const t = setInterval(() => refresh(), 2000);
+    if (!running && !testing) return undefined;
+    const t = setInterval(() => refresh(), running ? 2000 : 5000);
     return () => clearInterval(t);
-  }, [running, refresh]);
+  }, [running, testing, refresh]);
 
   if (!status) {
     if (error && (error.status === 401 || error.status === 403)) {
@@ -4751,7 +4753,7 @@ const WakeTrainerCard = ({ status, error, refresh, fire }) => {
           training data; about half a gigabyte more for each wake word)
           {disk.free_gb != null ? ` · ${disk.free_gb} GB free here` : ''}.</li>
       )}
-      <li>A one-time download of about {req.download_gb || 22} GB (the trainer and its training data).</li>
+      <li>A one-time download of about {req.download_gb || 23} GB (the trainer and its training data).</li>
       {mem.pc_need_gb ? (
         <li>Memory: a PC with {mem.pc_need_gb} GB or more (Domovoi gets a share of the PC’s memory,
           set under Health → this PC, and training needs 24 GB of it){mem.total_gb != null ? ` · Domovoi has ${mem.total_gb} GB of it` : ''}.</li>
@@ -4786,7 +4788,11 @@ const WakeTrainerCard = ({ status, error, refresh, fire }) => {
           {status.timeout_auto ? ' (sized to this server)' : ''}.</div>
         {!gpu && <div style={{ color: 'var(--warn-ink)' }}>Voice answers more slowly while a word trains.</div>}
         {notes.map((n) => <div key={n} style={{ color: 'var(--fg-muted)' }}>{n}</div>)}
-        {admin && !status.training_active && (
+        {admin && !status.training_active && status.testing_active && (
+          <div style={{ color: 'var(--fg-muted)' }}>A wake word is being tested right now. Check the
+            trainer again, or turn training off, when the test finishes.</div>
+        )}
+        {admin && !status.training_active && !status.testing_active && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Button variant="ghost" icon="refresh-cw" disabled={busy}
                     onClick={() => setAsking({ cpu: !gpu, again: true })}>
@@ -4866,7 +4872,7 @@ const WakeTrainerCard = ({ status, error, refresh, fire }) => {
                 <li>its training data and every wake word’s training files ({gb(offAsk.volume_bytes)}).</li>
               </ul>
               <div>Trained wake words and their recordings stay. Turning training on again
-                downloads about {req.download_gb || 22} GB.</div>
+                downloads about {req.download_gb || 23} GB.</div>
             </React.Fragment>
           )}
         </TrainerConfirmDialog>

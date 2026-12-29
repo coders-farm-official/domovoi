@@ -32,7 +32,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   signed in, on your phone and in the browser. Older chats, chats made without
   signing in and ones made by voice stay where they are. Your first
   phone or browser, and the ones it said yes to, usually carry over; others
-  you're signed in on may need confirming once.
+  you're signed in on may need confirming once. In a house with no admin
+  password, nothing follows.
 * **A stalled disk is waited out instead of restarted into.** <!-- manual: restart -->
   When the server's disk is so busy that Domovoi stops answering, it now waits
   for the disk, usually up to about three minutes, before restarting itself (a

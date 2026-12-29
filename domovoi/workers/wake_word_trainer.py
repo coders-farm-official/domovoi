@@ -1001,8 +1001,12 @@ class WakeWordTrainer(Worker):
 
     async def _test_requested(self) -> int:
         """Run the oldest test the dashboard asked for; 0 when none waits."""
+        from domovoi import wake_trainer_setup
+
         if not _TEST_QUEUE or lifecycle.shutting_down():
             return 0
+        if wake_trainer_setup.busy():
+            return 0   # the image may be rebuilding under us; the test waits
         wake_word_id = _TEST_QUEUE.pop(0)
         await self._test_word(wake_word_id)
         return 1

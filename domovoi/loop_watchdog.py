@@ -32,8 +32,8 @@ A daemon thread, outside the event loop, checks two things:
   episode, not counted. The heartbeat is checked first and never waits on
   either probe, so a frozen loop still ends in a restart.
 
-**A stalled disk is waited out** (2026-12-25: six freezes in a night with
-the disk stalled, and a restart into the same disk froze again). When a
+**A stalled disk is waited out** (a disk stall measured at 90%+ I/O
+pressure caused repeated restarts: each restart went into the same disk). When a
 restart is due (a frozen loop, unanswered probes, stuck speech) and the
 machine's I/O pressure (PSI ``full avg10``) is
 :data:`DISK_HOLD_PRESSURE` or more, the thread holds it and keeps looking.
@@ -127,8 +127,8 @@ REPORT_MAX_TASKS = 80
 KEEPALIVE_MAX_SEC = 5.0
 # Waiting out a stalled disk (see the module docstring). The share of the
 # last 10 s, in percent, that every task with work to do sat waiting for
-# the disk (PSI "full avg10") at or above which a restart is held: the
-# stalls of 2026-12-25 read 92 to 98.
+# the disk (PSI "full avg10") at or above which a restart is held: a stall
+# bad enough to freeze the loop reads 90 or more.
 DISK_HOLD_PRESSURE = 80.0
 # The most a frozen loop is left before the restart happens anyway.
 DISK_HOLD_FROZEN_MAX_SEC = 180.0
@@ -443,7 +443,7 @@ def _submit_probe(probe: Callable[[], Awaitable[None]],
     future before the loop gets there means no coroutine at all, and there
     is never an unstarted one for this thread to close. (Closing one whose
     task had not yet run its first step raised "cannot reuse already
-    awaited coroutine" on a loop that had been stalled, 2026-12-25.)"""
+    awaited coroutine" on a loop that had been stalled.)"""
     fut: Future = Future()
 
     def start() -> None:
