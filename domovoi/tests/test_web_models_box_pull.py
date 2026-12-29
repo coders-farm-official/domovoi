@@ -67,6 +67,8 @@ useApiObject = (p, o) => (p === '/api/models/installed'
 const list = useApiList;
 useApiList = (p, o) => (p === '/api/models/jobs'
   ? { ...list(p, o), refresh: refreshJobs, reread: rereadJobs } : list(p, o));
+// data.js's wording for a refused action (data.js isn't loaded here).
+globalThis.mutationErrorText = (e, verb) => (e && e.loginPrompted ? null : verb + ' failed: ' + e.message);
 setInterval = (fn, ms) => { if (ms === 3000) __n.tick = fn; return ms; };
 clearInterval = (id) => { if (id === 3000) __n.tick = null; };
 """
