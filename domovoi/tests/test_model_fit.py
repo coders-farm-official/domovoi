@@ -235,7 +235,7 @@ async def test_three_turns_are_noticed_fixed_and_said_once(house, helper, monkey
     # A day on, the ordinary rules decide again.
     head._no_fit = (head._no_fit[0], head._no_fit[1] - model_slots.NO_FIT_SEC - 1)
     await head.check(_m(server_slots=1, loaded={}, mem_total_mib=128 * GIB, mem_available_mib=90 * GIB))
-    assert head.decision.reason != "models_dont_fit"
+    assert head.decision.reason != "models_dont_fit" and head.decision.slots == 1
 
 
 async def test_the_house_check_offers_the_smaller_router(house, monkeypatch) -> None:

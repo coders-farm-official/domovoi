@@ -1047,9 +1047,16 @@ class Headroom:
             if await model_fit.confirmed():
                 self._no_fit = (fit_sig, time.monotonic())
             held = self._no_fit
-            if held and held[0] == fit_sig and time.monotonic() - held[1] < NO_FIT_SEC:
-                d = Decision(1, "models_dont_fit",
-                             "1 at a time: the graphics card can't hold both voice models with more")
+            if held and held[0] == fit_sig:
+                both_on_card = len(m.loaded) == 2 and all(
+                    s > 0 and v >= GPU_RESIDENT_SHARE * s for s, v in m.loaded.values())
+                if time.monotonic() - held[1] < NO_FIT_SEC:
+                    d = Decision(1, "models_dont_fit",
+                                 "1 at a time: the graphics card can't hold both voice models with more")
+                elif d.slots > known and not both_on_card:
+                    # Once they didn't fit, only seeing both on the card
+                    # raises the number again.
+                    d = Decision(known, "ok", _plural(known))
         self.decision = d
         self.checked_at = _now_iso()
         if first and known is not None:

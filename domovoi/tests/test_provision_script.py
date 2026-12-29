@@ -346,11 +346,13 @@ def test_a_card_that_cant_hold_both_voice_models_answers_one_at_a_time(tmp_path)
     (2000, False, "", False, False, False),    # a card too small to matter
     (8704, True, "std", False, False, False),  # an existing house keeps its model
     (8704, True, "floor", False, False, False),  # one it chose itself isn't ours
-    (8704, True, "std", True, False, True),    # the .env this run is writing
+    (8704, True, "std", True, True, True),     # the .env this run is writing
+    (8704, True, "std", True, False, False),   # ... for a card that didn't ask
     (8704, True, "floor", False, True, True),  # our choice stays on a re-run
     ("", True, "floor", False, True, True),    # ... with nvidia-smi silent
     (20000, True, "floor", False, True, True),  # ... or a bigger card
     (8704, True, "std", False, True, False),   # the household picked the standard one
+    (8704, True, "other", False, True, False),  # ... or another
 ])
 def test_only_a_new_install_takes_the_smaller_router(tmp_path, usable, env_file, current, creating, mark, small):
     script = SCRIPT.read_text(encoding="utf-8")
