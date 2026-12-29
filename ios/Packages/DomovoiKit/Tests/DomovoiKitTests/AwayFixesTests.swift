@@ -38,6 +38,8 @@ func awayModel(_ house: FakeAwayHouse, keys: AwayKeyStore = AwayKeyStore(), call
     let transport = FakeAwayTransport(house: house)
     let api = AwayEnrolApi(deviceID: { "ios-1" }, identity: { AwayTestIdentity.publicKey }) { m, p, b, h throws(DomovoiError) in
         await hold?(m, p)
+        // A real URLSession call fails in a cancelled task; so does this one.
+        if m == "DELETE", Task.isCancelled { throw DomovoiError.noServer }
         return try calls.call(m, p, b, h)
     }
     let m = AwayModel(keys: keys, api: api, transport: transport, version: "1.5.0", server: { home },
