@@ -673,7 +673,11 @@ public final class AppContainer: Sendable {
         // outbox's messages stay.
         awayKeys.keysRemoved = { awayCopy.forget() }
         // The house turning chat from away off empties the copy too (the keys stay).
-        awayKeys.houseAwayOff = { _ in awayCopy.forget() }
+        // Only the house the copy is for: a late `away_off` from a stale session
+        // of another house (``AwayModel/connectionClosed``) leaves it alone.
+        awayKeys.houseAwayOff = { house in
+            if ServerCredentials.normalize(house) == ServerCredentials.normalize(store.serverURL) { awayCopy.forget() }
+        }
         // Expired messages go at launch, even if Chat is never opened.
         awayKept.submit { $0.purge() }
         // The copy's own purge runs once the signed-in person is known (``attachAwayCopyPerson(_:)``).

@@ -366,6 +366,17 @@ final class AwayChatCopyTests: XCTestCase {
         await assertWiped(r, "away_off on a recheck at home")
     }
 
+    /// An `away_off` heard from another house (a stale session's late goodbye) leaves this
+    /// house's copy alone; one from this house wipes it.
+    func testAnAwayOffFromAnotherHouseLeavesTheCopyAlone() async throws {
+        let r = await savedRig()
+        r.keys.houseAwayOff?("http://192.168.1.99:6369")
+        await r.copy.submit { _ in () }.value
+        XCTAssertNotNil(r.copy.load(Self.server), "another house's word does not wipe this one's copy")
+        r.keys.houseAwayOff?(Self.server)
+        await assertWiped(r, "away_off from this house")
+    }
+
     /// A status that says the house is on leaves the copy alone (M1 must not over-wipe).
     func testTheHouseSayingOnLeavesTheCopy() async throws {
         let house = FakeAwayHouse()
