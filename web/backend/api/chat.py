@@ -145,6 +145,7 @@ from domovoi import off_switches, router as core_router
 from domovoi import typed_chat
 from domovoi.handlers.shared import house_names
 from domovoi.away import keys as away_keys
+from domovoi.signin_first import SignInBeforeBodyRoute
 from domovoi.voice_identifier import speaker_is_confident
 from domovoi.doc_qa import headsup as _headsup
 from web.backend.api import chat_doc_jobs as _jobs
@@ -162,7 +163,7 @@ from web.backend.domovoi_client import auth_forward_headers, domovoi_url, get_ca
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/chat", tags=["chat"])
+router = APIRouter(prefix="/api/chat", tags=["chat"], route_class=SignInBeforeBodyRoute)
 
 DEVICE = [Depends(require_device)]
 READ = [Depends(require_device_read)]

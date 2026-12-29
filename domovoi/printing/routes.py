@@ -34,10 +34,11 @@ from pydantic import BaseModel, Field
 from domovoi import admin_auth
 from domovoi.admin_auth import require_admin_mutation, require_device, require_device_read
 from domovoi.printing import devices, discovery, jobs, lan_target, scans, store
+from domovoi.signin_first import SignInBeforeBodyRoute
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(tags=["printing"])
+router = APIRouter(tags=["printing"], route_class=SignInBeforeBodyRoute)
 READ = [Depends(require_device_read)]
 DEVICE = [Depends(require_device)]
 ADMIN = [Depends(require_admin_mutation)]

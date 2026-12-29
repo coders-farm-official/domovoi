@@ -99,6 +99,7 @@ from domovoi.admin_auth import (
     require_device_after_setup,
     require_device_read,
 )
+from domovoi.signin_first import SignInBeforeBodyRoute
 from web.backend.api import listing_cache
 from web.backend.api.csrf_guard import require_requested_with
 from web.backend.api.files_security import core_library, safe_join
@@ -106,7 +107,7 @@ from web.backend.db import session_scope
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/phone-backup", tags=["phone-backup"])
+router = APIRouter(prefix="/api/phone-backup", tags=["phone-backup"], route_class=SignInBeforeBodyRoute)
 
 GiB = 1024 ** 3
 MiB = 1024 ** 2

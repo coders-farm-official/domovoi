@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from domovoi import egress, executors, net_safety
 from domovoi.auth import require_admin
+from domovoi.signin_first import SignInBeforeBodyRoute
 from domovoi.transport_guard import PLUGIN_ZIP_MAX_BYTES
 from domovoi.plugins_runtime import registry as reg
 from domovoi.plugins_runtime import tree_hash
@@ -2218,7 +2219,7 @@ def _kept_migrations(
 
 # ─── the admin HTTP surface (§3.2/§7.3 gated list) ──────────────────────────
 
-plugins_admin_router = APIRouter(tags=["plugins-admin"])
+plugins_admin_router = APIRouter(tags=["plugins-admin"], route_class=SignInBeforeBodyRoute)
 
 
 def _install_error_response(e: InstallError) -> HTTPException:

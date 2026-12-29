@@ -2125,6 +2125,11 @@ async def tune(...): ...
 async def bulk_import(...): ...
 ```
 
+A request body sent to a plugin's route (`/v1/plugins/<slug>/...`, or the
+dashboard's `/api/plugins/<slug>/...`) can be at most 1 MiB, unless the
+owner raised `MAX_REQUEST_BYTES`; a bigger one, a file from your page
+included, is answered `413`.
+
 **Which tier.** Match the core's own split (the tier tables in
 [SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#the-tiers)):
 

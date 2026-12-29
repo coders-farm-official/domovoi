@@ -12,12 +12,16 @@ import re
 
 import httpx
 import pytest
+from fastapi import params
 from httpx import ASGITransport, AsyncClient
 
+from domovoi import admin_auth
 from domovoi import transport_guard as tg
+from domovoi.auth import require_admin
 from domovoi.main import app as core_app
 from domovoi.plugins_runtime import installer
-from domovoi.tests.auth_testkit import bearer, install_fake_db, web_app
+from domovoi.signin_first import SignInBeforeBodyRoute, sign_in_gates
+from domovoi.tests.auth_testkit import COOKIE, bearer, install_fake_db, web_app
 from domovoi.tests.route_walk import iter_route_contexts
 from web.backend import middleware as mw
 from web.backend.api import plugins as plugins_api
@@ -163,20 +167,140 @@ def _body_routes():
     return sorted(set(found))
 
 
-@pytest.mark.parametrize(
-    "path",
-    ["/api/plugins/install", "/api/plugins/{slug}/upgrade", "/v1/plugins/install",
-     "/v1/plugins/{slug}/upgrade", "/api/chat/doc-jobs"],
-)
-def test_these_uploads_are_read_only_after_the_sign_in(path) -> None:
-    """A File()/Form() parameter has FastAPI read the body before any
-    dependency runs: under a big limit, that is anyone's body."""
-    found = [
-        rc for app in (core_app, web_app) for rc in iter_route_contexts(app.routes)
-        if getattr(rc, "path", None) == path and "POST" in (getattr(rc, "methods", None) or ())
-    ]
-    assert len(found) == 1
-    assert not found[0].dependant.body_params
+#: Gates that refuse before the first-run admin setup too; the others keep
+#: the pre-setup LAN grace.
+_CLOSED_BEFORE_SETUP = {require_admin, admin_auth.require_admin_security, admin_auth.require_device_after_setup}
+
+#: Every path a limit table names.
+_PREFIXES = sorted({p for p, _ in tg.UPLOAD_LIMITS} | {p for p, _ in mw.BODY_LIMITS})
+
+
+def _concrete(path: str) -> str:
+    return re.sub(r"\{[^}]+\}", "abc", path)
+
+
+def _spelled_under(template: str, prefix: str) -> str | None:
+    """``template`` asked so that it lies under ``prefix``: a path parameter
+    takes the prefix's own word. None when no spelling gets there."""
+    have, want = template.strip("/").split("/"), prefix.strip("/").split("/")
+    out: list[str] = []
+    for i, word in enumerate(want):
+        if i >= len(have):
+            if not have[-1].endswith(":path}"):
+                return None
+            out.append(word)
+        elif have[i].endswith(":path}"):
+            return "/" + "/".join(out + want[i:])
+        elif have[i].startswith("{") or have[i] == word:
+            out.append(word)
+        else:
+            return None
+    return "/" + "/".join(out + [_concrete(s) for s in have[len(want):]])
+
+
+def _raised_limit_routes():
+    """``(app, method, path, asked, route, dependant)`` for every write some
+    spelling of which has a body limit above the ordinary one, from the
+    apps' own route tables."""
+    out = []
+    for app in (core_app, web_app):
+        for rc in iter_route_contexts(app.routes):
+            path = getattr(rc, "path", None)
+            dependant = getattr(rc, "dependant", None)
+            if not path or dependant is None:
+                continue
+            spellings = [_concrete(path)] + [s for p in _PREFIXES if (s := _spelled_under(path, p))]
+            for method in sorted((getattr(rc, "methods", None) or set()) & {"POST", "PUT", "PATCH", "DELETE"}):
+                for asked in spellings:
+                    if tg.body_limit_for(asked, method) > tg.default_body_limit():
+                        route = getattr(rc, "original_route", None) or getattr(rc, "route", rc)
+                        out.append((app, method, path, asked, route, dependant))
+                        break
+    return out
+
+
+RAISED = _raised_limit_routes()
+
+
+def _proxies_to_the_core(path: str, dependant) -> bool:
+    """The web plugin proxy has no sign-in dependency: it holds a big body
+    only for an admin (the proxy tests above)."""
+    return path.startswith("/api/plugins/") and dependant.call.__module__ == plugins_api.__name__
+
+
+def test_every_route_with_a_raised_limit_asks_who_is_calling_first() -> None:
+    """A new route under a raised limit needs a sign-in gate, and, when
+    FastAPI reads its body (File(), Form(), a model), the route class that
+    runs the gate before that (domovoi/signin_first.py)."""
+    found = {(method, asked) for _, method, _, asked, _, _ in RAISED}
+    assert {("POST", "/api/chat/documents"), ("POST", "/api/files/upload"), ("POST", "/v1/print/jobs"),
+            ("PATCH", "/api/voices/piper"), ("PATCH", "/api/wake-words/import"),
+            ("POST", "/v1/plugins/install/uninstall")} <= found
+    missed = []
+    for _, method, path, _, route, dependant in RAISED:
+        if _proxies_to_the_core(path, dependant):
+            assert not dependant.body_params, path
+            continue
+        if not list(sign_in_gates(dependant)):
+            missed.append(f"{method} {path}: no sign-in gate")
+        elif dependant.body_params and not (
+            isinstance(route, SignInBeforeBodyRoute) and list(sign_in_gates(route.dependant))
+        ):
+            missed.append(f"{method} {path}: its body is read before the gate")
+    assert missed == []
+
+
+def _two_mib_body(dependant) -> tuple[str, bytes]:
+    """A body the route would read: a form for a File()/Form() route (sent
+    as anything else, Starlette takes it for an empty form and reads nothing)."""
+    filler = b"z" * (2 * MB)
+    if not any(isinstance(p.field_info, params.Form) for p in dependant.body_params):
+        return "application/json", filler
+    head = b'--edge\r\nContent-Disposition: form-data; name="file"; filename="a.bin"\r\n\r\n'
+    return "multipart/form-data; boundary=edge", head + filler + b"\r\n--edge--\r\n"
+
+
+async def _ask(app, method: str, path: str, dependant, headers: dict, cookies: dict | None) -> tuple[int, int]:
+    """``(status, body bytes the app took)``."""
+    read = 0
+
+    async def counting(scope, receive, send):
+        async def counted():
+            nonlocal read
+            message = await receive()
+            if message.get("type") == "http.request":
+                read += len(message.get("body") or b"")
+            return message
+
+        await app(scope, counted, send)
+
+    kind, body = _two_mib_body(dependant)
+    async with AsyncClient(transport=ASGITransport(app=counting), base_url="http://test", cookies=cookies) as c:
+        r = await c.request(method, path, content=body,
+                            headers={**BROWSER, "Content-Type": kind, **headers})
+    return r.status_code, read
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["nobody", "a wrong token", "only the cookie", "before setup"])
+async def test_a_refused_caller_s_body_is_never_read(caller, monkeypatch) -> None:
+    failed = []
+    for app, method, path, asked, _, dependant in RAISED:
+        gates = set(sign_in_gates(dependant))
+        if _proxies_to_the_core(path, dependant):
+            continue
+        if caller == "only the cookie" and gates == {admin_auth.require_device_read}:
+            continue  # a cookie passes this read gate
+        if caller == "before setup" and not gates & _CLOSED_BEFORE_SETUP:
+            continue
+        install_fake_db(monkeypatch, admin=caller != "before setup", sessions={"admin-token"},
+                        device_token="house-token")
+        headers = bearer("wrong") if caller == "a wrong token" else {}
+        cookies = {COOKIE: "admin-token"} if caller == "only the cookie" else None
+        status, read = await _ask(app, method, asked, dependant, headers, cookies)
+        if status not in (401, 403, 429, 501) or read:
+            failed.append(f"{method} {asked}: {status}, {read} bytes read")
+    assert failed == []
 
 
 def test_every_upload_route_has_a_limit_of_its_own() -> None:
@@ -184,7 +308,7 @@ def test_every_upload_route_has_a_limit_of_its_own() -> None:
     ``transport_guard.UPLOAD_LIMITS`` (or ``POST_UPLOAD_LIMITS`` when its
     path has a name in the middle), or a reason in ``SMALL_ON_PURPOSE``.
     Before raising a limit, see that the route reads its body after its
-    sign-in check (the test above)."""
+    sign-in check (the tests above)."""
     routes = _body_routes()
     # The walk found the routes it is about (route_walk.py: never vacuous).
     assert ("POST", "/api/plugins/{slug}/upgrade") in routes

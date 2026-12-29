@@ -60,6 +60,7 @@ from domovoi.admin_auth import (
 )
 from domovoi import wake_clip_quality as wq
 from domovoi import wake_default, wake_model_card, wake_test
+from domovoi.signin_first import SignInBeforeBodyRoute
 from web.backend.api.files_security import os_error_detail
 from domovoi.config import settings
 from domovoi.db.repositories import WakeWordsRepository
@@ -78,7 +79,7 @@ from web.backend.domovoi_client import (
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/wake-words", tags=["wake-words"])
+router = APIRouter(prefix="/api/wake-words", tags=["wake-words"], route_class=SignInBeforeBodyRoute)
 
 
 class WakeWord(BaseModel):
