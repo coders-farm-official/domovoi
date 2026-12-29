@@ -178,4 +178,20 @@ class AwayQuietTryTest {
             assertEquals(null, shown(s.link.value, note))
         }
     }
+
+    @Test(timeout = 30_000) fun aRefusalSayingAwayOffIsTheSameAsItsByeAndLeavesTheOutbox() = runBlocking {
+        FakeHouse { c ->
+            while (true) {
+                val m = c.next(3_000) ?: break
+                c.send(AwayWire.ERR, m.req, """{"code":"away_off","detail":"off"}""")
+            }
+        }.use { house ->
+            val t = Flaky(house).also { it.down = false }
+            val silences = mutableListOf<Pair<String, String?>>()
+            val s = AwaySession(t, { enrolment(house) }, "1.5.0", scope, onSilence = { server, code -> silences += server to code })
+            s.acquire()
+            assertFalse(s.lightCheck())
+            assertEquals(1, silences.count { it.second == "away_off" })
+        }
+    }
 }
