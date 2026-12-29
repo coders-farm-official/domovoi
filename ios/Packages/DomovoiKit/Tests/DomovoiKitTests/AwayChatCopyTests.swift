@@ -10,6 +10,10 @@ import XCTest
 final class AwayChatCopyTests: XCTestCase {
 
     nonisolated static let server = "http://192.168.1.20:6369"
+    /// Typed, so the clock sums below stay quick for the type checker.
+    nonisolated static let minute: Int64 = 60 * 1000
+    nonisolated static let hour: Int64 = 60 * minute
+    nonisolated static let day: Int64 = 24 * hour
     typealias ManualWaits = AwayRetryTests.ManualWaits
 
     /// A house that answers a list and a history while `up`, and can't be reached otherwise.
@@ -179,7 +183,7 @@ final class AwayChatCopyTests: XCTestCase {
         _ = await awaitSaved(first) { $0.open != nil && $0.archived != nil && $0.chat(5) != nil }
         first.model.stop()
 
-        phone.clock += 5 * 60 * 1000
+        phone.clock += 5 * Self.minute
         let down = onlineLink()
         down.up = false
         let r = relaunch(phone, link: down)
@@ -427,7 +431,7 @@ final class AwayChatCopyTests: XCTestCase {
     func testACopyOlderThanSevenDaysIsDropped() async throws {
         let r = await savedRig()
         XCTAssertEqual(AwayChatCopy.keepDays, 7)
-        r.phone.clock += (AwayChatCopy.keepDays + 1) * 24 * 60 * 60 * 1000
+        r.phone.clock += (AwayChatCopy.keepDays + 1) * Self.day
         await assertWiped(r, "expired")
     }
 
@@ -515,10 +519,11 @@ final class AwayChatCopyTests: XCTestCase {
         let quiet = onlineLink(); quiet.up = false
         let r = rig(link: quiet)
         XCTAssertTrue(r.copy.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "shopping")]), wipesSeen: r.copy.wipes))
-        r.phone.clock -= 40 * 24 * 60 * 60 * 1000   // the clock was set back a long way
+        let day: Int64 = 24 * 60 * 60 * 1000
+        r.phone.clock -= 40 * day   // the clock was set back a long way
         let snap = r.copy.load(Self.server)
         XCTAssertNotNil(snap, "a stamp from the future counts as now: not expired")
-        r.phone.clock += 40 * 24 * 60 * 60 * 1000 + 8 * 24 * 60 * 60 * 1000
+        r.phone.clock += 48 * day
         XCTAssertNil(r.copy.load(Self.server))
     }
 
@@ -730,7 +735,7 @@ final class AwayChatCopyTests: XCTestCase {
         XCTAssertTrue(c.saveChat(Self.server, id: 5, msgs, wipesSeen: c.wipes))
         XCTAssertTrue(c.saveChat(Self.server, id: 6, msgs, wipesSeen: c.wipes))
         // Chat 5 is deleted at the house; the open list is read alone, long after the archived one.
-        phone.clock += 60 * 60 * 1000
+        phone.clock += Self.hour
         XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(6, "b")]), wipesSeen: c.wipes))
         XCTAssertNotNil(c.load(Self.server)?.chat(5), "kept until the archived list says where it went")
         phone.clock += 1000
@@ -746,12 +751,12 @@ final class AwayChatCopyTests: XCTestCase {
         let msgs = ChatMessageList(messages: [Self.said(1, "user", "private words")])
         XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a"), Self.chat(6, "b")]), wipesSeen: c.wipes))
         XCTAssertTrue(c.saveChat(Self.server, id: 5, msgs, wipesSeen: c.wipes))
-        phone.clock += 60 * 60 * 1000
+        phone.clock += Self.hour
         XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(6, "b")]), wipesSeen: c.wipes))
-        phone.clock += 23 * 60 * 60 * 1000
+        phone.clock += 23 * Self.hour
         XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(6, "b")]), wipesSeen: c.wipes))
         XCTAssertNotNil(c.load(Self.server)?.chat(5), "23 hours after it was first missed: still kept")
-        phone.clock += 2 * 60 * 60 * 1000
+        phone.clock += 2 * Self.hour
         XCTAssertNil(c.load(Self.server)?.chat(5), "past 24 hours it is not even read back")
         XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(6, "b")]), wipesSeen: c.wipes))
         XCTAssertNil(c.load(Self.server)?.chat(5))
@@ -857,16 +862,16 @@ final class AwayChatCopyTests: XCTestCase {
         let msgs = ChatMessageList(messages: [Self.said(1, "user", "private words")])
         XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a"), Self.chat(6, "b")]), wipesSeen: c.wipes))
         XCTAssertTrue(c.saveChat(Self.server, id: 5, msgs, wipesSeen: c.wipes))
-        phone.clock += 60 * 60 * 1000
+        phone.clock += Self.hour
         XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(6, "b")]), wipesSeen: c.wipes))
         XCTAssertTrue(try XCTUnwrap(plainFile(phone)).contains("private words"), "kept while orphaned for less than a day")
-        phone.clock += 25 * 60 * 60 * 1000
+        phone.clock += 25 * Self.hour
         XCTAssertNil(c.load(Self.server)?.chat(5))
         let after = try XCTUnwrap(plainFile(phone))
         XCTAssertFalse(after.contains("private words"), "gone from the decrypted file after a day")
         XCTAssertTrue(after.contains("\"b\""), "what is still live stays")
         // Everything expired: the file itself goes.
-        phone.clock += 8 * 24 * 60 * 60 * 1000
+        phone.clock += 8 * Self.day
         XCTAssertNil(c.load(Self.server))
         XCTAssertFalse(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
     }
