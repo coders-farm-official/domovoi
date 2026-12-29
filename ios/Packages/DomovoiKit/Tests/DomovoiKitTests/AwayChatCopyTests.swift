@@ -302,21 +302,77 @@ final class AwayChatCopyTests: XCTestCase {
         await assertWiped(r, "another house became the active one")
     }
 
+    /// The house's own `revoked` goodbye, heard by the real ``AwayModel`` over
+    /// the same key store the container wired (not `houseGone` called by hand).
     func testTheHouseSayingRevokedWipesIt() async throws {
-        let r = await savedRig()
-        r.keys.houseGone?(Self.server)   // what a `revoked` goodbye runs (AwayModel.connectionClosed)
+        let house = FakeAwayHouse { m in
+            m.json["op"] as? String == "away.leave" ? [(.houseBye, 0, #"{"code":"revoked"}"#, false)] : []
+        }
+        let phone = Phone()
+        let keys = AwayKeyStore(items: phone.awayKeychain)
+        let enrolment = await fakeEnrolment(house: house, server: Self.server)
+        XCTAssertTrue(keys.keep(enrolment))
+        let r = rig(phone, link: onlineLink(), keys: keys)
+        r.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(r) { $0.open != nil && $0.chat(5) != nil }
+        r.model.stop()
+        let (m, _) = awayModel(house, keys: keys)
+        m.controller.homeChanged(atHome: false)
+        await m.turnOff()
         await assertWiped(r, "revoked")
+        XCTAssertNil(keys.enrolment, "the keys went with it")
     }
 
-    func testASaveRightAfterAWipeIsReadable() async throws {
-        let quiet = onlineLink(); quiet.up = false
-        let r = rig(link: quiet)
+    /// A removal that fails once leaves the file; the key goes with it unless
+    /// a save was made after the wipe. `background` queues the second half, so
+    /// a save can come in between.
+    private func stuckRig(_ phone: Phone, failures: Int = 1) -> (AwayChatCopy, KeychainAwayKeptSealer) {
+        let left = Locked(failures)
+        let sealer = KeychainAwayKeptSealer(items: phone.copyKeychain)
+        let copy = AwayChatCopy(
+            dir: phone.dirCopy, sealer: sealer, binding: { _ in "b" }, clock: { [phone] in phone.clock },
+            background: true,
+            removeFile: { url in
+                let skip = left.withLock { (n: inout Int) -> Bool in
+                    if url.lastPathComponent == "copy", n > 0 { n -= 1; return true }
+                    return false
+                }
+                if skip { return }
+                try? FileManager.default.removeItem(at: url)
+            }
+        )
+        return (copy, sealer)
+    }
+
+    func testASaveRightAfterAWipeThatLeftTheFileStuckKeepsItsKey() async throws {
+        let phone = Phone()
+        let (copy, _) = stuckRig(phone)
         let list = ChatThreadList(threads: [Self.chat(5, "shopping")])
-        XCTAssertTrue(r.copy.saveList(Self.server, archived: false, list, wipesSeen: r.copy.wipes))
-        r.copy.forget()
-        XCTAssertTrue(r.copy.saveList(Self.server, archived: false, list, wipesSeen: r.copy.wipes))
-        await r.copy.submit { _ in () }.value
-        XCTAssertEqual(r.copy.load(Self.server)?.open?.threads.map(\.title), ["shopping"], "the fresh copy kept its key")
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, list, wipesSeen: copy.wipes))
+        // Hold the queue so the wipe's second half waits behind this.
+        let gate = DispatchSemaphore(value: 0)
+        copy.submit { _ in _ = gate.wait(timeout: .now() + 20) }
+        copy.forget()   // the file is stuck (removal failed once); finishWipe is queued
+        XCTAssertTrue(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path), "stuck")
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, list, wipesSeen: copy.wipes), "a save after the wipe")
+        gate.signal()
+        await copy.submit { _ in () }.value
+        XCTAssertEqual(copy.load(Self.server)?.open?.threads.map(\.title), ["shopping"],
+                       "finishWipe saw a newer write and left the key alone")
+    }
+
+    func testAWipeThatLeftTheFileStuckDropsTheKeyAndTheFile() async throws {
+        let phone = Phone()
+        let (copy, sealer) = stuckRig(phone)
+        let list = ChatThreadList(threads: [Self.chat(5, "shopping")])
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, list, wipesSeen: copy.wipes))
+        let bytes = try Data(contentsOf: phone.dirCopy.appendingPathComponent("copy"))
+        copy.forget()
+        await copy.submit { _ in () }.value
+        XCTAssertFalse(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
+        XCTAssertNil(copy.load(Self.server))
+        // The key is gone: what was on disk can't be opened any more.
+        XCTAssertThrowsError(try sealer.open(bytes, context: AwayChatCopy.sealContext(house: ServerCredentials.normalize(Self.server), binding: "b")))
     }
 
     func testACopyReadBeforeAWipeIsNeverShownAfterIt() async throws {
@@ -513,14 +569,75 @@ final class AwayChatCopyTests: XCTestCase {
 
     func testAnyChangeOfThePersonWipesAtOnce() {
         let watch = AwayCopyPersonWatch()
-        func who(_ id: Int?, ann: Int = 0, admin: Bool = false) -> PersonIdentity {
-            PersonIdentity(server: Self.server, personID: id, admin: admin, ownerAnnouncements: ann)
+        func who(_ id: Int?, ann: Int = 0, admin: Bool = false, server: String = AwayChatCopyTests.server) -> PersonIdentity {
+            PersonIdentity(server: server, personID: id, admin: admin, ownerAnnouncements: ann)
         }
         XCTAssertFalse(watch.moved(to: who(7)), "the first one only sets the baseline")
         XCTAssertFalse(watch.moved(to: who(7, admin: true)), "an admin sign-in is not another person")
+        XCTAssertFalse(watch.moved(to: who(7, ann: 1)), "the house repeating who owns the phone moves nothing")
+        XCTAssertFalse(watch.moved(to: who(7, ann: 2)), "nor an echo")
         XCTAssertTrue(watch.moved(to: who(8)), "another person is picked")
         XCTAssertTrue(watch.moved(to: who(nil)), "the person signs out")
-        XCTAssertTrue(watch.moved(to: who(nil, ann: 1)), "the house moved the phone's owner")
+        XCTAssertFalse(watch.moved(to: who(8)), "nobody to somebody is not a wipe: the file's binding covers it")
+        XCTAssertFalse(watch.moved(to: who(8, server: "http://192.168.1.30:6369")), "another house sets a baseline")
+    }
+
+    // MARK: the shell's own observer
+
+    private func shellWithCopy(person: Int?) -> (ShellModel, DeviceOwnerBook, Phone, AwayChatCopy) {
+        let phone = Phone()
+        let keys = AwayKeyStore(items: phone.awayKeychain)
+        _ = phone.enrol(keys)
+        let copy = AwayChatCopy(dir: phone.dirCopy, sealer: KeychainAwayKeptSealer(items: phone.copyKeychain),
+                                clock: { [phone] in phone.clock })
+        let store = InMemoryShellStore(serverURL: Self.server, token: "household-abc")
+        let container = AppContainer(store: store, vault: TokenVault(items: InMemoryKeychain()), lock: HouseholdLock(),
+                                     clock: { 0 }, configuration: StubURLProtocol.session(timeout: 1),
+                                     awayKeys: keys, awayCopy: copy)
+        let book = DeviceOwnerBook(place: SavedStateBox(), vault: ClaimKeyVault(items: InMemoryKeychain()))
+        if let person {
+            book.rememberDeviceOwner(DeviceOwner(id: person, name: "Alex", claimedAt: "2026-11-01T00:00:00Z"),
+                                     claimKey: "alex-key-AAAAAAAAA", for: Self.server)
+        }
+        let shell = ShellModel(
+            container: container,
+            deviceSelf: { DeviceSelf(deviceID: "ios-1", name: "iPhone", userAgent: "ua") },
+            listeners: PlayerListenerStore(place: SavedStateBox()), owners: book, serverAnsweredAtStart: true
+        )
+        return (shell, book, phone, copy)
+    }
+
+    func testAColdStartWithAStoredOwnerNeverWipesTheCopy() async throws {
+        // Launch: the scope first carries the house with nobody read yet ...
+        let (shell, book, phone, copy) = shellWithCopy(person: nil)
+        shell.personIdentityMayHaveMoved()
+        XCTAssertNil(shell.container.personScope.current.personID)
+        XCTAssertFalse(shell.container.personScope.current.server.isEmpty)
+        // ... then the owner the phone stored is read (the binding is that person's).
+        book.rememberDeviceOwner(DeviceOwner(id: 3, name: "Alex", claimedAt: "2026-11-01T00:00:00Z"),
+                                 claimKey: "alex-key-AAAAAAAAA", for: Self.server)
+        let list = ChatThreadList(threads: [Self.chat(5, "shopping")])
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, list, wipesSeen: copy.wipes))
+        let wipes = copy.wipes
+        shell.ownersChanged()
+        XCTAssertEqual(shell.container.personScope.current.personID, 3, "the scope did move, through the shell's observer")
+        XCTAssertEqual(copy.wipes, wipes, "reading the stored owner is not a person change")
+        XCTAssertEqual(copy.load(Self.server)?.open?.threads.map(\.title), ["shopping"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
+    }
+
+    func testARealSignOutWipesTheCopyThroughTheShellsObserver() async throws {
+        let (shell, book, phone, copy) = shellWithCopy(person: 3)
+        let list = ChatThreadList(threads: [Self.chat(5, "shopping")])
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, list, wipesSeen: copy.wipes))
+        shell.personIdentityMayHaveMoved()   // 3 is the person signed in
+        XCTAssertEqual(shell.container.personScope.current.personID, 3)
+        let wipes = copy.wipes
+        book.rememberDeviceOwner(nil, claimKey: nil, for: Self.server)
+        shell.ownersChanged()
+        XCTAssertNil(shell.container.personScope.current.personID)
+        XCTAssertEqual(copy.wipes, wipes + 1, "signed out: wiped")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
     }
 
     func testTheLineWaitsForTheLinkOrAFailedReadNotTheFirstFetch() async throws {
@@ -562,6 +679,104 @@ final class AwayChatCopyTests: XCTestCase {
         let t = AwayCopyThread(Self.chat(5, "secret title"))
         let m = AwayCopyMessage(Self.said(1, "user", "secret words"))
         XCTAssertFalse("\(t) \(m) \(String(reflecting: m))".contains("secret"))
+    }
+
+    // MARK: orphans, moves
+
+    private func seededCopy(_ phone: Phone) -> AwayChatCopy {
+        AwayChatCopy(dir: phone.dirCopy, sealer: KeychainAwayKeptSealer(items: phone.copyKeychain),
+                     binding: { _ in "b" }, clock: { [phone] in phone.clock })
+    }
+
+    func testADeletedChatsTextGoesAtTheNextArchivedReadNotAfterAWeek() throws {
+        let phone = Phone()
+        let c = seededCopy(phone)
+        let msgs = ChatMessageList(messages: [Self.said(1, "user", "private words")])
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a"), Self.chat(6, "b")]), wipesSeen: c.wipes))
+        XCTAssertTrue(c.saveChat(Self.server, id: 5, msgs, wipesSeen: c.wipes))
+        XCTAssertTrue(c.saveChat(Self.server, id: 6, msgs, wipesSeen: c.wipes))
+        // Chat 5 is deleted at the house; the open list is read alone, long after the archived one.
+        phone.clock += 60 * 60 * 1000
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(6, "b")]), wipesSeen: c.wipes))
+        XCTAssertNotNil(c.load(Self.server)?.chat(5), "kept until the archived list says where it went")
+        phone.clock += 1000
+        XCTAssertTrue(c.saveList(Self.server, archived: true, ChatThreadList(), wipesSeen: c.wipes))
+        let snap = try XCTUnwrap(c.load(Self.server))
+        XCTAssertNil(snap.chat(5), "gone at the archived read")
+        XCTAssertNotNil(snap.chat(6))
+    }
+
+    func testAnOrphanedChatsTextGoesAfterADayWithoutAnArchivedRead() throws {
+        let phone = Phone()
+        let c = seededCopy(phone)
+        let msgs = ChatMessageList(messages: [Self.said(1, "user", "private words")])
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a"), Self.chat(6, "b")]), wipesSeen: c.wipes))
+        XCTAssertTrue(c.saveChat(Self.server, id: 5, msgs, wipesSeen: c.wipes))
+        phone.clock += 60 * 60 * 1000
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(6, "b")]), wipesSeen: c.wipes))
+        phone.clock += 23 * 60 * 60 * 1000
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(6, "b")]), wipesSeen: c.wipes))
+        XCTAssertNotNil(c.load(Self.server)?.chat(5), "23 hours after it was first missed: still kept")
+        phone.clock += 2 * 60 * 60 * 1000
+        XCTAssertNil(c.load(Self.server)?.chat(5), "past 24 hours it is not even read back")
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(6, "b")]), wipesSeen: c.wipes))
+        XCTAssertNil(c.load(Self.server)?.chat(5))
+    }
+
+    func testMovingARowThatIsNotThereWritesNothing() throws {
+        let phone = Phone()
+        let c = seededCopy(phone)
+        XCTAssertFalse(c.moveThread(Self.server, id: 9, archived: true, wipesSeen: c.wipes))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path), "no file made for it")
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")]), wipesSeen: c.wipes))
+        let file = phone.dirCopy.appendingPathComponent("copy")
+        let before = try Data(contentsOf: file)
+        XCTAssertFalse(c.moveThread(Self.server, id: 9, archived: true, wipesSeen: c.wipes))
+        XCTAssertEqual(try Data(contentsOf: file), before, "the sealed file was not rewritten")
+    }
+
+    /// A home model on the rig's container, with the PATCH answering `status`.
+    private func archiveAtHome(status: Int, seed: Rig) async throws -> AwayCopySnapshot? {
+        StubURLProtocol.dispatch { request in
+            let items = URLComponents(url: request.url ?? URL(fileURLWithPath: "/"), resolvingAgainstBaseURL: false)
+            let path = items?.path ?? ""
+            let challenge = items?.queryItems?.first { $0.name == "challenge" }?.value
+            switch (request.httpMethod ?? "GET", path) {
+            case ("GET", "/api/health"): return .json((try? TestIdentity.real.healthBody(challenge: challenge)) ?? "{}")
+            case ("PATCH", _): return .json(status == 200 ? "{}" : #"{"detail":"no"}"#, status: status)
+            default: return .json(#"{"threads":[]}"#)
+            }
+        }
+        seed.store.trustServer(Self.server, identity: TestIdentity.real.pin)
+        let list = ChatThreadList(threads: [Self.chat(5, "shopping")])
+        XCTAssertTrue(seed.copy.saveList(Self.server, archived: false, list, wipesSeen: seed.copy.wipes))
+        XCTAssertTrue(seed.copy.saveList(Self.server, archived: true, ChatThreadList(), wipesSeen: seed.copy.wipes))
+        let home = ChatModel(in: seed.container, deviceID: "ios-1", pins: ChatPinBook(place: SavedStateBox()))
+        home.setArchived(ChatRow(id: "5", title: "shopping"), true)
+        try? await Task.sleep(for: .milliseconds(400))
+        await seed.copy.submit { _ in () }.value
+        return seed.copy.load(Self.server)
+    }
+
+    func testTheRowMovesOnlyOnceTheHouseHasTakenTheArchive() async throws {
+        let quiet = onlineLink(); quiet.up = false
+        let failed = try await archiveAtHome(status: 500, seed: rig(link: quiet))
+        XCTAssertEqual(failed?.open?.threads.map(\.id), [5], "the PATCH failed: nothing moved")
+        XCTAssertEqual(failed?.archived?.threads.map(\.id), [])
+        let ok = try await archiveAtHome(status: 200, seed: rig(link: quiet))
+        XCTAssertEqual(ok?.open?.threads.map(\.id), [])
+        XCTAssertEqual(ok?.archived?.threads.map(\.id), [5], "the house took it: moved")
+    }
+
+    func testAwayTheHouseTakesNoArchiveSoNothingMoves() async throws {
+        let r = await savedRig()
+        let wipes = r.copy.wipes
+        r.model.setArchived(ChatRow(id: "5", title: "shopping"), true)
+        try? await Task.sleep(for: .milliseconds(200))
+        await r.copy.submit { _ in () }.value
+        XCTAssertEqual(r.copy.wipes, wipes)
+        let snap = r.copy.load(Self.server)
+        XCTAssertTrue(snap?.open?.threads.contains { $0.id == 5 } == true, "away, the row stays where the house has it")
     }
 
     // MARK: 6. back online

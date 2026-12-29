@@ -133,6 +133,8 @@ public struct AwayCopyChat: Codable, Equatable, Sendable, CustomStringConvertibl
     public var messages: [AwayCopyMessage]
     public var aiOff: Bool?
     public var aiOffNotice: String?
+    /// When the chat was first found in neither list (deleted at the house?).
+    public var orphanedAt: Int64?
 
     public var list: ChatMessageList {
         ChatMessageList(messages: messages.map(\.message), thread: thread?.thread, aiOff: aiOff, aiOffNotice: aiOffNotice)
@@ -176,7 +178,8 @@ public final class AwayChatCopy: @unchecked Sendable {
     private let maxJSON: Int
     static let maxTitle = 200
     static let maxSnippet = 200
-    /// A copy this old is dropped, unread. Every successful fetch renews it.
+    /// Each list lives this long after its own save, and each chat's messages
+    /// this long after that chat was last read; a list read renews no chat.
     public static let keepDays: Int64 = 7
     public static let keepMs: Int64 = keepDays * 24 * 60 * 60 * 1000
 
@@ -232,6 +235,7 @@ public final class AwayChatCopy: @unchecked Sendable {
     private let log: @Sendable (String) -> Void
     private let background: Bool
     private let createFile: @Sendable (String, Data, [FileAttributeKey: Any]) -> Bool
+    private let removeFile: @Sendable (URL) -> Void
     private let bindingBox = Mutex<@Sendable (String) -> String?>({ _ in nil })
     /// Held around every file call (never around Keychain work).
     private let lock = NSLock()
@@ -250,8 +254,10 @@ public final class AwayChatCopy: @unchecked Sendable {
         maxJSONChars: Int = AwayChatCopy.maxJSONChars,
         createFile: @escaping @Sendable (String, Data, [FileAttributeKey: Any]) -> Bool = {
             FileManager.default.createFile(atPath: $0, contents: $1, attributes: $2)
-        }
+        },
+        removeFile: @escaping @Sendable (URL) -> Void = { try? FileManager.default.removeItem(at: $0) }
     ) {
+        self.removeFile = removeFile
         self.dir = dir
         self.sealer = sealer
         self.clock = clock
@@ -360,6 +366,7 @@ public final class AwayChatCopy: @unchecked Sendable {
         if let o = out.open, now - clamped(o.savedAt) > Self.keepMs { out.open = nil }
         if let a = out.archived, now - clamped(a.savedAt) > Self.keepMs { out.archived = nil }
         out.chats.removeAll { now - clamped($0.savedAt) > Self.keepMs }
+        out.chats.removeAll { $0.orphanedAt.map { now - min($0, now) >= Self.orphanMs } ?? false }
         return out
     }
 
@@ -376,21 +383,45 @@ public final class AwayChatCopy: @unchecked Sendable {
         saved.aiOffNotice = list.aiOffNotice
         return update(house, wipesSeen: wipesSeen) { snap in
             if archived { snap.archived = saved } else { snap.open = saved }
-            // A chat in neither list (deleted at the house) goes with its
-            // messages, but only once both lists come from the same pair of
-            // reads: a chat that was archived or unarchived is in the other
-            // list, which the second read of the pair is yet to bring.
-            guard let o = snap.open, let a = snap.archived,
-                  abs(o.savedAt - a.savedAt) <= Self.pairWindowMs else { return }
-            var ids = Set<Int64>()
-            for t in o.threads { ids.insert(t.id) }
-            for t in a.threads { ids.insert(t.id) }
-            snap.chats.removeAll { !ids.contains($0.id) }
+            // Both lists from one refresh (the second of the pair has landed):
+            // the archived read, or an open read that finds the archived one fresh.
+            var fresh = archived
+            if let o = snap.open, let a = snap.archived, abs(o.savedAt - a.savedAt) <= Self.pairWindowMs { fresh = true }
+            Self.pruneOrphans(&snap, now: stamp, bothListsFresh: fresh)
+            return true
         }
+    }
+
+    /// A chat in neither stored list was deleted at the house (or moved
+    /// between lists since one of them was read). Its messages go at the next
+    /// archived-list read (the second read of a refresh, so both lists are
+    /// fresh), or 24 hours after it was first found orphaned, whichever comes
+    /// first; one found in a list again is not orphaned.
+    static func pruneOrphans(_ snap: inout AwayCopySnapshot, now: Int64, bothListsFresh: Bool) {
+        var ids = Set<Int64>()
+        for t in snap.open?.threads ?? [] { ids.insert(t.id) }
+        for t in snap.archived?.threads ?? [] { ids.insert(t.id) }
+        var kept: [AwayCopyChat] = []
+        for var chat in snap.chats {
+            if ids.contains(chat.id) {
+                chat.orphanedAt = nil
+            } else if bothListsFresh {
+                continue
+            } else {
+                let since = min(chat.orphanedAt ?? now, now)
+                if now - since >= orphanMs { continue }
+                chat.orphanedAt = since
+            }
+            kept.append(chat)
+        }
+        snap.chats = kept
     }
 
     /// Two list reads this close are one refresh.
     static let pairWindowMs: Int64 = 5 * 60 * 1000
+
+    /// How long an orphaned chat's messages wait for an archived-list read.
+    static let orphanMs: Int64 = 24 * 60 * 60 * 1000
 
     /// The person archived or unarchived a chat: its row moves to the other
     /// list now, and its saved messages stay.
@@ -398,7 +429,7 @@ public final class AwayChatCopy: @unchecked Sendable {
     public func moveThread(_ house: String, id: Int64, archived: Bool, wipesSeen: Int) -> Bool {
         update(house, wipesSeen: wipesSeen) { snap in
             let from = archived ? snap.open : snap.archived
-            guard var row = from?.threads.first(where: { $0.id == id }) else { return }
+            guard var row = from?.threads.first(where: { $0.id == id }) else { return false }
             row.archived = archived
             if archived {
                 snap.open?.threads.removeAll { $0.id == id }
@@ -413,6 +444,7 @@ public final class AwayChatCopy: @unchecked Sendable {
                 list.threads.insert(row, at: 0)
                 snap.open = list
             }
+            return true
         }
     }
 
@@ -429,10 +461,12 @@ public final class AwayChatCopy: @unchecked Sendable {
             snap.chats.append(chat)
             snap.chats.sort { $0.savedAt > $1.savedAt }
             if snap.chats.count > Self.maxChats { snap.chats = Array(snap.chats.prefix(Self.maxChats)) }
+            return true
         }
     }
 
-    private func update(_ house: String, wipesSeen: Int, _ change: (inout AwayCopySnapshot) -> Void) -> Bool {
+    /// `change` answers whether it changed anything; if not, nothing is written.
+    private func update(_ house: String, wipesSeen: Int, _ change: (inout AwayCopySnapshot) -> Bool) -> Bool {
         let clean = ServerCredentials.normalize(house)
         guard !clean.isEmpty, wipes == wipesSeen, let binding = bindingOf(clean) else { return false }
         var snap: AwayCopySnapshot
@@ -441,7 +475,7 @@ public final class AwayChatCopy: @unchecked Sendable {
         } else {
             snap = AwayCopySnapshot(house: clean, binding: binding)
         }
-        change(&snap)
+        guard change(&snap) else { return false }
         do {
             var json = try JSONEncoder().encode(snap)
             // Too big: the chats read longest ago go first (they are sorted
@@ -482,8 +516,8 @@ public final class AwayChatCopy: @unchecked Sendable {
     public func forget() {
         wipeBox.withLock { $0 += 1 }
         let after: Int = lock.withLock {
-            try? FileManager.default.removeItem(at: fileURL)
-            try? FileManager.default.removeItem(at: tempURL)
+            removeFile(fileURL)
+            removeFile(tempURL)
             return writes
         }
         if background { queue.async { [self] in finishWipe(writesThen: after) } } else { finishWipe(writesThen: after) }
@@ -498,7 +532,7 @@ public final class AwayChatCopy: @unchecked Sendable {
         let stuck = lock.withLock { writes == writesThen && FileManager.default.fileExists(atPath: fileURL.path) }
         guard stuck else { return }
         sealer.dropKey()
-        lock.withLock { if writes == writesThen { try? FileManager.default.removeItem(at: fileURL) } }
+        lock.withLock { if writes == writesThen { removeFile(fileURL) } }
     }
 
     /// Drop a copy that does not match the current enrolment (at launch, or
@@ -516,7 +550,7 @@ public final class AwayChatCopy: @unchecked Sendable {
     private func discard(ifWipesIs seen: Int) {
         guard wipes == seen else { return }
         lock.withLock {
-            try? FileManager.default.removeItem(at: fileURL)
+            removeFile(fileURL)
         }
     }
 
@@ -529,12 +563,12 @@ public final class AwayChatCopy: @unchecked Sendable {
     /// Called with `lock` held.
     private func write(_ data: Data) throws {
         _ = ListenOutbox.excludedFolder(dir)
-        try? FileManager.default.removeItem(at: tempURL)
+        removeFile(tempURL)
         guard createFile(tempURL.path, data, [.protectionKey: FileProtectionType.complete]) else {
             throw CocoaError(.fileWriteUnknown)
         }
         guard rename(tempURL.path, fileURL.path) == 0 else {
-            try? FileManager.default.removeItem(at: tempURL)
+            removeFile(tempURL)
             throw CocoaError(.fileWriteUnknown)
         }
         writes += 1
@@ -555,14 +589,20 @@ public final class AwayCopyPersonSource: @unchecked Sendable {
 /// screen turning on, which move the same identity part for other reasons).
 final class AwayCopyPersonWatch: @unchecked Sendable {
     private let lock = NSLock()
-    private var last: (server: String, person: Int?, announcements: Int)?
+    private var last: (server: String, person: Int?)?
 
-    /// True when the person at the same house is not the one last seen. The
-    /// first identity seen, and one at another house, only set the baseline.
+    /// True when a person seen signed in at this house is now another one, or
+    /// none (they signed out). The first identity seen, one at another house,
+    /// and a step from nobody to somebody (the owner read at launch, or a
+    /// sign-in) only set the baseline: the binding in the sealed file already
+    /// covers a person that differs across launches. A repeated or echoed
+    /// `device_owner_changed` moves nothing here; a change of owner shows as
+    /// the id changing once the app has re-read it.
     func moved(to now: PersonIdentity) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        defer { last = (now.server, now.personID, now.ownerAnnouncements) }
-        guard let before = last, !before.server.isEmpty, before.server == now.server else { return false }
-        return before.person != now.personID || before.announcements != now.ownerAnnouncements
+        defer { last = (now.server, now.personID) }
+        guard let before = last, !before.server.isEmpty, before.server == now.server,
+              let was = before.person else { return false }
+        return was != now.personID
     }
 }

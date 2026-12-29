@@ -625,18 +625,19 @@ public final class ChatModel {
     /// every paired device.
     public func setArchived(_ row: ChatRow, _ archived: Bool) {
         guard row.canWrite, let id = row.threadID else { return }
-        // The saved away copy moves the row between its lists (its messages stay).
+        // The saved away copy moves the row between its lists (its messages
+        // stay), but only once the house has taken the change.
         let house = server
         let copy = container.awayCopy
         let seen = copy.wipes
-        copy.submit { $0.moveThread(house, id: id, archived: archived, wipesSeen: seen) }
         write(
             verb: archived ? ChatStrings.verbArchive : ChatStrings.verbMoveBack,
             method: "PATCH",
             path: ChatPath.thread(id),
             body: ChatPath.patchBody(archived: archived),
             said: archived ? ChatStrings.archivedToast : ChatStrings.movedBackToast,
-            onlyTo: rowServer
+            onlyTo: rowServer,
+            onSuccess: { copy.submit { $0.moveThread(house, id: id, archived: archived, wipesSeen: seen) } }
         )
     }
 
@@ -684,7 +685,8 @@ public final class ChatModel {
         path: String,
         body: Data?,
         said: String? = nil,
-        onlyTo: String
+        onlyTo: String,
+        onSuccess: (@MainActor () -> Void)? = nil
     ) {
         // Away, the house takes no writes but a send (§6).
         guard awayBox.link == nil else { return }
@@ -696,6 +698,7 @@ public final class ChatModel {
                 // As an admin while signed in, and still only to `onlyTo`
                 // (``ChatCaller``).
                 try await caller.send(method: method, path: path, body: body, onlyTo: onlyTo)
+                onSuccess?()
             } catch let trouble as DomovoiError {
                 said = isAiOffRefusal(trouble) ? aiChatOffText : failureText(verb, trouble)
             } catch {
