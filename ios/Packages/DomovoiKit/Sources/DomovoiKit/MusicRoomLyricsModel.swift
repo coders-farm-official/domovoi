@@ -76,6 +76,19 @@ import Observation
 /// without touching `following` — a finger resting on the list has dragged
 /// nothing, so there is nothing to pause.
 ///
+/// ### Listening along (1.6.2)
+///
+/// ``init(listeningTo:store:nudges:clock:wait:)`` follows the song **as this
+/// phone hears it** rather than the room's own clock: Android's
+/// `LyricsFollow.Listening`. The position anchor comes from
+/// ``ListenAlongModel/heard`` (the room's elapsed time less what the phone has
+/// buffered and not yet played, ``ListenHeardRules``) and the words are the
+/// track's own (`GET /api/music/library/{id}/lyrics`), never the room's, so a
+/// room that has moved on while the phone still hears the end of the last song
+/// doesn't swap the words early. The timing nudge is kept apart from the
+/// room's cast nudge (``ListenAlongModel/lyricsNudgeKey``). Lines stand still
+/// while the room is paused or the stream is being opened again.
+///
 /// ### What is not, and why there is no control for it
 ///
 /// * **Seeking from a tap on a line.** Rooms cannot seek
@@ -143,6 +156,12 @@ public final class MusicRoomLyricsModel {
     private let clock: @Sendable () -> Int64
     private let wait: @Sendable (Int64) async throws -> Void
 
+    /// Set for the listening-along model: the phone's own listening session,
+    /// which is where the anchor and the nudge's key come from.
+    private let listening: ListenAlongModel?
+    private var seenHeard: HeardReading?
+    private var seenLive = false
+
     private var loop: Task<Void, Never>?
     private var reading: Task<Void, Never>?
 
@@ -183,6 +202,27 @@ public final class MusicRoomLyricsModel {
         }
     ) {
         self.room = room
+        self.listening = nil
+        self.store = store
+        self.nudges = nudges
+        self.clock = clock
+        self.wait = wait
+    }
+
+    /// The lyrics of what this phone is listening along to, timed to what it
+    /// hears (the type's "Listening along" section). Has no room of its own:
+    /// the nudge's key comes from the listening session.
+    public init(
+        listeningTo listening: ListenAlongModel,
+        store: MusicLyricsStore,
+        nudges: MusicLyricsNudgeStore,
+        clock: @Sendable @escaping () -> Int64 = TokenHealth.monotonicMs,
+        wait: @Sendable @escaping (Int64) async throws -> Void = {
+            try await Task.sleep(for: .milliseconds($0))
+        }
+    ) {
+        self.room = nil
+        self.listening = listening
         self.store = store
         self.nudges = nudges
         self.clock = clock
@@ -242,6 +282,9 @@ public final class MusicRoomLyricsModel {
     /// One question asked in one place, because three call sites used to ask
     /// it each in their own way.
     private var keptRoom: String? {
+        // Listening along: its own key, which is none when the session is
+        // over (and then there is nothing to nudge).
+        if let listening { return listening.lyricsNudgeKey }
         guard let room, !room.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
@@ -253,6 +296,7 @@ public final class MusicRoomLyricsModel {
     /// The panel appeared.
     public func start() {
         onScreen = true
+        syncListening()
         read()
         restartLoop()
     }
@@ -280,6 +324,7 @@ public final class MusicRoomLyricsModel {
     /// including the track id, which the next reading supplies.
     public func serverChanged() {
         reading?.cancel(); reading = nil
+        seenHeard = nil
         // The drag was on the old house's words, so its resume is too.
         resume?.cancel(); resume = nil
         handDown = false
@@ -477,7 +522,10 @@ public final class MusicRoomLyricsModel {
         // Nil means there is no room read to make at all — not an empty one:
         // `GET /api/music/now-playing//lyrics` is a path the server cannot
         // match, so asking it is a 404 bought for nothing.
-        let room = keptRoom
+        // Listening along reads the track's own doc only: the room's read
+        // would hand over whatever the room is on now, which the phone may
+        // not have got to.
+        let room = listening == nil ? keptRoom : nil
         reading = Task { @MainActor [weak self] in
             guard let self else { return }
             // The reading carries its own anchor; `store.room` stamps it with
@@ -524,6 +572,7 @@ public final class MusicRoomLyricsModel {
             while !Task.isCancelled {
                 try? await sleeper(Self.republishMs)
                 guard !Task.isCancelled, let self, self.onScreen else { return }
+                self.syncListening()
                 // Only while the room is playing. A paused room's position
                 // does not move, and ``MusicLyricsMath/roomPositionMs(...)``
                 // would return the same number every tenth of a second —
@@ -535,10 +584,47 @@ public final class MusicRoomLyricsModel {
         }
     }
 
+    /// Listening along: take the song and the anchor from the listening
+    /// session. Called on every tick and when the panel appears.
+    ///
+    /// A new reading, or the room pausing / the stream dropping, is the only
+    /// thing that moves the anchor; what the lines show then stands where it
+    /// is while nothing is coming (a reading stopped by its flags alone is
+    /// re-anchored at the position shown, not rewound to where it was read).
+    func syncListening() {
+        guard let listening else { return }
+        let heard = listening.heard
+        let id = heard?.trackID
+        if id != trackID {
+            positionMs = 0
+            anchor = nil
+            offer(trackID: id)
+        }
+        let next = id.flatMap { listening.lyricsAnchor(for: $0) }
+        let live = next?.playing == true
+        guard heard != seenHeard || live != seenLive else { return }
+        let prior = anchor
+        seenHeard = heard
+        seenLive = live
+        if let next, !next.playing, let prior, prior.playing,
+           prior.atMs == next.atMs, prior.positionSec == next.positionSec {
+            // The same reading, stopped by the flags alone (paused, or the
+            // stream is being opened again): stand where the lines are.
+            let nudge = keptRoom.map { nudges.offset($0) } ?? 0
+            anchor = MusicLyricsAnchor(
+                positionSec: Double(positionMs + nudge) / 1000,
+                atMs: clock(), playing: false, durationSec: next.durationSec
+            )
+        } else {
+            anchor = next
+        }
+        republish()
+    }
+
     /// The position now, through ``MusicLyricsMath/steady(previousMs:nextMs:playing:)``
     /// so a re-anchored reading seen a little late does not flicker a line
     /// backwards.
-    private func republish() {
+    func republish() {
         guard let anchor else { return }
         let next = MusicLyricsMath.roomPositionMs(
             elapsedSec: anchor.positionSec,

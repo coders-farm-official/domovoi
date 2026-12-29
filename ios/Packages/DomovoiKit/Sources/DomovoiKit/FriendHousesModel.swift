@@ -210,16 +210,20 @@ public final class FriendHousesModel {
         }
     }
 
-    /// The notice's Dismiss: gone here and on the dashboard.
+    /// The notice's Dismiss: every notice gone, here and on the dashboard.
+    /// The server takes it from an admin only, so it goes through the admin
+    /// session (Face ID first if needed). Nothing is said as done before the
+    /// server answered 2xx; a refusal keeps the notice and toasts why.
     public func dismissNotice() async {
         let asked = server
+        let api = FriendHousesAdminApi(client: container.client)
         do {
-            try await gate.api.dismissNotice(server: asked)
+            try await container.admin.act { h, srv in try await api.dismissNotices(headers: h, onlyTo: srv) }
             guard still(asked) else { return }
             gate.refresh()
         } catch {
             guard still(asked) else { return }
-            toast = fhProblem("dismiss", error)
+            toast = FriendHousesAdminModel.problem("dismiss", error)
         }
     }
 

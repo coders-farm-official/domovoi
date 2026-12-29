@@ -239,7 +239,34 @@ Release build while `DOMOVOI_CALLS_XCFRAMEWORK` is set, or whose linked
 only warns), and `ios/scripts/release.sh` refuses the variable before it
 archives.
 
-Before the first App Store build with it: libuv's UDP code links Apple's
-`sendmsg_x`/`recvmsg_x` (system calls the SDK doesn't declare; libuv
-declares them itself), and its process code links `fork` and
-`posix_spawn`, never called here. Worth knowing if review asks.
+App Store review: libuv's Darwin UDP code batches datagrams with
+`sendmsg_x` and `recvmsg_x`, system calls Apple's SDK doesn't declare (libuv
+declares them itself), which review scanners can flag as private API.
+`patches/libuv-darwin-no-sendmsg_x.patch` takes `__APPLE__` out of libuv's
+sendmmsg/recvmmsg conditions in `src/unix/udp.c`, so Apple sends one
+datagram per `sendmsg` (libuv's own path wherever there is no sendmmsg) and
+never batch-receives (libudx doesn't ask for `UV_UDP_RECVMMSG`; it always
+read with `recvmsg`). The Apple builds (`dc_compile` in `sources.sh`, for
+iOS and the macOS test host) apply it to a copy of `udp.c` in the build
+folder, never to the submodule, and stop unless the file before and after is
+exactly the git blob `sources.sh` pins; `dc_patch_udp` also refuses a patched
+`udp.c` that still names either call. Android and the Linux host compile
+libuv untouched, so no Android byte changes. BUILD-INFO.txt records the patch
+(both blob ids and the patch file's). To check a binary: `nm -u` on each
+slice must list none of `_sendmsg_x`, `_recvmsg_x`, `_sendmmsg` or
+`_recvmmsg`, and `build-ios.sh` stops if one does. The slice still imports
+`_fork`, `_execvp` and the `_posix_spawn*` calls from libuv's `uv_spawn`
+(`src/unix/process.c`), never called here (the app's linker drops them), and
+`_dlopen` and `_dlsym`, public dlfcn API, from libuv's `uv_dlopen`
+(`src/unix/dl.c`). Taking `uv_spawn` out would mean patching libuv's process
+code as well; it isn't in the way of review.
+
+The patch changes the build, not the library's sources: `src/` and `include/`
+are the same bytes, so the library's own version string (`DC_VERSION`) is
+still 1.0.2, and the iPhone's release is named for the platform build, as
+Android's canonical one is `domovoi-calls-1.0.2-linux1`:
+`domovoi-calls-1.0.2-apple1`, assembled with
+`DC_RELEASE_SUFFIX=-apple1 DC_RELEASE_PLATFORMS=ios bash native/domovoi-calls/release-assets.sh <dir>`
+(only the xcframework; Android's libraries are the `-linux1` release's, built
+by CI). Its source tag is `domovoi-calls-1.0.2-apple1-src`. The iPhone's
+`Package.swift` may pin `domovoi-calls-<DC_VERSION>` or its `-apple<N>`.

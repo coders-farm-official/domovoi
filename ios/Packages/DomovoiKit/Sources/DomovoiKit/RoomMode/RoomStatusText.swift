@@ -68,6 +68,7 @@ public enum RoomStatusText {
         case .connecting:
             return "Connecting to the server…"
         case .ready:
+            if s.callStillConnecting && s.phase != .call { return RoomModeStrings.callStillConnecting(wakeWord: wakeWord) }
             if s.phase == .call { return "Drop-in with \(s.peerRoom ?? "another room")" }
             if let problem = s.wakeProblem { return problem }
             if !s.wakeReady { return "Loading the wake word…" }

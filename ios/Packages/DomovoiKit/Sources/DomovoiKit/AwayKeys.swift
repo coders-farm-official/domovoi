@@ -103,12 +103,20 @@ public struct AwayEnrolment: Equatable, Sendable, Codable, CustomStringConvertib
 public struct AwayKeychain: KeychainItems {
     public static let service = "org.codersfarm.domovoi.away-keys"
 
-    public init() {}
+    /// The Keychain service the items are filed under. The away keys' own by
+    /// default; the away outbox's sealing key (``KeychainAwayKeptSealer``) is
+    /// filed under its own service in this same class, so the two are never
+    /// one item and never differ in protection.
+    private let service: String
+
+    public init(service: String = AwayKeychain.service) {
+        self.service = service
+    }
 
     private func query(account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecUseDataProtectionKeychain as String: true,
         ]
@@ -301,11 +309,30 @@ public final class AwayKeyStore: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Told when a house is gone for away chat: its keys were wiped because
+    /// the person turned chat from away off, forgot the server or its token,
+    /// the token changed, the phone started over, or a re-check found no
+    /// enrolment (the app wires it to the unsent-message store, which wipes
+    /// that house's messages: ``AwayKeptStore/forget(_:)``). Not told when
+    /// the keys go to be set up again or because another server became the
+    /// active one: those are not the person turning chat off.
+    public var houseGone: (@Sendable (String) -> Void)?
+
     /// Wipe the keys, whatever server they are for.
     /// False when the Keychain kept them (R7F-IOS-ID-5): the app reads none
     /// either way, and a person's own wipe says so.
     @discardableResult
     public func wipe() -> Bool {
+        let house = enrolment?.server
+        let removed = wipeKeys()
+        // What the house said about chat being off goes with its keys.
+        if let house { setNote(nil, server: house) }
+        if let house { houseGone?(house) }
+        return removed
+    }
+
+    @discardableResult
+    private func wipeKeys() -> Bool {
         lock.lock()
         wipes &+= 1
         let removed = (try? items.remove(account: Self.account)) != nil
@@ -318,14 +345,20 @@ public final class AwayKeyStore: @unchecked Sendable {
 
     /// Wipe them if they are `server`'s. The wipe signal counts either way
     /// (``wipeCount``): an enrolment at `server` still on its way has no keys
-    /// here yet, and must not keep them once it lands.
+    /// here yet, and must not keep them once it lands. `keepMessages`: the
+    /// keys go to be made again (the at-home check found keys that weren't
+    /// this phone's); the unsent messages stay.
     @discardableResult
-    public func wipe(server: String) -> Bool {
+    public func wipe(server: String, keepMessages: Bool = false) -> Bool {
+        // The house is gone for away chat even when no keys were left here
+        // (a message may outlive them).
+        setNote(nil, server: server)
+        if !keepMessages { houseGone?(ServerCredentials.normalize(server)) }
         guard enrolment(for: server) != nil else {
             bumpWipes()
             return true
         }
-        return wipe()
+        return wipeKeys()
     }
 
     /// The active server is now `server`: keys made at any other go, and a
@@ -338,7 +371,9 @@ public final class AwayKeyStore: @unchecked Sendable {
         lastActive = now
         lock.unlock()
         if let e = enrolment, e.server != now {
-            wipe()
+            // Another house became the active one: its keys go (one
+            // enrolment at a time), but the person did not turn chat off.
+            wipeKeys()
         } else if moved {
             bumpWipes()
         }
@@ -594,6 +629,12 @@ public final class AwayKeyStore: @unchecked Sendable {
         /// never destroys them) and Settings says it may not be set up any
         /// more. Only the person's "Set up again" or "Turn off" wipes them.
         var maybeLapsed: String?
+        /// The house's last word that chat is off here (its goodbye, or its
+        /// status read at home), kept across launches so a conversation
+        /// opened with nothing running still says why (1.6.2; Android's
+        /// `prefs.awayNotes`). `noteServer` is the house it was said by.
+        var note: String?
+        var noteServer: String?
     }
 
     func readFlags() -> Flags {
@@ -602,6 +643,30 @@ public final class AwayKeyStore: @unchecked Sendable {
 
     func setFlags(_ f: Flags) {
         if let data = try? JSONEncoder().encode(f) { flags.write(data) }
+    }
+
+    /// The saved note for `server`, if any (``setNote(_:server:)``).
+    public func note(_ server: String) -> String? {
+        let f = readFlags()
+        return f.noteServer == ServerCredentials.normalize(server) ? f.note : nil
+    }
+
+    /// Keep what the house last said about chat being off, or forget it (nil).
+    /// Cleared by a connection that worked, and when the keys come or go.
+    public func setNote(_ note: String?, server: String) {
+        var f = readFlags()
+        let want = ServerCredentials.normalize(server)
+        if let note {
+            guard f.note != note || f.noteServer != want else { return }
+            f.note = note
+            f.noteServer = want
+        } else {
+            // Only this house's note is this house's to clear.
+            guard f.note != nil, f.noteServer == want || ServerCredentials.isBlank(server) else { return }
+            f.note = nil
+            f.noteServer = nil
+        }
+        setFlags(f)
     }
 
     /// A connect to `server` met silence then a close.

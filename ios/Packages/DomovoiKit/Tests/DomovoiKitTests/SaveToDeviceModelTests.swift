@@ -13,6 +13,11 @@ import XCTest
 @MainActor
 final class SaveToDeviceModelTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     // MARK: - the states
 
     func testASaveGoesFetchingThenReadyAndTheFileIsThere() async {
@@ -397,12 +402,12 @@ final class SaveToDeviceModelTests: XCTestCase {
 /// is about — change house, stop the save, tap again — so the assertion is
 /// made from **inside** the transfer and not around it.
 private final class Gate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var isOpen = false
+    private let held = HeldGate()
 
-    func open() { lock.withLock { isOpen = true } }
+    func open() { held.open() }
 
+    /// Held until ``open()``, however many turns that takes (see ``HeldGate``).
     func wait() async {
-        while !lock.withLock({ isOpen }) { await Task.yield() }
+        try? await held.wait(cancellable: false)
     }
 }

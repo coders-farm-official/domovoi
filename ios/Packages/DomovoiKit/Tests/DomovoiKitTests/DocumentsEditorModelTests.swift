@@ -15,6 +15,11 @@ private func refusing(_ status: Int, body: String) -> DomovoiError {
 @MainActor
 final class DocumentsEditorModelTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     // MARK: - rig
 
     private func entry(_ name: String, rel: String? = nil) -> FileEntry {
@@ -48,11 +53,7 @@ final class DocumentsEditorModelTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        for _ in 0..<settleYieldLimit {
-            if done() { return }
-            await Task.yield()
-        }
-        XCTFail("\(what) never settled in \(settleYieldLimit) yields", file: file, line: line)
+        await settleOnWall(done, what, file: file, line: line)
     }
 
     private func json(_ data: Data) throws -> [String: Any] {
@@ -319,10 +320,10 @@ final class DocumentsEditorModelTests: XCTestCase {
     /// ``DocumentsEditorModel/read()`` again).
     func testAReadThatLandsInsideASaveDoesNotBecomeTheSavedBaseline() async throws {
         let calls = Calls()
-        let letThePutLand = Shared<Bool>(false)
+        let letThePutLand = HeldGate()
         let model = editor(entry("a.txt"), calls: calls) { method, _ in
             if method == "PUT" {
-                while !letThePutLand.current { await Task.yield() }
+                try? await letThePutLand.wait(cancellable: false)
                 return Data(#"{"rel_path":"a.txt"}"#.utf8)
             }
             return Data(#"{"text":"A"}"#.utf8)
@@ -337,7 +338,7 @@ final class DocumentsEditorModelTests: XCTestCase {
         // back, and it is newer than what is in flight.
         model.read()
         await settleUntil({ model.load == .ready && model.text == "A" }, "the second read")
-        letThePutLand.set(true)
+        letThePutLand.open()
         await settleUntil({ model.toast == DocumentsStrings.saved }, "the save's answer")
 
         // The baseline is what the second read brought back, NOT the bytes the

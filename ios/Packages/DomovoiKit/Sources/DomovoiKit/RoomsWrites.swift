@@ -165,10 +165,15 @@ extension RoomsModel {
             let epoch = houseEpoch
             Task { @MainActor [weak self] in
                 do {
-                    let delivered = try await HomeApi.announceAll(client, message: message)
+                    let answer = try await HomeApi.announceAllAnswer(client, message: message)
                     guard let self, self.stillHome(epoch) else { return }
                     self.broadcasting = false
-                    self.say(announceToast(delivered: delivered, onlineCount: onlineCount))
+                    self.container.heldAnnouncements.track(answer.held)
+                    self.say(announceToast(
+                        delivered: answer.announcedTo,
+                        afterCall: answer.afterCall,
+                        onlineCount: onlineCount
+                    ))
                     self.broadcastDraft = ""
                 } catch {
                     guard let self, self.stillHome(epoch) else { return }
@@ -212,10 +217,13 @@ extension RoomsModel {
                 guard let self, self.stillHome(epoch) else { return }
                 let reads = self.reads(for: roomID)
                 reads.busy = nil
+                self.container.heldAnnouncements.track(answer.held)
                 self.say(
-                    answer.announcedTo.contains(roomID)
-                        ? RoomsStrings.announcedTo(roomID)
-                        : RoomsStrings.acceptedButDidNotPlay(roomID)
+                    answer.afterCall.contains(roomID)
+                        ? HomeToastStrings.roomOnACall(roomID)
+                        : answer.announcedTo.contains(roomID)
+                            ? RoomsStrings.announcedTo(roomID)
+                            : RoomsStrings.acceptedButDidNotPlay(roomID)
                 )
                 reads.announceDraft = ""
             } catch {

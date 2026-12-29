@@ -26,6 +26,11 @@ public protocol RoomPCMSourceStopReporting: AnyObject {
 /// and close, which is what the screen's mic chip shows (it never says "mic
 /// off" while a source is open).
 ///
+/// A Mute undone before the next ``read(_:)`` (a slow step, a wake-word model
+/// reloading) leaves what was said meanwhile in the source's ring:
+/// ``mutes`` moving opens a fresh source, so none of it is ever read
+/// (`RoomMic.kt`, the same step).
+///
 /// Not thread-safe: the room's listening thread owns it.
 public final class RoomMic {
 
@@ -38,6 +43,9 @@ public final class RoomMic {
     private let make: RoomPCMSourceMaking
     private let muted: () -> Bool
     private let onOpenChanged: (Bool) -> Void
+    private let mutes: () -> Int
+    /// ``mutes`` when the source was opened.
+    private var openedAtMutes = 0
     private var source: (any RoomPCMSource)?
     private var zeroFrames = 0
     private var scratch: [Int16] = []
@@ -55,11 +63,13 @@ public final class RoomMic {
     public init(
         source make: @escaping RoomPCMSourceMaking,
         muted: @escaping () -> Bool = { false },
-        onOpenChanged: @escaping (Bool) -> Void = { _ in }
+        onOpenChanged: @escaping (Bool) -> Void = { _ in },
+        mutes: @escaping () -> Int = { 0 }
     ) {
         self.make = make
         self.muted = muted
         self.onOpenChanged = onOpenChanged
+        self.mutes = mutes
     }
 
     /// A source is open now.
@@ -70,6 +80,8 @@ public final class RoomMic {
     /// (``RoomMicFailure`` when iOS will not open it).
     public func open(call: Bool) throws {
         close()
+        // Before the muted check: a Mute between the two is still seen.
+        openedAtMutes = mutes()
         if muted() { return }
         let s = make()
         do {
@@ -91,6 +103,12 @@ public final class RoomMic {
         if muted() {
             close()
             return Self.mutedRead
+        }
+        if let call = openAs, openedAtMutes != mutes() {
+            // Muted and unmuted since it opened: drop what it buffered. No
+            // fresh source is still ``mutedRead``, never "the mic failed",
+            // which would end a capture as if nobody had muted it.
+            if (try? open(call: call)) == nil || source == nil { return Self.mutedRead }
         }
         guard let s = source else { return -1 }
         var got = 0

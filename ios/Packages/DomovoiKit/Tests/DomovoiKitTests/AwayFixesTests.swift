@@ -645,12 +645,27 @@ final class AwaySendLockTests: XCTestCase {
         let m = model(link)
         XCTAssertTrue(m.send("first"))
         XCTAssertTrue(m.sending)
+        // Mid-send: the first message is saved on the phone and then tried,
+        // so wait until the house has been asked before moving on.
+        let asked = await awayEventually(30) { link.lock.withLock { link.sent.count == 1 } }
+        XCTAssertTrue(asked)
         m.open(thread: 6, title: "another")     // cancellation: the person moved on
         XCTAssertFalse(m.sending)
         XCTAssertTrue(m.send("second"))
-        let done = await awayEventually { !m.sending }
+        // A positive wait gets the suite's 30 s ceiling (`awayExpect`'s), not
+        // `awayEventually`'s 3 s default: CI's loaded runner took 5.5 s over
+        // this case's 3 s budget.
+        let done = await awayEventually(30) { !m.sending }
         XCTAssertTrue(done)
     }
+}
+
+/// The reasons a session's connections ended, as the session reported them.
+final class ClosedWhys: @unchecked Sendable {
+    private let lock = NSLock()
+    private var whys: [AwayClosed] = []
+    func add(_ why: AwayClosed) { lock.lock(); whys.append(why); lock.unlock() }
+    var all: [AwayClosed] { lock.lock(); defer { lock.unlock() }; return whys }
 }
 
 // MARK: - core-0086: turning away chat off while away (away.leave, §4.7)
@@ -686,9 +701,38 @@ final class AwayLeaveTests: XCTestCase {
         XCTAssertTrue(calls.seen.isEmpty, "no DELETE from away")
         let ops = await house.received.compactMap { $0.json["op"] as? String }
         XCTAssertEqual(ops, ["away.leave"])
-        XCTAssertEqual(transport.opens, 1, "the engine ran for it")
         let stopped = await awayEventually { !m.controller.running }
         XCTAssertTrue(stopped, "and stops again")
+        // Counted after the engine has stopped, so a connect still queued
+        // behind the leave has had its chance to dial again, and mustn't.
+        XCTAssertEqual(transport.opens, 1, "the engine ran for it, once")
+    }
+
+    /// The house says `revoked` after the leave's answer. Whatever asks the
+    /// session for a connection afterwards (a connect that was queued behind
+    /// the leave, or a later request) dials nothing: the house has removed
+    /// this phone. Before the fix the closed connection was simply replaced
+    /// by a second open (a second Tor circuit while leaving).
+    func testNothingIsDialledAfterTheHouseSaysRevoked() async throws {
+        let house = FakeAwayHouse { m in
+            m.json["op"] as? String == "away.leave" ? [(.resp, m.req, "{}", false), (.houseBye, 0, #"{"code":"revoked"}"#, false)] : []
+        }
+        let transport = FakeAwayTransport(house: house)
+        let heard = ClosedWhys()
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: transport, version: "1.6.0",
+                                  handshakeTimeout: 5, closed: { heard.add($0) })
+        try await AwayChatClient(session: session).leave()
+        await awayExpect("the bye reached the session") { heard.all.contains(.bye("revoked")) }
+        XCTAssertEqual(transport.opens, 1)
+        do {
+            _ = try await session.connection()
+            XCTFail("a connection after the house revoked this phone")
+        } catch {
+            XCTAssertEqual(error as? AwayClosed, .bye("revoked"))
+        }
+        XCTAssertEqual(transport.opens, 1, "no second open after the bye")
+        await session.stop()
+        XCTAssertEqual(transport.opens, 1)
     }
 
     func testAByeRevokedBeforeTheAnswerIsLeftToo() async {
@@ -1267,8 +1311,9 @@ final class AwayStopRaceTests: XCTestCase {
     }
 }
 
-/// Polls off the main actor until `condition` holds or a few seconds pass.
-private func awayEventuallyOff(_ timeout: Double = 3, _ condition: () -> Bool) async -> Bool {
+/// Polls off the main actor until `condition` holds or `timeout` passes: the
+/// 30 s positive-wait ceiling of ``awayEventually(_:_:)``, for the same reason.
+private func awayEventuallyOff(_ timeout: Double = 30, _ condition: () -> Bool) async -> Bool {
     let end = Date().addingTimeInterval(timeout)
     while Date() < end {
         if condition() { return true }

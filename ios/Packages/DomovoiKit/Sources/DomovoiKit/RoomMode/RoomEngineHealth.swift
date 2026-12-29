@@ -26,6 +26,10 @@ extension RoomEngine {
 
     func healthTick(run: Int) {
         guard isRunning(run), ready, features.contains("health") else { return }
+        // Built and sent under the send lock: `mic_expected` is the Mute at
+        // the moment of sending (an older house reads it as the Mute).
+        sendLock.lock()
+        defer { sendLock.unlock() }
         let f = healthFacts()
         shared.withLock { $0.lastFacts = f }
         if send(RoomHealthSample.build(f)) { batteryReporter.sent(f.battery, nowMS: parts.clock()) }
@@ -63,6 +67,11 @@ extension RoomEngine {
             return f
         }()
         var f = base
+        // The rest is the minute's cached facts; the Mute is read now, under
+        // the send lock, never the cached one.
+        sendLock.lock()
+        defer { sendLock.unlock() }
+        f.micExpected = shared.withLock { !$0.muted }
         f.seq = shared.withLock { s -> Int in
             s.healthSeq += 1
             return s.healthSeq

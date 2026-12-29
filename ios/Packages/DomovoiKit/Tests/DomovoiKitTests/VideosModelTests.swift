@@ -28,31 +28,10 @@ final class VideosModelTests: XCTestCase {
 
     /// The filter's debounce, as a gate a test opens.
     ///
-    /// Bounded rather than `while !open`: an unreleased wait that spun for
-    /// ever would be a hung suite instead of a failed test, which is the trap
-    /// ``settle(for:what:)`` exists for.
-    private final class Waits: Sendable {
-        let asked = Shared<[Int64]>([])
-        private let opened = Shared<Bool>(false)
-
-        func release() {
-            opened.set(true)
-        }
-
-        var sleeper: @Sendable (Int64) async throws -> Void {
-            let asked = self.asked
-            let opened = self.opened
-            return { ms in
-                asked.mutate { $0.append(ms) }
-                for _ in 0..<settleYieldLimit {
-                    if opened.current { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                throw CancellationError()
-            }
-        }
-    }
+    /// A wait suspends until `release()`, however long that takes (see
+    /// ``HeldGate``). A case that never releases fails on its own settle
+    /// budget rather than hanging the suite.
+    private typealias Waits = SleepGate
 
     /// The house's `/api/videos`. Two libraries, so the grouping and the
     /// totals have something to be wrong about.
@@ -825,5 +804,63 @@ final class VideosModelTests: XCTestCase {
 
         model.setToast(nil)
         XCTAssertNil(model.toast)
+    }
+
+    /// A fresh start gives the phone another id and the screen builds the
+    /// model again: the save in flight is the screen's, so it is handed over
+    /// and stays; only a change of house drops it (``SaveToDeviceModel/serverChanged()``).
+    func testASaveInFlightIsHandedToTheModelBuiltUnderTheNewID() async {
+        let house = House()
+        house.install()
+        let store = InMemoryShellStore(serverURL: server, token: "household-abc")
+        store.trustServer(server, identity: TestIdentity.real.pin)
+        let container = AppContainer(
+            store: store,
+            vault: TokenVault(items: InMemoryKeychain()),
+            lock: HouseholdLock(),
+            clock: { 0 },
+            configuration: StubURLProtocol.session(timeout: 1)
+        )
+        let gate = HeldGate()
+        let kept = SaveToDeviceModel(fetch: { _, into, _ in
+            try? await gate.wait(cancellable: false)
+            try Data("a film".utf8).write(to: into, options: .atomic)
+            return into
+        })
+        let old = VideosModel(in: container, deviceID: "ios-1", saves: kept)
+        old.saves.save(path: "/api/files/download?library_id=core%3Avideos&path=a.mkv", named: "a.mkv")
+        old.stop()
+        let fresh = VideosModel(in: container, deviceID: "ios-2", saves: old.saves)
+        XCTAssertTrue(fresh.saves === kept)
+        XCTAssertEqual(.fetching("a.mkv", nil), fresh.saves.state, "the id move dropped the save")
+        gate.open()
+        await settleUntil({ if case .ready = fresh.saves.state { return true } else { return false } }, "the save")
+        fresh.saves.taken()
+        _ = house
+    }
+
+    func testASaveInFlightIsDroppedWhenTheHouseMoved() async {
+        let house = House()
+        house.install()
+        let store = InMemoryShellStore(serverURL: server, token: "household-abc")
+        store.trustServer(server, identity: TestIdentity.real.pin)
+        let container = AppContainer(
+            store: store,
+            vault: TokenVault(items: InMemoryKeychain()),
+            lock: HouseholdLock(),
+            clock: { 0 },
+            configuration: StubURLProtocol.session(timeout: 1)
+        )
+        let gate = HeldGate()
+        let kept = SaveToDeviceModel(fetch: { _, into, _ in
+            try? await gate.wait(cancellable: false)
+            return into
+        })
+        let fresh = VideosModel(in: container, deviceID: "ios-2", saves: kept)
+        fresh.saves.save(path: "/api/files/download?library_id=core%3Avideos&path=a.mkv", named: "a.mkv")
+        fresh.saves.serverChanged()
+        XCTAssertEqual(.idle, fresh.saves.state)
+        gate.open()
+        _ = house
     }
 }

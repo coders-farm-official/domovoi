@@ -102,7 +102,7 @@ final class AudiobooksModelTests: XCTestCase {
             clock: { nowMs },
             // **Held shut, not opened at once.** `sleep: { _ in }` stood here
             // and was the cause of this class's intermittent red —
-            // ``BookTimeout/heldShut(yields:)`` carries the whole account and
+            // ``BookTimeout/heldShut()`` carries the whole account and
             // `BookTimeoutTests` measures it.
             sleep: BookTimeout.heldShut()
         )
@@ -728,28 +728,7 @@ final class AudiobooksModelTests: XCTestCase {
         }
     }
 
-    /// The debounce, as a gate a test opens. Bounded rather than spinning for
-    /// ever, which would hang the suite instead of failing a case.
-    private final class Waits: Sendable {
-        let asked = Shared<[Int64]>([])
-        private let opened = Shared<Bool>(false)
-
-        func release() { opened.set(true) }
-
-        var sleeper: @Sendable (Int64) async throws -> Void {
-            let asked = self.asked
-            let opened = self.opened
-            return { ms in
-                asked.mutate { $0.append(ms) }
-                for _ in 0..<settleYieldLimit {
-                    if opened.current { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                throw CancellationError()
-            }
-        }
-    }
+    private typealias Waits = SleepGate
 
     /// Whatever plays audio, as a recorder.
     @MainActor
@@ -812,14 +791,12 @@ final class AudiobooksModelTests: XCTestCase {
             // bound is opened at once, so a hung read costs no time; here the
             // whole point is that the read is *in flight*, so the bound must
             // not fire — ``BookTimeout/bounded`` races the work against this
-            // sleep and returns whichever lands first. Twenty thousand yields
-            // is far longer than any assertion below waits, so the leg that
-            // answers is always the slot's read.
+            // sleep and returns whichever lands first. The sleep below is held
+            // until it is cancelled, so the leg that answers is always the
+            // slot's read.
             sleep: { _ in
-                for _ in 0..<settleYieldLimit {
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
+                // Never lets the bound fire: held until the race cancels it.
+                try await HeldGate().wait()
             }
         )
         let model = AudiobooksModel(

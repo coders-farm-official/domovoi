@@ -533,15 +533,20 @@ struct HomeView: View {
             announcing = true
             announceTask = Task { @MainActor in
                 do {
-                    let delivered = try await HomeApi.announceAll(
+                    let answer = try await HomeApi.announceAllAnswer(
                         model.container.client,
                         message: message
                     )
+                    model.container.heldAnnouncements.track(answer.held)
                     // **The rooms that took it, not the 200**: "a 200 can
                     // still mean dead connections under the server's
                     // active-sessions map".
                     model.showToast(
-                        announceToast(delivered: delivered, onlineCount: onlineCount)
+                        announceToast(
+                            delivered: answer.announcedTo,
+                            afterCall: answer.afterCall,
+                            onlineCount: onlineCount
+                        )
                     )
                     // Cleared on success only, so a failed send does not
                     // throw away what somebody typed.

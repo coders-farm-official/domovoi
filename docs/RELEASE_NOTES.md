@@ -48,6 +48,42 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   While Domovoi checked your audiobooks and other files, or wrote down an
   error, a disk that paused could stop everything until it woke up. Much of
   that work now happens to the side, so the house can keep answering.
+
+* **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
+  (next iPhone app release). A phone set up as a room now tells the house
+  whenever its Mute changes, including after the app restarts or reconnects
+  while muted. A drop-in, a call or a listen-in to a muted room is refused with
+  the house's words ("That room's microphone is muted."), and one already
+  going ends when the room is muted ("That room's microphone was muted, so the
+  call ended."). In a call someone answered, the call stays up and shows a line
+  when the room mutes. A house that doesn't know about this yet is told nothing
+  new.
+
+* **iPhone: music, podcasts and audiobooks keep playing behind your own <!-- manual: phone-music -->
+  proxy or tunnel** (next iPhone app release). A paired phone now sends your
+  house's pairing key with the audio address for a song, an episode or a
+  book, so a house that asks for sign-in from outside the home no longer
+  stops playback. Nothing changes on a plain home network, and a phone that
+  isn't paired sends nothing.
+
+* **iPhone: away chat and calls now say clearly where the connection stands** <!-- manual: chat, talk -->
+  (next iPhone app release). Instead of one small grey line there is a moving
+  picture of the cat, a badge, a headline and what happens next: connecting,
+  the house getting ready, waiting, restarting, can't reach (with **Try now**
+  and **What can I do?**), turned off, and for calls: ringing, connecting, in a
+  call, and why a call didn't go through (with **Try again** and **Send a
+  message** where they help). The header's mark beside **Call** has its own
+  shape and words, and shows **Home reachable** only while the house has been
+  heard from in the last minute or two. **Call** is always there when
+  calls are on at your house, and a tap says why it can't call. The picture
+  holds still when the phone is set to reduce motion.
+
+* **iPhone: see the lyrics while listening along** (next iPhone app <!-- manual: phone-music -->
+  release). The "Listening along with…" bar has a **Lyrics** button that shows
+  the words of the room's song, moving line by line with what your phone is
+  playing, and following it to the next song. It shows only for a song in the
+  library, and only when the house gives your phone lyrics.
+
 * **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
   If you agreed to a model while Domovoi couldn't reach its server, nothing is
   sent on that yes until the server answers. If it then says the model runs on

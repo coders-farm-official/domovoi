@@ -236,6 +236,161 @@ final class PlayerPositionsTests: XCTestCase {
         return await reading.value
     }
 
+    // MARK: - the id is per house, read for each request
+
+    private final class LiveID: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String
+        init(_ first: String) { value = first }
+        var current: String {
+            get { lock.lock(); defer { lock.unlock() }; return value }
+            set { lock.lock(); defer { lock.unlock() }; value = newValue }
+        }
+    }
+
+    private func readQueries(_ path: String) -> [String] {
+        StubURLProtocol.recorded.filter { $0.url?.path == path && $0.httpMethod != "POST" }.compactMap { $0.url?.query }
+    }
+
+    func testTheNextReadUsesTheIdTheHouseNowKnowsThePhoneBy() async {
+        let id = LiveID("phone-old")
+        let h = PlayerHarness(liveDeviceID: { id.current })
+        house.podcastPosition.set(#"{"position_sec":5,"speed":1}"#)
+        _ = await h.model.fetchPosition(PlayerSeed.episode)
+        id.current = "phone-fresh"
+        _ = await h.model.fetchPosition(PlayerSeed.episode)
+        XCTAssertEqual(
+            readQueries("/api/podcasts/positions/9"),
+            ["device_id=phone-old", "device_id=phone-fresh"]
+        )
+    }
+
+    func testAReadThatStartedUnderOneIdIsSentUnderIt() async {
+        let id = LiveID("phone-old")
+        let h = PlayerHarness(liveDeviceID: { id.current })
+        h.model.serverChanged(to: PlayerServerScope(address: "http://10.0.0.42:6369", fingerprint: "AA"))
+        house.podcastPosition.set(#"{"position_sec":912,"speed":1.25}"#)
+        house.holdPosition.set(true)
+        let reading = Task { @MainActor in await h.model.fetchPosition(PlayerSeed.episode) }
+        await h.settle(until: { self.house.positionArrivals.current > 0 }, "the position request reaching the house")
+        // The id changes while the request is parked in the house.
+        id.current = "phone-fresh"
+        house.release()
+        _ = await reading.value
+        XCTAssertEqual(readQueries("/api/podcasts/positions/9"), ["device_id=phone-old"])
+    }
+
+    func testTheNextSaveUsesTheNewIdAndABlankOneSavesAndReadsNothing() async {
+        let id = LiveID("phone-old")
+        let h = PlayerHarness(liveDeviceID: { id.current })
+        h.model.play([PlayerSeed.episode])
+        h.engine.currentTimeSec = 300
+        h.model.tickForTests()
+        h.model.pause()
+        await h.settle(
+            until: { PlayerHouse.bodies(for: "/api/podcasts/positions/9").count == 1 },
+            "the first place being flushed"
+        )
+        id.current = "phone-fresh"
+        h.engine.currentTimeSec = 400
+        h.model.tickForTests()
+        // One save is in flight at a time, and the first may not have been
+        // answered yet: ask again until the throttle lets this one out.
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").count >= 2
+            },
+            "the second place being flushed"
+        )
+        XCTAssertEqual(
+            PlayerHouse.bodies(for: "/api/podcasts/positions/9").prefix(2).map { $0["device_id"] as? String },
+            ["phone-old", "phone-fresh"]
+        )
+        // A phone with no id here reads and sends nothing under nobody's name.
+        id.current = " "
+        let reads = readQueries("/api/podcasts/positions/9").count
+        let blankRead = await h.model.fetchPosition(PlayerSeed.episode)
+        XCTAssertEqual(blankRead, .start)
+        XCTAssertEqual(readQueries("/api/podcasts/positions/9").count, reads, "no read for a blank id")
+        // And no save: it leaves nothing in flight, so the next one, under a
+        // real id, goes out at once, and no body ever carried the blank one.
+        h.engine.currentTimeSec = 500
+        h.model.tickForTests()
+        h.model.noteEnteredBackground()
+        id.current = "phone-third"
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").contains {
+                    ($0["device_id"] as? String) == "phone-third"
+                }
+            },
+            "the save under a real id again"
+        )
+        XCTAssertFalse(
+            PlayerHouse.bodies(for: "/api/podcasts/positions/9").contains {
+                ServerCredentials.isBlank($0["device_id"] as? String ?? "")
+            },
+            "a blank id was saved as a row of nobody's"
+        )
+    }
+
+    /// The store flips house and the shell has not refreshed yet: an item
+    /// path of the old house is neither read nor saved through the new one.
+    func testNothingIsReadOrSavedBetweenAStoreFlipAndTheRefresh() async {
+        let other = "http://10.0.0.43:6369"
+        let h = PlayerHarness()
+        h.store.trustServer(other, identity: TestIdentity.real.pin)
+        h.model.serverChanged(to: PlayerServerScope(address: PlayerHarness.serverAddress, fingerprint: "AA"))
+        h.model.play([PlayerSeed.episode])
+        h.engine.currentTimeSec = 300
+        h.model.tickForTests()
+        // Controls, at the house it is at: a read and a save both go out.
+        _ = await h.model.fetchPosition(PlayerSeed.episode)
+        XCTAssertEqual(readQueries("/api/podcasts/positions/9").count, 1)
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").count >= 1
+            },
+            "the save at the house it belongs to"
+        )
+        // Let that save's answer free the throttle before the flip.
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").count >= 2
+            },
+            "the throttle being free"
+        )
+        await h.settle(until: { !h.model.isSavingForTests }, "the last save being answered")
+        XCTAssertTrue(h.store.setServerURL(other))
+        let reads = readQueries("/api/podcasts/positions/9").count
+        let posts = PlayerHouse.bodies(for: "/api/podcasts/positions/9").count
+        let read = await h.model.fetchPosition(PlayerSeed.episode)
+        XCTAssertEqual(read, .start)
+        h.model.noteEnteredBackground()
+        // The guard sits before `saving = true`: no save was even started,
+        // which is the early return itself and not the save task's own
+        // check.
+        XCTAssertFalse(h.model.isSavingForTests, "a save was started for the old house's path")
+        XCTAssertEqual(PlayerHouse.bodies(for: "/api/podcasts/positions/9").count, posts)
+        XCTAssertEqual(readQueries("/api/podcasts/positions/9").count, reads, "a read went to the other house")
+        // The control: back at the house it belongs to, once the shell says
+        // so, the same save goes out.
+        h.store.trustServer(PlayerHarness.serverAddress, identity: TestIdentity.real.pin)
+        XCTAssertTrue(h.store.setServerURL(PlayerHarness.serverAddress))
+        h.model.serverChanged(to: PlayerServerScope(address: PlayerHarness.serverAddress, fingerprint: "AA"))
+        await h.settle(
+            until: {
+                h.model.noteEnteredBackground()
+                return PlayerHouse.bodies(for: "/api/podcasts/positions/9").count > posts
+            },
+            "the save at the house it belongs to"
+        )
+    }
+
     // MARK: - the save
 
     func testPausingASpokenItemFlushesItsPlace() async {
@@ -330,10 +485,10 @@ final class PlayerPositionsTests: XCTestCase {
     func testPausingASongFlushesNothing() async {
         let h = PlayerHarness()
         h.model.play([PlayerSeed.transmission])
-        let before = PlayerHouse.paths.count
+        let before = PlayerHouse.pathsButHealth.count
         h.model.pause()
         for _ in 0..<50 { await Task.yield() }
-        XCTAssertEqual(PlayerHouse.paths.count, before, "a song does not resume, so it has no place to save")
+        XCTAssertEqual(PlayerHouse.pathsButHealth.count, before, "a song does not resume, so it has no place to save")
     }
 
     func testTheTenSecondTickerFlushesWhilePlaying() async {
@@ -358,10 +513,10 @@ final class PlayerPositionsTests: XCTestCase {
         let h = PlayerHarness()
         h.model.play([PlayerSeed.episode])
         h.engine.status = .readyToPlay
-        let before = PlayerHouse.paths.count
+        let before = PlayerHouse.pathsButHealth.count
         for _ in 0..<60 { h.model.tickForTests() }
         for _ in 0..<50 { await Task.yield() }
-        XCTAssertEqual(PlayerHouse.paths.count, before, "nothing is playing, so nothing moved")
+        XCTAssertEqual(PlayerHouse.pathsButHealth.count, before, "nothing is playing, so nothing moved")
     }
 
     func testBackgroundingFlushesThePlace() async {

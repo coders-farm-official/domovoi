@@ -74,6 +74,9 @@ struct MusicView: View {
     /// open, so an Android phone sitting on the library tab is reading a
     /// queue nobody asked for.
     @State private var queue: MusicQueueModel?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
 
     @State private var tab: MusicTab = .library
 
@@ -283,7 +286,21 @@ struct MusicView: View {
 
     private var withLifecycle: some View {
         scrolled
-        .task {
+        .task(id: model.watchedDeviceID) {
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
+                // Another id (a fresh start, or another house's): the queue
+                // and playlists were built with the old one, so they stop and
+                // are built again for the tab that is open. The phone's own
+                // queue keeps its place and is given the new id.
+                queue?.stop()
+                playlists?.stop()
+                queue = nil
+                playlists = nil
+                // A genre, playlist or add-to sheet was built with the old id.
+                sheet = nil
+                devicesBuiltFor = model.deviceID
+                if let id = model.deviceID { player?.use(deviceID: id) }
+            }
             // Built here and not in `init` for ``HomeView``'s reason: the
             // model needs the container, and a `@State` initialiser runs
             // before the view has one.
@@ -291,8 +308,8 @@ struct MusicView: View {
                 music = MusicModel(container: model.container)
             }
             if covers == nil { covers = MusicCoverStore(in: model.container) }
-            if lyricsStore == nil { lyricsStore = MusicLyricsStore(container: model.container) }
-            if nudges == nil { nudges = MusicLyricsNudgeStore() }
+            if lyricsStore == nil { lyricsStore = model.lyricsStore }
+            if nudges == nil { nudges = model.lyricsNudges }
             if player == nil, let deviceID = model.deviceID {
                 player = MusicLocalQueueModel(deviceID: deviceID)
             }
@@ -309,6 +326,10 @@ struct MusicView: View {
                 player?.use(PlayerModelMusicEngine(made))
             }
             music?.start()
+            if let music {
+                if tab == .queue { startQueue(with: music) }
+                if tab == .playlists { startPlaylists() }
+            }
             playlists?.start()
             if tab == .genres { genres?.start() }
         }

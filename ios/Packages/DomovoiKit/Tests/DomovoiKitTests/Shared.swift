@@ -158,16 +158,28 @@ func settle(
     file: StaticString = #filePath,
     line: UInt = #line
 ) async -> Bool {
-    for _ in 0..<settleYieldLimit {
+    // Bounded by wall time, not by a count of yields: a yield count is a
+    // CPU-speed bound, and a loaded runner can spend all of it before the
+    // task being waited for has been scheduled once. The nap every 64 spins
+    // hands the CPU to that task.
+    let deadline = ContinuousClock.now + .seconds(settleWallLimit)
+    var spins = 0
+    while ContinuousClock.now < deadline {
         if flag.current {
             if reset { flag.set(false) }
             return true
         }
-        await Task.yield()
+        spins += 1
+        if spins % 64 == 0 { try? await Task.sleep(for: .milliseconds(1)) } else { await Task.yield() }
     }
-    XCTFail("\(what) never parked: nothing set the flag in \(settleYieldLimit) yields", file: file, line: line)
+    XCTFail("\(what) never parked: nothing set the flag in \(Int(settleWallLimit)) s", file: file, line: line)
     return false
 }
+
+/// How long `settle(for:what:reset:file:line:)` waits for its flag, in
+/// seconds. Generous on purpose: it only has to turn a wiring that never
+/// parks into a failure instead of a hang.
+let settleWallLimit: Double = 60
 
 /// Wait until `condition` holds, against a **clock deadline** rather than a
 /// count of yields: a yield loop gives up after however long its turns happen

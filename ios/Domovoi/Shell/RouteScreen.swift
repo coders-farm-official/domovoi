@@ -47,7 +47,9 @@ struct RouteScreen: View {
             }
             .padding(24)
         } else {
-            screen
+            // Held to a readable width on an iPad (``ReadableWidth``); the
+            // photo grid and the videos are not (``Route/usesReadableWidth``).
+            screen.readableContentWidth(if: route.usesReadableWidth)
         }
     }
 

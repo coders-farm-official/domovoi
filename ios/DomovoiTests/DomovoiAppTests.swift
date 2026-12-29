@@ -41,6 +41,11 @@ final class DomovoiAppTests: XCTestCase {
         }
         XCTAssertNil(ats["NSAllowsArbitraryLoads"], "the app never asks for plain http to anywhere")
 
+        // Calls and drop-in use the microphone: without this key the system
+        // ends the app at the first request for it.
+        let microphone = try XCTUnwrap(info["NSMicrophoneUsageDescription"] as? String)
+        XCTAssertFalse(microphone.isEmpty)
+
         // Apple's speech recognition is not used (the phone sends audio to the
         // Domovoi server, which does the speech-to-text), so its prompt must
         // never appear.
@@ -77,5 +82,32 @@ final class DomovoiAppTests: XCTestCase {
         let build = try XCTUnwrap(info["CFBundleVersion"] as? String)
         XCTAssertEqual(build.count, 8, "YYMMDDNN: \(build)")
         XCTAssertTrue(build.allSatisfy { $0.isASCII && $0.isNumber }, build)
+    }
+
+    /// Calls at launch, with the real CallKit: `CallsAppWiring` builds the
+    /// ringer (so CallKit's provider is configured; CallKit raises on a bad
+    /// configuration), both models, and the container's sinks, the way
+    /// `RoomModeScene.init` does. The same stack is built with fakes on the
+    /// Mac in `CallsStackLaunchTests`; this is the part only the app can run.
+    /// Not run in CI (CI only builds this target).
+    ///
+    /// `CallsAppWiring` makes its own vault, memory and transport (the real
+    /// Keychain, UserDefaults and URLSession), with no way to pass fakes, so
+    /// the server is a documentation address (RFC 5737) that no ring key was
+    /// ever stored for: the home line finds no key, stays off, and never
+    /// connects.
+    @MainActor
+    func testCallsWiringBuildsAtLaunchWithTheRealPlatformPieces() {
+        let container = AppContainer(
+            store: InMemoryShellStore(serverURL: "http://192.0.2.1:6369", token: "household-abc"),
+            vault: TokenVault(items: InMemoryKeychain()),
+            lock: HouseholdLock(),
+            clock: { 0 }
+        )
+        let wiring = CallsAppWiring(container: container)
+        XCTAssertNil(wiring.model.call)
+        XCTAssertNil(wiring.away.call)
+        XCTAssertEqual(wiring.model.line, .off)
+        container.serverAddressChanged()
     }
 }

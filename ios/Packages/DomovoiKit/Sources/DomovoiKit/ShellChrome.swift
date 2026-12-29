@@ -140,10 +140,14 @@ public enum ShellSheet: String, Identifiable, Equatable, Sendable, CaseIterable 
 public struct ShellToast: Equatable, Sendable, Identifiable {
     public let id: Int
     public let text: String
+    /// The server's own notice (after a forget or a delete): it stays until
+    /// it is tapped away, as the dashboard's does.
+    public let isNotice: Bool
 
-    public init(id: Int, text: String) {
+    public init(id: Int, text: String, isNotice: Bool = false) {
         self.id = id
         self.text = text
+        self.isNotice = isNotice
     }
 }
 

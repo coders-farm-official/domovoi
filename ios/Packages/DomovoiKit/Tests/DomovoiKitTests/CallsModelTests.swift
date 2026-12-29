@@ -634,6 +634,59 @@ final class CallsModelTests: XCTestCase {
         }
     }
 
+    /// A call a person answered when the room's microphone is muted: the
+    /// audio socket's `error` carries the house's words, else the muted
+    /// room's own; `dropin_end` with reason `target_muted` says it ended.
+    func testAMutedRoomOnTheAudioSocketSaysSo() async {
+        for (frame, said) in [
+            (#"{"type":"error","code":"target_muted","detail":"That room's microphone is muted."}"#, "That room's microphone is muted."),
+            (#"{"type":"error","code":"target_muted"}"#, "That room's microphone is muted."),
+            (#"{"type":"dropin_end","reason":"target_muted"}"#, "That room's microphone was muted, so the call ended."),
+        ] {
+            let rig = rig()
+            await listening(rig)
+            await ring(rig)
+            await rig.model.answer()
+            house(rig, #"{"type":"answered","call_id":"\#(callID)","audio_path":"/v1/calls/\#(callID)/audio"}"#)
+            await settle({ rig.transport.opened.current.count == 2 }, "the audio socket opened")
+            house(rig, frame, socket: 1)
+            await settle({ rig.model.call?.isOver == true }, "the call ended")
+            XCTAssertEqual(rig.model.call?.phase, .ended(said), frame)
+        }
+    }
+
+    /// `peer_mic` (room muted during a call a person answered): parsed, shown
+    /// as a line, the call stays up, an unmute clears it; a bad `muted` is
+    /// ignored.
+    func testPeerMicShowsALineAndTheCallStaysUp() async {
+        XCTAssertEqual(CallsFrames.parse(#"{"type":"peer_mic","muted":true,"detail":"The kitchen muted its microphone."}"#),
+                       .peerMic(muted: true, detail: "The kitchen muted its microphone."))
+        XCTAssertEqual(CallsFrames.parse(#"{"type":"peer_mic","muted":false,"detail":""}"#), .peerMic(muted: false, detail: ""))
+        XCTAssertNil(CallsFrames.parse(#"{"type":"peer_mic","muted":1}"#))
+        XCTAssertNil(CallsFrames.parse(#"{"type":"peer_mic"}"#))
+
+        let rig = rig()
+        await listening(rig)
+        await ring(rig)
+        await rig.model.answer()
+        house(rig, #"{"type":"answered","call_id":"\#(callID)","audio_path":"/v1/calls/\#(callID)/audio"}"#)
+        await settle({ rig.transport.opened.current.count == 2 }, "the audio socket opened")
+        let audioSocket = rig.transport.sockets.current.last
+        house(rig, #"{"type":"challenge","challenge":"\#(challenge)"}"#, socket: 1)
+        await settle({ audioSocket?.text.current.count == 1 }, "the audio proof was sent")
+        house(rig, #"{"type":"dropin_start","peer_room":"kitchen","peer_label":"Kitchen","audio_sample_rate":16000,"full_duplex":true}"#, socket: 1)
+        await settle({ rig.model.call?.phase == .live }, "the call went live")
+        XCTAssertNil(rig.model.peerMicNote)
+        house(rig, #"{"type":"peer_mic","muted":true,"detail":"The kitchen muted its microphone."}"#, socket: 1)
+        await settle({ rig.model.peerMicNote == "The kitchen muted its microphone." }, "the line")
+        XCTAssertEqual(rig.model.call?.phase, .live)
+        house(rig, #"{"type":"peer_mic","muted":true,"detail":""}"#, socket: 1)
+        await settle({ rig.model.peerMicNote == "The room muted its microphone." }, "the fallback line")
+        house(rig, #"{"type":"peer_mic","muted":false,"detail":""}"#, socket: 1)
+        await settle({ rig.model.peerMicNote == nil }, "an unmute clears it")
+        XCTAssertEqual(rig.model.call?.phase, .live)
+    }
+
     // MARK: - turning it on
 
     /// On: the house proves itself first, the key is registered, and kept

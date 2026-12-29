@@ -83,7 +83,10 @@ final class RouteTests: XCTestCase {
         }
         XCTAssertEqual(21, entries.count, "Friend houses (394473e2), Photos (1ff2f0d7), Routines and Recipes (1.6.0)")
         XCTAssertEqual(entries.map(\.name), Route.allCases.map(\.name), "names, in declaration order")
-        XCTAssertEqual(entries.map(\.label), Route.allCases.map(\.label), "labels, in declaration order")
+        // The phone says "Image Gen" where Android's enum still says
+        // "Images" (2026-12-22, phone only; Android is not renamed here).
+        let phoneLabels = entries.map { $0.name == "Images" ? "Image Gen" : $0.label }
+        XCTAssertEqual(phoneLabels, Route.allCases.map(\.label), "labels, in declaration order")
         // The one place the two diverge, said out loud so a change to either
         // side is a failure rather than a surprise.
         XCTAssertEqual("Satellites", Route.satellites.name)

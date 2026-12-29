@@ -59,6 +59,13 @@ public protocol PlayerAudioEngine: AnyObject {
     /// Nil until the asset has loaded one, and for a live stream.
     var durationSec: Double? { get }
     var status: PlayerEngineStatus { get }
+
+    /// Whether play has been asked for and nothing has stopped it: sound is
+    /// coming out, **or** the source is still loading or stalled and will
+    /// play when it can. ``status`` says `.playing` only for the first;
+    /// `isPlaying` follows it, so a button that followed `isPlaying` showed
+    /// Play for the second or two a skipped-to song takes to load.
+    var wantsToPlay: Bool { get }
     /// How many sources it is holding; what the model compares its queue
     /// against before asking for an index that is not there.
     var itemCount: Int { get }
@@ -96,14 +103,13 @@ public protocol PlayerAudioEngine: AnyObject {
 /// ``PlayerBookTimeline``: one part at a time, with the arithmetic in the
 /// model, rather than 60 round trips before the first second of audio.
 ///
-/// **No `AVAssetResourceLoaderDelegate`, and no token in a URL.** Every audio
-/// route this player reads is **open** on the server — `music.py:1271`,
-/// `podcasts.py:498`, `audiobooks.py:304` carry no auth dependency, and the
-/// cover route's docstring says why. `VideoStream.swift` puts the household
-/// token in a query string because `/api/videos/stream` is a device-tier read;
-/// that compromise is **not** repeated here, and a later route that does need
-/// a token must come back to `DECISIONS.md` rather than copy `VideoStream` by
-/// reflex.
+/// **No `AVAssetResourceLoaderDelegate`, and no header.** `AVPlayer` opens its
+/// own connections, so the household token reaches the three gated audio
+/// routes as `?device_token=` in the URL the model hands over (``AudioStream``
+/// — the same choice ``VideoStream`` made, and why). That puts a token in an
+/// address, so this engine never prints a URL, redacts the one place an error
+/// text could hold one, and keeps AirPlay hand-off off: a receiver that is
+/// given the item's URL is given the token.
 @MainActor
 public final class AVQueueAudioEngine: PlayerAudioEngine {
 
@@ -161,6 +167,10 @@ public final class AVQueueAudioEngine: PlayerAudioEngine {
     public init(spokenAudio: Bool = false) {
         self.spokenAudio = spokenAudio
         player.actionAtItemEnd = .advance
+        // A receiver handed the item's URL is handed its `device_token` too.
+        // Audio routed to AirPlay speakers is the audio session's output
+        // route, not this flag, so it is unaffected.
+        player.allowsExternalPlayback = false
         endObservers.player = player
         endObservers.timeToken = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
@@ -229,12 +239,19 @@ public final class AVQueueAudioEngine: PlayerAudioEngine {
         guard let item = player.currentItem else { return .idle }
         switch item.status {
         case .failed:
-            return .failed(item.error?.localizedDescription ?? "")
+            return .failed(AudioStream.redact(item.error?.localizedDescription ?? ""))
         case .readyToPlay:
             return player.timeControlStatus == .playing ? .playing : .readyToPlay
         default:
             return .idle
         }
+    }
+
+    public var wantsToPlay: Bool {
+        guard let item = player.currentItem else { return false }
+        if case .failed = status { return false }
+        if item.status == .failed { return false }
+        return player.rate != 0 || player.timeControlStatus != .paused
     }
 
     public var itemCount: Int { player.items().count }
