@@ -177,6 +177,9 @@ final class ChatFollowPersonTests: XCTestCase {
                 served?.mutate { $0 += 1 }
                 return .json(body)
             }
+            if url.path == "/api/auth/login" {
+                return .json(#"{"ok":true,"token":"\#(String(repeating: "a", count: 64))","idle_timeout_min":60}"#)
+            }
             if method == "PATCH" { return .json(patchJSON) }
             return .json("{}")
         }
@@ -189,11 +192,15 @@ final class ChatFollowPersonTests: XCTestCase {
             configuration: StubURLProtocol.session(timeout: 1), deviceKeys: keys
         )
         container.houseFeatures.set(houseList, for: server)
+        rigContainer = container
         return ChatModel(
             in: container, deviceID: "ios-1", pins: ChatPinBook(place: SavedStateBox()), wait: { _ in },
             privateNote: ChatPrivateNoteBook()
         )
     }
+
+    /// The container the last ``rig`` built, for a test that signs admin in.
+    private var rigContainer: AppContainer?
 
     private func thread(_ extra: String) -> String {
         #"{"id":6,"title":"T","updated_at":"2026-11-25T10:00:00+00:00","message_count":1,"shared":false,"#
@@ -293,6 +300,26 @@ final class ChatFollowPersonTests: XCTestCase {
         XCTAssertEqual(model.privacyLine, ChatPrivacyStrings.followsLine)
     }
 
+    /// A list read that started before the spoken turn holds the chat as it was.
+    /// Held on the wire, it is cancelled by the turn's own re-read and never
+    /// clears the mark; and a landing marked older than the turn cannot.
+    func testAListReadFromBeforeTheTurnDoesNotClearTheMark() async {
+        let answers = Shared<[String]>([thread(#","follows":true"#)])
+        let body = Shared<String>(messages(follows: nil))
+        let served = Shared<Int>(0)
+        let model = await opened(rig(houseList: ["chats_follow_person"], threadJSON: "", patchJSON: "{}",
+                                     listAnswers: answers, messagesJSON: body, served: served))
+        await settleOnWall({ served.current >= 1 }, "the first read of the chat")
+        let before = model.threads.landedFetch
+        XCTAssertGreaterThan(before, 0, "the landed list says which request it came from")
+        model.spokenTurnDone()
+        // The data held now is the pre-turn row, from a request older than the turn's own.
+        XCTAssertLessThan(model.threads.landedFetch, model.threads.fetches)
+        XCTAssertEqual(model.privacyLine, ChatPrivacyStrings.privateLine, "the mark holds until the turn's own read lands")
+        await settleOnWall({ model.threads.landedFetch == model.threads.fetches }, "the turn's own read")
+        XCTAssertEqual(model.privacyLine, ChatPrivacyStrings.followsLine)
+    }
+
     func testAnAnswerWithNoThreadRecoversThroughTheRefreshedListRow() async {
         let answers = Shared<[String]>([thread(#","follows":true"#)])
         let served = Shared<Int>(0)
@@ -387,6 +414,86 @@ final class ChatFollowCallSiteTests: XCTestCase {
     func testTheSpokenTurnReachesTheChatModel() throws {
         let view = try source("Domovoi/Chat/ChatConversationView.swift")
         XCTAssertTrue(view.contains("spokenTurnDone: { [weak chat] in chat?.spokenTurnDone() }"))
+    }
+}
+
+/// The admin signal a failed reply's wording reads: only a live session counts
+/// (a day grant kept on the phone is not one), and it is observable.
+@MainActor
+final class ChatAdminLiveTests: XCTestCase {
+
+    private let server = "http://192.168.1.20:6369"
+
+    override func setUp() {
+        super.setUp()
+        StubURLProtocol.reset()
+    }
+
+    private func make() -> (ChatModel, AppContainer) {
+        StubURLProtocol.dispatch { request in
+            guard let url = request.url else { return .json("{}", status: 404) }
+            if url.path == "/api/health" {
+                let challenge = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first { $0.name == "challenge" }?.value
+                return .json((try? TestIdentity.real.healthBody(challenge: challenge)) ?? "{}")
+            }
+            if url.path == "/api/auth/login" {
+                return .json(#"{"ok":true,"token":"\#(String(repeating: "a", count: 64))","idle_timeout_min":60}"#)
+            }
+            return .json(#"{"threads":[]}"#)
+        }
+        let store = InMemoryShellStore(serverURL: server, token: "household-abc")
+        store.trustServer(server, identity: TestIdentity.real.pin)
+        let container = AppContainer(
+            store: store, vault: TokenVault(items: InMemoryKeychain()), lock: HouseholdLock(), clock: { 0 },
+            configuration: StubURLProtocol.session(timeout: 1), deviceKeys: DeviceKeyStore()
+        )
+        let model = ChatModel(
+            in: container, deviceID: "ios-1", pins: ChatPinBook(place: SavedStateBox()), wait: { _ in },
+            privateNote: ChatPrivateNoteBook()
+        )
+        return (model, container)
+    }
+
+    func testAdminLiveIsFalseWithoutASessionAndTrueAfterASignIn() async {
+        let (model, container) = make()
+        XCTAssertFalse(model.adminLive, "no live session (a day grant kept on the phone opens only with Face ID)")
+        let result = await container.admin.signIn(password: "right-password", label: "phone")
+        XCTAssertEqual(result, .ok)
+        XCTAssertTrue(model.adminLive)
+        await container.admin.signOut()
+        XCTAssertFalse(model.adminLive)
+    }
+
+    func testTheAdminSignalMovesOnSignOutSoTheBubbleRedraws() async {
+        let (model, container) = make()
+        _ = await container.admin.signIn(password: "right-password", label: "phone")
+        let fired = Shared(false)
+        withObservationTracking({ _ = model.adminLive }, onChange: { fired.set(true) })
+        XCTAssertFalse(fired.current)
+        await container.admin.signOut()
+        // What the screen does when the panel's state moves.
+        model.adminMoved()
+        XCTAssertTrue(fired.current, "a reader of adminLive is told")
+        XCTAssertFalse(model.adminLive)
+    }
+
+    func testThePanelStateMovesOnSignOutAndTheChatScreensTellTheModel() async throws {
+        let (_, container) = make()
+        let panel = AdminModel(session: container.admin)
+        _ = await container.admin.signIn(password: "right-password", label: "phone")
+        await settleOnWall({ panel.state != .signedOut }, "the panel sees the sign-in")
+        let signedIn = panel.state
+        await container.admin.signOut()
+        await settleOnWall({ panel.state != signedIn }, "the panel sees the sign-out")
+        XCTAssertEqual(panel.state, .signedOut)
+        // …and both chat screens hand that to the model.
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        for path in ["Domovoi/Chat/ChatView.swift", "Domovoi/Chat/AwayChatView.swift"] {
+            let text = try String(contentsOf: url.appendingPathComponent(path), encoding: .utf8)
+            XCTAssertTrue(text.contains(".onChange(of: model.admin.state) { _, _ in chat?.adminMoved() }"), path)
+        }
     }
 }
 

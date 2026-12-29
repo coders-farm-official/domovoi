@@ -209,6 +209,7 @@ struct ChatView: View {
             model.showToast(said)
             chat?.setToast(nil)
         }
+        .onChange(of: model.admin.state) { _, _ in chat?.adminMoved() }
         .onChange(of: model.capabilities) { _, now in
             chat?.capabilitiesChanged(now)
         }

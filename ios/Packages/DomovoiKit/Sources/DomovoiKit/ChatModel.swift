@@ -720,6 +720,11 @@ public final class ChatModel {
     /// row is the house's word after the turn, so the mark goes.
     private func listLanded(_ list: KeyPath<ChatModel, ApiRead<ChatThreadList>>) {
         guard let stale = followStale, stale == openThread else { return }
+        // Only a read that started after the spoken turn (``spokenTurnDone()``
+        // marks the numbers): one that began before it holds the chat as it
+        // was, and says nothing about the turn.
+        let after = list == \.threads ? followMark.threads : followMark.archived
+        guard self[keyPath: list].landedFetch >= after else { return }
         let rows = self[keyPath: list].data?.threads ?? []
         if rows.contains(where: { $0.id == stale && $0.knowsSharing }) { followStale = nil }
     }
@@ -728,7 +733,12 @@ public final class ChatModel {
         storedAccess = nil
         followStale = openThread
         refreshLists()
+        followMark = (threads.fetches, archivedThreads.fetches)
     }
+
+    /// The request numbers (``ApiRead/fetches``) of the lists' reads started by
+    /// the spoken turn: a landing older than these cannot clear ``followStale``.
+    private var followMark: (threads: Int, archived: Int) = (0, 0)
 
     private func refreshLists() {
         threads.refresh()
@@ -919,7 +929,21 @@ public final class ChatModel {
 
     /// An admin is signed in on this phone now: the one reader a model's name
     /// is told to, outside a reply's details.
-    public var adminLive: Bool { container.admin.signedIn }
+    ///
+    /// ``AdminSession`` is not observable, so this reads ``adminRevision``,
+    /// which ``adminMoved()`` bumps when the admin state changes: a view that
+    /// reads this redraws when the phone signs in or out.
+    public var adminLive: Bool {
+        _ = adminRevision
+        return container.admin.signedIn
+    }
+
+    /// Moves each time admin on this phone started, ended or changed
+    /// (``adminMoved()``).
+    public private(set) var adminRevision = 0
+
+    /// Admin on this phone changed: what ``adminLive`` says is read again.
+    public func adminMoved() { adminRevision += 1 }
 
     private func loadMessages(_ id: Int64, resume: Bool = false) {
         let caller = caller
