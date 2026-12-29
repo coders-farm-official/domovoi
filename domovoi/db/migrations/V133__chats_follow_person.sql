@@ -33,7 +33,8 @@ CREATE INDEX IF NOT EXISTS idx_chat_threads_follow
 --       linked to them by an admin's yes, and has had no key placed by an
 --       admin since;
 --     it is the device that asked to add the person ("Someone new": there
---       was nobody to show anything of; only in a house with an admin).
+--       was nobody to show anything of), after the house's current admin
+--       password was set (not during first-run or a reset window).
 -- Everything else stays unconfirmed, even a device that in fact said "this
 -- is me" itself: with other devices linked, the history does not tell it
 -- from an admin's own browser saying the same. It shows the "doesn't show
@@ -82,7 +83,7 @@ BEGIN
                        WHERE k.asker_device_id = a.device_id AND k.kind = 'device_key'
                          AND k.status = 'collected' AND (k.answered_by_admin OR k.prior_key_hash IS NOT NULL)
                          AND k.collected_at > a.owner_claimed_at))
-           OR (EXISTS (SELECT 1 FROM admin_auth WHERE id = 1) AND EXISTS (
+           OR (d.owner_claimed_at > (SELECT created_at FROM admin_auth WHERE id = 1) AND EXISTS (
                SELECT 1 FROM claim_requests n
                 WHERE n.asker_device_id = d.device_id AND n.person_id = d.owner_person_id
                   AND n.kind = 'new_person' AND n.status = 'collected'

@@ -392,7 +392,7 @@ _BACKFILL = {
     "kid-first": True, "kid-second": True,
     "self-added": True, "self-added-sibling": False,
     "dk-d": False, "scr-d": False, "after-d": False, "timeless-d": False,
-    "other-d": True, "early-d": False,
+    "other-d": True, "early-d": False, "window-added": False,
 }
 
 
@@ -404,7 +404,7 @@ async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     # The admin password is older than every sign-in below (minute 0 is 2026).
     await _run("UPDATE admin_auth SET created_at = TIMESTAMPTZ '2025-01-01'")
     names = ("Ok", "NoClaim", "NoKey", "Wall", "Zed", "Rep", "Sam", "Rk", "Gone", "Away", "Adm", "Late",
-             "NoK", "Kid", "Self", "Dk", "Scr", "After", "Timeless", "Other", "Early")
+             "NoK", "Kid", "Self", "Dk", "Scr", "After", "Timeless", "Other", "Early", "Window")
     p = await _people(*names)
     for n, dev, extra in (("Ok", "sole-ok", {}), ("NoClaim", "sole-no-claim-key", {"claim_key": False}),
                           ("NoKey", "sole-no-device-key", {"device_key": False}),
@@ -471,6 +471,10 @@ async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     # The approver signed in before the admin password was set (first run or a
     # --reset-admin window).
     await pair("Early", "early-first", "early-d", at=-600_000)
+    # "Someone new" added before the admin password was set.
+    await _old_link("window-added", p["Window"], -600_000)
+    await _old_ask("window-added", p["Window"], -600_000, kind="new_person", collected=False)
+    await _old_link("window-sibling", p["Window"], 2)
 
     sql = MIGRATION.read_text(encoding="utf-8")
     update = sql[sql.index("UPDATE devices d"):sql.index("  END IF;")].rstrip().rstrip(";")
