@@ -776,6 +776,26 @@ public final class ChatModel {
         return AwayStrings.savedCopy(ago: relTimeMs(min(at, nowMs()), nowMs: nowMs()))
     }
 
+    @ObservationIgnored private var watchingWipes = false
+
+    /// A wipe while the saved copy is what is on screen: the saved rows and
+    /// the line go, and a conversation showing only saved messages goes back
+    /// to the list. A chat whose live history already loaded stays.
+    private func watchTheCopyBeingWiped() {
+        guard !watchingWipes else { return }
+        watchingWipes = true
+        container.awayCopy.onWipe { [weak self] in
+            Task { @MainActor [weak self] in self?.savedCopyWiped() }
+        }
+    }
+
+    private func savedCopyWiped() {
+        guard savedCopy != nil || savedChatShown else { return }
+        let showingSaved = savedChatShown
+        savedCopy = nil
+        if showingSaved { closeChat() }
+    }
+
     /// Read the copy (on its queue) when the away link starts.
     private func loadSavedCopy() {
         let house = server
@@ -1713,7 +1733,7 @@ extension ChatModel {
         }
         resetAwayCards()
         savedChatShown = false
-        if link == nil { savedCopy = nil } else { loadSavedCopy() }
+        if link == nil { savedCopy = nil } else { watchTheCopyBeingWiped(); loadSavedCopy() }
         refreshLists()
         if let openThread {
             if !keepLocal { transcript.clear() }

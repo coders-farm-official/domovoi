@@ -296,6 +296,12 @@ public final class AwayChatCopy: @unchecked Sendable {
         bindingBox.withLock { $0 = f }
     }
 
+    /// The person the binding is made for (nil: nobody, or unclaimed).
+    public func setBoundPerson(_ f: @escaping @Sendable (String) -> String?) {
+        personBox.withLock { $0 = f }
+    }
+    private let personBox = Mutex<@Sendable (String) -> String?>({ _ in nil })
+
     private func bindingOf(_ house: String) -> String? {
         let f = bindingBox.withLock { $0 }
         return f(ServerCredentials.normalize(house))
@@ -307,6 +313,13 @@ public final class AwayChatCopy: @unchecked Sendable {
         let job = AwayJob<T>()
         queue.async { job.finish(block(self)) }
         return job
+    }
+
+    private let wipeWatchers = Mutex<[@Sendable () -> Void]>([])
+    /// `tell` runs (on whatever thread wiped) after every wipe, for views
+    /// that are already showing what was saved. Keep it light and weak.
+    public func onWipe(_ tell: @escaping @Sendable () -> Void) {
+        wipeWatchers.withLock { $0.append(tell) }
     }
 
     /// How often the copy was wiped in this process. A fetch notes it before
@@ -333,6 +346,8 @@ public final class AwayChatCopy: @unchecked Sendable {
             discard(ifWipesIs: seen)
             return nil
         }
+        // What expired is gone from the disk too, not only from what is returned.
+        if live != snap { _ = update(clean, wipesSeen: seen) { _ in true } }
         return live
     }
 
@@ -375,6 +390,18 @@ public final class AwayChatCopy: @unchecked Sendable {
     /// Replace the open or archived list. `wipesSeen` is ``wipes`` from before the fetch.
     @discardableResult
     public func saveList(_ house: String, archived: Bool, _ list: ChatThreadList, wipesSeen: Int) -> Bool {
+        // The house names whose list this is, and it is not the person the copy
+        // is bound to: the copy goes, and this read saves nothing (it would sit
+        // under the old person's binding). The next read fills it. A house
+        // that doesn't say changes nothing.
+        let bound = personBox.withLock { $0 }(ServerCredentials.normalize(house))
+        switch list.person {
+        case .absent: break
+        case .nobody:
+            if bound != nil { forget(); return false }
+        case .id(let id):
+            if bound != String(id) { forget(); return false }
+        }
         var rows: [AwayCopyThread] = []
         for t in list.threads.prefix(Self.maxThreadsPerList) { rows.append(AwayCopyThread(t)) }
         let stamp: Int64 = clock()
@@ -515,6 +542,8 @@ public final class AwayChatCopy: @unchecked Sendable {
     /// and over-wiping only costs a refetch).
     public func forget() {
         wipeBox.withLock { $0 += 1 }
+        // Whatever is showing the copy is told at once (any thread).
+        for tell in wipeWatchers.withLock({ $0 }) { tell() }
         let after: Int = lock.withLock {
             removeFile(fileURL)
             removeFile(tempURL)

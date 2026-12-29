@@ -440,6 +440,8 @@ public final class AwayChatClient: ChatAwayLink {
             let page = try await resp(.list(archived: archived, limit: AwayWire.maxLimit, cursor: cursor))
             all += page["threads"] as? [Any] ?? []
             Self.keepAiOff(of: page, in: &body)
+            // The first page's `person_id` (null included) says whose list this is.
+            if body["person_id"] == nil, page.keys.contains("person_id") { body["person_id"] = page["person_id"] ?? NSNull() }
             guard let next = page["next"] as? String, !next.isEmpty else { break }
             // A cursor that doesn't move (the one just sent, or one already
             // seen) would be asked for again and again: stop (R8F-IOS-FIXES-4).

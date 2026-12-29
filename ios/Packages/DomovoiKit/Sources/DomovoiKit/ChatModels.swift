@@ -178,6 +178,15 @@ public struct ChatThread: Equatable, Sendable, Decodable {
     }
 }
 
+/// The person an away `chat.list` says it is for.
+public enum AwayListPerson: Equatable, Sendable {
+    /// The house didn't say (an older house): nothing is concluded.
+    case absent
+    /// `person_id: null`: nobody is signed in on the phone there.
+    case nobody
+    case id(Int)
+}
+
 /// `{threads: [...]}` — the shape both the list and the archived view and the
 /// search all answer with (`chat.py:281`).
 public struct ChatThreadList: Equatable, Sendable, Decodable {
@@ -187,11 +196,16 @@ public struct ChatThreadList: Equatable, Sendable, Decodable {
     /// it isn't). Nil from a house that doesn't say.
     public let aiOff: Bool?
     public let aiOffNotice: String?
+    /// Whose chats an away list is (`person_id`, V133): absent from a house
+    /// that doesn't say, `.nobody` for an ownerless phone.
+    public let person: AwayListPerson
 
-    public init(threads: [ChatThread] = [], aiOff: Bool? = nil, aiOffNotice: String? = nil) {
+    public init(threads: [ChatThread] = [], aiOff: Bool? = nil, aiOffNotice: String? = nil,
+                person: AwayListPerson = .absent) {
         self.threads = threads
         self.aiOff = aiOff
         self.aiOffNotice = aiOffNotice
+        self.person = person
     }
 
     public init(from decoder: any Decoder) throws {
@@ -199,10 +213,22 @@ public struct ChatThreadList: Equatable, Sendable, Decodable {
         threads = try values.decodeIfPresent([ChatThread].self, forKey: .threads) ?? []
         aiOff = try? values.decodeIfPresent(Bool.self, forKey: .aiOff)
         aiOffNotice = try? values.decodeIfPresent(String.self, forKey: .aiOffNotice)
+        if values.contains(.personID) {
+            if (try? values.decodeNil(forKey: .personID)) == true {
+                person = .nobody
+            } else if let id = try? values.decode(Int.self, forKey: .personID) {
+                person = .id(id)
+            } else {
+                person = .absent
+            }
+        } else {
+            person = .absent
+        }
     }
 
     enum CodingKeys: String, CodingKey {
         case threads
+        case personID = "person_id"
         case aiOff = "ai_off"
         case aiOffNotice = "ai_off_notice"
     }

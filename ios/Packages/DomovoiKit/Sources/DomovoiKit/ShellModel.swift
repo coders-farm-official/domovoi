@@ -2396,6 +2396,13 @@ public final class ShellModel {
         // (null when released). The owner this phone already holds (our own
         // claim's echo, or a repeat) moves the key above and nothing else.
         let says = Self.ownerNamed(in: frame.frame)
+        // Another owner than the one this phone holds (an explicit null counts):
+        // the saved away copy is the old person's, and goes now, not after the
+        // re-read, which may fail. The same id again (a repeat, our own
+        // claim's echo) moves nothing.
+        if case .some(let named) = says, named != owners.deviceOwner(for: active)?.id {
+            container.awayCopy.forget()
+        }
         if case .some(let owner) = says, owner == owners.deviceOwner(for: active)?.id {
             return
         }

@@ -661,6 +661,7 @@ public final class AppContainer: Sendable {
             let person = copyPerson.read(server)
             return AwayChatCopy.binding(of: e, pin: pin, person: person)
         }
+        awayCopy.setBoundPerson { server in copyPerson.read(server) }
         awayCopy.currentHouseHint = store.serverURL
         // A message is shown or sent only while the identity pinned for its
         // house is the one it was written for.
