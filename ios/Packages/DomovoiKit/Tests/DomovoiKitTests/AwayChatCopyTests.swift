@@ -899,6 +899,46 @@ final class AwayChatCopyTests: XCTestCase {
         XCTAssertNil(copy.load(Self.server), "A's copy can't be loaded")
     }
 
+    /// The house names another person's chats than the one this phone holds: the copy is
+    /// wiped and the app is told once to ask whose the phone is (Android's onPersonMismatch) (L4).
+    func testAListForAnotherPersonAsksWhoseThePhoneIsOnce() async throws {
+        let phone = Phone()
+        let copy = AwayChatCopy(dir: phone.dirCopy, sealer: KeychainAwayKeptSealer(items: phone.copyKeychain),
+                                binding: { _ in "b" }, clock: { [phone] in phone.clock })
+        copy.setBoundPerson { _ in "3" }
+        let asked = Locked<[String]>([])
+        copy.setPersonMismatch { house in asked.withLock { $0.append(house) } }
+        let other = ChatThreadList(threads: [Self.chat(5, "a")], person: .id(4))
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, other, wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }, [ServerCredentials.normalize(Self.server)])
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, other, wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }.count, 1, "the same disagreement does not ask again")
+        // The person it is bound to: kept, and a later disagreement asks afresh.
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")], person: .id(3)), wipesSeen: copy.wipes))
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, other, wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }.count, 2)
+        // Nobody named, while a person is held, is a disagreement too; a house that says nothing is not.
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, ChatThreadList(threads: [], person: .nobody), wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }.count, 3)
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")]), wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }.count, 3)
+    }
+
+    /// The shell wires that to a fresh registration, which is how it hears whose the phone is.
+    func testTheShellRegistersAgainWhenTheHouseNamesAnotherPerson() async throws {
+        let (shell, _, _, copy) = shellWithCopy(person: 3)
+        let registered = Locked(0)
+        StubURLProtocol.dispatch { request in
+            if request.httpMethod == "POST", request.url?.path == "/api/devices/register" { registered.withLock { $0 += 1 } }
+            return .json("{}")
+        }
+        _ = shell
+        let other = ChatThreadList(threads: [Self.chat(5, "a")], person: .id(4))
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, other, wipesSeen: copy.wipes))
+        let did = await awayEventually(5) { registered.withLock { $0 } >= 1 }
+        XCTAssertTrue(did, "the phone asked the house whose it is")
+    }
+
     func testAnExplicitNullOwnerAnnouncementWipesToo() async throws {
         let (shell, _, _, copy) = shellWithCopy(person: 3)
         XCTAssertTrue(copy.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")]), wipesSeen: copy.wipes))

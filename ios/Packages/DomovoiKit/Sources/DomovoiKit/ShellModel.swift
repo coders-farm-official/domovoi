@@ -409,6 +409,12 @@ public final class ShellModel {
         // Friend Houses: a verdict that changed re-checks the open route and
         // takes a notification tap that was waiting for it.
         friendHouses.onChange = { [weak self] in self?.friendHousesChanged() }
+        // The house names another person's chats than this phone thinks it
+        // is (the saved copy is wiped first): ask whose phone this is again,
+        // as Android's `askWhoseAgain` does.
+        container.awayCopy.setPersonMismatch { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.register() }
+        }
         owners.changed = { [weak self] in
             Task { @MainActor in self?.ownersChanged() }
         }
