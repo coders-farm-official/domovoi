@@ -130,6 +130,8 @@ class AwayChatCopy(
             Got.None -> emptyList()
             Got.Later -> return false
         }
+        // A wipe that landed while the copy was being opened: nothing is written after it.
+        if (wipesSeen != null && wipes(clean) != wipesSeen) return false
         return write(clean, tag, CopyDoc(clean, tag, now, kept, fit(kept, old)))
     }
 
@@ -146,6 +148,7 @@ class AwayChatCopy(
         if (doc.threads.none { idOf(it) == chatId }) return false
         val mine = SavedChat(chatId, now, messages.takeLast(MAX_MESSAGES_PER_CHAT).map(::clip))
         val chats = doc.chats.filter { it.id != chatId && fresh(it.savedAt, now) } + mine
+        if (wipesSeen != null && wipes(clean) != wipesSeen) return false
         return write(clean, tag, CopyDoc(clean, tag, doc.savedAt, doc.threads, fit(doc.threads, chats)))
     }
 
@@ -161,12 +164,15 @@ class AwayChatCopy(
     }
 
     /** Everything kept for [house] goes. It counts at once (no lock, no file
-     *  work): the delete follows in the background, and any read or save
+     *  work beyond one file delete): the rest follows in the background, and any read or save
      *  that comes first applies it before it looks. */
     fun forget(house: String) {
         val clean = ServerCredentials.normalize(house)
         wiped.merge(clean, 1, Int::plus)
         pendingWipe.add(clean)
+        // At once, too, and without the lock (a plain file delete, no Keystore): a kill before
+        // the queued pass must not leave a copy that the same enrolment and person could open.
+        runCatching { fileOf(clean).let { f -> if (f.exists() && !deleter(f) && f.exists()) stuck.add(clean) } }
         background { synchronized(this) { applyPending(clean) } }
     }
 
@@ -176,7 +182,7 @@ class AwayChatCopy(
     fun purge(houses: Collection<String> = emptyList()) {
         val now = clock()
         for (f in dir.listFiles().orEmpty()) {
-            if (f.name.endsWith(".tmp") || (f.name.startsWith(PREFIX) && now - f.lastModified() >= KEEP_MS)) deleter(f)
+            if (f.name.endsWith(".tmp") || (f.name.startsWith(PREFIX) && !fresh(f.lastModified(), now))) deleter(f)
         }
         for (h in houses.map(ServerCredentials::normalize).filter { it.isNotBlank() }.toSet()) {
             load(h, enrolment(h), now)
@@ -187,7 +193,8 @@ class AwayChatCopy(
         if (pendingWipe.remove(house)) delete(house)
     }
 
-    private fun fresh(savedAt: Long, now: Long) = savedAt <= now && now - savedAt < KEEP_MS
+    /** Not from the future (beyond a little clock skew) and not past its age. */
+    private fun fresh(savedAt: Long, now: Long) = savedAt <= now + SKEW_MS && now - savedAt < KEEP_MS
 
     private fun idOf(o: JsonObject): Long? = (o["id"] as? JsonPrimitive)?.content?.toLongOrNull()
 
@@ -226,6 +233,7 @@ class AwayChatCopy(
         val f = fileOf(house)
         if (!f.exists()) return Got.None
         if (tag == null) {
+            // No enrolment (or no person's tag) now: nothing could open this copy again, so it goes.
             delete(house)
             return Got.None
         }
@@ -287,6 +295,9 @@ class AwayChatCopy(
         /** As long as the unsent outbox keeps a message. */
         const val KEEP_DAYS = AwayKeptStore.KEEP_DAYS
         const val KEEP_MS = AwayKeptStore.KEEP_MS
+
+        /** How far ahead of the clock a time may be (a clock that stepped back a little). */
+        const val SKEW_MS = 5L * 60 * 1000
 
         /** The newest messages of a chat that are kept. */
         const val MAX_MESSAGES_PER_CHAT = 30

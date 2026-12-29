@@ -84,6 +84,16 @@ class AwaySavedChatsTest {
         assertTrue(kept.forChat(house, null).isEmpty())
     }
 
+    /** Cut the pause short, once the outbox is waiting in it. */
+    private suspend fun wake(outbox: AwayOutbox<AwayEntry>): Boolean {
+        var tries = 0
+        while (tries++ < 5_000) {
+            if (outbox.retryNow()) return true
+            yield()
+        }
+        return false
+    }
+
     private fun waitingEntry(id: String) = AwayEntry(LiveMessage("user", "and eggs"), clientId = id, text = "and eggs").also { it.sending = true }
 
     /** The documented behaviour: a message written offline keeps being tried for 5 minutes (and
@@ -104,7 +114,7 @@ class AwaySavedChatsTest {
         // The connection returns 2 minutes later: the re-check cuts the pause short, no tap.
         clock += 120_000
         houseUp = true
-        repeat(5_000) { if (!outbox.retryNow()) yield() else return@repeat }
+        assertTrue(wake(outbox))
         repeat(5_000) { if (tries.size < 2) yield() }
         assertEquals(listOf("id-1", "id-1"), tries)
         outbox.close()
@@ -124,7 +134,7 @@ class AwaySavedChatsTest {
         outbox.enqueue(waitingEntry("id-1"))
         repeat(5_000) { if (tries.isEmpty()) yield() }
         clock += AWAY_RETRY_WINDOW_SECONDS * 1000 + 1
-        repeat(5_000) { if (!outbox.retryNow()) yield() else return@repeat }
+        assertTrue(wake(outbox))
         repeat(5_000) { if (gaveUp.isEmpty()) yield() }
         assertEquals(listOf("id-1"), gaveUp)
         assertEquals(1, tries.size)

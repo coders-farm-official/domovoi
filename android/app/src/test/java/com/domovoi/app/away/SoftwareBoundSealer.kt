@@ -1,34 +1,32 @@
 package com.domovoi.app.away
 
+import com.domovoi.app.data.KeystoreSealer
 import com.domovoi.app.data.TokenVault
 import java.security.ProviderException
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
-import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.SecretKey
 
-/** The Keystore sealer's cipher over a software key, with the bound associated data. */
-class SoftwareBoundSealer : TokenVault.BoundSealer {
-    private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+/** The Keystore sealer's own cipher code (its constant AAD plus the bind), over a software key. */
+class SoftwareBoundSealer(val aad: ByteArray = KeystoreSealer.AAD) : TokenVault.BoundSealer {
+    val key: SecretKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
 
     /** The Keystore not answering: every call throws a non-cipher exception. */
     var broken = false
+
+    /** Runs each time a blob is opened (a wipe landing in the middle of a read). */
+    var onOpen: (() -> Unit)? = null
 
     override fun seal(plain: ByteArray) = seal(plain, ByteArray(0))
     override fun open(sealed: ByteArray) = open(sealed, ByteArray(0))
 
     override fun seal(plain: ByteArray, bind: ByteArray): ByteArray {
         if (broken) throw ProviderException("keystore")
-        val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.ENCRYPT_MODE, key)
-        c.updateAAD(bind)
-        return c.iv + c.doFinal(plain)
+        return KeystoreSealer.sealWith(key, aad, bind, plain)
     }
 
     override fun open(sealed: ByteArray, bind: ByteArray): ByteArray {
         if (broken) throw ProviderException("keystore")
-        val c = Cipher.getInstance("AES/GCM/NoPadding")
-        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 0, 12))
-        c.updateAAD(bind)
-        return c.doFinal(sealed, 12, sealed.size - 12)
+        onOpen?.invoke()
+        return KeystoreSealer.openWith(key, aad, bind, sealed)
     }
 }

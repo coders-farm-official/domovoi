@@ -176,24 +176,9 @@ class KeystoreSealer(
 
     override fun open(sealed: ByteArray): ByteArray = open(sealed, ByteArray(0))
 
-    override fun seal(plain: ByteArray, bind: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        val iv = cipher.iv
-        check(iv.size == IV_BYTES) { "unexpected GCM iv size ${iv.size}" }
-        cipher.updateAAD(aad)
-        if (bind.isNotEmpty()) cipher.updateAAD(bind)
-        return iv + cipher.doFinal(plain)
-    }
+    override fun seal(plain: ByteArray, bind: ByteArray): ByteArray = sealWith(key, aad, bind, plain)
 
-    override fun open(sealed: ByteArray, bind: ByteArray): ByteArray {
-        require(sealed.size > IV_BYTES) { "sealed blob too short" }
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
-        cipher.updateAAD(aad)
-        if (bind.isNotEmpty()) cipher.updateAAD(bind)
-        return cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
-    }
+    override fun open(sealed: ByteArray, bind: ByteArray): ByteArray = openWith(key, aad, bind, sealed)
 
     private fun loadOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -210,6 +195,26 @@ class KeystoreSealer(
     }
 
     companion object {
+        /** The cipher work, apart from the Keystore: [aad] then [bind] (when not empty) as associated data. */
+        fun sealWith(key: SecretKey, aad: ByteArray, bind: ByteArray, plain: ByteArray): ByteArray {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv
+            check(iv.size == IV_BYTES) { "unexpected GCM iv size ${iv.size}" }
+            cipher.updateAAD(aad)
+            if (bind.isNotEmpty()) cipher.updateAAD(bind)
+            return iv + cipher.doFinal(plain)
+        }
+
+        fun openWith(key: SecretKey, aad: ByteArray, bind: ByteArray, sealed: ByteArray): ByteArray {
+            require(sealed.size > IV_BYTES) { "sealed blob too short" }
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
+            cipher.updateAAD(aad)
+            if (bind.isNotEmpty()) cipher.updateAAD(bind)
+            return cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
+        }
+
         const val ALIAS = "domovoi-token-vault"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

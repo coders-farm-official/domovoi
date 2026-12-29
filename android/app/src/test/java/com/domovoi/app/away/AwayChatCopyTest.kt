@@ -300,6 +300,7 @@ class AwayChatCopyTest {
         sealer.broken = true
         assertNull(c.read(house))
         assertFalse(c.saveList(house, listOf(thread(9))))
+        dir.listFiles()!!.forEach { it.setLastModified(clock) }   // the test clock is not the file system's
         c.purge(listOf(house))
         assertEquals(1, dir.listFiles().orEmpty().size)
         assertTrue("no words in the log", logs.none { it.contains("oat") })
@@ -372,5 +373,65 @@ class AwayChatCopyTest {
         assertTrue(c.saveList(house, listOf(thread(8)), c.wipes(house)))
         queued.forEach { it() }
         assertEquals(8L, (c.read(house)!!.threads.single()["id"] as kotlinx.serialization.json.JsonPrimitive).content.toLong())
+    }
+
+    @Test fun aWipeWhoseBackgroundPassIsLostStillLeavesNothingToOpen() {
+        val dropped = AwayChatCopy(dir, sealer, { tags[it] }, { clock }, { logs += it }, background = { /* the app was killed */ })
+        dropped.saveList(house, listOf(thread(7)))
+        dropped.forget(house)
+        // A new process: the same enrolment and person.
+        assertNull(copy().read(house))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun aWipeLandingWhileTheCopyIsBeingOpenedStopsTheSave() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        c.saveHistory(house, 7, listOf(message(1, "x")))
+        val seen = c.wipes(house)
+        sealer.onOpen = { c.forget(house); sealer.onOpen = null }
+        assertFalse(c.saveHistory(house, 7, listOf(message(2, "late")), seen))
+        assertNull(c.read(house))
+        c.saveList(house, listOf(thread(7)))
+        val seenList = c.wipes(house)
+        sealer.onOpen = { c.forget(house); sealer.onOpen = null }
+        assertFalse(c.saveList(house, listOf(thread(8)), seenList))
+        assertNull(c.read(house))
+    }
+
+    @Test fun aLittleClockSkewIsToleratedButAWildlyFutureTimeIsNot() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        clock -= 4 * 60 * 1000L
+        assertNotNull(c.read(house))
+        clock -= 2 * 60 * 1000L          // 6 minutes back: past the skew
+        assertNull(c.read(house))
+    }
+
+    @Test fun purgeTreatsAFutureFileTimeAsStale() {
+        copy().saveList(house, listOf(thread(7)))
+        dir.listFiles()!!.single().setLastModified(clock + 3 * 24 * 60 * 60 * 1000L)
+        copy().purge()
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun anEmptyBindIsTheOldFormatAndABindIsPartOfTheCipher() {
+        val aad = "domovoi-away-chats-v1".toByteArray()
+        val s = SoftwareBoundSealer(aad)
+        // The format the sealer had before binds: the constant AAD alone.
+        val old = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").run {
+            init(javax.crypto.Cipher.ENCRYPT_MODE, s.key)
+            updateAAD(aad)
+            iv + doFinal("plain".toByteArray())
+        }
+        assertEquals("plain", String(s.open(old, ByteArray(0))))
+        assertEquals("plain", String(s.open(old)))
+        var failed = false
+        try { s.open(old, "bind".toByteArray()) } catch (e: javax.crypto.AEADBadTagException) { failed = true }
+        assertTrue(failed)
+        val bound = s.seal("plain".toByteArray(), "bind".toByteArray())
+        failed = false
+        try { s.open(bound, ByteArray(0)) } catch (e: javax.crypto.AEADBadTagException) { failed = true }
+        assertTrue(failed)
     }
 }
