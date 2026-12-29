@@ -396,6 +396,12 @@ public enum ClaimStrings {
     public static let cancel = "Cancel"
     public static let ok = "OK"
 
+    /// "Who's using this phone?" when the household could not be read. Android's
+    /// read failure line is "Couldn't load this. Try again." (`ApiHooks.kt`);
+    /// the card says what it could not load.
+    public static let peopleNotRead = "Couldn't load the names. Try again."
+    public static let peopleTryAgain = "Try again"
+
     /// The asker's line for `ask` (``ClaimAskStatus`` on the web).
     public static func line(_ ask: ClaimAsk) -> String {
         let who = ask.personName.isEmpty ? "that person" : ask.personName
@@ -1290,6 +1296,8 @@ public final class ClaimModel {
         cardMessage = nil
         roster = nil
         peopleServer = nil
+        peopleFailed = false
+        peopleGeneration += 1
         Task { @MainActor [weak self] in
             await self?.refreshApprovals()
             await self?.refreshWaiting()
@@ -1594,19 +1602,87 @@ public final class ClaimModel {
     /// The household, for the card's buttons.
     /// Keyed to the house it was read from, and checked against the active
     /// one after the await: a roster that lands after a switch is dropped.
+    ///
+    /// **A read that failed is not an answer.** It used to be turned into an
+    /// empty household and recorded against the server, and the
+    /// `people == nil` guard then refused every later read: one failed before
+    /// the token existed (a fresh install's first minute) left the card with
+    /// no names until the app was restarted. Now a failure leaves the roster
+    /// unread (``people`` stays nil), says so (``peopleFailed``, which the
+    /// card turns into "try again"), and is read again when the token or the
+    /// house changes (``houseInputsMayHaveChanged()``), when the socket comes
+    /// up, and when the person asks (``retryPeople()``). A household that
+    /// really is empty still reads as an empty list.
     public func loadPeople() async {
-        guard let shell, people == nil else { return }
+        guard let shell, people == nil, peopleLoadingGeneration != peopleGeneration else { return }
         let at = ServerCredentials.normalize(shell.container.store.serverURL)
-        let read: [Person]
+        let generation = peopleGeneration
+        peopleLoadingGeneration = generation
+        peopleAttemptKey = peopleKey(shell)
+        let read: [Person]?
         do throws(DomovoiError) {
             let data = try await shell.container.client.raw(method: "GET", path: PeoplePath.roster, onlyTo: at)
-            read = (try? DomovoiClient.decode(data, as: [Person].self)) ?? []
+            read = try? DomovoiClient.decode(data, as: [Person].self)
         } catch {
-            read = []
+            read = nil
         }
+        // Something moved while it was on its way (the token, the house): the
+        // answer is about what was, and whoever moved it has asked again.
+        guard generation == peopleGeneration else { return }
+        peopleLoadingGeneration = nil
         guard ServerCredentials.normalize(shell.container.store.serverURL) == at else { return }
+        guard let read else {
+            peopleFailed = true
+            return
+        }
+        peopleFailed = false
         roster = read
         peopleServer = at
+    }
+
+    /// The roster could not be read the last time it was tried: the card says
+    /// "try again" instead of drawing a household of nobody.
+    public private(set) var peopleFailed = false
+    private var peopleGeneration = 0
+    private var peopleLoadingGeneration: Int?
+    /// The house and the pairing the last read was tried under, so a change of
+    /// either (and nothing else) reads again.
+    private var peopleAttemptKey: String?
+
+    private func peopleKey(_ shell: ShellModel) -> String {
+        ServerCredentials.normalize(shell.container.store.serverURL) + (shell.isPaired ? "|paired" : "|open")
+    }
+
+    /// "Try again" on the card.
+    public func retryPeople() {
+        peopleFailed = false
+        peopleGeneration += 1
+        Task { @MainActor [weak self] in await self?.loadPeople() }
+    }
+
+    /// The token arrived, went, or was replaced, or the house changed: what
+    /// was read (or failed) under the old one is not about this one. Cheap to
+    /// call on every refresh: it acts only when the house or the pairing is
+    /// not what the last read was tried under.
+    public func houseInputsMayHaveChanged(force: Bool = false) {
+        // Only once the card has asked at all: before that there is nothing
+        // read (or failed) to redo, and the card's own `.task` reads when it
+        // first appears.
+        guard let shell, peopleAttemptKey != nil else { return }
+        let key = peopleKey(shell)
+        guard force || key != peopleAttemptKey else { return }
+        peopleAttemptKey = key
+        roster = nil
+        peopleServer = nil
+        peopleFailed = false
+        peopleGeneration += 1
+        Task { @MainActor [weak self] in await self?.loadPeople() }
+    }
+
+    /// The live link came up: a read that failed is tried once more.
+    public func socketCameUp() {
+        guard peopleFailed else { return }
+        retryPeople()
     }
 
     /// A name pressed: "This is me" for them; a person another device holds

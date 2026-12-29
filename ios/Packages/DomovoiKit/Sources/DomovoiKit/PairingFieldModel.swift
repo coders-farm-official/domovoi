@@ -38,6 +38,7 @@ public final class PairingFieldModel {
     private let clock: @Sendable () -> Int64
     private let tick: @Sendable (Int64) async throws -> Void
     private let onSaved: (String) -> Void
+    private let onChecking: @MainActor (Bool) -> Void
 
     /// The word on the button when nothing is in flight: `pair` or `replace`.
     public let label: String
@@ -91,8 +92,10 @@ public final class PairingFieldModel {
         tick: @Sendable @escaping (Int64) async throws -> Void = {
             try await Task.sleep(for: .milliseconds($0))
         },
-        onSaved: @MainActor @escaping (String) -> Void = { _ in }
+        onSaved: @MainActor @escaping (String) -> Void = { _ in },
+        onChecking: @MainActor @escaping (Bool) -> Void = { _ in }
     ) {
+        self.onChecking = onChecking
         self.store = store
         self.label = label
         self.check = check
@@ -106,6 +109,7 @@ public final class PairingFieldModel {
     public convenience init(
         container: AppContainer,
         label: String = ShellStrings.pair,
+        onChecking: @MainActor @escaping (Bool) -> Void = { _ in },
         onSaved: @MainActor @escaping (String) -> Void = { _ in }
     ) {
         let client = container.client
@@ -114,7 +118,8 @@ public final class PairingFieldModel {
             label: label,
             check: { await client.checkDeviceToken($0, onlyTo: $1) },
             clearPairingRequired: { client.clearPairingRequired() },
-            onSaved: onSaved
+            onSaved: onSaved,
+            onChecking: onChecking
         )
     }
 
@@ -187,8 +192,10 @@ public final class PairingFieldModel {
         // `target`, so an `.accepted` here is always `target`'s answer.
         let target = store.serverURL
         checking = true
+        onChecking(true)
         let answer = await check(candidate, target)
         checking = false
+        onChecking(false)
         result = answer
         switch answer {
         case .accepted:
