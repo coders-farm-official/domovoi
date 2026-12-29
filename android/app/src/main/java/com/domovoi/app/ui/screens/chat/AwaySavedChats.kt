@@ -61,3 +61,16 @@ internal fun awayKeptFor(house: String, entry: AwayEntry, chatId: Long?, title: 
  *  [liveLoaded] false): what is on screen from it goes. Once the live answer is there, it stays. */
 internal fun awayDropSavedOnWipe(savedShown: Boolean, liveLoaded: Boolean, baseline: Int, now: Int): Boolean =
     savedShown && !liveLoaded && now != baseline
+
+/** What the list shows of the saved copy, apart from the rows' own state. */
+internal data class AwayListShown(val threads: List<ThreadRow>, val savedAt: Long?, val loaded: Boolean)
+
+/** The list after a wipe while the saved copy shows: emptied, and not "loaded", so an emptied
+ *  list isn't taken for "no chats". Unchanged when the live list is there or nothing was wiped. */
+internal fun awayListOnWipe(cur: AwayListShown, liveLoaded: Boolean, baseline: Int, now: Int): AwayListShown =
+    if (awayDropSavedOnWipe(cur.savedAt != null, liveLoaded, baseline, now)) AwayListShown(emptyList(), null, false) else cur
+
+/** Whether a saved chat may be shown: not once the live history is there, the screen is stale, chat
+ *  from away is off, or a wipe has happened since it opened. */
+internal fun awayMaySeedSaved(liveHistory: Boolean, stale: Boolean, holdsAway: Boolean, baseline: Int, now: Int): Boolean =
+    !liveHistory && !stale && holdsAway && now == baseline

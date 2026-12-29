@@ -172,4 +172,29 @@ class AwaySavedChatsTest {
         assertTrue(threads.isEmpty() && savedAt == null)
         assertNull(awaySavedList(c.read(house)))
     }
+
+    @Test fun theListIsEmptiedAndNotLoadedAfterAWipeSoItIsNotTakenForNoChats() {
+        val shown = AwayListShown(awaySavedList(savedCopy().read(house))!!.threads, 1L, loaded = true)
+        val after = awayListOnWipe(shown, liveLoaded = false, baseline = 0, now = 1)
+        assertTrue(after.threads.isEmpty())
+        assertNull(after.savedAt)
+        assertFalse(after.loaded)
+        // The live list there, or no wipe: unchanged.
+        assertEquals(shown, awayListOnWipe(shown, liveLoaded = true, baseline = 0, now = 1))
+        assertEquals(shown, awayListOnWipe(shown, liveLoaded = false, baseline = 1, now = 1))
+    }
+
+    @Test fun aSavedChatIsNotSeededAfterAWipeSinceItOpened() {
+        assertTrue(awayMaySeedSaved(liveHistory = false, stale = false, holdsAway = true, baseline = 2, now = 2))
+        assertFalse(awayMaySeedSaved(false, false, true, baseline = 2, now = 3))
+        assertFalse(awayMaySeedSaved(true, false, true, 2, 2))
+        assertFalse(awayMaySeedSaved(false, true, true, 2, 2))
+        assertFalse(awayMaySeedSaved(false, false, false, 2, 2))
+    }
+
+    @Test fun aChatOpenedFromTheCopyGoesBackOnAWipeEvenWithNoSavedLinesShowing() {
+        // The screen's call: savedShown = savedAt != null || openedFromCopy.
+        assertTrue(awayDropSavedOnWipe(savedShown = false || true, liveLoaded = false, baseline = 0, now = 1))
+        assertFalse(awayDropSavedOnWipe(savedShown = true, liveLoaded = true, baseline = 0, now = 1))
+    }
 }

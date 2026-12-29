@@ -139,14 +139,20 @@ class AwayChatCopyTest {
 
     @Test fun everyTriggerThatWipesTheOutboxWipesTheCopy() {
         val c = copy()
-        AwayLinks.onHouseGone(c::forget)
-        AwayLinks.onEnrolmentEnded(c::forget)
-        for (trigger in listOf<(String) -> Unit>(AwayLinks::houseGone, AwayLinks::enrolmentEnded)) {
-            c.saveList(house, listOf(thread(7)))
-            assertNotNull(c.read(house))
-            trigger(house)
-            assertNull(c.read(house))
-            assertTrue(dir.listFiles().orEmpty().isEmpty())
+        val listener: (String) -> Unit = c::forget
+        AwayLinks.onHouseGone(listener)
+        AwayLinks.onEnrolmentEnded(listener)
+        try {
+            for (trigger in listOf<(String) -> Unit>(AwayLinks::houseGone, AwayLinks::enrolmentEnded)) {
+                c.saveList(house, listOf(thread(7)))
+                assertNotNull(c.read(house))
+                trigger(house)
+                assertNull(c.read(house))
+                assertTrue(dir.listFiles().orEmpty().isEmpty())
+            }
+        } finally {
+            AwayLinks.offHouseGone(listener)
+            AwayLinks.offEnrolmentEnded(listener)
         }
     }
 
@@ -538,9 +544,14 @@ class AwayChatCopyTest {
         assertEquals(0, c.wipeTicks.value)
         c.forget(house)
         assertEquals(1, c.wipeTicks.value)
-        AwayLinks.onEnrolmentEnded(c::forget)
-        AwayLinks.enrolmentEnded(house)
-        assertTrue(c.wipeTicks.value >= 2)
+        val listener: (String) -> Unit = c::forget
+        AwayLinks.onEnrolmentEnded(listener)
+        try {
+            AwayLinks.enrolmentEnded(house)
+            assertTrue(c.wipeTicks.value >= 2)
+        } finally {
+            AwayLinks.offEnrolmentEnded(listener)
+        }
     }
 
     @Test fun aPersonMismatchAsksWhoseThePhoneIsOncePerDisagreement() {
@@ -571,5 +582,17 @@ class AwayChatCopyTest {
         assertEquals(AwayListPerson.Mixed, partial.person)
         assertEquals(AwayListPerson.Absent, AwayListPages().apply { add(page(null, 1)) }.result().person)
         assertEquals(AwayListPerson.Nobody, AwayListPages().apply { add(page("null", 1, next = "c")); add(page("null", 2)) }.result().person)
+    }
+
+    @Test fun oneHousesAskDoesNotSilenceAnothers() {
+        val asked = mutableListOf<String>()
+        val other = "http://b:6369"
+        tags[other] = "enrol-b"
+        val c = AwayChatCopy(dir, sealer, { tags[it] }, { clock }, { logs += it }, background = { it() },
+            person = { 5L }, onPersonMismatch = { asked += it })
+        c.saveListRead(house, fetched(AwayListPerson.Person(6), 7))
+        c.saveListRead(other, fetched(AwayListPerson.Person(6), 7))   // the same pair, another house
+        c.saveListRead(house, fetched(AwayListPerson.Person(6), 7))   // not again
+        assertEquals(listOf(house, other), asked)
     }
 }

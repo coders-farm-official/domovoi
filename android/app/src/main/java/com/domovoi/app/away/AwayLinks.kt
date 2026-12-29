@@ -27,6 +27,11 @@ object AwayLinks {
         goneListeners += listener
     }
 
+    /** Takes [listener] off again (tests). */
+    fun offHouseGone(listener: (String) -> Unit) {
+        goneListeners -= listener
+    }
+
     fun houseGone(server: String) {
         for (l in goneListeners) runCatching { l(server) }
     }
@@ -39,6 +44,10 @@ object AwayLinks {
      *  they are [onHouseGone]'s. */
     fun onEnrolmentEnded(listener: (String) -> Unit) {
         endedListeners += listener
+    }
+
+    fun offEnrolmentEnded(listener: (String) -> Unit) {
+        endedListeners -= listener
     }
 
     fun enrolmentEnded(server: String) {

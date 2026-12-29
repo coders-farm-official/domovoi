@@ -213,9 +213,11 @@ internal fun rememberAwayChatPlace(): ChatPlace {
     var savedWipes by remember { mutableIntStateOf(0) }
     val copyTick by app.awayChats.wipeTicks.collectAsState()
     LaunchedEffect(copyTick) {
-        if (awayDropSavedOnWipe(savedAt != null, live, savedWipes, app.awayChats.wipes(houseKey))) {
-            threads = emptyList()
-            savedAt = null
+        val next = awayListOnWipe(AwayListShown(threads, savedAt, loaded), live, savedWipes, app.awayChats.wipes(houseKey))
+        if (next.savedAt != savedAt || next.loaded != loaded) {
+            threads = next.threads
+            savedAt = next.savedAt
+            loaded = next.loaded
         }
     }
     LaunchedEffect(enrolled, houseKey) {
@@ -292,7 +294,7 @@ private class AwayChatPlace(
     @Composable
     override fun Conversation(row: ChatRow?, frame: ChatFrame) {
         val thread = row?.let { r -> threads.firstOrNull { it.id.toString() == r.id } ?: r.id.toLongOrNull()?.let { ThreadRow(id = it, title = r.title) } }
-        AwayConversation(session, thread, frame, hooks, onCreated = reread)
+        AwayConversation(session, thread, frame, hooks, onCreated = reread, fromCopy = savedLine != null)
     }
 }
 
@@ -386,7 +388,11 @@ internal fun awayAnswered(newest: LiveMessage?): Boolean =
     newest != null && newest.role != "user" && newest.content.isNotEmpty()
 
 @Composable
-private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: ChatFrame, hooks: AwayRecheckHooks, onCreated: () -> Unit) {
+private fun AwayConversation(
+    session: AwaySession, thread: ThreadRow?, frame: ChatFrame, hooks: AwayRecheckHooks, onCreated: () -> Unit,
+    /** Opened from the list's saved copy: its title and header are the copy's too. */
+    fromCopy: Boolean = false,
+) {
     val app = LocalApp.current
     val toast = LocalToast.current
     val context = LocalContext.current
@@ -414,11 +420,12 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     // was read. Replaced by the house's answer.
     var savedAt by remember { mutableStateOf<Long?>(null) }
     var liveHistory by remember { mutableStateOf(false) }
+    val openedFromCopy = remember { fromCopy }
     val copyWipesAtOpen = remember { app.awayChats.wipes(house) }
     // A wipe of the copy while it is what shows: the saved lines go and the chat closes (as stale() does).
     val copyTick by app.awayChats.wipeTicks.collectAsState()
     LaunchedEffect(copyTick) {
-        if (awayDropSavedOnWipe(savedAt != null, liveHistory, copyWipesAtOpen, app.awayChats.wipes(house))) {
+        if (awayDropSavedOnWipe(savedAt != null || openedFromCopy, liveHistory, copyWipesAtOpen, app.awayChats.wipes(house))) {
             entries.removeAll { it.saved }
             savedAt = null
             frame.onBack()
@@ -573,7 +580,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         val saved = withContext(Dispatchers.IO) {
             runCatching { awaySavedEntries(app.awayChats.read(house), id, app.prefs.deviceId) }.getOrNull()
         } ?: return@LaunchedEffect
-        if (liveHistory || stale() || !app.prefs.holdsAway(house) || app.awayChats.wipes(house) != copyWipesAtOpen) return@LaunchedEffect
+        if (!awayMaySeedSaved(liveHistory, stale(), app.prefs.holdsAway(house), copyWipesAtOpen, app.awayChats.wipes(house))) return@LaunchedEffect
         entries.addAll(0, saved.second)
         savedAt = saved.first
     }

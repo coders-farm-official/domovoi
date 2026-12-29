@@ -107,7 +107,8 @@ class AwayChatCopy(
     /** Bumped by every [forget], at once: what is on screen from the copy looks again. */
     val wipeTicks: StateFlow<Int> get() = _wipeTicks
 
-    @Volatile private var askedFor: Pair<Long?, Long?>? = null
+    /** The last (said, bound) pair asked about, for each house. */
+    private val askedFor = ConcurrentHashMap<String, Pair<Long?, Long?>>()
 
     /** Houses with a wipe asked for and not applied yet. */
     private val pendingWipe = ConcurrentHashMap.newKeySet<String>()
@@ -170,13 +171,13 @@ class AwayChatCopy(
         val bound = person(clean)
         if (said != bound) {
             forget(clean)
-            if (askedFor != said to bound) {
-                askedFor = said to bound
+            if (askedFor[clean] != said to bound) {
+                askedFor[clean] = said to bound
                 runCatching { onPersonMismatch(clean) }
             }
             return false
         }
-        askedFor = null
+        askedFor.remove(clean)
         return saveList(house, list.threads, wipesSeen)
     }
 
