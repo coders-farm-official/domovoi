@@ -181,7 +181,7 @@ struct ClaimNoticesView: View {
         let detail: String? = !yesOffered
             ? (row.adminOnly ? ClaimStrings.adminOnly : ClaimStrings.replaceAdminOnly)
             : row.asksForCode ? ClaimStrings.typeTheCodeToSayYes
-            : row.matchCode.map(ClaimStrings.shouldShowCode)
+            : ClaimStrings.claimDetail(row, owner: claims.approverOwner, adminLive: claims.adminLive)
         let busy = claims.answering == row.id
         return notice(text: ClaimStrings.approverCard(row, personName: row.personName ?? claims.approverName),
                       detail: detail, tone: nil) {

@@ -176,7 +176,10 @@ struct ChatConversationView: View {
                 reopen: { [weak chat] in
                     guard let chat, let id = chat.openThread else { return }
                     chat.open(thread: id, title: chat.openTitle)
-                }
+                },
+                // A chat made with the mic stops following its person at its
+                // first spoken turn (V133): read the list again.
+                spokenTurnDone: { [weak chat] in chat?.spokenTurnDone() }
             )
         }
         if draft == nil {

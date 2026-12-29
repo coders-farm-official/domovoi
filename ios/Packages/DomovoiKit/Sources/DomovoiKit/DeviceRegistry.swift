@@ -37,6 +37,10 @@ public enum DeviceRegistry {
         public let ownerPersonName: String?
         public let ownerClaimedAt: String?
 
+        /// This sign-in is confirmed, so the person's chats follow onto this
+        /// phone (V133). Nil from a house that doesn't say.
+        public let chatsFollow: Bool?
+
         /// A device key that needs a yes (`device_key_pending`, claim
         /// approval 1.5.0): why, whose, and how to ask. Nil otherwise.
         public let keyPending: DeviceKeyPending?
@@ -59,8 +63,10 @@ public enum DeviceRegistry {
             ownerClaimedAt: String? = nil,
             keyPending: DeviceKeyPending? = nil,
             refreshFull: Bool = false,
-            adminEnded: Bool = false
+            adminEnded: Bool = false,
+            chatsFollow: Bool? = nil
         ) {
+            self.chatsFollow = chatsFollow
             self.deviceID = deviceID
             self.name = name
             self.platform = platform
@@ -86,6 +92,7 @@ public enum DeviceRegistry {
             case ownerPersonID = "owner_person_id"
             case ownerPersonName = "owner_person_name"
             case ownerClaimedAt = "owner_claimed_at"
+            case chatsFollow = "chats_follow"
             case keyPending = "device_key_pending"
             case refresh
             case adminEnded = "admin_ended"
@@ -101,6 +108,7 @@ public enum DeviceRegistry {
             ownerPersonID = (try? c.decodeIfPresent(Int.self, forKey: .ownerPersonID)) ?? nil
             ownerPersonName = (try? c.decodeIfPresent(String.self, forKey: .ownerPersonName)) ?? nil
             ownerClaimedAt = (try? c.decodeIfPresent(String.self, forKey: .ownerClaimedAt)) ?? nil
+            chatsFollow = (try? c.decodeIfPresent(Bool.self, forKey: .chatsFollow)) ?? nil
             keyPending = (try? c.decodeIfPresent(DeviceKeyPending.self, forKey: .keyPending)) ?? nil
             refreshFull = ((try? c.decodeIfPresent(String.self, forKey: .refresh)) ?? nil) == "full"
             adminEnded = ((try? c.decodeIfPresent(Bool.self, forKey: .adminEnded)) ?? nil) == true
@@ -607,11 +615,16 @@ public struct DeviceOwner: Equatable, Sendable, Codable {
     public let id: Int
     public let name: String
     public let claimedAt: String?
+    /// This sign-in is confirmed, so the person's chats follow onto this
+    /// phone (`chats_follow`, V133). Nil: the house doesn't say, or an answer
+    /// stored before it did.
+    public let chatsFollow: Bool?
 
-    public init(id: Int, name: String = "", claimedAt: String? = nil) {
+    public init(id: Int, name: String = "", claimedAt: String? = nil, chatsFollow: Bool? = nil) {
         self.id = id
         self.name = name
         self.claimedAt = claimedAt
+        self.chatsFollow = chatsFollow
     }
 }
 
@@ -996,7 +1009,8 @@ public func ownerAnswer(_ answer: [String: Any], before: DeviceOwner?, heldKey: 
         DeviceOwner(
             id: $0,
             name: answer["owner_person_name"] as? String ?? "",
-            claimedAt: answer["owner_claimed_at"] as? String
+            claimedAt: answer["owner_claimed_at"] as? String,
+            chatsFollow: answer["chats_follow"] as? Bool
         )
     }
     let minted = headerSafeClaimKey(answer["claim_key"] as? String)

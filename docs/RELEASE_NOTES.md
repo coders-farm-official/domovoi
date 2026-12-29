@@ -9,6 +9,23 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: chats follow the person who is signed in** <!-- manual: chat -->
+  (next iPhone app release, on a house that does this). A text chat made while
+  this phone is signed in as someone, and confirmed, shows on their other
+  confirmed phones and browsers, and theirs show here. In such a chat the
+  privacy line says only you and the house's admins can see it, and stopping
+  sharing asks about "other people's" phones and browsers and says "private
+  again". Under the chat list a line says whether this phone shows your chats
+  from other devices; when it doesn't, it says to press **not me**, then
+  **this is me**, and ask your other devices. On an approval card for
+  someone else's phone, a yes from a confirmed phone of yours says it lets
+  that phone see and write in the chats you make while signed in. A chat you
+  start with the mic stops following at its first spoken turn, so the list is
+  read again after one. A reply's **details** now name both models for a
+  letter photo (the one that read the picture and the one that explained it)
+  and say why the model was used for a lookup, a draft, a video or documents.
+  A house that doesn't do this keeps every word as before.
+
 * **iPhone: chat fixes from the first phone test** <!-- manual: chat -->
   (next iPhone app release). The keyboard now closes when you send a message,
   and a tap or a swipe on the conversation closes it too; the bottom tab bar

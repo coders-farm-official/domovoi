@@ -50,6 +50,8 @@ public final class ChatMoreModel {
     /// passes `{ chat.open(thread: id, title: chat.openTitle) }`, which is
     /// exactly what `ChatScreen.kt:917` does after a decision.
     private let reopen: @MainActor () -> Void
+    /// A spoken turn landed: the chat list is read again (V133).
+    private let spokenTurnDone: @MainActor () -> Void
 
     /// The pictures a row carries. Held here because **a lazy row never holds
     /// a `Task`** (NIGHT-RULES §3): the fetch belongs to something that
@@ -165,8 +167,10 @@ public final class ChatMoreModel {
         headsUp: ChatMoreHeadsUpStore = ChatMoreHeadsUpStore(),
         pictures: ChatMorePictureStore? = nil,
         now: @Sendable @escaping () -> Date = { Date() },
-        reopen: @MainActor @escaping () -> Void = {}
+        reopen: @MainActor @escaping () -> Void = {},
+        spokenTurnDone: @MainActor @escaping () -> Void = {}
     ) {
+        self.spokenTurnDone = spokenTurnDone
         self.container = container
         self.deviceID = deviceID
         self.headsUp = headsUp
@@ -779,6 +783,8 @@ public final class ChatMoreModel {
             self.answering = false
             self.load()
             self.reopen()
+            // The chat may have stopped following its person (V133).
+            self.spokenTurnDone()
         }
         return true
     }
