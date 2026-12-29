@@ -380,6 +380,8 @@ class CallsController(
     /** How an away listen ended, for the header: the house refused it (its
      *  own sentence), or the link to it dropped. */
     private fun noteListenEnd(server: String, end: StreamEnd) {
+        // The house turned chat from away off: the saved chat copy goes (calls_away_off is calls only).
+        if (end is StreamEnd.Dropped) com.domovoi.app.away.AwayEnroll.noteCallsBye(prefs, norm(server), end.byeCode)
         forHouse.write(norm(server)) {
             when (end) {
                 is StreamEnd.Refused -> _awayHouse.value = AwayHouse(AwayReach.Reachable, refused = end.line)

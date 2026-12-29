@@ -2735,7 +2735,7 @@ class AssistantController(
             withContext(io) {
                 val style = clockStyle()
                 PhoneTools.run(name, args, names, phone, clock()) { ms ->
-                    PhoneQuestions.whenSaid(ms, PhoneAnswerInputs(style.at(clock()), style, phone, chatModel.name, backend))
+                    PhoneQuestions.whenSaid(ms, PhoneAnswerInputs(style.at(clock()), style, phone, backend))
                 }
             }
         }
@@ -2790,7 +2790,7 @@ class AssistantController(
 
     private fun inputs(): PhoneAnswerInputs {
         val style = clockStyle()
-        return PhoneAnswerInputs(style.at(clock()), style, phone, chatModel.name, settings.backend, lookups = lookups != null)
+        return PhoneAnswerInputs(style.at(clock()), style, phone, settings.backend, lookups = lookups != null)
     }
 
     /** [h] with the contact for its name when there is one person it can

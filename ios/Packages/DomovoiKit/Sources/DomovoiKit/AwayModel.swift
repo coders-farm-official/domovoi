@@ -467,6 +467,9 @@ public final class AwayChatController {
         // The house said this phone was revoked: what waits unsent for it
         // goes (only when the phone hears it; `away_off` is not this).
         if why == .bye("revoked") { keys.houseGone?(ServerCredentials.normalize(server)) }
+        // The house turned chat from away off: the saved copy goes (heard
+        // here whether or not this is still the live session).
+        if why == .bye("away_off") { keys.houseAwayOff?(ServerCredentials.normalize(server)) }
         // Only the live session's far-side close breaks the pin: one from a
         // session since stopped or overtaken by a newer dial never does.
         guard sessionToken == token, session != nil else { return }
@@ -679,7 +682,11 @@ public final class AwayModel {
     /// more" one.
     private func rememberHouse(_ s: AwayStatus, at: String) {
         switch s.house {
-        case "away_off": keys.setNote(AwayStrings.awayOff, server: at)
+        case "away_off":
+            keys.setNote(AwayStrings.awayOff, server: at)
+            // Every way the phone learns it (the link, a recheck at home, any
+            // status read) ends here: the saved copy goes with the house's word.
+            keys.houseAwayOff?(ServerCredentials.normalize(at))
         case "internet_off": keys.setNote(AwayStrings.internetOff, server: at)
         default:
             if let n = keys.note(at), n == AwayStrings.awayOff || n == AwayStrings.internetOff { keys.setNote(nil, server: at) }
@@ -752,10 +759,107 @@ public final class AwayModel {
     /// A token was just accepted at home (``offer(after:)``).
     public func paired() async { await offer(after: .paired) }
 
+    /// The person answered the offer. A Yes is **carried out and said**, never
+    /// dropped: see ``carryOutOffer()``.
     public func offerAnswered(_ yes: Bool) {
         offerUp = false
-        if yes { Task { await turnOn() } }
+        guard yes else { return }
+        offerTask?.cancel()
+        offerTask = Task { @MainActor [weak self] in await self?.carryOutOffer() }
     }
+
+    /// Says something where the Yes was tapped (the shell raises a toast). The
+    /// default says nothing, which only a model with no screen has.
+    public var say: @MainActor (String) -> Void = { _ in }
+
+    /// Whether the phone has what the enrolment needs: the connection up and
+    /// the token held (the shell's ``ShellModel/connectionStatus`` is
+    /// connected). Default true: a model with no shell has nothing to wait for.
+    public var connectionReady: @MainActor () -> Bool = { true }
+
+    /// How long a Yes waits between tries, and how many tries it makes
+    /// (about three minutes at the defaults: a house that is still starting
+    /// says `starting` for up to a minute or two).
+    public var offerRetryEvery: Double = 5
+    public var offerTries = 36
+
+    private var offerTask: Task<Void, Never>?
+
+    /// What a Yes does: wait for the connection and the token, set the house
+    /// up, **try again by itself** when the house says `starting` (or is busy,
+    /// or the device key is not registered yet) and say the result.
+    ///
+    /// This used to call ``turnOn()`` once and drop the answer into Settings'
+    /// ``line``: a Yes tapped right after pairing, before the connection or
+    /// the device key was ready (or while the house was starting), failed with
+    /// nothing said anywhere the person was looking (owner's finding 4,
+    /// 2026-12-28). Android toasts the result of a Yes and offers "Try again"
+    /// for a house that is still starting; this retries by itself, which is
+    /// what the owner asked for.
+    ///
+    /// Said, in order: "waiting" once if the connection is not ready; "getting
+    /// ready, trying again" once if the house is starting; then exactly one
+    /// result, "chat from away is on" or the reason. A refusal that waiting
+    /// cannot change (not on the home network, away chat off, a guest phone)
+    /// is said at once and not retried.
+    public func carryOutOffer() async {
+        let at = server()
+        guard !ServerCredentials.isBlank(at) else { return }
+        var toldWaiting = false
+        var toldStarting = false
+        var last: String?
+        for _ in 0..<max(1, offerTries) {
+            if Task.isCancelled { return }
+            // Another house, or a house forgotten, meanwhile: not this Yes.
+            guard ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) else { return }
+            if enrolled { say(AwayStrings.offerOn); return }
+            if !connectionReady() {
+                if !toldWaiting { toldWaiting = true; say(AwayStrings.offerWaitingForConnection) }
+            } else if !busy {
+                busy = true
+                line = nil
+                let ordersBefore = offOrders
+                let done = await enrol(at: at)
+                busy = false
+                // Off was asked while this call was on its way: off wins. The
+                // enrolment it just made is taken down, and nothing is said on.
+                if offOrders != ordersBefore {
+                    // In a task of its own: this one was cancelled by the off,
+                    // and a cancelled task would cut the unenroll or the leave
+                    // short, leaving the house holding the enrolment.
+                    if enrolled { await Task { @MainActor [self] in await performTurnOff() }.value }
+                    return
+                }
+                if done { say(AwayStrings.offerOn); return }
+                last = line
+                if let why = lastRefusal {
+                    switch why {
+                    case .starting:
+                        if !toldStarting { toldStarting = true; say(AwayStrings.offerHouseStarting) }
+                    case .houseBusy, .deviceKey, .trouble:
+                        break
+                    default:
+                        // Waiting does not change this one: said now.
+                        say(why.line)
+                        return
+                    }
+                } else {
+                    // Nothing was refused and nothing was kept (the keys were
+                    // wiped mid-flight, or could not be stored): never silent.
+                    // A server switch meanwhile stays quiet: not this Yes.
+                    if ServerCredentials.normalize(server()) == ServerCredentials.normalize(at) {
+                        say(line ?? AwayStrings.somethingWrong)
+                    }
+                    return
+                }
+            }
+            do { try await clock.sleep(offerRetryEvery) } catch { return }
+        }
+        say(AwayStrings.offerGaveUp(last ?? AwayStrings.somethingWrong))
+    }
+
+    /// The last enrolment's refusal, for ``carryOutOffer()``.
+    private var lastRefusal: AwayEnrolRefusal?
 
     // MARK: on and off
 
@@ -797,6 +901,7 @@ public final class AwayModel {
     /// the keys while it was on its way. True when it was kept.
     private func enrol(at: String) async -> Bool {
         retryOffered = false
+        lastRefusal = nil
         enrolling = true
         defer { enrolling = false }
         // Read BEFORE the request (R7-TOR-1 delta item 5): the token going,
@@ -833,6 +938,7 @@ public final class AwayModel {
             line = statusLine(s)
             return true
         } catch {
+            lastRefusal = error
             line = error.line
             if case .notOurKeys = error { retryOffered = true }
             // A house still starting stored nothing: said plainly, and "Try
@@ -852,6 +958,22 @@ public final class AwayModel {
     /// are what make them work; without them the house's copy opens
     /// nothing). Away: `away.leave` (``AwayChatController/leave()``).
     public func turnOff() async {
+        // An explicit off ends a Yes still trying again (a Yes waits up to
+        // about three minutes): it must never turn chat back on afterwards.
+        // Before the busy check, so it holds even while a try is in flight.
+        offerTask?.cancel()
+        // Counted even when the model is busy: an enrolment already in flight
+        // for a Yes sees it when its call returns and takes itself down
+        // (``carryOutOffer()``), so the person's off is never dropped.
+        offOrders += 1
+        await performTurnOff()
+    }
+
+    /// How many times the person has turned chat off; a Yes compares it
+    /// before and after its enrol call.
+    private var offOrders = 0
+
+    private func performTurnOff() async {
         guard !busy else { return }
         busy = true
         line = nil
@@ -1065,6 +1187,7 @@ public final class AwayModel {
 
     /// The active server changed or was forgotten.
     public func serverChanged() {
+        offerTask?.cancel()
         line = nil
         status = nil
         offerUp = false

@@ -531,7 +531,10 @@ narrow screen shows only the mark, and a tap on it says the words). The
 ringing goes over the house's private away link; the sound goes directly
 between the phone and the house, so it needs **fast transfer** on in
 [Settings → Household → Friend Houses](#settings/friend-houses), and works best when your router has UPnP on or a
-port forward. A call that can't connect says why. When the call's connection also has the
+port forward. A call that can't connect says why. The **Call** buttons show only while the
+phone has a working internet connection; without one they are hidden and a line says
+"Calls need an internet connection.", and they come back by themselves when the
+internet does. When the call's connection also has the
 newer post-quantum protection, the phone shows **Future-proof**. Ringing a
 phone, and being rung, needs the 1.6.0 app or later on that phone. Turn it off in
 [Settings → System → Advanced](#settings/advanced), **show the settings**,
@@ -1081,9 +1084,17 @@ by voice (a chat you start with the mic stays on that device).
   shared.
 - **Admins** can read every chat in the house (**All chats in the house**
   above the list), and share or delete any of them, but can't write in
-  another device's private chat.
+  another device's private chat. On an iPhone that isn't signed in as admin
+  (the sign-in is forgotten when the app is closed), the list says that
+  signing in as admin shows all chats, with a link to sign in.
 - **Save to Documents** from a private chat saves a copy to Documents,
   where the household can see it.
+- **On an iPhone**, once your house has chats that follow you, a line under
+  the chat list says whether the new chats you type while signed in also
+  show on this phone. If it says this phone doesn't show them, it says what to
+  press: **not me**, then **this is me** on your name under People, and a
+  yes from a phone or browser that shows them. In a chat that follows you,
+  the privacy line says only you and the house's admins can see it.
 - **Pictures:** the paperclip adds up to 4 to a message (PNG, JPEG, GIF,
   WebP or BMP, 20 MB each). You can paste a screenshot too. The vision
   model reads them on your server.
@@ -1152,10 +1163,24 @@ by voice (a chat you start with the mic stays on that device).
 - **App, from away: "Not sent. Tap to retry"**: the message didn't reach
   the house. In a conversation the house already has, it stays, even if
   chat from away is turned off and on again, as long as the app isn't
-  closed; tap it to send it. After a network drop, the app tries a waiting
-  message again by itself. A new chat's first message that hasn't reached
+  closed; tap it to send it. After a network drop, the Android app tries a
+  waiting message again by itself; the iPhone app never sends one until you
+  tap it. A new chat's first message that hasn't reached
   your house may not appear after you switch to another house; send it
   again once you're connected.
+- **App, from away: "Saved copy from …"**: with chat from away on, the app
+  keeps a copy of your chat list and the newest 30 messages of the chats you
+  opened last, locked on the phone. With no connection it shows them under
+  that line, and you can write into one. The message is sealed on the phone
+  like any unsent one. The Android app keeps trying to send it for up to 5
+  minutes (and again when the connection returns), and if it hasn't gone by
+  then it waits as "Not sent" until you tap **Send now**. The iPhone app
+  never sends it by itself: it waits as "Not sent" until you tap **Send
+  now**. When the connection is back, the live list replaces the copy. The
+  copy is deleted when chat from away is turned off, set up again or turned
+  off by the house (the phone learns that from away, or when it next checks with the
+  house at home), when the phone is unpaired, the house forgotten or the person signed
+  in on the phone changes, and after 7 days.
 
 - "Pictures can't be read here yet" (an admin, or the app, may say
   "Pictures need the vision model"): an admin can install it in [Settings
@@ -2225,7 +2250,11 @@ chats only ("home server chats show when you're home").
 - **search chats** finds words in titles and messages, in both kinds of
   chat.
 - Long-press a reply to **copy**, **share**, **try again**, see its
-  **details**, or **report this reply**.
+  **details**, or **report this reply**. **details** is the one place the
+  chat names the AI model that answered, and says why it was used (for
+  example, a vision model when pictures were attached). Errors under a reply
+  don't name a model, except to an admin signed in on the phone, who is told
+  which model to install.
 - A line saying **earlier messages are beyond what Domovoi can keep in
   mind** marks where the model stops seeing the older part of a long chat.
 - **talk**: **hold to talk**, release to send, slide away to cancel. Up to

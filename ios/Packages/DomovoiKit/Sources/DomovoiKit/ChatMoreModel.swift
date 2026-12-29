@@ -50,6 +50,8 @@ public final class ChatMoreModel {
     /// passes `{ chat.open(thread: id, title: chat.openTitle) }`, which is
     /// exactly what `ChatScreen.kt:917` does after a decision.
     private let reopen: @MainActor () -> Void
+    /// A spoken turn landed: the chat list is read again (V133).
+    private let spokenTurnDone: @MainActor () -> Void
 
     /// The pictures a row carries. Held here because **a lazy row never holds
     /// a `Task`** (NIGHT-RULES §3): the fetch belongs to something that
@@ -62,9 +64,8 @@ public final class ChatMoreModel {
     /// The kinds this phone has silenced, **mirrored here so SwiftUI tracks
     /// them**.
     ///
-    /// ``ChatMoreHeadsUpStore`` is a `Mutex` behind `@unchecked Sendable` and
-    /// is read off the main actor by ``ChatPath/headsUpBody(messageID:option:prefs:)``'s
-    /// caller, so it cannot be `@Observable` itself. Without this mirror a tap
+    /// ``ChatMoreHeadsUpStore`` reads the phone's one book (Settings writes it)
+    /// and is not `@Observable` itself. Without this mirror a tap
     /// on "don't warn me about this again" wrote state no view was observing:
     /// the button stayed on screen and ``ChatMoreStrings/silenced(_:)`` never
     /// appeared, since a `Button`'s own press re-evaluates its style's body
@@ -165,8 +166,10 @@ public final class ChatMoreModel {
         headsUp: ChatMoreHeadsUpStore = ChatMoreHeadsUpStore(),
         pictures: ChatMorePictureStore? = nil,
         now: @Sendable @escaping () -> Date = { Date() },
-        reopen: @MainActor @escaping () -> Void = {}
+        reopen: @MainActor @escaping () -> Void = {},
+        spokenTurnDone: @MainActor @escaping () -> Void = {}
     ) {
+        self.spokenTurnDone = spokenTurnDone
         self.container = container
         self.deviceID = deviceID
         self.headsUp = headsUp
@@ -190,6 +193,7 @@ public final class ChatMoreModel {
     ///   because there is no route that serves it on its own. **Nil when the
     ///   row is not in hand yet**: see ``internetAllowedKnown``.
     public func open(thread id: Int64, internetAllowed: Bool? = nil) {
+        refreshHeadsUp()
         epoch += 1
         thread = id
         self.internetAllowed = internetAllowed ?? false
@@ -424,8 +428,16 @@ public final class ChatMoreModel {
     }
 
     /// Read from the observable mirror, so a card redraws when it is tapped.
+    /// The answer itself is read live, so a "warn again" in Settings shows on
+    /// a model already open; the mirror is what makes SwiftUI redraw.
     public func headsUpSilenced(kind: String) -> Bool {
-        headsUp.prefs.off || silencedKinds.contains(kind)
+        _ = silencedKinds
+        return headsUp.silenced(kind)
+    }
+
+    /// Re-read what Settings may have changed. Called when a thread opens.
+    public func refreshHeadsUp() {
+        silencedKinds = headsUp.prefs.skip
     }
 
     /// One streamed round trip: open it, gather the words, then re-read the
@@ -779,6 +791,8 @@ public final class ChatMoreModel {
             self.answering = false
             self.load()
             self.reopen()
+            // The chat may have stopped following its person (V133).
+            self.spokenTurnDone()
         }
         return true
     }

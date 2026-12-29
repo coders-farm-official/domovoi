@@ -25,6 +25,10 @@ public final class CallsStack {
     public let away: AwayCallsModel
     private let container: AppContainer
     private var sinks: [Int] = []
+    #if canImport(Network)
+    /// Tells ``AwayCallsModel`` whether the phone has internet, for the Call buttons.
+    private let internetWatch = PhoneInternetWatch()
+    #endif
 
     /// - Parameters:
     ///   - audio, session, permission: called once for each model, in the
@@ -73,6 +77,9 @@ public final class CallsStack {
         )
         self.away = away
         ringer.away = away
+        #if canImport(Network)
+        internetWatch.start { [weak away] up in away?.noteInternet(up) }
+        #endif
         sinks.append(container.onServerChange { Task { @MainActor in model.serverChanged(); away.serverChanged() } })
         sinks.append(container.onNetworkChange { Task { @MainActor in model.networkChanged() } })
     }
@@ -80,6 +87,9 @@ public final class CallsStack {
     /// Stop listening to the container. The app never calls this (the stack
     /// lives as long as the app); a test does, so the models can be freed.
     func stop() {
+        #if canImport(Network)
+        internetWatch.stop()
+        #endif
         guard let first = sinks.first, let second = sinks.last, sinks.count == 2 else { return }
         container.removeServerChangeSink(first)
         container.removeNetworkChangeSink(second)

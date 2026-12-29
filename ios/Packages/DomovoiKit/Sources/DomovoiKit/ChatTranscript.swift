@@ -61,6 +61,9 @@ public struct ChatLiveMessage: Equatable, Sendable {
     /// see that the omission was a decision rather than an oversight.
     public var hasAttachments: Bool
 
+    /// A letter photo that gave no words (``ChatMessage/docReadNothing``).
+    public var docReadNothing: Bool = false
+
     /// How many pictures the row carries (`images`). Away chat (1.5.0) draws
     /// a placeholder for each one this phone doesn't hold itself.
     public var pictures: Int
@@ -148,6 +151,7 @@ public struct ChatLiveMessage: Equatable, Sendable {
         if let code = row.stats?.errorCode { errorCode = code }
         retryable = row.retryable
         hasAttachments = row.hasAttachments
+        docReadNothing = row.docReadNothing
         pictures = row.images.count
         if row.error == nil { content = row.content }
     }
@@ -179,7 +183,7 @@ extension ChatMessage {
         } else {
             device = deviceName ?? deviceID
         }
-        return ChatLiveMessage(
+        var message = ChatLiveMessage(
             role: role,
             content: content,
             id: id > 0 ? id : nil,
@@ -197,6 +201,8 @@ extension ChatMessage {
             pictures: images.count,
             ordinal: ordinal
         )
+        message.docReadNothing = docReadNothing
+        return message
     }
 }
 

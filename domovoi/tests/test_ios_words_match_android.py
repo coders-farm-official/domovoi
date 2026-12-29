@@ -342,8 +342,6 @@ def test_shell_sentences_around_their_values() -> None:
         "archived · " + V,
         'Delete "' + V + '"? ' + V + " This can't be undone.",
         "couldn't try again: " + V,
-        "Pictures need the vision model " + V + ", which isn't installed on this Domovoi. "
-        "An admin can install it in Settings → Models, or pick another vision model there.",
     )
 
 
@@ -963,7 +961,7 @@ def test_shell_chats_three_own_strings_are_not_in_the_kotlin_at_all() -> None:
         ios("ChatStrings.emptyHint"),
         "the server wouldn't answer this",
     )
-    has(k.haystack, "attach an image")
+    has(k.haystack, "attach a document")
 
 
 def test_chat_phone_the_chips() -> None:

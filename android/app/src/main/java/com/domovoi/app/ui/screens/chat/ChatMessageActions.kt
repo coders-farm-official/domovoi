@@ -54,6 +54,8 @@ internal data class ChatStats(
     val context_limit: Int? = null,
     val num_ctx: Long? = null,
     val model_role: String? = null,
+    /** A letter photo's reader: the picture model that read it (the reply's own model explained it). */
+    val vision_model: String? = null,
     /** Why a reply has an error, for the clients' own wording (ChatErrors.kt). */
     val error_code: String? = null,
     /** The oldest message the model was sent, when it didn't see the whole
@@ -101,6 +103,9 @@ internal data class MessageFacts(
     val source: String? = null,
     /** Who voice identification heard (a spoken message), by name. */
     val speaker: String? = null,
+    /** A letter photo whose picture read no words (its sources are all
+     *  empty): nothing was explained, so only the reader is named. */
+    val readNothing: Boolean = false,
 )
 
 /**
@@ -122,6 +127,45 @@ internal fun chatStamp(iso: String?, now: Instant = Instant.now(), zone: ZoneId 
         else -> at.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)) + " $time"
     }
     return stamp.lowercase(Locale.ENGLISH)
+}
+
+/** The line under every message: its time and nothing else. The model that
+ *  wrote a reply is shown only in the details dialog (owner's rule 2026-12-28). */
+internal fun messageStampLine(m: LiveMessage, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String? =
+    chatStamp(m.createdAt, now, zone)
+
+/** Whether a reply's `doc.sources` read no words at all: some were read and
+ *  every one is empty (web chat_details.js: "nothing was explained"). */
+internal fun readNothing(sourceTexts: List<String>): Boolean = sourceTexts.isNotEmpty() && sourceTexts.all { it.isBlank() }
+
+/** The details dialog's one "model" row: the only place a model is named in
+ *  chat (owner's rule 2026-12-28), with why it was used, in the dashboard's
+ *  words (web/static/chat_details.js). A letter photo names both: the one
+ *  that read the picture and the one that explained it; when no words were
+ *  read, nothing was explained, so only the reader. */
+internal fun modelRow(f: MessageFacts): String? {
+    if (f.role == "user") return null
+    val st = f.stats
+    val model = f.model?.takeIf { it.isNotBlank() } ?: return null
+    if (st?.model_role == "letter") {
+        val reader = st.vision_model?.takeIf { it.isNotBlank() }?.let { "$it (vision model: read the picture)" }
+        return when {
+            reader == null -> "$model (vision model: letter photo, not finished)"
+            f.readNothing -> reader
+            else -> "$reader · $model (chat model: explained it)"
+        }
+    }
+    val why = when (st?.model_role) {
+        "chat" -> " (chat model)"
+        "vision" -> " (vision model: images attached)"
+        "override" -> " (chosen for this message)"
+        "documents" -> " (chat model: answered from the attached documents)"
+        "lookup" -> " (chat model: answered from what was looked up)"
+        "draft" -> " (chat model: wrote the draft)"
+        "video" -> " (chat model: about the video)"
+        else -> ""
+    }
+    return model + why
 }
 
 /** The details dialog's rows, in order; a fact the message lacks is left out. */
@@ -147,15 +191,7 @@ internal fun detailRows(f: MessageFacts, zone: ZoneId = ZoneId.systemDefault()):
         )
         if (parts.isNotEmpty()) rows += "time spent" to parts.joinToString(" · ")
     }
-    if (f.role != "user") f.model?.takeIf { it.isNotBlank() }?.let { model ->
-        val why = when (st?.model_role) {
-            "chat" -> " (chat model)"
-            "vision" -> " (vision model: images attached)"
-            "override" -> " (chosen for this message)"
-            else -> ""
-        }
-        rows += "model" to model + why
-    }
+    modelRow(f)?.let { rows += "model" to it }
     // Reply time: the server's own measurement when it kept one, else the
     // one this phone took while the reply streamed.
     val firstMs = st?.first_token_ms?.toLong() ?: f.firstWordsMs

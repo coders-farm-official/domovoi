@@ -9,6 +9,62 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **iPhone: a fresh install asks for the household token on its own, and says what it is doing** <!-- manual: connect -->
+  (next iPhone app release). Once the house answers and proves itself, a phone
+  with no token goes straight to the pairing screen; nobody has to find the
+  "pair" link. Settings → Server and the Home live pill now say "connecting…"
+  while a try is under way and "pairing…" while a pasted token is checked;
+  "not connected" shows only when nothing is being tried and the last try
+  failed. Saying Yes to "Chat with your house when you're away?" now waits for
+  the connection, tries again by itself for about 3 minutes while the house
+  is starting (Android shows a Try again dialog instead), and says the result
+  where it was tapped. "Who's using this phone?" no longer stays
+  empty after a read that failed before the token existed: it says "Couldn't
+  load the names. Try again." and reads again when the token arrives.
+
+* **iPhone: chats follow the person who is signed in** <!-- manual: chat -->
+  (next iPhone app release, on a house that does this). A new chat typed while
+  this phone is signed in as someone, and confirmed, shows on their other
+  confirmed phones and browsers, and theirs show here. In such a chat the
+  privacy line says only you and the house's admins can see it, and stopping
+  sharing asks about "other people's" phones and browsers and says "private
+  again". Under the chat list a line says whether this phone shows your chats
+  from other devices; when it doesn't, it says to press **not me**, then
+  **this is me**, and ask your other devices. On an approval card for
+  someone else's phone, a yes from a confirmed phone of yours says it lets
+  that phone see and write in the new chats you type while signed in. A chat you
+  start with the mic stops following at its first spoken turn, so the list is
+  read again after one. A reply's **details** now name both models for a
+  letter photo (the one that read the picture and the one that explained it)
+  and say why the model was used for a lookup, a draft, a video or documents.
+  A house that doesn't do this keeps every word as before.
+
+* **iPhone: chat fixes from the first phone test** <!-- manual: chat -->
+  (next iPhone app release). The keyboard now closes when you send a message,
+  and a tap or a swipe on the conversation closes it too; the bottom tab bar
+  steps aside while you type. The privacy line and the "Share with household"
+  card no longer cover the first message, and the line wraps instead of
+  ending in "…". Chat screens no longer show an AI model's name, at home
+  or away, on a reply, an error or a picture's answer (the report you can send
+  about a reply still names it, and an admin signed in on the phone is told
+  which model to install): press and hold a
+  message and choose **details** to see it, with why it was used (chat model,
+  vision model because pictures were attached, or chosen for this message),
+  when it was sent and how long it is. A reply that failed because a model is
+  missing or short of memory says it in plain words ("Pictures can't be read
+  here yet. An admin can turn this on in Settings → Chat & AI → Models.");
+  only an admin who is signed in on the phone is told which model to install. VoiceOver users get
+  **details** and **copy** as actions on each message. Without an admin
+  sign-in the chat list now says that signing in as admin shows all chats in
+  the house, with a link to sign in, where the switch used to vanish.
+
+* **iPhone: "Heads-up before shaky results" now works in chat** <!-- manual: chat -->
+  (next iPhone app release). The switch in Settings → Chat & AI → Chat, and
+  the kinds you silenced with "don't warn me about this again", now go to your
+  house with every message you send from home, as on Android. Before, the
+  phone only sent them with a pick on a card, and the Settings switch didn't
+  change what chat sent. Chat from away is unchanged.
+
 * **A phone with a lot of calendar events can share them again.** <!-- manual: none (a fix: sharing works as before) -->
   A shared calendar over about 1 MB was refused, and the phone said there
   were too many events to send; the server now takes the 8 MB the phones
@@ -59,6 +115,32 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   error, a disk that paused could stop everything until it woke up. Much of
   that work now happens to the side, so the house can keep answering.
 
+* **iPhone: your chats are still there when you're away and offline** <!-- manual: chat -->
+  (next iPhone app release). With chat from away turned on, the phone now
+  keeps a copy of your chat list, and of the last 30 messages of each chat you
+  opened, from the last time it reached the house. With no connection the
+  away Chat list shows them under "Saved copy from …", and you can open a
+  chat, read it and write into it: the message waits on the phone as **Not
+  sent**, and goes only when you tap **Send now**. The copy is sealed on the
+  phone, is replaced each time the house answers, is dropped after 7 days, and
+  is deleted when chat from away is turned off or set up again or the house
+  turns it off (the phone learns that from away, or when it next checks with the house at home),
+  or the house or the person signed in on the phone changes.
+
+* **Android: your chats still show when the phone can't reach the house** <!-- manual: chat -->
+  (next Android app release). With chat from away turned on, the app now keeps a
+  saved copy of your chat list and the newest 30 messages of each chat you
+  opened (the last 20 chats), sealed on the phone like unsent messages. With no
+  connection, the list and those chats show under "Saved copy from …", and you
+  can write into one. The message is sealed on the phone like any unsent one:
+  the app keeps trying to send it for up to 5 minutes (and tries again when the
+  connection returns), and if it hasn't gone by then it waits as **Not sent**
+  until you tap **Send now**. Back online, the live list replaces the copy. The copy is
+  deleted when chat from away is turned off or set up again, the house turns it
+  off (the phone learns that from away, or when it next checks with the house at home), the phone
+  is unpaired, the house is forgotten or the person signed in on the phone
+  changes, and after 7 days.
+
 * **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
   (next iPhone app release). A phone set up as a room now tells the house
   whenever its Mute changes, including after the app restarts or reconnects
@@ -84,8 +166,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   call, and why a call didn't go through (with **Try again** and **Send a
   message** where they help). The header's mark beside **Call** has its own
   shape and words, and shows **Home reachable** only while the house has been
-  heard from in the last minute or two. **Call** is always there when
-  calls are on at your house, and a tap says why it can't call. The picture
+  heard from in the last minute or two. **Call** shows when calls are on
+  at your house and your phone has internet, and a tap says why it can't call.
+  With no internet the Call buttons are hidden and the card says "Calls need an
+  internet connection."; they come back when the internet does. The picture
   holds still when the phone is set to reduce motion.
 
 * **iPhone: see the lyrics while listening along** (next iPhone app <!-- manual: phone-music -->
@@ -93,6 +177,36 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   the words of the room's song, moving line by line with what your phone is
   playing, and following it to the next song. It shows only for a song in the
   library, and only when the house gives your phone lyrics.
+
+* **Android: new chats you type signed in follow you onto your other phones** <!-- manual: chat -->
+  (next Android app release; needs the matching server update). A new chat you type
+  while signed in shows on your other confirmed phones and browsers, and the
+  chat's header says it is private to you and the house's admins. Stopping
+  sharing asks about other people's phones and browsers, and says "private
+  again" afterwards. Under Chat's list a note says whether this phone shows your
+  chats from other devices, and if it doesn't, how to change that
+  (**not me**, then **this is me**). A card asking to link another phone to you
+  says that yes lets it see and write in the new chats you type while signed in.
+  A chat you start with the mic stays on this phone, so Chat reads its list
+  again after a spoken turn. The reply details now word their reasons as the
+  dashboard does.
+* **Android: a reply's model name is in its details, not under it** <!-- manual: chat -->
+  (next Android app release). Under a Domovoi reply you now see only the time.
+  Press and hold a message, then tap "details" to see which model wrote it,
+  and why it was used. Chat's notes and errors about pictures no longer name
+  a model either, and asking a phone chat "which model are you?" now says
+  only that it runs on this phone. Chat's hints say "attach a document or a
+  picture to ask about it" (without "or a picture" when pictures can't be read
+  here). When pictures or a reply can't be done for want of a model, someone
+  who isn't a signed-in admin reads plain words ("Pictures can't be read here
+  yet. An admin can turn this on in Settings → Chat & AI → Models."), and only
+  a signed-in admin is told which model to install.
+
+* **Android: Call buttons need internet** <!-- manual: chat, talk -->
+  (next Android app release). The Call buttons for calls from away show only
+  while the phone has a working internet connection. Without one they are
+  hidden and a line says "Calls need an internet connection."; they come back
+  when the internet does.
 
 * **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
   If you agreed to a model while Domovoi couldn't reach its server, nothing is

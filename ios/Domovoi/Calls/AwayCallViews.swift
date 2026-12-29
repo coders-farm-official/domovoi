@@ -2,10 +2,9 @@ import DomovoiKit
 import SwiftUI
 
 /// Calls from away (1.6.0, C2/C3) on the away screen: the rooms this phone
-/// can call, each with a Call button. Where calling isn't on offer
-/// (``AwayCallsModel/unavailable``) the buttons are drawn disabled and the
-/// card says why in one line, never just absent: a control that can't work
-/// must say so.
+/// can call, each with a Call button. A phone with no internet gets one
+/// muted line instead (``AwayCallsModel/callsNeedInternet``). Otherwise the
+/// buttons stay, and a tap that can't call says why (``CallWhy``).
 struct AwayCallRoomsCard: View {
 
     let calls: AwayCallsModel
@@ -13,6 +12,19 @@ struct AwayCallRoomsCard: View {
     @State private var cantCall: String?
 
     var body: some View {
+        if calls.callsNeedInternet {
+            Text(AwayCallStrings.needsInternet)
+                .font(.footnote)
+                .foregroundStyle(Color.fgMuted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+        } else {
+            roomsCard
+        }
+    }
+
+    @ViewBuilder private var roomsCard: some View {
         let why = calls.unavailable
         VStack(alignment: .leading, spacing: 6) {
             Text(AwayCallStrings.callARoom)
@@ -30,7 +42,8 @@ struct AwayCallRoomsCard: View {
                     Text(verbatim: room.label)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    // Always there; a tap that can't call says why.
+                    // Shown while this phone has internet (else the card shows one line
+                    // instead); a tap that can't call says why.
                     Button {
                         if let why = calls.whyNotCall { cantCall = why } else { Task { await calls.dial(room) } }
                     } label: {
