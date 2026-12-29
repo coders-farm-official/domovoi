@@ -116,6 +116,19 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   is deleted when chat from away is turned off or set up again, or the house
   or the person signed in on the phone changes.
 
+* **Android: your chats still show when the phone can't reach the house** <!-- manual: chat -->
+  (next Android app release). With chat from away turned on, the app now keeps a
+  saved copy of your chat list and the newest 30 messages of each chat you
+  opened (the last 20 chats), sealed on the phone like unsent messages. With no
+  connection, the list and those chats show under "Saved copy from …", and you
+  can write into one. The message is sealed on the phone like any unsent one:
+  the app keeps trying to send it for up to 5 minutes (and tries again when the
+  connection returns), and if it hasn't gone by then it waits as **Not sent**
+  until you tap **Send now**. Back online, the live list replaces the copy. The copy is
+  deleted when chat from away is turned off or set up again, the house turns it
+  off, the phone is unpaired, the house is forgotten or someone else uses the
+  phone, and after 7 days.
+
 * **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
   (next iPhone app release). A phone set up as a room now tells the house
   whenever its Mute changes, including after the app restarts or reconnects
