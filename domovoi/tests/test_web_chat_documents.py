@@ -152,3 +152,8 @@ def test_the_model_is_named_in_a_replys_details_not_under_it(driven):
 def test_attaching_a_picture_does_not_name_the_vision_model():
     chat = (REPO_ROOT / "web" / "static" / "chat.jsx").read_text(encoding="utf-8")
     assert "answers with" not in chat and "default_model" not in chat
+
+
+def test_the_chats_picture_hints_are_plain_words():
+    chat = (REPO_ROOT / "web" / "static" / "chat.jsx").read_text(encoding="utf-8")
+    assert "for the vision model" not in chat and "need the vision model" not in chat

@@ -149,11 +149,20 @@ const ChatDetails = (() => {
     + '(PDF, Word (.docx), OpenDocument (.odt), Excel (.xlsx), CSV, text or markdown), '
     + 'up to 4 of each a message.';
 
-  const visionMissingText = (model) => (String(model || '').trim()
-    ? `Pictures need the vision model ${model}, which isn't installed on this Domovoi. `
-      + 'An admin can install it in Settings → Chat & AI → Models, or pick another vision model there.'
-    : 'Pictures need a vision model, and none is set on this Domovoi. '
-      + 'An admin can pick one in Settings → Chat & AI → Models.');
+  // Only an admin is told the model's name (they install it); anyone else
+  // gets plain household words.
+  const PICTURES_OFF_TEXT = "Pictures can't be read here yet. An admin can turn this on in "
+    + 'Settings → Chat & AI → Models.';
+  const PICTURE_MEMORY_TEXT = "This picture couldn't be read: there isn't enough memory free "
+    + 'right now. Try again in a few minutes.';
+  const visionMissingText = (model, admin) => {
+    if (!admin) return PICTURES_OFF_TEXT;
+    return String(model || '').trim()
+      ? `Pictures need the vision model ${model}, which isn't installed on this Domovoi. `
+        + 'An admin can install it in Settings → Chat & AI → Models, or pick another vision model there.'
+      : 'Pictures need a vision model, and none is set on this Domovoi. '
+        + 'An admin can pick one in Settings → Chat & AI → Models.';
+  };
 
   /* Is a picture sure to be refused? Only when the server said so
    * (/api/chat/models `vision_installed: false`); not knowing — Ollama
@@ -167,10 +176,15 @@ const ChatDetails = (() => {
   /* How a reply's error reads: {text, code, models} — `models` true when
    * Settings → Chat & AI → Models is where it gets fixed. Null when there is none.
    * The code is the row's `stats.error_code` (or a live stream's). */
-  const errorView = (m) => {
+  const errorView = (m, admin) => {
     if (!m || !m.error) return null;
     let code = (m.stats && m.stats.error_code) || m.error_code || null;
-    let text = code === 'vision_model_missing' ? visionMissingText(m.model || '') : String(m.error);
+    let text = code === 'vision_model_missing' ? visionMissingText(m.model || '', admin) : String(m.error);
+    // The server's words for these name the model.
+    if (!admin && code === 'vision_unsupported') text = PICTURES_OFF_TEXT;
+    if (!admin && code === 'model_memory' && ['vision', 'letter'].includes(m.stats && m.stats.model_role)) {
+      text = PICTURE_MEMORY_TEXT;
+    }
     if (!code && RAW_HTTP_RE.test(text)) {
       // "500 Internal Server Error: Internal Server Error" is never shown.
       text = SEND_FAILED_TEXT;
