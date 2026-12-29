@@ -483,6 +483,9 @@ const OfflineKitUpdateBody = () => {
         </div>
       )}
       {session && session.state === 'refused' && session.error && <div role="alert">{session.error}</div>}
+      {session && uploading && session.ollama_left_out && (
+        <div style={note}>There isn’t room to also upgrade the AI engine (about 12 GB more), so this update leaves Ollama as it is.</div>
+      )}
       {session && uploading && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div>Domovoi {session.version} from the kit: {KIT_GB(got)} of {KIT_GB(total)}

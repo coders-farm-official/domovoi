@@ -402,7 +402,7 @@ def _public(state: dict[str, Any] | None) -> dict[str, Any]:
     files = [{"path": n["path"], "size": n["size"], "received": _received(n["path"], n["size"], n.get("file"))}
              for n in need]
     view = {k: state.get(k) for k in ("id", "version", "tag", "commit", "target", "state", "error",
-                                      "created_at", "applied_at", "finished_at", "apps")}
+                                      "created_at", "applied_at", "finished_at", "apps", "ollama_left_out")}
     view.update(files=files, bytes_total=sum(f["size"] for f in files),
                 bytes_received=sum(f["received"] for f in files),
                 files_left=sum(1 for f in files if f["received"] < f["size"]),
@@ -491,6 +491,12 @@ def begin(raw: bytes) -> dict[str, Any]:
                       and (files_dir() / fmt.KIT_JSON).is_file()
                       and (files_dir() / fmt.KIT_JSON).read_bytes() == raw)
         need = plan_need(doc, target)
+        # The kit's Ollama is optional: without room for its upgrade it is
+        # left out, and the rest of the update goes on.
+        without = [n for n in need if n["why"] != "ollama"]
+        ollama_left_out = len(without) != len(need) and _disk_needed(need) > _free_bytes(root())
+        if ollama_left_out:
+            need = without
         if not resume:
             _remove_files()
         else:
@@ -513,6 +519,7 @@ def begin(raw: bytes) -> dict[str, Any]:
             "target": target[0], "state": "uploading", "error": None,
             "created_at": (state or {}).get("created_at") if resume else int(time.time()),
             "need": need, "release_ok": bool(resume and state and state.get("release_ok")),
+            "ollama_left_out": ollama_left_out,
         }
         _save(state)
         log.info("offline kit update: Domovoi %s (%s), %d files, %s to send", doc["domovoi_version"],

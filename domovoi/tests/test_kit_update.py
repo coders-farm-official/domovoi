@@ -198,6 +198,24 @@ def test_the_kits_ollama_is_sent_only_when_an_update_would_install_it(monkeypatc
     assert [n["why"] for n in need] == (["ollama"] if newer else [])
 
 
+@pytest.mark.parametrize("room", [True, False])
+def test_no_room_for_the_kits_ollama_leaves_only_it_out(tmp_path, monkeypatch, room):
+    real = kit_update.plan_need
+
+    def _with_ollama(doc, target):
+        return real(doc, target) + [{"path": "ollama/ollama-linux-amd64.tar.zst", "size": 3, "sha256": "a" * 64,
+                                     "file": "ollama/ollama-linux-amd64.tar.zst", "why": "ollama"}]
+
+    monkeypatch.setattr(kit_update, "plan_need", _with_ollama)
+    free = kit_update.OLLAMA_UPGRADE_ROOM * 3 if room else kit_update.OLLAMA_UPGRADE_ROOM // 2
+    monkeypatch.setattr(kit_update, "_free_bytes", lambda path: free)
+    monkeypatch.setattr(kit_update, "_venv_bytes", lambda: 0)
+    view = _begin(_make_kit(tmp_path))["session"]
+    assert view["ollama_left_out"] is (not room)
+    assert any(f["path"].startswith("ollama/") for f in view["files"]) is room
+    assert any(f["path"] == "source/domovoi.bundle" for f in view["files"])
+
+
 def test_added_packages_match_apply_update():
     text = SCRIPT.read_text(encoding="utf-8")
     m = re.search(r"^ADDED_PACKAGES=\(([^)]*)\)", text, re.M)

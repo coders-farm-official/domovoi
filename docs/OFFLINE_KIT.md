@@ -314,8 +314,9 @@ from an offline kit**.
    and, from a kit made with Rooms ticked, the rooms' files (`rooms/`)
    the server doesn't already hold. It also sends the kit's Ollama (about
    1.7 GB, and about 10 GB of free disk while it installs) when that is newer
-   than the one Domovoi installed here. A typical update sends 0.5 to 1.5 GB
-   without it. If the page is closed or the
+   than the one Domovoi installed here; without that room Ollama is left as it
+   is and the rest is updated. A typical update sends 0.5 to 1.5 GB without
+   it. If the page is closed or the
    connection drops, choose the folder again: it picks up where it
    stopped.
 4. Press **update now**. The server checks the release signature again,
