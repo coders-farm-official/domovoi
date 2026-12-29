@@ -124,7 +124,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   sent**, and goes only when you tap **Send now**. The copy is sealed on the
   phone, is replaced each time the house answers, is dropped after 7 days, and
   is deleted when chat from away is turned off or set up again or the house
-  turns it off (the phone learns that from away or the next time it is home),
+  turns it off (the phone learns that from away, or when it next checks with the house at home),
   or the house or the person signed in on the phone changes.
 
 * **Android: your chats still show when the phone can't reach the house** <!-- manual: chat -->
@@ -137,7 +137,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   connection returns), and if it hasn't gone by then it waits as **Not sent**
   until you tap **Send now**. Back online, the live list replaces the copy. The copy is
   deleted when chat from away is turned off or set up again, the house turns it
-  off (the phone learns that from away or the next time it is home), the phone
+  off (the phone learns that from away, or when it next checks with the house at home), the phone
   is unpaired, the house is forgotten or the person signed in on the phone
   changes, and after 7 days.
 

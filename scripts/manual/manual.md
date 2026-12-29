@@ -1178,8 +1178,8 @@ by voice (a chat you start with the mic stays on that device).
   never sends it by itself: it waits as "Not sent" until you tap **Send
   now**. When the connection is back, the live list replaces the copy. The
   copy is deleted when chat from away is turned off, set up again or turned
-  off by the house (the phone learns that from away or the next time it is
-  home), when the phone is unpaired, the house forgotten or the person signed
+  off by the house (the phone learns that from away, or when it next checks with the
+  house at home), when the phone is unpaired, the house forgotten or the person signed
   in on the phone changes, and after 7 days.
 
 - "Pictures can't be read here yet" (an admin, or the app, may say
