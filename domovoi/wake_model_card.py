@@ -11,6 +11,8 @@ saves. Everything in it comes from what this server knows:
   (:func:`record_training`: when, which Domovoi, which trainer build, the
   trainer's knobs as the run got them). A model trained before that record
   existed falls back to the clips folder's training marker for the date;
+* the last wake-word test of THIS model file (:func:`record_test`,
+  ``domovoi/wake_test.py``), with how the last run ended;
 * the last "Score clips" result for THIS model file (:func:`record_score`,
   matched by SHA-256, so a later retrain never inherits an older score);
 * the trainer's own configuration in ``scripts/wake_word/docker`` (the
@@ -36,12 +38,14 @@ import io
 import json
 import logging
 import re
+import threading
 import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from domovoi import wake_test
 from domovoi.config import settings
 
 log = logging.getLogger(__name__)
@@ -51,6 +55,9 @@ MODEL_LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/"
 NOT_RECORDED = "not recorded"
 
 _SLUG_RE = re.compile(r"^[a-z0-9_]{1,80}\Z")
+# The record is read, changed and written back from worker threads (a
+# training, "Score clips", a test).
+_RECORD_LOCK = threading.RLock()
 
 
 # ── where things are ─────────────────────────────────────────────────────
@@ -118,7 +125,8 @@ TRAINING_KNOBS = (
 
 def record_training(slug: str, *, synthetic_only: bool, recordings: int,
                     env: dict[str, str], gpu: bool | None,
-                    trainer_source: str | None, domovoi_version: str | None) -> None:
+                    trainer_source: str | None, domovoi_version: str | None,
+                    phrase: str = "") -> None:
     """Blocking. A training of ``slug`` succeeded: keep what the card needs
     about it. The model file's SHA-256 ties the record to that file, so a
     model replaced by hand never shows another run's settings. A new
@@ -128,18 +136,23 @@ def record_training(slug: str, *, synthetic_only: bool, recordings: int,
         digest = sha256_file(model)
     except OSError:
         digest = None
-    _write_record(slug, {
-        "training": {
-            "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "model_sha256": digest,
-            "synthetic_only": bool(synthetic_only),
-            "recordings": int(recordings),
-            "knobs": {k: env.get(k, "") for k in TRAINING_KNOBS},
-            "device": None if gpu is None else ("gpu" if gpu else "cpu"),
-            "trainer_source": trainer_source,
-            "domovoi_version": domovoi_version,
-        },
-    })
+    with _RECORD_LOCK:
+        _write_record(slug, {
+            "training": {
+                "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "model_sha256": digest,
+                "synthetic_only": bool(synthetic_only),
+                "recordings": int(recordings),
+                "knobs": {k: env.get(k, "") for k in TRAINING_KNOBS},
+                "device": None if gpu is None else ("gpu" if gpu else "cpu"),
+                "trainer_source": trainer_source,
+                "domovoi_version": domovoi_version,
+                # What the voices said (a test says the same).
+                "phrase": phrase,
+                "synth_ipa": env.get("WAKE_SYNTH_IPA", ""),
+                "pronunciations": env.get("WAKE_PRONUNCIATIONS", ""),
+            },
+        })
 
 
 def record_score(slug: str, summary: dict[str, Any]) -> None:
@@ -153,13 +166,137 @@ def record_score(slug: str, summary: dict[str, Any]) -> None:
     keep = {k: summary.get(k) for k in (
         "threshold", "n_clips", "raw_recall", "raw_max", "trimmed_recall",
         "trimmed_max", "silence_score")}
+    with _RECORD_LOCK:
+        data = read_record(slug)
+        data["score"] = {
+            "model_sha256": digest,
+            "scored_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            **keep,
+        }
+        _write_record(slug, data)
+
+
+# ── the wake-word test (domovoi/wake_test.py) ────────────────────────────
+# "test": the last finished report. "test_run": how the last run stands
+# (waiting, running, done, failed, timed_out, stopped), each with the
+# model's SHA-256. A retrain writes a new record, so both go.
+
+def model_sha256(slug: str) -> str | None:
+    """Blocking. None when there is no model."""
+    if not _SLUG_RE.match(slug or ""):
+        return None
+    try:
+        return sha256_file(models_dir() / f"{slug}.onnx")
+    except OSError:
+        return None
+
+
+def record_test_run(slug: str, state: str, digest: str) -> None:
+    """Blocking. How the test of the model ``digest`` stands. Only for the
+    model that is there now: a deleted or retrained word is left alone."""
+    with _RECORD_LOCK:
+        if model_sha256(slug) != digest:
+            return
+        data = read_record(slug)
+        data["test_run"] = {"model_sha256": digest, "state": state}
+        _write_record(slug, data)
+
+
+def record_test(slug: str, report: dict[str, Any],
+                samples: list[dict] | None = None, speech_state: str | None = None) -> bool:
+    """Blocking. Keep a finished test's report, if it is of the model that
+    is there now. A run that fails leaves the previous report."""
+    with _RECORD_LOCK:
+        if model_sha256(slug) != report.get("model_sha256"):
+            return False
+        data = read_record(slug)
+        data["test"] = report
+        # Which clip is which: beside the report, never part of it.
+        data["test_samples"] = samples or []
+        data["test_speech"] = speech_state
+        data["test_run"] = {"model_sha256": report["model_sha256"], "state": "done"}
+        _write_record(slug, data)
+        return True
+
+
+def read_test_speech(slug: str) -> str | None:
+    """Blocking. How far the report's false-wake part got."""
+    state = read_record(slug).get("test_speech")
+    return state if state in wake_test.SPEECH_STATES else None
+
+
+def read_test_samples(slug: str) -> list[dict]:
+    """Blocking. The kept clips of the report of the model that is there."""
+    report, _state = read_test(slug)
+    if report is None:
+        return []
+    return wake_test.parse_samples(read_record(slug).get("test_samples"))
+
+
+# ── how the word was spoken when it was trained ──────────────────────────
+# A word can be respelled without training again: a test then has to say
+# what the model learned, not the new spelling.
+
+def spoken_as(slug: str) -> dict[str, str] | None:
+    """Blocking. {phrase, synth_ipa, pronunciations, source} the model of
+    ``slug`` was trained on, as far as it is known. ``source``: "training"
+    (recorded by the run) or "respelled" (the spelling before a change)."""
+    digest = model_sha256(slug)
+    if digest is None:
+        return None
     data = read_record(slug)
-    data["score"] = {
-        "model_sha256": digest,
-        "scored_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        **keep,
-    }
-    _write_record(slug, data)
+    training = data.get("training")
+    for source, held in (("training", training), ("respelled", data.get("trained_as"))):
+        if (isinstance(held, dict) and held.get("model_sha256") == digest
+                and isinstance(held.get("phrase"), str) and held["phrase"]):
+            return {"source": source,
+                    **{k: str(held.get(k) or "")
+                       for k in ("phrase", "synth_ipa", "pronunciations")}}
+    return None
+
+
+def note_respelled(slug: str, old_phrase: str) -> None:
+    """Blocking. ``slug`` is about to be respelled: for a model trained
+    before the phrase was recorded, the old spelling is what it learned."""
+    with _RECORD_LOCK:
+        digest = model_sha256(slug)
+        if digest is None or spoken_as(slug) is not None:
+            return
+        data = read_record(slug)
+        data["trained_as"] = {"model_sha256": digest, "phrase": old_phrase}
+        _write_record(slug, data)
+
+
+def trained_with_split(slug: str) -> bool:
+    """Blocking. The model of ``slug`` as it is now was trained by a trainer
+    that records what it held back (``<slug>.split``, written by the
+    trainer's entrypoint)."""
+    digest = model_sha256(slug)
+    if digest is None:
+        return False
+    try:
+        with open(models_dir() / f"{slug}.split", "rb") as f:
+            data = json.loads(f.read(4096))
+        return data["model_sha256"] == digest
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def read_test(slug: str) -> tuple[dict | None, str | None]:
+    """Blocking. (the report, how the last run stands) for the model file
+    of ``slug`` as it is now; (None, None) when it was never tested."""
+    digest = model_sha256(slug)
+    if digest is None:
+        return None, None
+    data = read_record(slug)
+    report = wake_test.parse_report(data.get("test"))
+    if report is not None and report["model_sha256"] != digest:
+        report = None
+    run = data.get("test_run")
+    state = None
+    if isinstance(run, dict) and run.get("model_sha256") == digest:
+        state = run.get("state") if isinstance(run.get("state"), str) else None
+    return report, state
 
 
 # ── a word added from a file ─────────────────────────────────────────────
@@ -328,15 +465,15 @@ DATASETS: dict[str, dict[str, str]] = {
             "its uploader's Freesound licence."),
     },
     "voice": {
-        "what": "Synthetic voices: piper-sample-generator's LibriTTS-R voice model",
+        "what": "Synthetic voices: piper-sample-generator's LibriTTS voice model",
         "role": "making the spoken wake-word clips",
         "licence": "the generator's code is MIT; the voice model states no licence of its own "
-                   "and was trained on LibriTTS-R (CC BY 4.0)",
+                   "and was trained on LibriTTS (CC BY 4.0)",
         "attribution": (
             "Synthetic clips made with piper-sample-generator (MIT), "
             "https://github.com/dscripka/piper-sample-generator, voice model trained on "
-            "LibriTTS-R: Koizumi et al., \"LibriTTS-R: A Restored Multi-Speaker "
-            "Text-to-Speech Corpus\", Interspeech 2023, https://www.openslr.org/141/ "
+            "LibriTTS: Zen et al., \"LibriTTS: A Corpus Derived from LibriSpeech for "
+            "Text-to-Speech\", Interspeech 2019, https://www.openslr.org/60/ "
             "(CC BY 4.0)."),
     },
     "openwakeword": {
@@ -421,6 +558,9 @@ def build_card(row: dict[str, Any], *, model: Path, companion: Path | None,
     score = record.get("score") if isinstance(record.get("score"), dict) else None
     if score and score.get("model_sha256") != digest:
         score = None
+    tested = wake_test.parse_report(record.get("test"))
+    if tested and tested["model_sha256"] != digest:
+        tested = None
 
     if training and training.get("trained_at"):
         trained_at = training["trained_at"]
@@ -563,12 +703,20 @@ def build_card(row: dict[str, Any], *, model: Path, companion: Path | None,
         a(f"Score on the household's recordings: {NOT_RECORDED}. On the server, "
           "open the wake word's clips and use Score clips, then Download again.")
     a("")
-    a(f"- False wakes per hour: {NOT_RECORDED}. To measure: run the model at the "
-      "recommended threshold over several hours of speech, TV and music that never "
-      "says the phrase, and count the wakes.")
-    a(f"- Missed wakes on voices it never heard: {NOT_RECORDED}. To measure: record "
-      "the phrase from people (and rooms) not in the training, then score them at the "
-      "recommended threshold.")
+    if tested and tested["false_wakes"]:
+        a("- False wakes: measured over people reading aloud, not over TV or music; see "
+          "Test results below.")
+    else:
+        a(f"- False wakes per hour: {NOT_RECORDED}. To measure: run the model at the "
+          "recommended threshold over several hours of speech, TV and music that never "
+          "says the phrase, and count the wakes.")
+    if tested and tested["held_out"]["voices"]:
+        a("- Missed wakes on voices it never heard: measured on computer voices only; see "
+          "Test results below.")
+    else:
+        a(f"- Missed wakes on voices it never heard: {NOT_RECORDED}. To measure: record "
+          "the phrase from people (and rooms) not in the training, then score them at the "
+          "recommended threshold.")
     a("")
     a("## Before sharing")
     a("")
@@ -601,7 +749,17 @@ def build_card(row: dict[str, Any], *, model: Path, companion: Path | None,
       "4.0, with the attribution in LICENSE-NOTICE.md, and never commercially. "
       "Domovoi's own code stays MIT.")
     a("")
-    return "\n".join(L)
+    card = "\n".join(L)
+    # Last, so it is found at the very end of the card.
+    if tested:
+        # The spelling itself stays here: it may not be something to share.
+        said = next((h.get("phrase") for h in (record.get("training"), record.get("trained_as"))
+                     if isinstance(h, dict) and h.get("model_sha256") == digest
+                     and h.get("phrase")), None)
+        card += "\n" + wake_test.card_section(
+            tested, float(row.get("threshold") or 0.7),
+            respelled=said is not None and said != row["phrase"])
+    return card
 
 
 def build_notice(row: dict[str, Any], cfg: dict[str, Any]) -> str:

@@ -478,7 +478,7 @@ async def thread_from_document(body: FromDocument, viewer: Viewer = VIEWER) -> A
     reply = attach_reply(docs)
     doc = {"mode": "attached", "found": True, "sources": [], "notes": list(meta.get("notes") or [])}
     async with session_scope() as s:
-        cols, vals, extra = await chat_access.create_columns(s, owner, shared)
+        cols, vals, extra = await chat_access.create_columns(s, owner, shared, follow=True)
         thread = (await s.execute(text(
             f"INSERT INTO chat_threads (title{cols}) VALUES (:t{vals}) "
             "RETURNING id, title, archived, created_at, updated_at"),
@@ -491,12 +491,12 @@ async def thread_from_document(body: FromDocument, viewer: Viewer = VIEWER) -> A
             "VALUES (:t, 'assistant', :c, CAST(:doc AS JSONB), CAST(:st AS JSONB))"),
             {"t": thread["id"], "c": reply, "doc": json.dumps(doc), "st": json.dumps({"model_role": "documents"})})
         await s.execute(text("SELECT pg_notify('chat_changed', 'thread-created')"))
+        made = await chat_access.load_thread(s, int(thread["id"]))
         await s.commit()
     row = dict(thread) | {"created_at": thread["created_at"].isoformat(),
                           "updated_at": thread["updated_at"].isoformat(),
                           "message_count": 2, "last_snippet": reply[:120]}
-    row |= chat_access.flags(viewer, chat_access.Thread(
-        id=int(thread["id"]), owner_device_id=owner, shared=shared, private_columns=bool(cols)))
+    row |= chat_access.flags(viewer, made)
     row["owner_name"] = None
     return {"thread": row, "document": docs[0]}
 

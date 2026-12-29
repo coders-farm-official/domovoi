@@ -369,7 +369,8 @@ def test_every_route_has_an_area_in_range(repo_inventory) -> None:
         assert it["details"].get("area_title"), it["key"]
         assert it["area"].startswith("core:") == it["key"].startswith(("api:core:", "ws:core:")), it["key"]
         per_area[it["area"]] = per_area.get(it["area"], 0) + 1
-    assert 60 <= len(per_area) <= 140, len(per_area)
+    # 141 since the wake-word test (the wake-words area passed MAX_AREA and split).
+    assert 60 <= len(per_area) <= 160, len(per_area)
     assert max(per_area.values()) <= 40, max(per_area.items(), key=lambda kv: kv[1])
     assert f"{len(per_area)} api areas" in stderr
     by_key = {it["key"]: it for it in routes}

@@ -38,8 +38,8 @@ dashboard, with no shell:
 3. :func:`auto_timeout_sec` sizes the worker's time limit to what the job
    found (``wake_word_train_timeout_sec`` = 0).
 
-One job at a time, never while a word is training (the image would change
-under it), and the worker trains nothing while a job runs.
+One job at a time, never while a word is training or being tested (the
+image would change under it), and the worker trains nothing while a job runs.
 """
 
 from __future__ import annotations
@@ -67,7 +67,8 @@ log = logging.getLogger(__name__)
 
 # ── Measured 2026-10-13 (design-notes/WAKE-TRAINING-SPIKE.md §2) ──────────
 IMAGE_GB = 12.4            # the trainer image on disk
-DATA_GB = 17.9             # the three datasets in the cache volume
+DATA_GB = 18.1             # the datasets in the cache volume (the false-wake
+                           # test's speech features included)
 PER_WORD_GB = 0.5          # one word's synthetic clips and features
 HEADROOM_GB = 5.0          # what must still be free afterwards
 # On the Windows install the free space of C: can't be seen from the
@@ -76,7 +77,7 @@ WSL_CONFIRM_GB = 40
 # The one-time download, measured in the 2026-10-13 end-to-end run: the
 # 3.2 GB base image, the packages and models the build fetches, and the
 # 17.9 GB of training data (about 22.5 GB came in over the network).
-DOWNLOAD_GB = 22
+DOWNLOAD_GB = 23
 GPU_MIN_PER_WORD = 20      # RTX 4070 Ti SUPER, warm cache
 GPU_FIRST_MIN = 26         # the first word, with the download
 CPU_MIN_PER_WORD_8 = 75    # 8 cores, warm cache
@@ -87,7 +88,7 @@ CPU_MIN_PER_WORD_8 = 75    # 8 cores, warm cache
 MIN_MEM_MIB = 22528
 # What the warm job's progress is measured against: the datasets plus the
 # impulse responses and background clips the entrypoint also fetches.
-DATA_BYTES = int(18.6e9)
+DATA_BYTES = int(19.3e9)
 
 LABEL_SRC = "org.domovoi.wake-trainer.src"
 WARM_CONTAINER = "domovoi-wake-warm"
@@ -239,6 +240,19 @@ def job_running() -> bool:
 def recorded_gpu() -> bool | None:
     with _LOCK:
         return _load().get("gpu")
+
+
+def data_fetched_since(when: str) -> bool:
+    """A "Turn on" or "Check again" finished after ``when`` (ISO): the
+    training data it fetches may be here now."""
+    with _LOCK:
+        st = _load()
+        state, finished = st.get("state"), st.get("finished_at")
+    try:
+        return state == "done" and (datetime.fromisoformat(finished)
+                                    > datetime.fromisoformat(when))
+    except (TypeError, ValueError):
+        return False
 
 
 def recorded_image_src() -> str | None:
@@ -481,6 +495,74 @@ def train_timeout_sec() -> int:
     return v if v > 0 else auto_timeout_sec()
 
 
+# The wake-word test is a run of its own, with its own limit (it never adds
+# to the training's).
+TEST_TIMEOUT_GPU_SEC = 30 * 60
+TEST_TIMEOUT_CPU_SEC = 60 * 60
+# An image that can run entrypoint.py --test says so (Dockerfile).
+LABEL_TEST = "org.domovoi.wake-trainer.test"
+_CAN_TEST: tuple[float, str] | None = None
+# One ask at a time: a slow Docker is asked once, not by every row.
+_CAN_TEST_LOCK = threading.Lock()
+
+
+def test_timeout_sec() -> int:
+    return TEST_TIMEOUT_GPU_SEC if recorded_gpu() else TEST_TIMEOUT_CPU_SEC
+
+
+def test_argv(cmd_template: str, *, slug: str, phrase: str, models: str,
+              out: str) -> list[str] | None:
+    """The repo wrapper's ``--test`` for this word, None when the configured
+    command isn't the repo's wrapper (it can't test)."""
+    stop = wrapper_stop_argv(cmd_template)
+    if not stop:
+        return None
+    return [*stop[:-1], "--test", "--phrase", phrase, "--slug", slug,
+            "--models", models, "--out", out]
+
+
+def image_test_state() -> str:
+    """Blocking. What the trainer image can do for a test: "yes"; "old"
+    (built before the test existed); "missing" (not there); "no_docker"
+    (Docker doesn't answer). Asked at most every few seconds."""
+    with _CAN_TEST_LOCK:
+        return _ask_image_test_state()
+
+
+def _ask_image_test_state() -> str:
+    global _CAN_TEST
+    now = time.monotonic()
+    if _CAN_TEST is not None and now - _CAN_TEST[0] < _REQ_TTL_SEC:
+        return _CAN_TEST[1]
+    try:
+        r = _run(["docker", "image", "inspect", "-f",
+                  '{{ index .Config.Labels "' + LABEL_TEST + '" }}',
+                  settings.wake_trainer_image], 30)
+        if r.returncode == 0:
+            state = "yes" if (r.stdout or "").strip() == "1" else "old"
+        else:
+            state = "missing" if _docker_info().get("ok") else "no_docker"
+    except (OSError, subprocess.SubprocessError):
+        state = "no_docker"
+    # Stamped after the ask: a slow Docker's answer still counts.
+    _CAN_TEST = (time.monotonic(), state)
+    return state
+
+
+def _forget_image_test_state() -> None:
+    """The image may have changed: ask again."""
+    global _CAN_TEST
+    _CAN_TEST = None
+
+
+def background_rebuild_running() -> bool:
+    """Blocking. An update's rebuild of the trainer image is going on."""
+    try:
+        r = _run(["systemctl", "show", "-p", "MainPID", "--value", REBUILD_UNIT], 15)
+        return r.returncode == 0 and int((r.stdout or "0").strip() or 0) > 1
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
 # ── what the page shows ──────────────────────────────────────────────────
 
 def enabled() -> bool:
@@ -671,6 +753,7 @@ async def status() -> dict[str, Any]:
             "needs_cpu_confirm", "started_at", "finished_at")},
         "gpu_name": st.get("gpu_name"),
         "training_active": wwt.training_active(),
+        "testing_active": wwt.testing_active(),
         "timeout_sec": train_timeout_sec(),
         "timeout_auto": int(settings.wake_word_train_timeout_sec or 0) <= 0,
         "requirements": req,
@@ -949,6 +1032,7 @@ async def _job(cpu_ok: bool, gpus: list[dict[str, Any]], ncpu: int,
         _fail(_load().get("stage") or "image", f"Setting up training failed: {e}", [])
     finally:
         _REQ_CACHE = None
+        _forget_image_test_state()
 
 
 def busy() -> bool:
@@ -981,6 +1065,8 @@ async def start(cpu_ok: bool = False, disk_ok: bool = False) -> dict[str, Any]:
         raise Refused("Training is already being set up.")
     if wwt.training_active():
         raise Refused("A wake word is training right now; wait for it to finish.")
+    if wwt.testing_active():
+        raise Refused("A wake word is being tested right now; try again when the test finishes.")
     _STARTING = True
     try:
         return await _start(cpu_ok, disk_ok)
@@ -1159,6 +1245,8 @@ async def turn_off() -> dict[str, Any]:
         raise Refused("Training is being set up; wait for it to finish.")
     if wwt.training_active():
         raise Refused("A wake word is training; stop it first.")
+    if wwt.testing_active():
+        raise Refused("A wake word is being tested; stop the test first.")
     _STARTING = True
     try:
         before = await asyncio.to_thread(footprint)
@@ -1176,6 +1264,7 @@ async def turn_off() -> dict[str, Any]:
             not_saved = off_switches.words("wake_word_trainer_enabled", False)
         settings.wake_word_trainer_enabled = False
         settings.wake_word_train_command = ""
+        wwt.drop_waiting_tests()
         steps = []
         if before["image_present"]:
             steps.append(["docker", "image", "rm", "-f", before["image"]])

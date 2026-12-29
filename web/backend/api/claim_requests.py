@@ -801,7 +801,8 @@ async def _link_now(
     """Make the device ``person_id``'s at once (no waiting request): the
     claim, its chats from while it was nobody's, the history row, and the
     asker's view with the claim key and the device row."""
-    key = await devices_api.apply_claim(s, ident, person_id, devices_api.ClaimDecision(None, mint=True))
+    key = await devices_api.apply_claim(
+        s, ident, person_id, devices_api.ClaimDecision(None, mint=True), live_admin=by_admin)
     await devices_api.adopt_ownerless_chats(s, ident, person_id)
     row = await record_link(s, ident, person_id, kind, proposed, device_name, platform, by_admin=by_admin)
     view = _asker_view(row)
@@ -1058,7 +1059,15 @@ async def _collect(s: Any, ident: str, request_id: str, me: Any, request: Reques
         if again is None:
             raise _not_found()
         return _asker_view(again)
-    key = await devices_api.apply_claim(s, ident, person_id, devices_api.ClaimDecision(None, mint=True))
+    # Who said yes decides whether the sign-in is confirmed for following
+    # chats (V133), read now: an approver must still be confirmed.
+    by = (await s.execute(
+        text("SELECT answered_by_device_id, answered_by_admin FROM claim_requests WHERE id = :id"),
+        {"id": request_id},
+    )).first()
+    key = await devices_api.apply_claim(
+        s, ident, person_id, devices_api.ClaimDecision(None, mint=True),
+        approver=by[0], live_admin=bool(by[1]))
     await s.execute(
         text("UPDATE claim_requests SET status = 'collected', collected_at = now() WHERE id = :id"),
         {"id": request_id},
@@ -1372,16 +1381,20 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         kind, person_id, asker = r[1], r[2], r[3]
         replaces = kind == "device_key" and r[12] is not None
         admin = await _admin(request, read=False)
-        me = None if admin else await devices_api.caller_device_row(s, request)
+        me = await devices_api.caller_device_row(s, request)
         # The device that holds the key the request would replace, proven by
         # it: it may refuse, never approve.
-        holder = bool(replaces and me is not None and me.device_id == asker and me.proof == "device_key")
+        holder = bool(not admin and replaces and me is not None and me.device_id == asker
+                      and me.proof == "device_key")
         if holder:
             if body.answer != "no":
                 raise _not_approver(await _person_name(s, person_id))
         elif not admin and (not _is_approver(me, person_id) or me.device_id == asker):
             raise _not_approver(await _person_name(s, person_id))
-        approver_id = None if admin else me.device_id
+        # An admin's answer from one of the person's own devices is also that
+        # device's yes (it decides whether chats follow onto the asker, V133).
+        own_yes = _is_approver(me, person_id) and me.device_id != asker
+        approver_id = me.device_id if (own_yes or not admin) else None
         # The device row first (the order every claim write takes), then
         # the request.
         dev = (await s.execute(
@@ -1586,10 +1599,13 @@ async def person_devices(person_id: int, request: Request) -> list[dict[str, Any
             "LEFT JOIN LATERAL (SELECT NULL::text AS id, NULL::text AS answered_by_name, "
             "FALSE AS answered_by_admin, NULL::timestamptz AS answered_at) a ON TRUE"
         )
+        follows = (f"COALESCE({chat_access.CONFIRMED_SQL}, false)"
+                   if await chat_access.has_follow_columns(s) else "FALSE")
         rows = (await s.execute(
             text(
                 "SELECT d.device_id, d.name, d.platform, d.last_seen_at, d.owner_claimed_at, "
-                "d.device_key_hash IS NOT NULL, a.id, a.answered_by_name, a.answered_by_admin, a.answered_at "
+                "d.device_key_hash IS NOT NULL, a.id, a.answered_by_name, a.answered_by_admin, a.answered_at, "
+                f"{follows} "
                 f"FROM devices d {approval} WHERE d.owner_person_id = :p ORDER BY d.last_seen_at DESC"
             ),
             {"p": person_id},
@@ -1605,6 +1621,7 @@ async def person_devices(person_id: int, request: Request) -> list[dict[str, Any
             "approved_by_admin": bool(r[8]) if approved else False,
             "approved_at": _iso(r[9]) if approved else None,
             "has_device_key": bool(r[5]),
+            "chats_follow": bool(r[10]),
             "this_device": bool(me is not None and me.device_id == r[0]),
         })
     return out

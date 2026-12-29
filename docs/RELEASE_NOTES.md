@@ -45,6 +45,47 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   phone only sent them with a pick on a card, and the Settings switch didn't
   change what chat sent. Chat from away is unchanged.
 
+* **A new wake word now comes with a test result.** <!-- manual: wake-word -->
+  Where this server trains words: after training, Domovoi has computer voices it kept out of training say the
+  word, and the word's row on Settings → Voice → Wake words shows how many woke
+  it, women's and men's apart, in a quiet room and with noise or music, with a
+  plain verdict. A word you trained here before gets **Test this word**. These are
+  computer voices of adults, not real people: children and accents aren't
+  tested. It also counts false wakes over about 11 hours of people reading aloud
+  (TV and music aren't covered), after a one-time 0.68 GB download that comes
+  with the next training or **Check the GPU and trainer again**. The test adds a few minutes and
+  the word works while it runs. The first test on a server also gets the speech
+  recordings ready, which can take an hour or more and need **Test again** more
+  than once. The trainer needs rebuilding for this (updates
+  do it where Domovoi manages the trainer and internet access is on), and the
+  next training of each word speaks its practice clips again, so it takes as
+  long as a first one. **All test voices** lists every test clip, and a
+  new test keeps a few you can play. **Download** puts the test results in the
+  model card, and a word added from a file shows them as reported by the house
+  that made it, not checked here.
+* **Your chats follow you.** <!-- manual: chat -->
+  A new chat you type while signed in as yourself now shows on your other
+  phones and browsers where your sign-in is confirmed. Older chats, chats made without
+  signing in and ones made by voice stay where they are. Your first
+  phone or browser, and the ones it said yes to, usually carry over; others
+  you're signed in on may need confirming once. A house that has never had an
+  admin password confirms no sign-ins, so nothing follows there.
+* **A stalled disk is waited out instead of restarted into.** <!-- manual: restart -->
+  When the server's disk is so busy that Domovoi stops answering, it now waits
+  for the disk, usually up to about three minutes, before restarting itself (a
+  restart then only froze it again). A house that is truly hung still restarts, and
+  Health says how long it waited.
+* **The dashboard's chat no longer shows model names around the chat.** <!-- manual: chat -->
+  Nothing under a reply, at the top of the chat or beside a picture you
+  attach. Which model answered, and why, is in the reply's **details**:
+  press the **…** under it, or right-click it. When pictures or chat can't
+  work, it says so in plain words; model names in those messages are for
+  admins.
+* **A slow disk is much less likely to freeze the house.** <!-- manual: none (internal reliability, nothing to do differently) -->
+  While Domovoi checked your audiobooks and other files, or wrote down an
+  error, a disk that paused could stop everything until it woke up. Much of
+  that work now happens to the side, so the house can keep answering.
+
 * **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
   (next iPhone app release). A phone set up as a room now tells the house
   whenever its Mute changes, including after the app restarts or reconnects

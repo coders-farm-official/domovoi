@@ -115,6 +115,9 @@ ADMIN_TIER = [
     ("POST", "/v1/admin/wake/record/stop"),
     ("POST", "/v1/admin/wake/push"),
     ("POST", "/v1/admin/wake/score"),
+    # The wake-word test (1.6.2): it runs the trainer's container.
+    ("POST", "/v1/admin/wake/test/{wake_word_id}"),
+    ("POST", "/v1/admin/wake/test/{wake_word_id}/stop"),
     ("POST", "/v1/admin/sounds/regenerate"),
     ("POST", "/v1/admin/sounds/setup-clips"),
     ("POST", "/v1/admin/library/reindex"),
@@ -178,6 +181,7 @@ ADMIN_READ_TIER = [
     ("GET", "/v1/admin/satellite/{room_id}/mic_dsp"),
     # The errors a satellite was sent and its disconnects (V131).
     ("GET", "/v1/admin/satellites/{satellite_id}/problems"),
+    ("GET", "/v1/admin/wake/test/{wake_word_id}"),
 ]
 
 # The groups list (V060) is a household read: the cookie may render it.
@@ -577,6 +581,7 @@ def _sample_path(path: str) -> str:
     return (
         path.replace("{room_id}", "kitchen").replace("{action}", "pause")
         .replace("{incident_id}", "1").replace("{probe}", "versions")
+        .replace("{wake_word_id}", "1")
     )
 
 

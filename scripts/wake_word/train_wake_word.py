@@ -727,6 +727,136 @@ def _reap(proc: subprocess.Popen) -> None:
             pass
 
 
+# ── --test: the wake-word test ───────────────────────────────────────────
+
+# An image with entrypoint.py --test says so with this label (Dockerfile).
+TEST_IMAGE_LABEL = "org.domovoi.wake-trainer.test"
+# Left of the test's time limit for the rest: starting up, the test voices,
+# writing the result.
+TEST_MARGIN_SEC = 600
+
+# The test container's value of LABEL: --stop takes it with every other
+# training container; its own clean-up takes only it.
+TEST_LABEL_VALUE = "wake-test"   # a "-", so never a wake word's slug
+EXIT_NO_TEST = 76   # the image is too old to test (or isn't there)
+
+
+def remove_test_containers(reason: str) -> int:
+    """Stop and remove this house's test container, never a training one."""
+    ids = _own_containers(f"{LABEL}={TEST_LABEL_VALUE}")
+    if ids:
+        _docker(["stop", "-t", str(STOP_GRACE_SEC), *ids], 30 + STOP_GRACE_SEC)
+        _docker(["rm", "-f", *ids], 60)
+        log(f"removed {len(ids)} test container(s) ({reason})")
+    return len(ids)
+
+
+def image_can_test() -> bool:
+    r = _docker(["image", "inspect", "-f",
+                 '{{ index .Config.Labels "' + TEST_IMAGE_LABEL + '" }}', IMAGE], 30)
+    return r is not None and r.returncode == 0 and r.stdout.strip() == "1"
+
+
+def build_test_argv(models_src: str, out_src: str, phrase: str, slug: str,
+                    gpu_flag: list[str], cuda_visible: str = "",
+                    limits: list[str] | tuple[str, ...] = (),
+                    budget: int | None = None) -> list[str]:
+    """The ``docker run`` of the image's ``--test``: the trained model read
+    only, the trace written to ``out_src``, the cache volume for the noise
+    and room files, no network, and never a clips folder. The training's
+    fixed name, so one of the two runs at a time."""
+    argv: list[str] = [
+        *docker_argv(), "run", "--rm", "--init",
+        "--name", CONTAINER,
+        "--label", f"{LABEL}={TEST_LABEL_VALUE}",
+        *house_labels(),
+        "--network", "none",
+        "--shm-size", SHM_SIZE,
+        *limits,
+        *gpu_flag,
+        "-v", f"{models_src}:/data/models:ro",
+        "-v", f"{out_src}:/data/test",
+        "-v", f"{CACHE_VOLUME}:/data/cache",
+        # The words' run folders (copies of recordings, features made from
+        # them) are covered with an empty one: a test never sees them.
+        "--tmpfs", CACHE_ROOT,
+        # Not WAKE_SLUG / WAKE_PHRASE: nothing here may look like a training.
+        "-e", f"WAKE_TEST_PHRASE={phrase}",
+        "-e", f"WAKE_TEST_SLUG={slug}",
+    ]
+    if budget is not None:
+        # What the false-wake part may use: it saves its place and stops.
+        argv += ["-e", f"WAKE_TEST_BUDGET_SEC={int(budget)}"]
+    if cuda_visible:
+        argv += ["-e", f"CUDA_VISIBLE_DEVICES={cuda_visible}"]
+    if PRONUNCIATIONS and _PRON_RE.match(PRONUNCIATIONS):
+        argv += ["-e", f"WAKE_PRONUNCIATIONS={PRONUNCIATIONS}"]
+    if SYNTH_IPA and _SYNTH_RE.match(SYNTH_IPA):
+        argv += ["-e", f"WAKE_SYNTH_IPA={SYNTH_IPA}"]
+    if EXTRA_NEGATIVES and _EXTRA_NEG_RE.match(EXTRA_NEGATIVES):
+        argv += ["-e", f"WAKE_EXTRA_NEGATIVES={EXTRA_NEGATIVES}"]
+    argv += [IMAGE, "--test"]
+    return argv
+
+
+def choose_gpu() -> tuple[list[str], str, str]:
+    """(the --gpus flags, CUDA_VISIBLE_DEVICES, what to call it); no flags
+    when Docker can't reach a GPU."""
+    if not gpu_runtime_available():
+        return [], "", "CPU"
+    device, count, uuid = select_gpu()
+    if count > 1 and device not in ("", "all"):
+        return (["--gpus", f"device={device}"], uuid,
+                f"GPU device {device} {uuid} (of {count}, least-used)")
+    # Single GPU, or nvidia-smi unavailable but the container probe passed
+    # -> let Docker expose all GPUs.
+    return (["--gpus", "all"], "",
+            "GPU all" if count <= 1 else "GPU all (smi unavailable)")
+
+
+def run_test(phrase: str, slug: str, models: str, out: str, deadline: float | None) -> int:
+    """``--test``: score ``<models>/<slug>.onnx`` into ``<out>/trace.json``.
+    0 on success; 2 when there is no model; 3 when Docker isn't there; 76
+    when the image can't test. A GPU that can't be reached only makes it
+    slower."""
+    if not _SLUG_RE.match(slug):
+        log(f"ERROR: not a wake word's slug: {slug!r}")
+        return 2
+    model = Path(models) / f"{slug}.onnx"
+    if not model.is_file():
+        log(f"ERROR: there is no trained model {model} to test.")
+        return 2
+    try:
+        Path(out).mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        log(f"ERROR: cannot create the test folder {out}: {e}")
+        return 2
+    if not docker_available():
+        log("ERROR: Docker is not available, so the word can't be tested.")
+        return 3
+    if not image_can_test():
+        log(f"ERROR: the trainer image {IMAGE!r} can't test a word; it is rebuilt with "
+            f"the next update.")
+        return EXIT_NO_TEST
+    started = time.monotonic()
+    try:
+        gpu_flag, cuda_visible, backend = choose_gpu()
+        ncpu, mem = docker_host_resources()
+        limits = resource_limits(ncpu, mem, cpus=CPUS, cpu_shares=CPU_SHARES,
+                                 cpuset=CPUSET, memory=MEMORY)
+        budget = None if deadline is None else max(0, int(deadline) - TEST_MARGIN_SEC)
+        argv = build_test_argv(to_docker_mount_source(models), to_docker_mount_source(out),
+                               phrase, slug, gpu_flag, cuda_visible, limits, budget)
+        log(f"backend = {backend}")
+        log("running: " + " ".join(argv))
+        remaining = None if deadline is None else deadline - (time.monotonic() - started)
+        return run_container(argv, remaining, cleanup=remove_test_containers)
+    except _Stopped as e:
+        _ignore_signals()
+        remove_test_containers("stopped")
+        return 128 + e.signum
+
+
 # ── --preview: "Hear the training voices" ────────────────────────────────
 
 def remove_preview_containers(reason: str) -> int:
@@ -809,6 +939,10 @@ def main() -> int:
     ap.add_argument("--preview", action="store_true",
                     help="speak --phrase with the training's synthetic voices into the "
                          "--out folder (preview_1.wav ...) and exit; trains nothing")
+    ap.add_argument("--test", action="store_true",
+                    help="score the trained <--models>/<--slug>.onnx on test voices into "
+                         "the --out folder (trace.json) and exit; trains nothing")
+    ap.add_argument("--models", help="with --test: the folder holding the trained model")
     ap.add_argument("--stop-preview", action="store_true",
                     help="remove a running preview container and exit")
     ap.add_argument("--count", type=int, default=4,
@@ -837,6 +971,18 @@ def main() -> int:
             _ignore_signals()
             remove_preview_containers("stopped")
             return 128 + e.signum
+
+    if args.test:
+        missing = [f"--{k}" for k in ("phrase", "slug", "models", "out") if not getattr(args, k)]
+        if missing:
+            ap.error("--test needs " + ", ".join(missing))
+        _install_signal_handlers()
+        try:
+            limit = float(DEADLINE_SEC) if DEADLINE_SEC else 0.0
+        except ValueError:
+            limit = 0.0
+        return run_test(args.phrase, args.slug, args.models, args.out,
+                        limit if limit > 0 else None)
 
     if args.stop or args.forget or args.keep_only is not None:
         ok = True
@@ -924,28 +1070,15 @@ def main() -> int:
         # (3) Decide GPU vs CPU. Two independent signals must agree for GPU:
         #     (a) the container can actually use --gpus (gpu_runtime_available), and
         #     (b) we can pick a card (or it's a single-GPU host).
-        gpu_flag: list[str] = []
-        cuda_visible = ""
-        backend = "CPU"
-        if gpu_runtime_available():
-            device, count, uuid = select_gpu()
-            if count > 1 and device not in ("", "all"):
-                gpu_flag = ["--gpus", f"device={device}"]
-                cuda_visible = uuid
-                backend = f"GPU device {device} {uuid} (of {count}, least-used)"
-            else:
-                # Single GPU, or nvidia-smi unavailable but the container probe
-                # passed -> let Docker expose all GPUs.
-                gpu_flag = ["--gpus", "all"]
-                backend = "GPU all" if count <= 1 else "GPU all (smi unavailable)"
-        elif REQUIRE_GPU:
-            log("ERROR: training was set up for the GPU, and Docker can't reach it now "
-                "(the GPU probe above says why). Not training on the CPU: it would take "
-                "over an hour under a time limit sized for the GPU. Settings > Wake words "
-                "> Check the GPU and trainer again (Restart Domovoi first if the NVIDIA "
-                "Container Toolkit was lost), or turn training on again with the CPU.")
-            return EXIT_NO_GPU
-        else:
+        gpu_flag, cuda_visible, backend = choose_gpu()
+        if not gpu_flag:
+            if REQUIRE_GPU:
+                log("ERROR: training was set up for the GPU, and Docker can't reach it now "
+                    "(the GPU probe above says why). Not training on the CPU: it would take "
+                    "over an hour under a time limit sized for the GPU. Settings > Wake words "
+                    "> Check the GPU and trainer again (Restart Domovoi first if the NVIDIA "
+                    "Container Toolkit was lost), or turn training on again with the CPU.")
+                return EXIT_NO_GPU
             log("No usable GPU runtime detected; training on CPU (at the defaults "
                 "about 75 min on 8 cores against about 20 min on an RTX 4070 Ti "
                 "SUPER, measured 2026-10-13; the synthetic speech generation is "

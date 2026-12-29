@@ -104,6 +104,11 @@ FLAGS: tuple[Flag, ...] = (
          routes=("GET /api/health/freezes",)),
     Flag("held_off_dismiss", "Dismiss the note about a switch-off that isn't saved.",
          routes=("POST /api/config/held-off/dismiss",)),
+    Flag("wake_word_test", "The wake-word test: a word's results, run it, stop it.",
+         routes=("GET /api/wake-words/{wake_word_id}/test",
+                 "POST /api/wake-words/{wake_word_id}/test",
+                 "POST /api/wake-words/{wake_word_id}/test/stop",
+                 "GET /api/wake-words/{wake_word_id}/test/samples/{name}/audio")),
     Flag("wake_word_import", "Import a wake word; wake words say imported.",
          routes=("POST /api/wake-words/import", "POST /api/wake-words/import/check"),
          code=(("web/backend/schemas.py", "imported: bool"),)),
@@ -124,6 +129,12 @@ FLAGS: tuple[Flag, ...] = (
          code=(("web/backend/schemas.py", "settings_problem"),)),
     Flag("build_info", "The build's commit and channel.",
          routes=("GET /api/capabilities/build",)),
+    Flag("chats_follow_person",
+         "A signed-in person's new chats are listed on their other confirmed devices; threads carry "
+         "follows, device rows chats_follow, chat.list person_id.",
+         code=(("domovoi/chat_access.py", "follow_person_id"),
+               (_WEB + "devices.py", "chats_follow"),
+               ("web/backend/away_bridge.py", 'off["person_id"]'))),
     # ── Models ──────────────────────────────────────────────────────
     Flag("model_server", "Which model server answers: read, test, save; model lists say kind; "
          "restricted and not_sent.",

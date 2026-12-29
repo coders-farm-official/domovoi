@@ -173,11 +173,12 @@ those voices shaped it; **Synthetic voices only** avoids that.
 |---|---|
 | openWakeWord's training code | Apache-2.0 |
 | piper-sample-generator's code | MIT |
-| Its LibriTTS-R voice generator (`en-us-libritts-high.pt`), which makes the synthetic clips | No licence of its own stated; trained on LibriTTS-R ([CC BY 4.0](https://www.openslr.org/141/)) |
+| Its LibriTTS voice generator (`en-us-libritts-high.pt`), which makes the synthetic clips | No licence of its own stated; trained on LibriTTS ([CC BY 4.0](https://www.openslr.org/60/)) |
 | The negative features, ACAV100M (`davidscripka/openwakeword_features`) | CC BY-NC-SA 4.0 (non-commercial, share-alike) |
 | The validation features | Include MUSDB18, which is for educational use only |
 | MIT's room impulse responses (`davidscripka/MIT_environmental_impulse_responses`) | No licence stated at all |
 | The background clips (FMA and FSD50K samples) | Include clips under non-commercial licences |
+| LibriSpeech test-clean and test-other (0.68 GB, from [openslr.org/12](https://www.openslr.org/12/)), for the false-wake test only; nothing is trained on it | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): V. Panayotov, G. Chen, D. Povey and S. Khudanpur, "LibriSpeech: an ASR corpus based on public domain audio books", ICASSP 2015. The audio is deleted once it has been turned into openWakeWord features |
 | espeak-ng | GPL-3.0. It runs only inside the trainer's image, as a separate program; Domovoi doesn't include or ship it |
 | ffmpeg (the Linux distribution's own package), the mutagen library, libsndfile | ffmpeg as the distribution builds it, with its GPL parts turned on; mutagen GPL-2.0-or-later; libsndfile LGPL-2.1-or-later. Like espeak-ng, only inside the trainer's image |
 | The image's base, `pytorch/pytorch` with CUDA | PyTorch is BSD-3-Clause; NVIDIA's CUDA and cuDNN libraries are under NVIDIA's own licence |
@@ -191,6 +192,16 @@ those voices shaped it; **Synthetic voices only** avoids that.
   Domovoi's own numpy code (`domovoi/clients/speaker_encoder.py`, MIT).
   Before 1.3.0, voice ID used Resemblyzer's weights (Apache-2.0), from its
   Python package; neither it nor torch is installed any more.
+- The wake-word test's voice table
+  (`scripts/wake_word/docker/voices.json`): one letter, f or m, for each of
+  the voice generator's 904 speakers, and which 100 the test keeps. Taken
+  from the speaker table of [LibriTTS-R](https://www.openslr.org/141/)
+  (from [LibriTTS](https://www.openslr.org/60/)),
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): Y. Koizumi,
+  H. Zen, S. Karita, Y. Ding, K. Yatabe, N. Morioka, M. Bacchiani,
+  Y. Zhang, W. Han and A. Bapna (LibriTTS-R); H. Zen, V. Dang, R. Clark,
+  Y. Zhang, R. J. Weiss, Y. Jia, Z. Chen and Y. Wu (LibriTTS). Changed: cut
+  down to that letter; no names or reader numbers.
 - The Windows tray icon's QR code ("Show a code for your phone",
   `windows/tray/Qr.cs`) is adapted from Project Nayuki's
   [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library)
@@ -475,8 +486,8 @@ licence. For ordinary use, pick another model.
 - Gemma 4 (`gemma4:e2b-it`, and the phone's assistant) is Apache-2.0
   instead.
 
-**CC BY 4.0:** the fast lane's NVIDIA model, and LibriTTS-R. Use them for
-anything, but credit the author (NVIDIA; LibriTTS-R's authors) when you
+**CC BY 4.0:** the fast lane's NVIDIA model, LibriTTS and LibriTTS-R. Use
+them for anything, but credit the author (NVIDIA; the corpora's authors) when you
 pass them on.
 
 **SIL Open Font License 1.1:** the dashboard's fonts and the Liberation

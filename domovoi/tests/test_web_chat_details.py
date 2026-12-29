@@ -41,14 +41,48 @@ CASES = {
         "id": 1, "role": "assistant", "content": "x", "model": "m",
         "stats": {"load_ms": 40, "prompt_ms": 90, "generate_ms": 800, "done_reason": "stop",
                   "context_sent": 3, "context_in_thread": 3}}},
+    "letter_reply": {"now": NOW, "thread": 1, "rows": {
+        "id": 3, "role": "assistant", "content": "x", "model": "qwen3:8b",
+        "stats": {"model_role": "letter", "vision_model": "qwen2.5vl:7b"}}},
+    "letter_unread": {"now": NOW, "thread": 1, "rows": {
+        "id": 5, "role": "assistant", "content": "x", "model": "qwen3:8b",
+        "stats": {"model_role": "letter", "vision_model": "qwen2.5vl:7b"},
+        "doc": {"mode": "letter", "sources": [{"text": ""}, {"text": "  "}]}}},
+    "letter_failed": {"now": NOW, "thread": 1, "rows": {
+        "id": 4, "role": "assistant", "content": "", "model": "qwen2.5vl:7b",
+        "stats": {"model_role": "letter", "error_code": "model_error"}}},
+    "lookup_reply": {"now": NOW, "thread": 1, "rows": {
+        "id": 6, "role": "assistant", "content": "x", "model": "m", "stats": {"model_role": "lookup"}}},
+    "draft_reply": {"now": NOW, "thread": 1, "rows": {
+        "id": 7, "role": "assistant", "content": "x", "model": "m", "stats": {"model_role": "draft"}}},
+    "video_reply": {"now": NOW, "thread": 1, "rows": {
+        "id": 8, "role": "assistant", "content": "x", "model": "m", "stats": {"model_role": "video"}}},
+    "err_chat_missing_member": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "The model m isn't installed.", "error_code": "model_missing"}, False]},
+    "err_letter_missing_member": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "The model v isn't installed.",
+        "stats": {"model_role": "letter", "error_code": "model_missing"}}, False]},
+    "err_chat_memory_member": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "The model m needs more memory.",
+        "stats": {"model_role": "documents", "error_code": "model_memory"}}, False]},
     "user_unsaved": {"now": NOW, "thread": 7, "rows": {
         "id": "u-123", "role": "user", "content": "what is this?", "model": "ignored",
         "error": "500 boom", "device": "Kitchen tablet",
         "images": [{"token": "a", "name": "cat.jpg"}, {"token": "b", "name": ""}]}},
     # Pictures with no vision model to read them, and coded reply errors
     # (2026-10-11). Same words as the server and Android's ChatErrors.kt.
-    "vision_text": {"call": "visionMissingText", "args": ["qwen2.5vl:7b"]},
-    "vision_text_unset": {"call": "visionMissingText", "args": [""]},
+    "vision_text": {"call": "visionMissingText", "args": ["qwen2.5vl:7b", True]},
+    "vision_text_unset": {"call": "visionMissingText", "args": ["", True]},
+    "vision_text_member": {"call": "visionMissingText", "args": ["qwen2.5vl:7b", False]},
+    "err_vision_member": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "Pictures need the vision model qwen2.5vl:7b", "model": "qwen2.5vl:7b",
+        "stats": {"model_role": "vision", "error_code": "vision_model_missing"}}, False]},
+    "err_unsupported_member": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "The vision model m can't read pictures.",
+        "stats": {"model_role": "vision", "error_code": "vision_unsupported"}}, False]},
+    "err_memory_member": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "The model m needs more memory.",
+        "stats": {"model_role": "vision", "error_code": "model_memory"}}, False]},
     "accepts": {"call": "ACCEPTS"},
     "missing_false": {"call": "visionMissing", "args": [{"vision_installed": False, "vision_model": "v"}]},
     "missing_true": {"call": "visionMissing", "args": [{"vision_installed": True}]},
@@ -56,7 +90,7 @@ CASES = {
     "missing_unread": {"call": "visionMissing", "args": [None]},
     "err_vision": {"call": "errorView", "args": [{
         "role": "assistant", "error": "whatever the server said", "model": "qwen2.5vl:7b",
-        "stats": {"model_role": "vision", "error_code": "vision_model_missing"}}]},
+        "stats": {"model_role": "vision", "error_code": "vision_model_missing"}}, True]},
     "err_live": {"call": "errorView", "args": [{
         "role": "assistant", "error": "Domovoi couldn't reach its AI.",
         "error_code": "model_unreachable"}]},
@@ -174,6 +208,38 @@ def test_a_warm_model_and_a_short_thread_read_plainly(out) -> None:
     assert rows["stopped"] == "finished normally"
     assert rows["context"] == "saw all 3 messages in the thread"
     assert rows["model"] == "m"
+
+
+def test_a_letter_photos_details_name_both_models(out) -> None:
+    assert dict(out["letter_reply"])["model"] == (
+        "qwen2.5vl:7b (vision model: read the picture) · qwen3:8b (chat model: explained it)")
+    assert dict(out["letter_failed"])["model"] == "qwen2.5vl:7b (vision model: letter photo, not finished)"
+    # No words in the photo: the chat model was never asked.
+    assert dict(out["letter_unread"])["model"] == "qwen2.5vl:7b (vision model: read the picture)"
+
+
+def test_lookup_draft_and_video_details_say_why(out) -> None:
+    assert dict(out["lookup_reply"])["model"] == "m (chat model: answered from what was looked up)"
+    assert dict(out["draft_reply"])["model"] == "m (chat model: wrote the draft)"
+    assert dict(out["video_reply"])["model"] == "m (chat model: about the video)"
+
+
+def test_a_household_member_is_told_about_pictures_without_model_names(out) -> None:
+    off = ("Pictures can't be read here yet. An admin can turn this on in "
+           "Settings → Chat & AI → Models.")
+    assert out["vision_text_member"] == off
+    assert out["err_vision_member"] == {"text": off, "code": "vision_model_missing", "models": True}
+    assert out["err_unsupported_member"]["text"] == off
+    assert out["err_memory_member"]["text"] == (
+        "This picture couldn't be read: there isn't enough memory free right now. Try again in a few minutes.")
+
+
+def test_a_member_never_reads_a_model_name_in_an_error(out) -> None:
+    assert out["err_chat_missing_member"]["text"] == (
+        "Chat can't answer here yet. An admin can fix this in Settings → Chat & AI → Models.")
+    assert out["err_letter_missing_member"]["text"].startswith("Pictures can't be read here yet.")
+    assert out["err_chat_memory_member"]["text"] == (
+        "There isn't enough memory free to answer right now. Try again in a few minutes.")
 
 
 def test_a_user_message_not_saved_yet(out) -> None:

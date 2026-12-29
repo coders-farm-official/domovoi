@@ -534,12 +534,16 @@ def _lookup_clause(f: HouseFacts) -> str:
 
 
 #: Who reads a home-server chat (1.5.0, domovoi/chat_access.py): private to
-#: the phone or browser that started it, unless it's shared.
-CHATS_WHO = ("A chat on this house's server is private to the phone or browser that started it, "
-             "and the house's admins can read it too. A chat shared with the household can be "
-             "read on every paired phone and browser.")
-CHAT_PRIVATE = ("This chat is private to the phone or browser that started it; the house's "
-                "admins can read it too.")
+#: the phone or browser that started it, and, for a new typed chat made on a
+#: confirmed sign-in (V133), to the person's other confirmed devices, unless
+#: it's shared. Older chats and spoken ones never follow.
+CHATS_WHO = ("A chat on this house's server is private: the phone or browser that started it "
+             "can see it. A new chat you type while your sign-in is confirmed also shows on your "
+             "other confirmed phones and browsers. The house's admins can read it too. A chat "
+             "shared with the household can be read on every paired phone and browser.")
+CHAT_PRIVATE = ("This chat is private: the phone or browser that started it can see it. If you "
+                "typed it as a new chat while your sign-in was confirmed, your other confirmed "
+                "phones and browsers can see it too. The house's admins can read it too.")
 CHAT_SHARED = "This chat is shared with everyone in the house: every paired phone and browser can read it."
 
 

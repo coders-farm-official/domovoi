@@ -184,7 +184,7 @@ def test_the_card_reads_the_trainer_s_own_config(dirs):
     for licence in ("CC BY-NC-SA 4.0 (non-commercial, share-alike)", "educational use only",
                     "no licence stated", "Apache-2.0"):
         assert licence in md, licence
-    for who in ("ACAV100M", "MUSDB18", "FSD50K", "FMA", "LibriTTS-R", "openWakeWord",
+    for who in ("ACAV100M", "MUSDB18", "FSD50K", "FMA", "LibriTTS", "openWakeWord",
                 "McDermott"):
         assert who in notice, who
     assert "Creative Commons Attribution-NonCommercial-ShareAlike 4.0" in notice

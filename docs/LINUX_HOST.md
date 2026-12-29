@@ -1322,7 +1322,23 @@ thread's stack to the journal and to `~/.domovoi/logs/core-watchdog.log`
 (1 MB, one older copy, flushed to disk before it goes on), and exits with
 status **70**. A database that *refuses* (down, restarting) is logged, not
 counted: restarting the core can't fix that. A startup still unfinished
-after `LOOP_WATCHDOG_STARTUP_SEC` (900) counts too. For a freeze so deep
+after `LOOP_WATCHDOG_STARTUP_SEC` (900) counts too.
+
+**A stalled disk is waited out.** A restart reads the core back from disk, so
+on a disk that has stalled it only freezes again. When a restart is due and
+the machine's I/O pressure (`full avg10` in `/proc/pressure/io`) is 80% or
+more, the watchdog holds it and keeps looking. If the core recovers, nothing
+is restarted. It restarts anyway once the pressure has stayed below 80% for
+15 s with the trouble still there, once a frozen loop has not run for 180 s,
+or 150 s after the first hold, whichever comes first (a minute without trouble
+ends that allowance's spell; unanswered database probes take longer to add
+up, so there it can be nearer four minutes in all). The freeze record says how
+long it waited. A
+startup, memory pressure and a kernel without PSI hold nothing. A freeze that
+stops the watchdog's own thread can't be held: faulthandler or systemd ends it
+as below. An admin's **Restart the core** still works meanwhile.
+
+For a freeze so deep
 the thread can't run either (C code holding the interpreter), Python's
 faulthandler dumps every stack and exits (status 1) 30 s after the stall
 time; what it writes goes to `~/.domovoi/logs/core-faulthandler.log`, and
@@ -1984,8 +2000,8 @@ anyone searches ([SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#what-leaves-your-netw
 Training a wake word of your own runs on the server, in a container on its
 Docker Engine, once an admin turns it on: **Settings → Voice → Wake words → Turn on
 wake-word training**. That builds the trainer image (12.4 GB), downloads its
-training data (17.9 GB, into the Docker volume `domovoi_oww_cache`) and
-switches training on, with no shell and no restart: about 22 GB downloaded,
+training data (18.1 GB, into the Docker volume `domovoi_oww_cache`) and
+switches training on, with no shell and no restart: about 23 GB downloaded,
 once, and about 13 minutes on a fast line. Plan for about 32 GB of
 disk the first time, then about 0.5 GB per wake word, where Docker keeps its
 data (`/var/lib/docker`). The card refuses, saying why, on a box with less

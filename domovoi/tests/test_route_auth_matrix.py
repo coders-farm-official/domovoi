@@ -483,6 +483,8 @@ SPEECH_READS: list[tuple[str, str]] = [
     ("web", "/api/chat/threads/{thread_id}/drafts"),
     # a recording of somebody in the house saying the wake phrase
     ("web", "/api/wake-words/{wake_word_id}/clips/{name}/audio"),
+    # the wake-word test's clips: synthetic voices, loaded by URL
+    ("web", "/api/wake-words/{wake_word_id}/test/samples/{name}/audio"),
     # a person's followed topics (free text: the nearest cousin of
     # favorites), the stories fetched for them and their briefing
     # (security review round 7, R7-ROUTE-4)

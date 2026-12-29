@@ -101,7 +101,8 @@ Measured 2026-10-13: 7.8 min fresh inside WSL (the 3.2 GB base pull
 included), about 3 min with the base image cached; 12.4 GB on disk. The
 whole "Turn on" job (build, GPU check, data download) took 12.8 min in the
 end-to-end test, and about 22.5 GB came over the network: the dashboard
-says "about 22 GB, once".
+says "about 23 GB, once" (the false-wake test's 0.68 GB of speech
+included).
 
 ### Build by hand (a development PC)
 
@@ -459,6 +460,28 @@ killed, so the wrapper and the worker take care of it:
   `~/.domovoi/wake_trainer/logs/<slug>.log`; the word's row shows the end of
   it.
 
+## The wake-word test (`--test`)
+
+```
+python train_wake_word.py --test --phrase "hey alex" --slug hey_alex --models <wake_models> --out <folder>
+```
+
+Runs the image's `entrypoint.py --test`: 100 voices (50 women's, 50 men's)
+say the word at three speeds, mixed at two loudness levels with noise,
+music, other talk and room echo, plus sound-alike phrases; the model in
+`<wake_models>` (mounted read-only) scores every 80 ms chunk into
+`<folder>/trace.json`. It has no network and no recordings, runs under the
+training container's name (so only one of the two at a time), and exits 76
+on an image too old to test.
+
+Training keeps the 100 test voices, and a tenth of the background clips and
+room impulse responses, out of what it learns from
+(`docker/wake_holdout.py`; hard links under `/data/cache/split1`, nothing is
+moved). When that can't be done, training goes on as before and the test
+says so. What was held back is recorded in `<slug>.split` beside the model.
+
+---
+
 ## Resource caps (live voice first)
 
 On a CPU-only server training competes with Whisper and Ollama for every
@@ -494,7 +517,7 @@ Windows bind mounts are dramatically slower for the I/O-heavy feature reads.
 | `mit_rirs/` | HF `davidscripka/MIT_environmental_impulse_responses` (streamed → 270 16 kHz 16-bit WAVs) | 6 MB | `.oww_rirs_complete` | `rir_paths` in `--augment_clips` |
 | `background_clips/` | openWakeWord-resources `fma_sample.zip` + `fsd50k_sample.zip` (Backblaze B2, extracted WAVs) | 1,200 clips, 0.45 GB | `.oww_background_complete` | `background_paths` in `--augment_clips` |
 
-17.9 GB in all. The RIR + background WAVs are **separate** from the feature
+17.9 GB in all (18.1 GB with the false-wake test's speech features). The RIR + background WAVs are **separate** from the feature
 `.npy`'s: the augment stage `os.scandir()`s `rir_paths`/`background_paths`
 for *real WAV files*, so they cannot point at the features dir. Per-run
 synthetic clips + computed features live under `/data/cache/runs/<slug>/`

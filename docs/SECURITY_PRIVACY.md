@@ -1160,6 +1160,7 @@ audio), and pinned in `scripts/wake_word/docker/entrypoint.py`:
 | `davidscripka/openwakeword_features` (17.5 GB: the negative features and the validation set) | Hugging Face | Downloaded at a pinned dataset commit (`985bf1b`); both `.npy` files checked against their SHA-256 (their LFS ids at that commit) before the first training uses them, and a cache filled before the pins is checked once. A mismatch refuses the run. |
 | `davidscripka/MIT_environmental_impulse_responses` (270 short WAVs) | Hugging Face, streamed through `datasets` | At a pinned dataset commit (`b824a1e`). The WAVs are not hashed one by one: the commit is what holds them. |
 | `fma_sample.zip`, `fsd50k_sample.zip` (background clips) | Backblaze B2, `f002.backblazeb2.com/file/openwakeword-resources/` | SHA-256 of each zip, checked before it is unpacked; a mismatch refuses the run. |
+| `test-clean.tar.gz`, `test-other.tar.gz` (LibriSpeech, 0.68 GB: the speech the false-wake test listens to) | `www.openslr.org/resources/12/` | Size and SHA-256 of each (`wake_speech.py`); a file that differs is removed. Read straight from the archive, nothing unpacked to disk. A failed download fails nothing. |
 
 What can't be pinned: the Ubuntu packages in the image (the table above),
 the `datasets` library's own resolution of the impulse-response files
@@ -3113,7 +3114,9 @@ V035; `PUT /api/devices/{device_id}/person`; People → a person → **this is
 me**, or the app's "This phone belongs to"). What it plays is then that
 person's listening history (and, in a later phase, their favourites), and
 it may clear that person's history without the admin password. That second
-part is why a claim is not free for all. The rules, in one place
+part is why a claim is not free for all. A claim can also be **confirmed**,
+and a confirmed one shows that person's private chats
+([Chats follow the person](#chats-follow-the-person)). The rules, in one place
 (`claim_decision` in `web/backend/api/devices.py`), also applied to the
 `owner_person_id` the Android app sends with a registration that changes it
 (where a refusal is quiet: the device registers and keeps the person it
@@ -3198,12 +3201,13 @@ says "Someone is waiting for an admin to say yes" and offers the sign-in. Every 
 People → the person → Devices to the person's own devices and admins,
 where an admin can remove any device; the approval card names the asking
 device and its kind, and both screens show a four-digit code to compare.
-**The weakest case, accepted:** a person linked only on a browser that
-others in the house use and that isn't marked shared: whoever is at it can
-approve. That browser already shows the person's private chats there, so
-approving a second device reaches nothing more than it could; mark it a
-shared screen, or unlink it, to close that. Replacing another device's key
-is never theirs to approve (below).
+**The weakest case:** a confirmed phone or browser that someone left signed
+in and unattended (a family tablet, a browser others use that isn't marked
+shared). Whoever is at it sees the chats that follow its person, and can say
+yes to another device, which then shows them too. Both stay visible: the new
+device is listed under People → the person → Devices. To close it, press
+"this is not me" on the device, or mark it a shared screen. Replacing another
+device's key is never theirs to approve (below).
 
 **First device keys (R7-CHAT-1).** A device id is self-asserted, so the
 household token alone no longer mints a row's FIRST device key when the
@@ -3245,7 +3249,9 @@ them.
 
 **A private chat is the device's AND the person's (owner decision,
 1.5.0).** A private chat belongs to the device and the person it was made
-under (`chat_threads.owner_person_id`, V090). Unclaimed ("This is not me"),
+under (`chat_threads.owner_person_id`, V090; a chat that also follows the
+person records it in `chat_threads.follow_person_id`, V133, below).
+Unclaimed ("This is not me"),
 or claimed by someone else, the device sees shared chats only; claimed
 again by the same person, they come back. A device that was nobody's
 keeps the chats it made meanwhile when it takes a person: they become that
@@ -3568,8 +3574,10 @@ and from the system's own state (`domovoi/help_desk`, `/api/help`).
 ## Private chats
 
 1.5.0, owner decisions 2026-11-25 (design-notes PRIVATE-CHATS.md). A
-home-server chat is **private to the phone or browser that started it**:
-only that device and the house's admins can see it. A **Share with
+home-server chat is **private to the person**: the phone or browser that
+started it, plus, for a new typed chat made while that device's sign-in was
+confirmed, the person's other confirmed phones and browsers, and the house's
+admins. A chat made with nobody signed in stays on its device. A **Share with
 household** switch shares it with every paired phone and browser, and can
 be turned back off. The phone apps' own chat (on the phone) stays the fully
 private option: it never leaves the phone.
@@ -3623,13 +3631,15 @@ both the web and the core use it):
 | Viewer ↓ / chat → | Private, mine | Private, another device's | Shared | Admin-only |
 |---|---|---|---|---|
 | The device that started it, while it is still the person it was made under (V090) | everything | 404 | everything | 404 |
+| Another confirmed device of the person the chat follows (V133) | everything, as the owner | 404 | everything for that chat | the same person's chat: everything (its device is a shared screen now) |
 | The same device after "This is not me", or claimed by someone else | 404 (back when that person claims it again) | 404 | read and write (no share, no delete: 403) | 404 |
 | Another paired device, or one with no key | 404 | 404 | read and write (no share, no delete: 403) | 404 |
 | A shared screen | never owns one | 404 | read and write | 404 |
 | An admin (Bearer, or the cookie on reads) | as owner | read, share, delete; **never write** | everything | read, share, delete |
 | An unpaired browser | 401 | 401 | 401 | 401 |
 
-* **Identity comes from the key alone.** `X-Device-Id`, the
+* **Identity comes from the key alone.** The key gives the device; the
+  device's confirmed sign-in gives the person. `X-Device-Id`, the
   `domovoi-device-id` cookie, a body `device_id`, `?device_id=` and the
   voice turn's `phone_id` are ignored for chats; a message's device is the
   one the key resolved to. A wrong or missing key is a keyless household
@@ -3661,6 +3671,85 @@ both the web and the core use it):
   switch waits for it: a send that started before an unshare finishes, and
   its reply is saved. Any request after the switch gets the 404; every open
   client reads its list again.
+### Chats follow the person
+
+Owner decision 2026-12-28: a new chat typed while signed in as a person shows
+wherever that person's sign-in is confirmed. There is no per-person password or PIN,
+so a sign-in has to be **confirmed** before it shows chats from other devices.
+`devices.chats_person_id` (V133) records it and counts only while it equals
+`owner_person_id`. The claim writer (`apply_claim`) sets it when any of
+these is true:
+
+| Case | Why |
+|---|---|
+| No other device is linked to the person, and no following chat of theirs was made on another device | there is nothing to disclose |
+| The yes (claim approval) came from a device of that person that is itself confirmed when the asker collects | the person consented |
+| A live admin links it (never the pre-setup window) and the person has no other confirmed device | recovery for a lost phone |
+
+Before first-run setup (and after `--reset-admin`) only the second row
+confirms anything. Otherwise the device is linked (listening history and so on) but not
+confirmed, and it reads and writes exactly what it did before. A keyless
+device or a shared screen is never confirmed. Confirmation ends on sign-out,
+a switch, an admin change, marking the device shared, deleting the person, and
+on **any new or replaced device key** (so approving a "lost key" request never
+hands over followed chats). To confirm a device that is linked but not
+confirmed: sign out there, sign in again and ask the person's devices, or an
+admin sets the person again once no other device of theirs is confirmed.
+**Sign-ins that existed at the update.** These count as confirmed. Each must
+have been made by the device itself or approved (not set by an admin from
+another device), hold its device key, have had no key placed by an admin since
+it signed in, and not be a shared screen:
+
+* the person's only signed-in device (in a house with an admin password);
+* their **oldest** signed-in device, if it signed in after the admin password
+  was set up (first setup, or the last `--reset-admin`; a later password change
+  does not count), was never added as that person by an admin's yes, never had
+  a key placed by an admin, and no device of theirs was linked by an admin from
+  elsewhere (then which is oldest cannot be told);
+* a device that such an oldest one approved (not through an admin);
+* the device that asked to add them ("Someone new", after the admin password
+  was set up).
+
+Everyone else confirms again, for example: a second phone that said "this is
+me" without being approved, one an admin set or approved, one an admin gave a
+new key, one approved by a device other than the oldest, and, after
+`--reset-admin`, sign-ins from before it on a person with two or more devices.
+A house with no admin password confirms none. Until then such a device reads
+and writes as before, and new chats do not follow to or from it.
+
+Accepted limits, which the history cannot tell apart. A phone or browser that
+signed in as someone **before that person had any device** of their own (an
+admin's browser, or any household device that picked a name nobody held) looks
+like their oldest sign-in: it counts, sees that person's new chats until
+unlinked, and its approvals are trusted. The same goes for an admin's browser
+linked later, if the person's own first device has since said "this is me"
+again or was removed. An admin's browser that used "Someone new" to add a
+person counts as that device (there was nothing to show when it was added). A
+device whose first key an admin created by registering it left no record, and
+counts as before. To close any of these, say "this is not me" on that browser,
+and on any device it approved that should not be signed in as that person.
+
+**A lost or stolen device** that is signed in and confirmed keeps receiving
+that person's new chats until it is unlinked. If you no longer have it, an
+admin sets it to nobody (Settings → Household → Phones & browsers → Known
+devices). If you do have it, press "this is not me" on it.
+
+**What follows.** Only text chats made from then on, on a confirmed device:
+`chat_threads.follow_person_id`, set in the same INSERT. Older chats, chats
+made with nobody signed in, chats made on an unconfirmed device and chats made
+by voice (a "Photos: …" delivery, a letter, or a chat whose first words were
+spoken with the chat's mic) never follow, and nothing guesses
+a person for an old chat. A follower is the chat's owner: it reads, sends,
+renames, shares and deletes. Signing out, or an unlink, stops it on the next
+request. A shared screen never shows followed chats.
+
+**Admins.** Admins read, share and delete every chat already, and cannot write
+in another person's private chat. An admin who first unlinks **all** of a
+person's devices can then confirm their own, and so read and write as that
+person; that is visible under People and signs the person out. An admin who
+says yes to a request from one of the person's own confirmed devices counts as
+that device's yes.
+
 * **Room voice** (a letter taken by voice) makes a shared chat with no
   owner: it was said aloud in a shared room and saved into household
   Documents anyway. **Photos to a phone** make a chat private to one
@@ -6788,7 +6877,7 @@ watch the server's traffic under **No**.
 | **Video-satellite kiosk browser** — Chromium's own background traffic | Never: the kiosk is launched with `--disable-background-networking`, `--disable-component-update`, `--no-pings` and `--disable-domain-reliability` | Nothing to do. The page itself talks only to the Domovoi server. |
 | **Wake-word base models** — one-time openWakeWord model download (GitHub release assets) | At install, with the other install-time downloads (`scripts/linux/provision.sh`, its `piper` step, which the Windows and Mac installers run too), whatever the internet answer; never fatal. Else when an admin refreshes the satellite media cache on the server; on the Pi only for a card prepared with offline off | One-time. Every file is checked against pinned SHA-256 digests on the server and again on the Pi; a mismatch is deleted, never loaded. Under `never` the server refuses the refresh (the install still fetches them: that answer is for later, and a box with no internet at all is set up from the offline kit). |
 | **Domovoi's published wake word** — `domovoi_v1.onnx` from the `domovoi-v1` release of github.com/coders-farm-official/domovoi-wake-word-models (a tag that never moves), held to its pinned size and SHA-256 (`domovoi/wake_default.py`) | At install, with the other install-time downloads (the `piper` step), whatever the internet answer; never fatal. When the core starts while it is the household's wake word and isn't here yet (an install that couldn't fetch it), when an admin picks it or presses **Download now** (Settings → Voice → Wake words), and when a room waiting for it connects (at most every 15 minutes after a failure) | Set the household's wake word to Hey Jarvis or a trained word. Under `never` the core requests nothing (the install still fetches it): without it new rooms wake on Hey Jarvis and the card says why. A copy that doesn't match the pin is deleted at start and never served to rooms. |
-| **Wake-word training** — the trainer image's build (Docker Hub's base image, two GitHub repositories, PyPI packages, GitHub release assets, Ubuntu's package archive) and its training data (Hugging Face `davidscripka/openwakeword_features` and `MIT_environmental_impulse_responses`, openWakeWord's background-clip zips on Backblaze B2): about 22 GB, once | Only after an admin turns training on in Settings → Voice → Wake words: the build and the data download then, a rebuild by the Linux update unit when `scripts/wake_word/docker` changes, and a training that finds its data missing. All of it from inside containers, outside the core's outbound-URL check ([details](#wake-word-training-the-gpu-runtime-the-trainer-image-and-what-it-downloads)) | Don't turn it on. Under `never` the card refuses, every training is refused before it starts, and the update unit doesn't rebuild; answering `never` stops a setup job's build or download and the update unit's rebuild that are already running. |
+| **Wake-word training** — the trainer image's build (Docker Hub's base image, two GitHub repositories, PyPI packages, GitHub release assets, Ubuntu's package archive) and its training data (Hugging Face `davidscripka/openwakeword_features` and `MIT_environmental_impulse_responses`, openWakeWord's background-clip zips on Backblaze B2, and LibriSpeech's two test sets from openslr.org for the false-wake test): about 23 GB, once | Only after an admin turns training on in Settings → Voice → Wake words: the build and the data download then, a rebuild by the Linux update unit when `scripts/wake_word/docker` changes, and a training that finds its data missing. All of it from inside containers, outside the core's outbound-URL check ([details](#wake-word-training-the-gpu-runtime-the-trainer-image-and-what-it-downloads)) | Don't turn it on. Under `never` the card refuses, every training is refused before it starts, and the update unit doesn't rebuild; answering `never` stops a setup job's build or download and the update unit's rebuild that are already running. |
 | **NVIDIA Container Toolkit** — NVIDIA's apt repository (`nvidia.github.io`) | Only on a Linux server (or the Windows install's distro) where an NVIDIA GPU is visible: at install, and at an update or Restart while it is missing; `apt upgrade` afterwards, like any package | `DOMOVOI_MANAGE_GPU_RUNTIME=0` in `/etc/default/domovoi-update`. Under `never` the update unit downloads nothing (the install itself still does, as for every package it installs). |
 | **Debian's installer image** — the amd64 netinst (793 MB) from `cdimage.debian.org`, kept only if its size and SHA-256 are the pinned ones, for old computers' room sticks; and `xorriso` from Ubuntu's archive on a server installed before it (the update unit) | Only when an admin presses **Prepare the stick** and the image isn't on the server yet (it is kept for the next stick). The old computer itself then downloads Debian's packages and the satellite's libraries while it sets up, as a Linux laptop does | Don't prepare a stick. Under `never` it is refused unless the image is already here, and the update unit installs nothing. |
 | **The offline kit** — a USB stick image of everything an install would download (Settings → System → Offline kit): the release's files from GitHub, Ollama, the pinned AI models (Ollama's registry), Whisper and the voices (Hugging Face), the Python packages (PyPI), Ubuntu's and Docker's packages and images (a package-mirror container and Docker Hub), the WSL and Mac parts, each held to its pin ([below](#the-offline-kit)) | Only when an admin presses **Make the kit**, and only for what the server doesn't hold yet | Don't make a kit. Under `never` nothing is fetched: a kit is made only from what the server already holds, else the card says what is missing. |

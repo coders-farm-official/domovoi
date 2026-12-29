@@ -23,8 +23,8 @@ has:
 
 | | What training needs | Measured (2026-10-13) |
 |---|---|---|
-| **Disk** | About 32 GB the first time (the trainer image and its training data), then about 0.5 GB more per wake word. Refused unless that much plus 5 GB to spare is free where Docker keeps its images. | Image 12.4 GB on disk (4.1 GB compressed); training data 17.9 GB (17.3 GB of it one file); per-word run folder 0.5 GB; the model itself 205 KB. |
-| **Download** | About 22 GB, once: the trainer's base image, the packages and models its build fetches, and its training data. | About 22.5 GB came over the network in a test install: the 3.2 GB base image, the build's packages and models, the 17.9 GB of training data (about 6 min on a ~90 MB/s line). |
+| **Disk** | About 32 GB the first time (the trainer image and its training data), then about 0.5 GB more per wake word. Refused unless that much plus 5 GB to spare is free where Docker keeps its images. | Image 12.4 GB on disk (4.1 GB compressed); training data 18.1 GB (17.3 GB of it one file); per-word run folder 0.5 GB; the model itself 205 KB. |
+| **Download** | About 23 GB, once: the trainer's base image, the packages and models its build fetches, its training data, and the speech the false-wake test listens to (0.68 GB). | About 22.5 GB came over the network in a test install: the 3.2 GB base image, the build's packages and models, the 17.9 GB of training data (about 6 min on a ~90 MB/s line). |
 | **Memory** | A 24 GB server: the line where the install picks the standard models (`MemTotal` of at least 22,528 MiB). On the Windows install that is a PC with about 32 GB, since its distro gets the PC's memory minus 8 GB. | Peak 14.7 GiB with page cache, 9.3 GiB of its own. |
 | **Time per word** | About 20 minutes on an NVIDIA GPU (26 the first time). On the CPU, about 75 minutes on 8 cores; the card scales that to this server's cores. | RTX 4070 Ti SUPER; 8 CPU cores. Generating the synthetic speech is the slow part. |
 | **While it runs** | On a GPU: the least busy card and some CPU; voice keeps working. On the CPU: most of the processor, so voice answers more slowly until the word is done. | |
@@ -33,7 +33,7 @@ The card refuses with the reason, instead of offering a button that can't
 work, when:
 
 - **internet access is turned off** (Settings → Privacy → Internet → No): turning
-  it on downloads about 22 GB, once;
+  it on downloads about 23 GB, once;
 - **too little disk** is free (the need above plus 5 GB). On the Windows
   install Domovoi can't see the Windows drive, so the card shows no free
   space there and the confirm dialog asks you to tick that C: has at least

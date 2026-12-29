@@ -658,3 +658,31 @@ async def test_a_lookup_answer_counts_as_a_send_at_the_listener() -> None:
     assert device.charge(lookup, 0.0) > 0                                     # the 10 sends a minute
     assert device.charge(wire.parse_request(_send("hi")), 0.0) > 0             # shared with chat.send
     assert device.charge(wire.parse_request({"op": "chat.list"}), 0.0) == 0     # not the other budget
+
+
+async def test_a_chat_made_elsewhere_follows_onto_the_away_phone(house) -> None:
+    """V133: away gives the home answer, with the person the list is for (the
+    phone's offline copy is dropped when it differs)."""
+    async with web_client() as c:
+        h = await _setup(c)
+        async with session_scope() as s:
+            sam = (await s.execute(text("INSERT INTO people (name) VALUES (:n) RETURNING id"),
+                                   {"n": f"Sam-{uuid.uuid4().hex[:6]}"})).scalar_one()
+            thread = (await s.execute(text(
+                "INSERT INTO chat_threads (title, owner_device_id, shared, owner_person_id, follow_person_id) "
+                "VALUES ('From the desk', 'browser-elsewhere', false, :p, :p) RETURNING id"), {"p": sam})).scalar_one()
+        try:
+            out = _final(await _away(c, h, {"op": "chat.list"}))
+            assert thread not in [t["id"] for t in out["threads"]] and out["person_id"] is None
+            async with session_scope() as s:
+                await s.execute(text(
+                    "UPDATE devices SET owner_person_id = :p, chats_person_id = :q WHERE device_id = :d"),
+                    {"p": sam, "q": sam, "d": h["phone"]["id"]})
+            out = _final(await _away(c, h, {"op": "chat.list"}))
+            row = next(t for t in out["threads"] if t["id"] == thread)
+            assert row["follows"] is True and row["mine"] is True and out["person_id"] == sam
+            assert _final(await _away(c, h, {"op": "chat.history", "chat_id": thread}))["thread"]["id"] == thread
+        finally:
+            async with session_scope() as s:
+                await s.execute(text("DELETE FROM chat_threads WHERE id = :t"), {"t": thread})
+                await s.execute(text("DELETE FROM people WHERE id = :p"), {"p": sam})

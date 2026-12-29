@@ -898,7 +898,7 @@ PC needs for it:
   24 GB"). If you lowered Domovoi's share under 24 GB
   ([How much of this PC Domovoi may use](#how-much-of-this-pc-domovoi-may-use)),
   the card says to raise it.
-- **Disk and download.** About 22 GB downloaded, once, and about 32 GB
+- **Disk and download.** About 23 GB downloaded, once, and about 32 GB
   more disk the first time (the trainer and its training data), then
   about 0.5 GB per wake word, in the distro's disk
   (`C:\ProgramData\Domovoi\distro\ext4.vhdx`), which grows on the system
