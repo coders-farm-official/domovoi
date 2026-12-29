@@ -316,6 +316,11 @@ final class ChatFollowPersonTests: XCTestCase {
         // The data held now is the pre-turn row, from a request older than the turn's own.
         XCTAssertLessThan(model.threads.landedFetch, model.threads.fetches)
         XCTAssertEqual(model.privacyLine, ChatPrivacyStrings.privateLine, "the mark holds until the turn's own read lands")
+        // A list landing now, in this same turn, holds the pre-turn row: its
+        // request is older than the mark, so it must not clear it. (Without
+        // the guard this row, which follows, would bring the word back.)
+        model.listLanded(\.threads)
+        XCTAssertEqual(model.privacyLine, ChatPrivacyStrings.privateLine, "an older request cannot clear the mark")
         await settleOnWall({ model.threads.landedFetch == model.threads.fetches }, "the turn's own read")
         XCTAssertEqual(model.privacyLine, ChatPrivacyStrings.followsLine)
     }

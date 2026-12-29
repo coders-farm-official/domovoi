@@ -718,7 +718,7 @@ public final class ChatModel {
     /// read again, and so is the open chat's access (its line).
     /// A list read landed. If it holds the chat a spoken turn marked stale, its
     /// row is the house's word after the turn, so the mark goes.
-    private func listLanded(_ list: KeyPath<ChatModel, ApiRead<ChatThreadList>>) {
+    func listLanded(_ list: KeyPath<ChatModel, ApiRead<ChatThreadList>>) {
         guard let stale = followStale, stale == openThread else { return }
         // Only a read that started after the spoken turn (``spokenTurnDone()``
         // marks the numbers): one that began before it holds the chat as it

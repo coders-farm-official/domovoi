@@ -159,11 +159,15 @@ final class AdminSessionTests: XCTestCase {
         return AdminSession(client: client, prove: prove(), now: { clock.current }, registry: registry)
     }
 
-    private func keeping(client: DomovoiClient? = nil, deviceID: (@Sendable () -> String)? = nil) -> AdminSession {
+    private func keeping(
+        client: DomovoiClient? = nil, deviceID: (@Sendable () -> String)? = nil,
+        sleep: (@Sendable (Int64) async throws -> Void)? = nil
+    ) -> AdminSession {
         let clock = clock!
         return AdminSession(
             client: client ?? self.client, prove: prove(), now: { clock.current },
-            grants: shelf, locker: locker, deviceID: deviceID ?? { "ios-test" }
+            grants: shelf, locker: locker, deviceID: deviceID ?? { "ios-test" },
+            sleep: sleep ?? { try await Task.sleep(for: .milliseconds($0)) }
         )
     }
 
@@ -799,6 +803,34 @@ final class AdminSessionTests: XCTestCase {
         XCTAssertTrue(s.signedIn)
         clock.set(Self.ms("2026-11-25T10:00:01Z"))
         XCTAssertFalse(s.signedIn)
+    }
+
+    /// A session that outlives its hard end with nothing else happening: the
+    /// state moves to signed out by itself, and the sink hears it, so a screen
+    /// that shows it redraws.
+    func testTheHardEndSignsTheStateOutAndTellsTheSink() async {
+        let gate = Shared(false)
+        let asked = Shared<[Int64]>([])
+        let s = keeping(sleep: { ms in
+            asked.mutate { $0.append(ms) }
+            while !gate.current { try await Task.sleep(for: .milliseconds(1)) }
+        })
+        let heard = Shared<[AdminSession.State]>([])
+        s.onChange { state in heard.mutate { $0.append(state) } }
+        _ = await signIn(s)
+        _ = await s.keepToday(label: "phone")
+        s.forget()
+        _ = await s.resume()
+        XCTAssertTrue(s.signedIn)
+        let end = Self.ms("2026-11-25T10:00:00Z")
+        await settleOnWall({ !asked.current.isEmpty }, "the timer is set for the hard end")
+        XCTAssertEqual(asked.current.last, max(0, end - clock.current) + 1, "it waits until the end")
+        guard case .signedIn = s.state else { return XCTFail("still signed in before the end") }
+        // Time passes with nothing else happening; the timer fires.
+        clock.set(end + 1)
+        gate.set(true)
+        await settleOnWall({ s.state == .signedOut }, "the state follows the hard end")
+        XCTAssertEqual(heard.current.last, .signedOut, "and the sink was told")
     }
 
     func testSignOutRevokesTheGrantAndDeletesTheKey() async {

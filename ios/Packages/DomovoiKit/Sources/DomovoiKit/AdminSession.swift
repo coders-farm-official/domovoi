@@ -115,6 +115,9 @@ public final class AdminSession: Sendable {
         /// the house revoked every session bound to this phone, so an admin
         /// refusal now is "signed out", never an error to show.
         var afterOwnerChange = false
+        /// The hard end the one-shot timer below was set for.
+        var timerEnd: Int64?
+        var endTimer: Task<Void, Never>?
     }
 
     private let inner = Mutex(Inner())
@@ -125,6 +128,8 @@ public final class AdminSession: Sendable {
     private let grants: (any GrantShelf)?
     private let locker: (any GrantLocker)?
     private let deviceID: @Sendable () -> String
+    /// Waits `ms` milliseconds; the hard-end timer's clock (a test's own).
+    private let sleep: @Sendable (Int64) async throws -> Void
 
     /// The client's own room-mode seal: the one the household token obeys is
     /// the one admin obeys.
@@ -151,8 +156,10 @@ public final class AdminSession: Sendable {
         grants: (any GrantShelf)? = nil,
         locker: (any GrantLocker)? = nil,
         deviceID: @Sendable @escaping () -> String = { "" },
-        registry: AdminSessions = .shared
+        registry: AdminSessions = .shared,
+        sleep: @Sendable @escaping (Int64) async throws -> Void = { try await Task.sleep(for: .milliseconds($0)) }
     ) {
+        self.sleep = sleep
         self.client = client
         self.prove = prove
         self.now = now
@@ -622,13 +629,43 @@ public final class AdminSession: Sendable {
     /// what the app shows changed.
     @discardableResult
     private func update<R>(_ body: (inout Inner) -> R) -> R {
-        let (result, changed, sink): (R, State?, (@Sendable (State) -> Void)?) = inner.withLock { inner in
+        let (result, changed, sink, arm): (R, State?, (@Sendable (State) -> Void)?, Int64??) = inner.withLock { inner in
             let before = inner.state
             let result = body(&inner)
-            return (result, inner.state == before ? nil : inner.state, inner.onChange)
+            let end = inner.live?.hardEndMs
+            var arm: Int64??
+            if end != inner.timerEnd {
+                inner.endTimer?.cancel()
+                inner.endTimer = nil
+                inner.timerEnd = end
+                arm = .some(end)
+            }
+            return (result, inner.state == before ? nil : inner.state, inner.onChange, arm)
         }
+        if let arm, let end = arm { armEndTimer(at: end) }
         if let changed, let sink { sink(changed) }
         return result
+    }
+
+    /// A live session's hard end passes without anything else happening:
+    /// ``state`` would stay signed in and nothing would fire. One task waits
+    /// for it and recomputes (``refresh()``), which tells the app.
+    private func armEndTimer(at end: Int64) {
+        let wait = max(0, end - now())
+        let sleep = sleep
+        let task = Task { [weak self] in
+            try? await sleep(wait + 1)
+            guard !Task.isCancelled else { return }
+            self?.endReached(end)
+        }
+        inner.withLock { inner in
+            if inner.timerEnd == end { inner.endTimer = task } else { task.cancel() }
+        }
+    }
+
+    private func endReached(_ end: Int64) {
+        guard now() >= end else { return }
+        refresh()
     }
 
     /// A grant that couldn't be kept goes back at once (no credential needed
