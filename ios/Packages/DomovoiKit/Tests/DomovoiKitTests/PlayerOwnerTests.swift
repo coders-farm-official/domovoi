@@ -64,7 +64,7 @@ final class PlayerOwnerTests: XCTestCase {
     /// `work()` against an *instant* timeout in a task group, so the loser is
     /// whichever child the scheduler happens to run second.
     ///
-    /// **Fixed in the fix pass of 2026-11-04**: ``BookTimeout/heldShut(yields:)``
+    /// **Fixed in the fix pass of 2026-11-04**: ``BookTimeout/heldShut()``
     /// is the sleep a case that does not want the bound to fire passes
     /// instead, and `AudiobooksModelTests`' rig and its three planner cases
     /// pass it now. This `tearDown` is hygiene and was never the fix, which
@@ -128,7 +128,7 @@ final class PlayerOwnerTests: XCTestCase {
                 listeners: listeners,
                 player: { box, id in
                     built.mutate { $0 += 1 }
-                    askedFor.mutate { $0.append(id) }
+                    askedFor.mutate { $0.append(id()) }
                     let session = RecordingPlayerAudioSession()
                     sessions.mutate { $0.append(session) }
                     return PlayerModel(

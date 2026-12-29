@@ -16,6 +16,11 @@ import XCTest
 @MainActor
 final class PagerTests: XCTestCase {
 
+    override func tearDown() {
+        HeldGate.openEverything()
+        super.tearDown()
+    }
+
     // MARK: - the rig
 
     /// A row with a key. `name` is optional so that a server which stops
@@ -54,13 +59,7 @@ final class PagerTests: XCTestCase {
         let asked = Shared<[PageRequest]>([])
         let answer: Shared<Answer>
         let park = Shared<Bool>(false)
-        let release = Shared<Bool>(false)
-
-        /// Set when a park hit its bound instead of being released — the same
-        /// guard ``ParkedRequest/ranOut`` is. **Assert it is false**: a park
-        /// that ran out means whatever followed was asserted over a page that
-        /// arrived for a different reason than the test thinks.
-        let ranOut = Shared<Bool>(false)
+        let release = HeldGate()
 
         /// How many fetches have **returned a value**, as opposed to been
         /// asked. A test about a page that lands too late has to wait for the
@@ -73,7 +72,7 @@ final class PagerTests: XCTestCase {
         }
 
         var fetch: @Sendable (PageRequest) async throws -> Page<Row> {
-            { [asked, answer, park, release, ranOut, answered] request in
+            { [asked, answer, park, release, answered] request in
                 asked.mutate { $0.append(request) }
                 // **What this request will answer is decided now, not when
                 // the park lets go.** A real server's answer is determined by
@@ -89,15 +88,7 @@ final class PagerTests: XCTestCase {
                     // value is exactly the case the generation counter is
                     // there for (``Pager``'s doc), and a park that bailed out
                     // on cancellation could not produce it.
-                    var letGo = false
-                    for _ in 0..<settleYieldLimit {
-                        if release.current {
-                            letGo = true
-                            break
-                        }
-                        await Task.yield()
-                    }
-                    if !letGo { ranOut.set(true) }
+                    try? await release.wait(cancellable: false)
                 }
                 let page = try mine(request)
                 answered.mutate { $0 += 1 }
@@ -422,11 +413,10 @@ final class PagerTests: XCTestCase {
         XCTAssertFalse(list.state.canLoadMore)
         list.loadMore()
         list.loadMore()
-        feed.release.set(true)
+        feed.release.open()
         await list.idle()
 
         XCTAssertEqual(2, feed.count, "page one, and one page two")
-        XCTAssertFalse(feed.ranOut.current)
     }
 
     /// **A page in flight for the old list does not land in the new one.**
@@ -462,7 +452,7 @@ final class PagerTests: XCTestCase {
         feed.park.set(true)
         list.reset()
         // The park is reached on the main actor; let it get there.
-        while feed.count == 0 { await Task.yield() }
+        await settleOnWall({ feed.count > 0 }, "the parked first page")
 
         // The term changes while page one is in flight. A new pager is what
         // Music actually builds for a new query; a reset is the narrower case
@@ -484,15 +474,14 @@ final class PagerTests: XCTestCase {
         XCTAssertEqual(1, feed.answered.current, "the old page has not answered yet")
 
         // Now the old term's page comes back, into a list that has moved on.
-        feed.release.set(true)
-        for _ in 0..<settleYieldLimit where feed.answered.current < 2 { await Task.yield() }
+        feed.release.open()
+        await settleOnWall({ feed.answered.current >= 2 }, "the late page answering")
         for _ in 0..<64 { await Task.yield() }
 
         XCTAssertEqual(2, feed.answered.current, "the late page really did come back")
         XCTAssertEqual([1], list.state.items.map(\.id), "the old term's rows are not here")
         XCTAssertEqual(["new"], list.state.items.map { $0.name ?? "" })
         XCTAssertEqual(2, feed.count, "and the old page did answer — it was dropped, not lost")
-        XCTAssertFalse(feed.ranOut.current)
     }
 
     /// A reload re-reads **what is loaded**, in as few requests as the server
@@ -753,7 +742,7 @@ final class PagerTests: XCTestCase {
         store.trustServer("http://10.0.0.77:6369")
         XCTAssertTrue(store.setServerURL("http://10.0.0.77:6369"))
         container.serverAddressChanged()
-        for _ in 0..<settleYieldLimit where feed.count < 2 { await Task.yield() }
+        await settleOnWall({ feed.count >= 2 }, "the second read")
         await list.idle()
 
         XCTAssertEqual(2, feed.count, "the list re-read because it was told the house moved")
@@ -825,13 +814,12 @@ final class PagerTests: XCTestCase {
 
         feed.park.set(true)
         list.reset()
-        while feed.count == 0 { await Task.yield() }
+        await settleOnWall({ feed.count > 0 }, "the parked first page")
         list.stop()
-        feed.release.set(true)
+        feed.release.open()
         await list.idle()
 
         XCTAssertTrue(list.state.items.isEmpty, "the page it was reading does not land")
         XCTAssertEqual(joined - 1, container.serverChangeSinkCount)
-        XCTAssertFalse(feed.ranOut.current)
     }
 }

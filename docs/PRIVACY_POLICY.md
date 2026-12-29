@@ -18,7 +18,10 @@ says where it differs. The short version:
   any kind. The app never sends us anything unless you choose to email us
   a report (below).
 - **What the app shares, it shares with your own Domovoi server**, on your
-  home network, which you or your household run. We cannot see it.
+  home network, which you or your household run. We cannot see it. (The
+  iPhone app can also reach your own house over Tor when you are away, and
+  send things to a friend's house when you choose to: see "The iPhone and
+  iPad app".)
 - **Phone chats run on the phone** (Android; the iPhone app has no phone
   chat yet). A chat with "Domovoi on this phone" is answered by a model on the phone, and what you ask it and what it
   answers stay on the phone, with two exceptions you choose each time: a
@@ -427,7 +430,7 @@ version, and an optional note.
 
 The iPhone and iPad app follows the same rules: **Coders Farm collects
 nothing from it**, and what it shares, it shares only with your own Domovoi
-server. It has no analytics, advertising, crash-reporting or tracking
+server (and, when you choose, a friend's house, see below). It has no analytics, advertising, crash-reporting or tracking
 service, creates no account, and sends nothing to an AI company. Where it
 differs from the Android app:
 
@@ -556,9 +559,30 @@ differs from the Android app:
   as in backup.
 - **Notifications** for timers and reminders are made on the phone; no
   push service is used.
+- **Away from home (Tor).** When you are off your home network and have set
+  up chat from away, the app reaches your own house over **Tor**, an
+  encrypted network of relays run by volunteers. What you send is encrypted
+  between the phone and your own server, so the relays carry it without
+  being able to read it, and no server of ours is on the way. Tor runs only
+  while the away screen is open. Chat from away and calls from away go only
+  to your own house.
+- **Calls.** The sound of a call goes directly between the phone and your
+  own house. To connect, the phone asks a **public STUN server** (one from
+  the list your house gave it, and only if your house allows outside
+  lookups) for the phone's own public internet address. What it sends is the
+  phone's address, from which the server learns that address and nothing
+  more: no sound, no name, no account. Calls use the audio background mode,
+  so an answered call goes on when the phone is locked.
+- **Friend houses.** If your household's admin has made friends with
+  another Domovoi house, the app can message that house and send it lists,
+  photos and files, and show what it sends you. Only what you choose to send
+  goes, only to your friends' houses, and they go from your house to theirs.
+  We are not part of it and receive none of it.
 - **What goes to the internet:** internet radio and other streams your
   server lists, fetched from their own servers when you play them, and
-  links you open, in your browser. The App Store updates the app.
+  links you open, in your browser. The only other things that leave your
+  house are the Tor and STUN traffic described above. The App Store updates
+  the app.
 - **Reports about Domovoi's replies.** A reply in Chat can be reported from
   its menu. The report shows exactly what it holds, and you choose to email
   it to info@codersfarm.org from your own email app or to share it as text.

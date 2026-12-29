@@ -3,9 +3,8 @@
 # signing, and exports or uploads it.
 #
 # Run it in your own Mac account, in a Terminal window, at the Mac itself. No
-# agent runs it and it never runs as the build user: signing needs your
-# keychain, your Apple ID and your team, and none of those are ever in this
-# repository or in that account.
+# agent runs it: signing needs your keychain, your Apple ID and your team, and
+# none of those are ever in this repository.
 #
 #   cd ~/domovoi && ios/scripts/release.sh                # export an .ipa
 #   cd ~/domovoi && ios/scripts/release.sh --upload       # straight to App Store Connect
@@ -37,7 +36,7 @@ Options
   --help            this text.
 
 Environment, or ios/release.local (one KEY=value per line, never committed)
-  DOMOVOI_TEAM_ID   the Coders Farm team id, the ten-character one from
+  DOMOVOI_TEAM_ID   your Apple developer team id, the ten-character one from
                     developer.apple.com > Membership. Required.
 
 The version (CFBundleShortVersionString) is MARKETING_VERSION in
@@ -64,12 +63,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-# ---- this is not the build user's script ------------------------------------
-me="$(id -un)"
-if [ "$me" = "domovoibuild" ]; then
-	die "this is the owner's script, and you are the build user (domovoibuild).
-Releases are signed with his Apple ID in his own account."
-fi
+# ---- this is not an agent's script -------------------------------------------
 if [ -n "${SSH_CONNECTION:-}" ]; then
 	die "this is running over SSH. Signing needs an unlocked keychain in a
 logged-in session, so run it in a Terminal window at the Mac itself."
@@ -117,8 +111,7 @@ if [ -z "$team" ] && [ -f "$local_file" ]; then
 fi
 if [ -z "$team" ]; then
 	die "DOMOVOI_TEAM_ID is not set. It is the ten-character team id from
-developer.apple.com > Membership (the Coders Farm organisation, not a personal
-team). Either run:
+developer.apple.com > Membership (your Apple developer team). Either run:
 
   DOMOVOI_TEAM_ID=ABCDE12345 ios/scripts/release.sh
 
@@ -168,6 +161,10 @@ integers and nothing else (1.0.0, not 1.0.0-rc2)."
 fi
 
 # ---- the build number: one sequence with Android -----------------------------
+#
+# Android's release.json records the PUBLISHED versionCode, which is the base
+# YYMMDDNN times ten plus an ABI digit (nine digits, e.g. 261216010). Compare
+# it as code/10, so it sits in the same eight-digit sequence as the iPhone's.
 num_from() { # file, extended regex whose last run of digits is the number
 	[ -f "$1" ] || { printf '0'; return; }
 	local found
@@ -175,6 +172,7 @@ num_from() { # file, extended regex whose last run of digits is the number
 	printf '%s' "${found:-0}"
 }
 android_json="$(num_from "$repo_dir/android/release.json" '"version_code"[[:space:]]*:[[:space:]]*[0-9]+')"
+if [ "${#android_json}" -eq 9 ]; then android_json=$((android_json / 10)); fi
 android_gradle="$(num_from "$repo_dir/android/app/build.gradle.kts" 'versionCode[[:space:]]*=[[:space:]]*[0-9]+')"
 ios_spec="$(num_from "$spec" 'CURRENT_PROJECT_VERSION:[[:space:]]*"?[0-9]+')"
 release_dir="$ios_dir/.release"
@@ -270,10 +268,10 @@ xcodebuild -exportArchive \
 
 # ---- record the number -------------------------------------------------------
 #
-# Locally at once, so a second run today takes the next counter; and in
-# ios/project.yml, which is the record Android's side and every agent can see.
+# Locally at once, so a second run takes the next counter. The number was
+# passed to xcodebuild above, so ios/project.yml is not touched and the tree
+# stays clean for the next run. The shared record is a pull request, below.
 printf '%s\n' "$build" > "$release_dir/last-build"
-sed -i '' -E "s/^([[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*)\"?[0-9]+\"?/\1\"$build\"/" "$spec"
 
 say ""
 say "release.sh: done. Domovoi $version ($build), from $commit."
@@ -292,10 +290,11 @@ if [ "$destination" = "export" ]; then
 	step=$((step + 1))
 fi
 cat >&2 <<NEXT
-  $step. Commit the build number, so the next iPhone or Android build goes above it:
-       git add ios/project.yml
-       git commit -m "iOS build $build ($version)"
-       git push
+  $step. Record the build number, so the next iPhone or Android build goes above it.
+     main takes pull requests only: on a branch, set CURRENT_PROJECT_VERSION in
+     ios/project.yml to "$build", commit it and open a pull request. (This Mac
+     already remembers it in ios/.release/last-build, so another run here is
+     fine meanwhile.)
   $((step + 1)). App Store Connect > Domovoi > TestFlight: wait for the build to finish
      processing. The encryption question is already answered by the app
      (ITSAppUsesNonExemptEncryption = NO). Add it to the internal group and

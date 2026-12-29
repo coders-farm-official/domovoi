@@ -224,15 +224,30 @@ final class ShellLifecycleTests: XCTestCase {
             // No `await` between the three: one main-actor turn, exactly as a
             // launch-into-background or a fast switcher flick delivers them.
             rig.driver.update(serverURL: server, connected: false, phase: .active)
+            let cancelledLoop = rig.driver.task
             rig.driver.update(serverURL: server, connected: false, phase: .background)
             rig.driver.update(serverURL: server, connected: false, phase: .active)
 
-            // The live loop has probed and parked; give every cancelled loop
-            // its chance to run its `defer` too, since that late `pause` is
-            // the whole hazard.
-            await rig.settle()
-            for _ in 0..<200 { await Task.yield() }
-            if rig.driver.isAsking && !rig.driver.reach.isTiming { closedUnderALiveLoop += 1 }
+            // Wait for the cancelled loop to **finish**, since its late
+            // `pause` is the whole hazard: awaiting its task is the signal.
+            // (Not `rig.settle()`: the `parked` flag cannot say *which* loop
+            // set it, and a cancelled loop that ran to its `wait` before the
+            // cancel landed sets it too, which would let the check run
+            // before the live loop has resumed.)
+            await cancelledLoop?.value
+
+            // The live loop resumes the stopwatch on its own schedule, which
+            // a loaded runner can delay for a while, so wait for it against
+            // wall time. A stopwatch closed under a live loop never reopens,
+            // so only the failing case waits out the bound.
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !rig.driver.reach.isTiming && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+            if rig.driver.isAsking && !rig.driver.reach.isTiming {
+                closedUnderALiveLoop += 1
+                break
+            }
 
             // The socket coming up ends the cycle cleanly: the loop is
             // cancelled and nothing is owed, so each cycle starts fresh.
@@ -241,7 +256,7 @@ final class ShellLifecycleTests: XCTestCase {
         XCTAssertEqual(
             0,
             closedUnderALiveLoop,
-            "a cancelled loop's late pause closed the live loop's stretch in \(closedUnderALiveLoop) of 200 cycles"
+            "a cancelled loop's late pause closed the live loop's stretch (first seen within 200 cycles)"
         )
         rig.driver.stop()
     }

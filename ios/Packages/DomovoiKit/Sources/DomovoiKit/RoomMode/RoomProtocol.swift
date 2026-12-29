@@ -49,7 +49,25 @@ public enum RoomProtocol {
         out.append("sounds")
         if echoCanceller { out.append("dropin_ready") }
         out.append(RoomDisplayFeed.ability)
+        // One turn per wake word (1.5.0, ``WakeClaim``): in a room with
+        // another satellite the phone claims each wake.
+        out.append(WakeClaim.ability)
+        // A muted microphone is never opened for a drop-in or a listen-in
+        // (domovoi/mic_state.py): the house is told every Mute change.
+        out.append(micStateAbility)
         return out
+    }
+
+    /// The satellite ability, and the `ready.features` name, of ``micState(muted:)``
+    /// (`domovoi/mic_state.py` `ABILITY`).
+    public static let micStateAbility = "mic_state"
+
+    /// `{"type":"mic_state","muted":bool}` (domovoi/streaming.py's `mic_state`
+    /// frame): what this phone's Mute is. Only to a core whose
+    /// `ready.features` lists `mic_state` (``gatedTypes``): after every
+    /// `ready` and at every change.
+    public static func micState(muted: Bool) -> Frame {
+        ["type": .string("mic_state"), "muted": .bool(muted)]
     }
 
     /// `RoomProtocol.kt:56-73`.
@@ -121,7 +139,8 @@ public enum RoomProtocol {
     /// barge-in or push-to-talk); kept as conversation_log.wake_word (V063).
     /// `RoomProtocol.kt:80-89`.
     public static func utteranceStart(
-        trigger: String, utt: Int, backlogMS: Int, wakeMS: Int?, wakeScore: Float? = nil, wakeWord: String? = nil
+        trigger: String, utt: Int, backlogMS: Int, wakeMS: Int?, wakeScore: Float? = nil, wakeWord: String? = nil,
+        claim: Int? = nil
     ) -> Frame {
         var f: Frame = [
             "type": .string("utterance_start"),
@@ -130,6 +149,9 @@ public enum RoomProtocol {
             "backlog_ms": .int(Int64(backlogMS)),
         ]
         if let wakeMS { f["wake_ms"] = .int(Int64(wakeMS)) }
+        // The claim this phone owns the turn by (``WakeClaim``), on the
+        // capture it was for only.
+        if let claim, trigger == "wake_word" { f["claim"] = .int(Int64(claim)) }
         if trigger == "wake_word", let wakeScore, wakeScore.isFinite {
             let clamped = min(1.0, max(0.0, Double(wakeScore)))
             f["wake_score"] = .double((clamped * 1000).rounded() / 1000)
@@ -137,6 +159,45 @@ public enum RoomProtocol {
         if trigger == "wake_word", let wakeWord, RoomModels.isSlug(wakeWord) {
             f["wake_word"] = .string(wakeWord)
         }
+        return f
+    }
+
+    /// `wake_claim` (``WakeClaim``): `floorDbfs` is the room's level before
+    /// the wake phrase, or nil (sent as null). The phone never barges in (it
+    /// does not listen while it speaks), so `barge_in` is left out.
+    public static func wakeClaim(claim: Int, word: String, score: Float?, floorDbfs: Double?) -> Frame {
+        var s = 0.0
+        if let score, score.isFinite { s = (Double(min(1, max(0, score))) * 1000).rounded() / 1000 }
+        var floor = RoomJSON.null
+        if let floorDbfs, floorDbfs.isFinite { floor = .double((floorDbfs * 10).rounded() / 10) }
+        return [
+            "type": .string("wake_claim"),
+            "claim": .int(Int64(claim)),
+            "word": .string(word),
+            "score": .double(s),
+            "floor_dbfs": floor,
+        ]
+    }
+
+    public static func quietEnd(claim: Int, frames: Int, reason: String) -> Frame {
+        [
+            "type": .string("quiet_end"),
+            "claim": .int(Int64(claim)),
+            "frames": .int(Int64(frames)),
+            "reason": .string(reason),
+        ]
+    }
+
+    /// `capture_cancel`: the device stopped a capture it owns with no
+    /// `utterance_end` (muted, or a call took the microphone). `utt` once
+    /// `utterance_start` went out, `claim` when the wake was claimed; a key
+    /// that does not apply is left out, never null. Only to a core whose
+    /// `ready.features` lists `capture_cancel` (``gatedTypes``).
+    public static func captureCancel(claim: Int?, utt: Int?, reason: String) -> Frame {
+        var f: Frame = ["type": .string("capture_cancel")]
+        if let claim { f["claim"] = .int(Int64(claim)) }
+        if let utt { f["utt"] = .int(Int64(utt)) }
+        f["reason"] = .string(reason)
         return f
     }
 
@@ -186,6 +247,13 @@ public enum RoomProtocol {
         // The room display's controls (``RoomDisplayFeed``): only to a core
         // that said it takes them.
         "room_control": RoomDisplayFeed.ability,
+        // One turn per wake word (``WakeClaim``).
+        "wake_claim": WakeClaim.ability,
+        "quiet_end": WakeClaim.ability,
+        // The Mute, said to a core that takes it (``micState(muted:)``).
+        "mic_state": micStateAbility,
+        // A capture the owner stopped with no `utterance_end` (mute, a call).
+        "capture_cancel": WakeClaim.cancelAbility,
     ]
 
     /// Whether `frame` may go to a core whose `ready` listed `features`.
@@ -220,7 +288,10 @@ public enum RoomProtocol {
         /// knows it, and the room it is in; nil from an older core.
         case ready(
             features: Set<String>, roomID: String?, botName: String?, roomVoice: String?,
-            satelliteID: String? = nil, room: RoomPlace? = nil
+            satelliteID: String? = nil, room: RoomPlace? = nil,
+            /// `reply_beat_sec` is there: the house sends `reply_beat`
+            /// while a reply is open (``ReplyWatch``).
+            replyBeats: Bool = false
         )
         /// 1.5.0: an admin moved this phone to another room, or the room's
         /// `claim` changed (same room). The phone carries on, connected, in
@@ -228,6 +299,8 @@ public enum RoomProtocol {
         case room(RoomPlace?)
         case error(reason: String?, message: String?, code: String?)
         case pong
+        /// The house is still on the open reply (``ReplyWatch``).
+        case replyBeat
         case transcript(text: String)
         case responseStart(text: String?, sampleRate: Int)
         /// `ignored`: the core took the capture for background talk.
@@ -235,7 +308,13 @@ public enum RoomProtocol {
         case setVolume(level: Int)
         case musicStart(streamURL: String?)
         case musicStop
-        case endCapture(utt: Int?)
+        /// `utt`: end that capture early; `claim` (with no `utt`): stop that
+        /// quiet stream (``WakeClaim``).
+        case endCapture(utt: Int?, claim: Int? = nil)
+        /// 1.5.0: the answer to a `wake_claim`.
+        case wakeGrant(RoomWakeGrant)
+        /// 1.5.0: this phone's quiet stream was picked: keep capturing.
+        case captureKeep(claim: Int?)
         /// `saysVoice`: the frame carried `room_voice`.
         case soundsChanged(roomVoice: String?, saysVoice: Bool)
         /// `words` (1.4.0): the room's whole list, `slug` first, cleaned
@@ -254,6 +333,25 @@ public enum RoomProtocol {
         case display(RoomFeed)
         /// A type this client does not handle (logged, ignored).
         case other(type: String?)
+    }
+
+    /// Android's `(i("reply_beat_sec") ?: 0) > 0`, where `i` is
+    /// `intOrNull ?: doubleOrNull?.toInt()` on a JSON primitive: a number
+    /// above zero (a fraction below 1 truncates to 0, one too big for an Int
+    /// saturates and counts), or a string that reads as one (kotlinx reads a
+    /// quoted number as a number). Zero, a negative, NaN, a bool, null, an
+    /// array or an object do not count. Only its presence matters
+    /// (``ReplyWatch``), never its value.
+    static func isPositiveNumber(_ v: RoomJSON?) -> Bool {
+        switch v {
+        case .int(let n)?: return n > 0
+        case .double(let d)?: return d >= 1
+        case .string(let t)?:
+            if let n = Int64(t) { return n > 0 }
+            if let d = Double(t.trimmingCharacters(in: .whitespaces)) { return d >= 1 }
+            return false
+        default: return false
+        }
     }
 
     /// One text frame from the core; ``ServerFrame/other(type:)`` for anything
@@ -287,7 +385,8 @@ public enum RoomProtocol {
             }
             return .ready(
                 features: features, roomID: s("room_id"), botName: s("bot_name"), roomVoice: voice("room_voice"),
-                satelliteID: voice("satellite_id"), room: place(o["room"])
+                satelliteID: voice("satellite_id"), room: place(o["room"]),
+                replyBeats: Self.isPositiveNumber(o["reply_beat_sec"])
             )
         case "room":
             return .room(place(o["room"]))
@@ -295,6 +394,8 @@ public enum RoomProtocol {
             return .error(reason: s("reason"), message: s("message"), code: s("code"))
         case "pong":
             return .pong
+        case "reply_beat":
+            return .replyBeat
         case "transcript":
             return .transcript(text: s("text") ?? "")
         case "response_start":
@@ -308,7 +409,11 @@ public enum RoomProtocol {
         case "music_stop":
             return .musicStop
         case "end_capture":
-            return .endCapture(utt: i("utt"))
+            return .endCapture(utt: i("utt"), claim: i("claim"))
+        case "wake_grant":
+            return .wakeGrant(RoomWakeGrant(claim: i("claim"), quiet: s("role") == "quiet", streamMS: i("stream_ms") ?? 0))
+        case "capture_keep":
+            return .captureKeep(claim: i("claim"))
         case "sounds_changed":
             return .soundsChanged(roomVoice: voice("room_voice"), saysVoice: o["room_voice"] != nil)
         case "set_wake_word":

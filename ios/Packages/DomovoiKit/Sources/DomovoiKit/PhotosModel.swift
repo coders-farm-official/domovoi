@@ -5,10 +5,25 @@ import Synchronization
 /// What the timeline asks for: the search, and whether the house has any
 /// photo to list yet. Read from the pager's `@Sendable` fetch.
 final class PhotosQueryBox: Sendable {
-    private struct Value { var asked = ""; var ready = false; var month: PhotoMonth? }
+    private struct Value {
+        var asked = ""; var ready = false; var month: PhotoMonth?; var sort = PhotosSort.newest
+        /// The house takes `sort` (``PhotosModel/sortSupport``): until it does,
+        /// no order is asked for and the list is newest first.
+        var sortSupported = false
+        /// An oldest-first phone is waiting to learn whether the house takes
+        /// `sort`: the Timeline is not read in the meantime, so it is never
+        /// read newest first first.
+        var sortWaiting = false
+    }
     private let value = Mutex(Value())
     var asked: String { value.withLock { $0.asked } }
     var ready: Bool { value.withLock { $0.ready } }
+    /// The pager may read now.
+    var fetchable: Bool { value.withLock { $0.ready && !($0.asked.isEmpty && $0.sortWaiting) } }
+    func set(sortSupported: Bool, waiting: Bool) {
+        value.withLock { $0.sortSupported = sortSupported; $0.sortWaiting = waiting }
+    }
+    func set(sortWaiting: Bool) { value.withLock { $0.sortWaiting = sortWaiting } }
     var month: PhotoMonth? { value.withLock { $0.month } }
     func set(asked: String? = nil, ready: Bool? = nil) {
         value.withLock { v in
@@ -17,14 +32,15 @@ final class PhotosQueryBox: Sendable {
         }
     }
     func set(month: PhotoMonth?) { value.withLock { $0.month = month } }
+    func set(sort: PhotosSort) { value.withLock { $0.sort = sort } }
 
     /// The Timeline by date taken (`/api/photos/timeline`, from a month when
-    /// one was picked); a search by what matched best (`/api/media/search`,
+    /// one was picked, oldest first when that order is chosen); a search by what matched best (`/api/media/search`,
     /// photos only). Neither has a photos/videos choice.
     var path: String {
         value.withLock { v in
             v.asked.isEmpty
-                ? PhotosOrganizeRules.timelinePath(month: v.month)
+                ? PhotosOrganizeRules.timelinePath(month: v.month, sort: v.sortSupported ? v.sort : .newest)
                 : PhotosRules.searchPath(v.asked)
         }
     }
@@ -91,6 +107,16 @@ public final class PhotosModel {
     public private(set) var asked = ""
     /// The month the Timeline starts at (the month jump), nil for the newest.
     public private(set) var month: PhotoMonth?
+    /// The Timeline's order, as this phone remembers it (``PhotosSortStore``).
+    /// What is asked of a house is this only while it takes an order
+    /// (``sortSupport``).
+    public private(set) var sort = PhotosSort.newest
+    /// Whether this house takes `sort` on the Timeline: 1.5.0 to 1.6.1 do not
+    /// (they ignore it and answer newest first), and report nothing that says
+    /// so. Asked once per house (``PhotosOrganizeRules/sortProbePath``).
+    public private(set) var sortSupport = PhotosSortSupport.unknown
+    private var sortProbing = false
+    private var sortEpoch = 0
     /// The album open (from Albums, or a photo's details).
     public private(set) var albumID: Int64?
     /// The place open, on the Places tab.
@@ -120,8 +146,13 @@ public final class PhotosModel {
     private let sharedBox = PhotosSharedBox()
     private var eventSink: Int?
 
-    public init(container: AppContainer) {
+    private let sortStore: PhotosSortStore
+
+    public init(container: AppContainer,
+                sortPlace: any SavedState = UserDefaultsSavedState(key: PhotosSort.storageKey)) {
         self.container = container
+        let store = PhotosSortStore(place: sortPlace)
+        sortStore = store
         let client = container.client
         let box = queryBox
         let sharedBox = sharedBox
@@ -135,7 +166,7 @@ public final class PhotosModel {
             return try? await client.get(PhotosRules.facesStatus, as: FacesStatus.self)
         }
         timeline = Pager(in: container, pageSize: PhotosConfig.pageSize, keyOf: { $0.key }) { request in
-            guard box.ready else { return Page(items: [], total: 0, serverHasMore: false, nextCursor: nil) }
+            guard box.fetchable else { return Page(items: [], total: 0, serverHasMore: false, nextCursor: nil) }
             let body = try await client.raw(method: "GET", path: Paging.path(box.path, request))
             return try DomovoiClient.decode(body, as: Page<MediaHit>.self)
         }
@@ -146,6 +177,11 @@ public final class PhotosModel {
         memories = PhotoMemoriesModel(in: container)
         albumFlags = ApiRead(in: container) { try? await client.get(PhotosOrganizeRules.albumsPath, as: PhotoAlbums.self) }
         understanding.onValue = { [weak self] in self?.understandingLanded() }
+        sort = store.sort
+        box.set(sort: store.sort)
+        // Who is asking, an admin grant or the house changed: no face crop
+        // of the last asker stays (a hidden group's go when admin goes).
+        container.personScope.observe(self, on: .device) { model in model.thumbs.dropFaces() }
     }
 
     // MARK: - what is drawn
@@ -210,6 +246,96 @@ public final class PhotosModel {
         queryBox.set(month: next)
         timeline.reset()
     }
+
+    /// "Order": newest or oldest first. Remembered on this phone, and the
+    /// Timeline starts again from page one in that order. A search stays best
+    /// match first, and the control is not offered while searching.
+    public func pick(sort next: PhotosSort) {
+        // No order is picked at a house that has only one.
+        guard sortSupport == .supported, next != sort else { return }
+        sort = next
+        sortStore.sort = next
+        queryBox.set(sort: next)
+        timeline.reset()
+    }
+
+    /// The order control is offered on the Timeline, not on a search, and
+    /// only where the house takes an order: at an older one it would say
+    /// "Oldest first" over a newest-first list.
+    public var offersSort: Bool { asked.isEmpty && sortSupport == .supported }
+
+    /// What the Timeline is read in, which is what the list is.
+    public var appliedSort: PhotosSort { sortSupport == .supported ? sort : .newest }
+
+    /// Learn whether this house takes an order, once. An answer that settles
+    /// nothing leaves it unknown (newest first, no control), asked again next
+    /// time Photos is opened.
+    func settleSort() {
+        guard sortSupport == .unknown, !sortProbing else { return }
+        // A house with a list has said whether it takes `sort`; no probe.
+        if let listed = container.houseFeatures.has(HouseFeatures.timelineSort) {
+            sortSupport = listed ? .supported : .absent
+            queryBox.set(sortSupported: listed, waiting: false)
+            return
+        }
+        sortProbing = true
+        let waits = sort == .oldest
+        queryBox.set(sortSupported: false, waiting: waits)
+        let client = container.client
+        let asked = sortEpoch
+        Task { @MainActor [weak self] in
+            let said: PhotosSortSupport
+            do {
+                _ = try await client.raw(method: "GET", path: PhotosOrganizeRules.sortProbePath, trackPairing: false, timeout: 8)
+                said = PhotosOrganizeRules.sortSupport(afterStatus: 200)
+            } catch {
+                said = PhotosOrganizeRules.sortSupport(afterStatus: (error as? DomovoiError)?.failure?.status)
+            }
+            guard let self, self.sortEpoch == asked else { return }
+            self.sortProbing = false
+            self.sortSupport = said
+            self.queryBox.set(sortSupported: said == .supported, waiting: false)
+            // An oldest-first phone's first page waited for this.
+            if waits { self.timeline.reset() }
+        }
+    }
+
+    // MARK: small pictures
+
+    /// "Preparing small pictures", read from the progress answer.
+    public var smallPictures: SmallPictures? { understanding.data?.smallPictures }
+
+    /// The line is shown while some are left (and while paused: that is
+    /// where Resume is).
+    public var showsSmallPictures: Bool { SmallPicturesRules.shown(smallPictures) }
+
+    /// Read again on a timer while some are left.
+    public var pollsSmallPictures: Bool { SmallPicturesRules.shouldPoll(smallPictures) }
+
+    /// Pause or resume making them ahead: an admin's (the server refuses
+    /// anyone else, and the control is offered only with admin held). Said
+    /// only once the server answered; a refusal says why instead.
+    public func toggleSmallPictures() {
+        guard let small = smallPictures, !smallBusy else { return }
+        smallBusy = true
+        let caller = PhotoFacesCaller(container: container)
+        let body = SmallPicturesRules.body(pause: !small.paused)
+        Task { @MainActor [weak self] in
+            let out = await caller.post(SmallPicturesRules.path, body: body, as: .admin)
+            guard let self else { return }
+            self.smallBusy = false
+            switch out {
+            case .success: self.said = SmallPicturesRules.done(from: small)
+            case .failure(let refusal): self.said = refusal.said
+            }
+            self.understanding.refresh()
+        }
+    }
+
+    public private(set) var smallBusy = false
+    /// A line for the shell's toast.
+    public private(set) var said: String?
+    public func takeSaid() -> String? { defer { said = nil }; return said }
 
     public func openAlbum(_ id: Int64) {
         open = nil
@@ -338,6 +464,9 @@ public final class PhotosModel {
     // MARK: - coming and going
 
     public func start() {
+        thumbs.beginVisit()
+        thumbs.settleFaceCrops()
+        settleSort()
         if eventSink == nil {
             eventSink = container.onStateEvent { [weak self] event in
                 Task { @MainActor in self?.received(event) }
@@ -387,6 +516,11 @@ public final class PhotosModel {
         selection.stop()
         queryBox.set(month: nil)
         queryBox.set(ready: false)
+        // The next house may take an order or not.
+        sortEpoch += 1
+        sortProbing = false
+        sortSupport = .unknown
+        queryBox.set(sortSupported: false, waiting: false)
         understanding.serverChanged()
         facesStatus.serverChanged()
         months.serverChanged()
@@ -394,5 +528,8 @@ public final class PhotosModel {
         memories.serverChanged()
         timeline.serverChanged()
         thumbs.serverChanged()
+        // This house, asked afresh (the Photos screen is still on show).
+        thumbs.settleFaceCrops()
+        settleSort()
     }
 }

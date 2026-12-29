@@ -462,6 +462,36 @@ final class DropInCallModelTests: XCTestCase {
         }
     }
 
+    /// A drop-in to a muted microphone (`target_muted`): the house's words,
+    /// else "That room's microphone is muted."; and a mute that ends a call.
+    func testAMutedRoomRefusalShowsTheHousesWordsElseTheFallback() async {
+        XCTAssertEqual("That room's microphone is muted.", DropInStrings.refusal("target_muted"))
+        XCTAssertEqual("The microphones in that room are muted.",
+                       DropInStrings.refusal("target_muted", detail: "The microphones in that room are muted.", room: "kitchen"))
+        XCTAssertEqual("That room's microphone is muted.",
+                       DropInStrings.refusal("target_muted", detail: "  ", room: "kitchen"))
+        for (frame, expected) in [
+            (#"{"type":"error","code":"target_muted","detail":"The only microphone in that room that can take a call is muted."}"#,
+             "The only microphone in that room that can take a call is muted."),
+            (#"{"type":"error","code":"target_muted"}"#, "That room's microphone is muted."),
+        ] {
+            let rig = rig()
+            await rig.model.start(room: "kitchen")
+            await settleUntil({ rig.transport.events.current != nil }, "the socket opened")
+            rig.transport.events.current?.text(frame)
+            await settleUntil({ rig.model.state == .failed(note: expected) }, "the refusal was read")
+        }
+    }
+
+    func testAMuteThatEndsTheCallSaysSo() async {
+        XCTAssertEqual("That room's microphone was muted, so the call ended.", CallNotices.dropInEnded("target_muted"))
+        let rig = rig()
+        await rig.model.start(room: "kitchen")
+        await settleUntil({ rig.transport.events.current != nil }, "the socket opened")
+        rig.transport.events.current?.text(#"{"type":"dropin_end","reason":"target_muted"}"#)
+        await settleUntil({ rig.model.state == .ended(reason: "target_muted") }, "the end was read")
+    }
+
     /// The house's own `detail` wins; without it (an older house) known codes
     /// keep their words and unknown ones, `log_unavailable` too, get the
     /// generic sentence. A raw code is never shown.

@@ -72,6 +72,10 @@ extension RoomEngine {
             case "approval_code_invalid":
                 store.renewApprovalCode()
                 sleep(1_000, run: run)
+            case "no_ready":
+                update { $0.link = .offline(reason: "the server did not finish connecting. Trying again") }
+                sleep(backoff, run: run)
+                backoff = min(30_000, backoff * 2)
             default:
                 update { $0.link = .offline(reason: "the server closed the connection (\(result))") }
                 sleep(backoff, run: run)
@@ -106,11 +110,24 @@ extension RoomEngine {
         let outcome = RoomOneShot<String>()
         let closed = RoomOneShot<Bool>()
         let wordsMax = parts.wakeWordsMax
+        // A call (or a wait for one) from an earlier session, left by a
+        // `dropin_start` that raced the session's end, ends here.
+        dropin.exclusive {
+            dropin.cancel()
+            if inCall { leaveCall() }
+        }
         let (gen, word, words) = shared.withLock { s -> (Int, String, [String]) in
             s.sessionGen += 1
             s.outcome = outcome
             s.closed = closed
             s.rehello = false
+            // Nothing of an earlier session survives a redial: not ready, no
+            // abilities, no claiming. (A call is tied to its socket and is
+            // ended by ``sessionEnded()``; a drop-in still waiting is
+            // dropped here too.)
+            s.ready = false
+            s.features = []
+            s.roomClaim = false
             s.dialedHost = Self.host(of: enrol.coreURL)
             // What the room listens for (1.4.0): the words loaded or about
             // to load, else the main word.
@@ -130,6 +147,13 @@ extension RoomEngine {
         // The hello goes the moment the socket opens, whichever of "opened"
         // and "open returned" comes first.
         let box = RoomLock<(socket: (any RoomSocket)?, opened: Bool)>((nil, false))
+        // Completed once `s.socket` is set (or the session is given up). The
+        // transport may deliver `ready` (or any frame) before `open` has
+        // returned: what the engine answers with goes out through
+        // `s.socket`, so a frame waits for it. The callbacks run on the
+        // transport's own threads, never on this one, so this thread (which
+        // completes it) is never the one waiting; the wait is bounded.
+        let installed = RoomOneShot<Bool>()
         let events = RoomSocketEvents(
             opened: {
                 let s = box.withLock { b -> (any RoomSocket)? in
@@ -140,10 +164,14 @@ extension RoomEngine {
             },
             text: { [weak self] text in
                 guard let self, self.current(gen) else { return }
+                Self.awaitInstalled(installed)
+                guard self.current(gen) else { return }
                 self.onText(text)
             },
             binary: { [weak self] data in
                 guard let self, self.current(gen) else { return }
+                Self.awaitInstalled(installed)
+                guard self.current(gen) else { return }
                 self.onAudio(data)
             },
             failed: { [weak self] why in
@@ -168,11 +196,35 @@ extension RoomEngine {
             s.socket = socket
             return false
         }
+        installed.complete(true)
         if stale {
             socket.close()
             return "stopped"
         }
-        return outcome.wait(while: { [self] in isRunning(run) }) ?? "stopped"
+        // Bounded: a core that takes the socket and never says `ready`
+        // would leave the room "connecting" for good (Pi satellite, PR #218).
+        let startedAt = parts.clock()
+        let deadline = parts.readyDeadlineMS
+        let result = outcome.wait(while: { [self] in
+            guard isRunning(run) else { return false }
+            return deadline <= 0 || parts.clock() - startedAt < deadline
+        })
+        if let result { return result }
+        guard isRunning(run) else { return "stopped" }
+        // Out of time. A `ready` that lands at this very moment wins;
+        // otherwise the session is retired first, so a later `ready` or any
+        // other frame from this socket is dropped (``current(_:)``).
+        outcome.complete("no_ready")
+        let final = outcome.wait(while: { false }) ?? "no_ready"
+        if final == "no_ready" {
+            // Retired first: from here every frame from this socket, and its
+            // own close, is dropped (``current(_:)``).
+            shared.withLock { $0.sessionGen += 1 }
+            sessionEnded()
+            socket.close()
+            closed.complete(true)
+        }
+        return final
     }
 
     /// Frames from session `gen` only: a late frame from a socket that has
@@ -185,22 +237,33 @@ extension RoomEngine {
 
     func onText(_ text: String) {
         switch RoomProtocol.parse(text) {
-        case let .ready(features, _, _, roomVoice, _, room):
-            onReady(features: features, roomVoice: roomVoice, room: room)
+        case let .ready(features, _, _, roomVoice, _, room, replyBeats):
+            onReady(features: features, roomVoice: roomVoice, room: room, replyBeats: replyBeats)
         case let .room(place):
             onRoom(place)
         case let .error(reason, _, code):
             onError(reason: reason, code: code)
         case .transcript, .pong, .other:
             break
+        case .replyBeat:
+            replyWatch.beat()
         case let .responseStart(_, rate):
             onResponseStart(rate)
         case let .responseEnd(interrupted, followup, ignored):
             onResponseEnd(interrupted: interrupted, expectFollowup: followup, ignored: ignored)
-        case let .endCapture(utt):
-            shared.withLock { s in
-                if let utt, utt == s.captureUtt { s.endCaptureFor = utt }
+        case let .endCapture(utt, claim):
+            if let utt {
+                shared.withLock { s in
+                    if utt == s.captureUtt { s.endCaptureFor = utt }
+                }
+            } else if let claim {
+                // A quiet stream that was not picked: never an `utt`'s end.
+                claims.onEndCapture(claim)
             }
+        case let .wakeGrant(grant):
+            onWakeGrant(grant)
+        case let .captureKeep(claim):
+            claims.onKeep(claim)
         case let .setVolume(level):
             parts.gain.set(level)
             send(RoomProtocol.volumeStatus(level: parts.gain.level))
@@ -227,7 +290,15 @@ extension RoomEngine {
         }
     }
 
-    func onReady(features: Set<String>, roomVoice: String?, room: RoomPlace? = nil) {
+    /// A frame that came before the session's socket was stored waits for it
+    /// (at most a second: the store follows `open` by microseconds).
+    static func awaitInstalled(_ installed: RoomOneShot<Bool>) {
+        let until = Date().addingTimeInterval(1)
+        _ = installed.wait(while: { Date() < until })
+    }
+
+    func onReady(features: Set<String>, roomVoice: String?, room: RoomPlace? = nil, replyBeats: Bool = false) {
+        replyWatch.beats = replyBeats
         store.setApprovedOnce()
         // Accepted: the server decides the room from now on, so the room
         // code's `in=` is asked for no more.
@@ -238,6 +309,7 @@ extension RoomEngine {
         }
         let outcome: RoomOneShot<String>? = shared.withLock { s in
             s.features = features
+            s.roomClaim = room?.claim == true
             s.roomVoice = roomVoice
             s.ready = true
             s.readyAt = parts.clock()
@@ -245,6 +317,17 @@ extension RoomEngine {
             return s.outcome
         }
         update { $0.link = .ready }
+        // A mute this house may not have heard: said once more, within 60 s
+        // of it, and never to a house other than the one it was made under.
+        let again: RoomProtocol.Frame? = shared.withLock { s in
+            s.lateMute.onReady(now: parts.clock(), house: s.house ?? "")
+        }
+        if let again { send(again) }
+        // The Mute as it is now (a restart while muted, a change made while
+        // the socket was down), after every `ready`, never a stale one.
+        sendLock.lock()
+        sendMicState()
+        sendLock.unlock()
         outcome?.complete("ready")
         send(RoomProtocol.volumeStatus(level: parts.gain.level))
         sendConfigStatus()
@@ -263,7 +346,35 @@ extension RoomEngine {
     func onRoom(_ place: RoomPlace?) {
         guard let place else { return }
         store.noteRoom(place)
+        shared.withLock { $0.roomClaim = place.claim }
         update { $0.place = place }
+    }
+
+    /// A grant that comes after the phone failed open and says `quiet`
+    /// revokes the turn: another device owns it. A capture in progress ends
+    /// as a server end does (`end_capture {utt}`): it stops at its next
+    /// frame, sends no more audio and sends `utterance_end` with
+    /// `exit_reason: "server_endpoint"`, and no `quiet_end`. The core closed
+    /// the claim's quiet stream at `utterance_start`, so a `quiet_end` would
+    /// do nothing, while the `utterance_end` clears the duplicate mark it
+    /// put on the capture. Android does the same. Before the capture
+    /// starts, ``WakeClaimBook/revoked(_:)`` is asked instead
+    /// (``RoomEngine/tellStopped(claim:utt:reason:)``).
+    func onWakeGrant(_ grant: RoomWakeGrant) {
+        guard let late = claims.onGrant(grant) else { return }
+        shared.withLock { s in
+            if s.captureUtt != nil, s.captureClaim == late { s.endCaptureFor = s.captureUtt }
+        }
+    }
+
+    /// A capture stopped, or never started, with no `utterance_end`: the
+    /// core is told at once (``WakeClaim/stoppedFrame(claim:revoked:utt:reason:)``).
+    /// A revoked claim, before `utterance_start`, gets `quiet_end` (the core
+    /// still holds its quiet stream); an owned one `capture_cancel`, when the
+    /// core lists it. Sent once: every caller returns straight after.
+    func tellStopped(claim: Int?, utt: Int?, reason: String) {
+        let revoked = claim != nil && claims.revoked(claim)
+        if let frame = WakeClaim.stoppedFrame(claim: claim, revoked: revoked, utt: utt, reason: reason) { sendThenMicState(frame) }
     }
 
     func onError(reason: String?, code: String?) {
@@ -277,6 +388,7 @@ extension RoomEngine {
         // Any other error during a turn ends it, as a Pi treats it, so the
         // listening thread never waits for a reply that is not coming — and
         // the next wake waits out the cooldown.
+        replyWatch.end()
         shared.withLock { s in
             s.quietNextWake = true
             s.acceptingAudio = false
@@ -287,19 +399,22 @@ extension RoomEngine {
     }
 
     func onResponseStart(_ rate: Int) {
-        shared.withLock { s in
-            s.responseStarts += 1
-            s.pendingMusic = nil
-            s.callTrack = false
-            s.acceptingAudio = true
-            s.responseEndSeen = false
+        replyWatch.begin(sampleRate: rate) {
+            shared.withLock { s in
+                s.responseStarts += 1
+                s.pendingMusic = nil
+                s.callTrack = false
+                s.acceptingAudio = true
+                s.responseEndSeen = false
+            }
+            parts.music.stop()
+            parts.speaker.begin(sampleRate: rate, call: false)
         }
-        parts.music.stop()
-        parts.speaker.begin(sampleRate: rate, call: false)
         update { $0.musicPlaying = false }
     }
 
     func onResponseEnd(interrupted: Bool, expectFollowup: Bool, ignored: Bool) {
+        replyWatch.end()
         // The end of a reply from before the capture now open (an
         // announcement the person spoke over): its audio is over, this
         // turn's wait for its own reply is not (the Pi's `_turn_mark`).
@@ -322,8 +437,48 @@ extension RoomEngine {
     /// The core's audio: a reply's speech while one is on, else the other
     /// room's voice during a drop-in once the call's track is open.
     func onAudio(_ bytes: Data) {
+        let (call, quiet) = shared.withLock { s in
+            (s.inCall, s.inTurn || (s.phase != .listening && s.phase != .speaking))
+        }
+        // Audio that comes after the deadline reopens the speaker, but never
+        // while a turn is in hand (claim wait, greeting, a quiet stream,
+        // capture, the wait for its reply) or a call opens: that audio is
+        // dropped (``ReplyWatch/reopen(start:)``).
+        if !call && !quiet && !callOpening {
+            replyWatch.reopen { rate in
+                shared.withLock { s in
+                    s.acceptingAudio = true
+                    s.responseEndSeen = false
+                }
+                parts.speaker.begin(sampleRate: rate, call: false)
+            }
+        }
+        // In a call the other room's audio would count for a reply.
+        if !call { replyWatch.audio() }
         let take = shared.withLock { $0.acceptingAudio || ($0.inCall && $0.callTrack) }
         if take { parts.speaker.write(bytes) }
+    }
+
+    /// A reply the house stopped sending is closed: what came of it plays
+    /// out, the speaker is let go and the wake word is listened for again.
+    /// Nothing is shown or said, and no cooldown is set (as on Android).
+    /// Called from the listening thread (every frame, and while it waits).
+    func closeStaleReply() {
+        let (call, onCallTrack) = shared.withLock { ($0.inCall, $0.callTrack) }
+        // The speaker on a call's own track is not a reply's to close.
+        if onCallTrack { return }
+        replyWatch.expire(backlog: !call && parts.speaker.backlog) {
+            shared.withLock { s in
+                s.acceptingAudio = false
+                // A capture open now, or a reply older than the latest
+                // capture: that turn's wait is for its own reply, not this one.
+                if s.phase != .capturing && s.responseStarts != s.captureMark {
+                    s.expectFollowup = false
+                    s.responseEndSeen = true
+                }
+            }
+            parts.speaker.end()
+        }
     }
 
     func onMusicStart(_ url: String?) {
@@ -390,6 +545,9 @@ extension RoomEngine {
         peerRoom: String?, peerLabel: String?, sampleRate: Int, fullDuplex: Bool, awaitReady: Bool,
         listenIn: Bool = false, listener: String? = nil
     ) {
+        // A reply the deadline closed does not come back over this call, nor
+        // over the stray audio after a refused one.
+        replyWatch.callStarting()
         // Never open the mic-while-playing on a phone without an echo
         // canceller, whatever the core says (the Pi's defence in depth).
         guard Self.acceptsDropin(echoCanceller: parts.echoCanceller, fullDuplex: fullDuplex) else {
@@ -432,6 +590,7 @@ extension RoomEngine {
         }
         update {
             $0.phase = .call
+            $0.callStillConnecting = false
             $0.peerRoom = peer
             $0.musicPlaying = false
         }
@@ -444,6 +603,7 @@ extension RoomEngine {
         update {
             $0.listenIn = false
             $0.listener = nil
+            $0.callStillConnecting = false
         }
         let left: Bool = dropin.exclusive {
             // A call still waiting for its announcement is dropped too.
@@ -469,16 +629,21 @@ extension RoomEngine {
     }
 
     func sessionEnded() {
+        replyWatch.end()
+        replyWatch.beats = false
         let closed: RoomOneShot<Bool>? = shared.withLock { s in
             s.socket = nil
             s.ready = false
             s.features = []
+            s.roomClaim = false
             s.downSince = parts.clock()
             s.acceptingAudio = false
             s.responseEndSeen = true
             s.expectFollowup = false
             return s.closed
         }
+        // A claim waiting for its grant fails open; a quiet stream stops.
+        claims.abort()
         parts.speaker.stop()
         dropin.exclusive {
             // A call still waiting for its announcement is gone with the session.
@@ -490,6 +655,7 @@ extension RoomEngine {
             // The socket closed: nobody can be listening through it.
             $0.listenIn = false
             $0.listener = nil
+            $0.callStillConnecting = false
         }
         // What the server said about this room is not known any more.
         displayChannel.update { _ in nil }

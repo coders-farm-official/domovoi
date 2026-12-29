@@ -28,10 +28,15 @@ struct FhConnectionsTab: View {
 
     let model: ShellModel
     let onChanged: () -> Void
+    /// Changes when a friend house removed this one: read it all again.
+    var reloadKey: String?
 
     @State private var zone: FriendHousesAdminModel?
     @State private var ask: FhAdminAsk?
-    @State private var blocking: FhFriend?
+    /// The friend whose Block is being asked, and the generation it was
+    /// opened under: kept here, above the rows, so it (and its result) stay
+    /// when the row goes, and it sends nothing once the house has changed.
+    @State private var blocking: (friend: FhFriend, generation: Int)?
     /// The conversation whose Delete is being asked about.
     @State private var deleting: FhConversationTarget?
     /// A copy read and waiting for the exporter, and what asked for it.
@@ -56,10 +61,15 @@ struct FhConnectionsTab: View {
         // A check can take minutes: it ends with the screen.
         .onDisappear { zone?.cancelChecks() }
         .onAppear {
-            if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin) }
+            if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin, personScope: model.container.personScope) }
         }
-        .task(id: live) {
-            if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin) }
+        .onChange(of: zone?.generation) { _, _ in
+            // Another house: no question about the last one stays open.
+            ask = nil
+            blocking = nil
+        }
+        .task(id: "\(live)|\(reloadKey ?? "")|\(zone?.generation ?? 0)") {
+            if zone == nil { zone = FriendHousesAdminModel(admin: model.container.admin, personScope: model.container.personScope) }
             // Signed in: read. Lapsed to kept (or out): nothing admin-only
             // stays drawn (R7-APP3-8).
             if live { await zone?.load(viaAct: false) } else { zone?.forget() }
@@ -161,19 +171,28 @@ struct FhConnectionsTab: View {
             FhProblemLine(text: problem)
         }
         deleteQuestion(zone)
+        if let block = blocking {
+            FhBlockPanel(name: FhAdminWords.houseName(block.friend.name)) { keep, move in
+                blocking = nil
+                run { await zone.block(block.friend, keepMessages: keep, newAddress: move, expecting: block.generation) }
+            } onCancel: {
+                blocking = nil
+            }
+        }
         if let requests = zone.requests {
             let byFriend = fhConversationsByFriend(zone.friends, zone.conversations)
             card(FhAdminWords.requestsTitle) {
                 if requests.isEmpty { FhMutedLine(text: FhAdminWords.noRequests) }
                 ForEach(Array(requests.enumerated()), id: \.element.id) { index, r in
                     if index > 0 { Divider() }
-                    FhRequestRow(request: r, busy: zone.busy, cap: zone.friendCap) { name in
-                        run { await zone.accept(r, name: name) }
+                    let opened = zone.generation
+                    FhRequestRow(request: r, busy: zone.busy, cap: fhAcceptStop(r, cap: zone.friendCap)) { name in
+                        run { await zone.accept(r, name: name, expecting: opened) }
                     } onDecline: {
                         ask = FhAdminAsk(
                             title: FhAdminWords.declineTitle, body: FhAdminWords.declineBody(r),
                             confirm: FhAdminWords.decline, destructive: true
-                        ) { await zone.decline(r) }
+                        ) { await zone.decline(r, expecting: opened) }
                     }
                 }
             }
@@ -281,6 +300,7 @@ struct FhConnectionsTab: View {
     @ViewBuilder
     private func friendRow(_ f: FhFriend, zone: FriendHousesAdminModel) -> some View {
         let name = FhAdminWords.houseName(f.name)
+        let opened = zone.generation
         VStack(alignment: .leading, spacing: 6) {
             FhRowOrColumn {
                 FhPlainText(text: name)
@@ -291,15 +311,18 @@ struct FhConnectionsTab: View {
                         ask = FhAdminAsk(
                             title: FhAdminWords.removeTitle(name), body: FhAdminWords.removeBody,
                             confirm: FhAdminWords.remove, destructive: true
-                        ) { await zone.remove(f) }
+                        ) { await zone.remove(f, expecting: opened) }
                     }
                     .buttonStyle(InkOutlineButtonStyle(ink: .primary))
-                    Button(FhAdminWords.block) { blocking = (blocking == f) ? nil : f }
+                    Button(FhAdminWords.block) { blocking = (blocking?.friend == f) ? nil : (f, opened) }
                         .buttonStyle(InkOutlineButtonStyle(ink: .errInk))
                 }
                 .disabled(zone.busy)
             }
             presence(f, zone: zone)
+            if let line = FhAdminWords.unconfirmedLine(f) {
+                FhMutedLine(text: line)
+            }
             if let label = zone.layout.toggle(for: f) {
                 Button(label) {
                     run { await zone.setClose(f, close: !f.close) }
@@ -308,21 +331,12 @@ struct FhConnectionsTab: View {
                 .font(.subheadline)
                 .disabled(zone.busy)
             }
-            // Block asks its two questions here, under the row: an alert
-            // can't hold a switch.
-            if blocking == f {
-                FhBlockPanel(name: name) { keep, move in
-                    blocking = nil
-                    run { await zone.block(f, keepMessages: keep, newAddress: move) }
-                } onCancel: {
-                    blocking = nil
-                }
-            }
         }
     }
 
     private func blockedRow(_ b: FhBlockedHouse, zone: FriendHousesAdminModel) -> some View {
         let name = FhAdminWords.houseName(b.name)
+        let opened = zone.generation
         return FhRowOrColumn {
             FhPlainText(text: name)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -331,7 +345,7 @@ struct FhConnectionsTab: View {
                 ask = FhAdminAsk(
                     title: FhAdminWords.unblockTitle(name), body: FhAdminWords.unblockBody(name),
                     confirm: FhAdminWords.unblock, destructive: false
-                ) { await zone.unblock(b) }
+                ) { await zone.unblock(b, expecting: opened) }
             }
             .buttonStyle(InkOutlineButtonStyle(ink: .primary))
             .disabled(zone.busy)
@@ -378,6 +392,9 @@ struct FhRequestRow: View {
         VStack(alignment: .leading, spacing: 6) {
             if request.waitingHere {
                 FhPlainText(text: FhAdminWords.incoming(request))
+                if let again = FhAdminWords.againLine(request) {
+                    FhMutedLine(text: again)
+                }
                 if let code = request.code {
                     FhMutedLine(text: FhAdminWords.code(code))
                 }
@@ -406,7 +423,7 @@ struct FhRequestRow: View {
                 FhMutedLine(text: FhAdminWords.accepted(request))
             } else {
                 FhMutedLine(text: FhAdminWords.outgoing(request))
-                if request.state == "unsent", let error = request.lastError {
+                if let error = FhAdminWords.outgoingError(request) {
                     FhPlainText(text: error, font: .footnote, colour: Color.fgMuted)
                 }
             }

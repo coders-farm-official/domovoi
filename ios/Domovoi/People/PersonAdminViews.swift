@@ -70,7 +70,8 @@ struct PersonForgetButton: View {
     let sessionCount: Int
     let turnCount: Int
     let zone: PeopleAdminModel
-    let say: @MainActor (String) -> Void
+    /// The line, and whether it is the server's notice (kept up longer).
+    let say: @MainActor (String, Bool) -> Void
     let onForgotten: @MainActor () -> Void
 
     @State private var asking = false
@@ -117,7 +118,7 @@ struct PersonForgetButton: View {
                         asking = false
                         Task { @MainActor in
                             let out = await zone.forget(person)
-                            say(out.said)
+                            say(out.said, out.isNotice)
                             if out.ok { onForgotten() }
                         }
                     }

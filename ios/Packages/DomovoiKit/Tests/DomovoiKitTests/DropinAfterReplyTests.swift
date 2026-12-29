@@ -51,6 +51,27 @@ final class DropinAfterReplyTests: XCTestCase {
         XCTAssertEqual(["enter call@0"], r.log)
     }
 
+    /// A waiter that has not even started (its queue is busy) cannot keep a
+    /// call "waiting" past the cap, counted from the `dropin_start`.
+    func testAWaitingCallStopsCountingAtTheCapEvenIfItsWaiterNeverRan() {
+        let r = Room()
+        r.playing = true
+        r.dropin.start(awaitReady: true, enter: r.enter())  // the wait is queued, never run
+        XCTAssertTrue(r.dropin.waiting)
+        r.clock = DropinAfterReply.capMS - 1
+        XCTAssertTrue(r.dropin.waiting)
+        // At the cap the reader itself opens the call (and says dropin_ready),
+        // so there is no moment of "expired but not entered".
+        XCTAssertEqual([], r.log)
+        r.clock = DropinAfterReply.capMS
+        XCTAssertFalse(r.dropin.waiting)
+        XCTAssertEqual(["enter call@\(DropinAfterReply.capMS)", "dropin_ready@\(DropinAfterReply.capMS)"], r.log)
+        // The late waiter, when it does run, finds the call already open: no
+        // second enter, no second dropin_ready.
+        r.runLaunched()
+        XCTAssertEqual(2, r.log.count)
+    }
+
     func testWithNothingPlayingTheCallOpensAtOnceThenReady() {
         let r = Room()
         r.dropin.start(awaitReady: true, enter: r.enter())

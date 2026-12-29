@@ -94,8 +94,11 @@ public struct PeopleAdminApi: Sendable {
         _ = try await client.raw(method: "PATCH", path: "/api/people/\(id)", body: body, headers: headers, onlyTo: onlyTo)
     }
 
-    public func forget(_ id: Int, headers: [String: String], onlyTo: String) async throws {
-        _ = try await client.raw(method: "DELETE", path: "/api/people/\(id)", headers: headers, onlyTo: onlyTo)
+    /// The answer's body: empty for a `204`, or `{"notice": …}` when the
+    /// server has something to say about their faces.
+    @discardableResult
+    public func forget(_ id: Int, headers: [String: String], onlyTo: String) async throws -> Data {
+        try await client.raw(method: "DELETE", path: "/api/people/\(id)", headers: headers, onlyTo: onlyTo)
     }
 }
 
@@ -128,16 +131,21 @@ public final class PeopleAdminModel {
         }
     }
 
-    public func forget(_ p: Person) async -> (ok: Bool, said: String) {
+    /// Forget someone. Once the server answered: its `notice` when it sent
+    /// one (said until dismissed: `isNotice`), INSTEAD of "forgot … · cascade
+    /// complete", which the dashboard says only when there is none. A failed
+    /// forget says nothing was done.
+    public func forget(_ p: Person) async -> (ok: Bool, said: String, isNotice: Bool) {
         busy = true
         defer { busy = false }
         let api = api
         let id = p.id
         do {
-            try await admin.act { h, srv in try await api.forget(id, headers: h, onlyTo: srv) }
-            return (true, PeopleAdminWords.forgot(p.name))
+            let answer = try await admin.act { h, srv in try await api.forget(id, headers: h, onlyTo: srv) }
+            let line = ForgetSaid.from(answer, usual: PeopleAdminWords.forgot(p.name))
+            return (true, line.text, line.isNotice)
         } catch {
-            return (false, Self.problem("forget", error))
+            return (false, Self.problem("forget", error), false)
         }
     }
 

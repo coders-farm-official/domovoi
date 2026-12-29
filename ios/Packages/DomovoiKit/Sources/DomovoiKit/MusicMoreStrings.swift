@@ -323,6 +323,9 @@ public enum MusicMoreStrings {
     public static let cast = "cast to a room"
     public static func castingTo(_ room: String) -> String { "casting to \(room)" }
 
+    /// The end of a clock whose song has no length: a stream.
+    public static let live = "live"
+
     /// `CastPlanner.refusal(plan)`'s three branches, word for word
     /// (`CastPlan.kt:131-139`).
     public static let castPhoneOnly =

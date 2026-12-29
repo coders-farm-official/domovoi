@@ -28,6 +28,13 @@ struct PhotosView: View {
     /// its own that is never started (it saves no position, and its close is
     /// Photos').
     @State private var feedVideos: VideosModel?
+    /// The old feed's save, handed to the next (a fresh start must not lose one in flight).
+    @State private var keptSaves: SaveToDeviceModel?
+    /// The house the models were built at: a save carried to a rebuilt model is dropped if it moved.
+    @State private var serverBuiltFor: String?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
     @State private var posters: VideoPosterStore?
     @State private var visible = false
 
@@ -45,22 +52,58 @@ struct PhotosView: View {
         Group {
             if let photos { content(photos) } else { ProgressView() }
         }
-        .task {
+        .task(id: model.watchedDeviceID) {
+            // A house switch made while this screen was covered never reached
+            // the visible-only watcher below: the models are told now.
+            if DeviceIDWatch.houseMoved(builtAt: serverBuiltFor, now: model.inputs.serverURL) {
+                photos?.serverChanged()
+                feedVideos?.saves.serverChanged()
+                posters?.serverChanged()
+                serverBuiltFor = model.inputs.serverURL
+            }
+
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
+                keptSaves = feedVideos?.saves
+                if serverBuiltFor != model.inputs.serverURL { keptSaves?.serverChanged() }
+                feedVideos?.stop()
+                feedVideos = nil
+                devicesBuiltFor = model.deviceID
+                serverBuiltFor = model.inputs.serverURL
+            }
+            if serverBuiltFor == nil { serverBuiltFor = model.inputs.serverURL }
             if photos == nil { photos = PhotosModel(container: model.container) }
-            if feedVideos == nil { feedVideos = VideosModel(in: model.container, deviceID: model.deviceID) }
+            if feedVideos == nil { feedVideos = VideosModel(in: model.container, deviceID: model.deviceID, saves: keptSaves) }
             if posters == nil { posters = VideoPosterStore(in: model.container) }
             photos?.setSharedScreen(shared)
             photos?.start()
         }
+        // Some small pictures left (nothing pushes their count): read the
+        // progress again every so often, until they are done or paused.
+        .task(id: photos?.pollsSmallPictures ?? false) {
+            guard photos?.pollsSmallPictures == true else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(SmallPicturesRules.pollSeconds))
+                if Task.isCancelled { break }
+                photos?.understanding.refresh()
+            }
+        }
+        .onChange(of: photos?.said) { _, said in
+            guard said != nil, let text = photos?.takeSaid() else { return }
+            model.showToast(text)
+        }
         .onAppear { visible = true }
         .onDisappear {
             visible = false
+            // No face crop is kept once Photos is left.
+            photos?.thumbs.dropFaces()
             photos?.stop()
         }
         .onChange(of: shared) { _, now in photos?.setSharedScreen(now) }
         .onChange(of: model.inputs.serverURL) { _, _ in
             guard visible else { return }
+            serverBuiltFor = model.inputs.serverURL
             photos?.serverChanged()
+            feedVideos?.saves.serverChanged()
             posters?.serverChanged()
         }
         .sheet(item: Binding(
@@ -196,10 +239,16 @@ struct PhotosView: View {
     @ViewBuilder
     private func timelineList(_ photos: PhotosModel) -> some View {
         if let line = photos.progressLine(admin: adminSignedIn) { PhotoMuted(line) }
+        if photos.showsSmallPictures, let small = photos.smallPictures {
+            smallPictures(small, photos)
+        }
         searchBox(photos)
         if photos.asked.isEmpty {
             PhotoMemoriesStrip(memories: photos.memories, thumbs: photos.thumbs, onOpen: photos.tapped)
-            monthJump(photos)
+            HStack(spacing: 16) {
+                monthJump(photos)
+                sortMenu(photos)
+            }
         }
         PhotoSelectBar(
             selection: photos.selection,
@@ -281,6 +330,48 @@ struct PhotosView: View {
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
     }
 
+    /// "Preparing small pictures: 1,200 of 2,000", and why it waits, with
+    /// Pause (Resume) for an admin: the server refuses anyone else, so the
+    /// button is there only with admin held. The dashboard's words.
+    @ViewBuilder
+    private func smallPictures(_ small: SmallPictures, _ photos: PhotosModel) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                PhotoMuted(SmallPicturesRules.line(small))
+                PhotoMuted(SmallPicturesRules.reason(small))
+            }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text(verbatim: SmallPicturesRules.spoken(small)))
+            if adminHeld && !shared {
+                Button(SmallPicturesRules.buttonLabel(small)) { photos.toggleSmallPictures() }
+                    .buttonStyle(InkOutlineButtonStyle())
+                    .frame(minHeight: 44)
+                    .disabled(photos.smallBusy)
+            }
+        }
+    }
+
+    /// "Order": newest or oldest first, remembered on this phone. Not while
+    /// searching (the best match first).
+    @ViewBuilder
+    private func sortMenu(_ photos: PhotosModel) -> some View {
+        if photos.offersSort {
+            HStack(spacing: 6) {
+                Text(verbatim: PhotosSort.heading).font(.footnote).foregroundStyle(Color.fgMuted)
+                Picker(
+                    PhotosSort.spokenLabel,
+                    selection: Binding(get: { photos.sort }, set: { photos.pick(sort: $0) })
+                ) {
+                    ForEach(PhotosSort.allCases, id: \.self) { Text(verbatim: $0.label).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .tint(Color.brandInk)
+                .frame(minHeight: 44)
+                .accessibilityLabel(Text(verbatim: PhotosSort.spokenLabel))
+            }
+        }
+    }
+
     /// "Jump to": the months that have photos, newest first, and "Newest"
     /// back to the top.
     @ViewBuilder
@@ -337,6 +428,7 @@ struct PhotoFolderPage: View {
     let model: ShellModel
 
     @State private var album: PhotoFolderModel?
+    @State private var albumBuiltFor: String?
 
     var body: some View {
         Group {
@@ -346,7 +438,13 @@ struct PhotoFolderPage: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .task {
+        .task(id: model.watchedDeviceID) {
+            if DeviceIDWatch.moved(builtFor: albumBuiltFor, to: model.deviceID) {
+                // Built under the old id: stopped and built again.
+                album?.stop()
+                album = nil
+                albumBuiltFor = model.deviceID
+            }
             if album == nil { album = PhotoFolderModel(path: path, deviceID: model.deviceID, in: model.container) }
             album?.start()
         }

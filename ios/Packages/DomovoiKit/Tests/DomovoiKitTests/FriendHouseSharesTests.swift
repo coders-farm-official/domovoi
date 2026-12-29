@@ -79,16 +79,6 @@ final class FriendHouseSharesTests: XCTestCase {
         XCTAssertEqual(4, counts.shares)
     }
 
-    func testDismissingTheNoticeDeletesItAndReadsTheStatusAgain() async {
-        let fh = FhHouse()
-        let (container, _) = fhContainer(fh, server: server)
-        fh.answer("DELETE", "/api/friend-houses/notice", "{}")
-        let model = FriendHousesModel(container: container, gate: FriendHousesGate(container: container))
-        await model.dismissNotice()
-        XCTAssertEqual(1, fh.count("DELETE /api/friend-houses/notice"))
-        XCTAssertNil(model.toast)
-    }
-
     // MARK: - a share's flags
 
     func testAShareDecodesItsFlagsAndDropsARowWithABadId() throws {

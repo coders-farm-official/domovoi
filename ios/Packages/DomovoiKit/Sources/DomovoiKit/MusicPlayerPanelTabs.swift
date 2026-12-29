@@ -47,25 +47,43 @@ public enum MusicPlayerPanel {
 
     /// Which panel shows (the web's `playerSheetTab`, minus the Equalizer).
     ///
-    /// - `here`: the tab picked for THIS song. It stays — even Lyrics on a
-    ///   song with none found: the person asked to look.
+    /// - `shown`: the tab this open player has settled on (``settled``). It
+    ///   stays through every song — even Lyrics on a song with none found,
+    ///   which then says so: **skipping a song moves nothing the person did
+    ///   not touch.** (It used to be a tab picked *for one song*, and the
+    ///   next song fell back to a default of its own: Queue, Lyrics, Queue
+    ///   again on every Next, 2026-12-24.)
+    /// - a song that cannot have lyrics at all (radio, a podcast) has no
+    ///   Lyrics tab, so the Queue shows for as long as it plays — and Lyrics
+    ///   is back for the next song that has some;
     /// - else the session's `picked` while it still applies: Hide and Queue
     ///   always do, Lyrics while the song has some (or they are still
     ///   loading);
     /// - else the default: Lyrics when the song has them, otherwise the Queue.
     public static func choose(
-        here: MusicPlayerPanelTab?,
+        shown: MusicPlayerPanelTab?,
         picked: MusicPlayerPanelTab?,
         lyricsTab: Bool,
         lyricsFound: Bool,
         lyricsLoading: Bool
     ) -> MusicPlayerPanelTab {
-        func usable(_ tab: MusicPlayerPanelTab) -> Bool { tab != .lyrics || lyricsTab }
-        if let here, usable(here) { return here }
+        if let shown { return shown == .lyrics && !lyricsTab ? .queue : shown }
         let withLyrics = lyricsTab && (lyricsFound || lyricsLoading)
         if picked == .hide || picked == .queue, let picked { return picked }
         if withLyrics { return .lyrics }
         return .queue
+    }
+
+    /// What the open player holds on to after showing `tab`: what it already
+    /// held, else `tab` once it is an answer. While the first song's lyrics
+    /// are still loading the default is only a guess, so nothing is held yet.
+    public static func settled(
+        shown: MusicPlayerPanelTab?,
+        tab: MusicPlayerPanelTab,
+        lyricsLoading: Bool
+    ) -> MusicPlayerPanelTab? {
+        if let shown { return shown }
+        return lyricsLoading && tab == .lyrics ? nil : tab
     }
 
     /// Whether an answer has words to show: timed lines or plain text
@@ -76,13 +94,33 @@ public enum MusicPlayerPanel {
         default: return false
         }
     }
+}
 
-    /// The song a tab was picked for: the room's track while casting, else
-    /// this phone's entry (`PlayerQueueSheet.kt:114`).
-    public static func songKey(castingTo: String?, lyricsTrackID: Int64?, currentUID: String?) -> String {
-        if castingTo != nil {
-            return "room:\(lyricsTrackID.map(String.init) ?? ""):\(currentUID ?? "")"
-        }
-        return currentUID ?? ""
+/// The panel the open full player is on: what its view holds in `@State`, with
+/// the rules in ``MusicPlayerPanel``.
+public struct MusicPlayerPanelState: Equatable, Sendable {
+
+    public private(set) var shown: MusicPlayerPanelTab?
+
+    public init(shown: MusicPlayerPanelTab? = nil) { self.shown = shown }
+
+    public func tab(
+        picked: MusicPlayerPanelTab?,
+        lyricsTab: Bool,
+        lyricsFound: Bool,
+        lyricsLoading: Bool
+    ) -> MusicPlayerPanelTab {
+        MusicPlayerPanel.choose(
+            shown: shown, picked: picked, lyricsTab: lyricsTab,
+            lyricsFound: lyricsFound, lyricsLoading: lyricsLoading
+        )
+    }
+
+    /// The person tapped a tab: the only thing that moves it.
+    public mutating func pick(_ tab: MusicPlayerPanelTab) { shown = tab }
+
+    /// What was drawn is now the answer (see ``MusicPlayerPanel/settled``).
+    public mutating func settle(on tab: MusicPlayerPanelTab, lyricsLoading: Bool) {
+        shown = MusicPlayerPanel.settled(shown: shown, tab: tab, lyricsLoading: lyricsLoading)
     }
 }
