@@ -7,7 +7,8 @@
   runs the job (the system install), and checks the result parses.
   Ollama listens on the Mac's loopback only; the VM reaches it at
   host.lima.internal. OLLAMA_NUM_PARALLEL: how many requests it answers at
-  once, from the Mac's memory (OllamaParallel). ProcessType Interactive: not throttled as a background
+  once, from the Mac's memory (OllamaParallel). OLLAMA_KV_CACHE_DISK_SIZE 0:
+  conversations are never paged to disk. ProcessType Interactive: not throttled as a background
   job. launchd opens the log files as UserName, so the helper creates them,
   owned by that account, before it bootstraps the job.
 -->
@@ -29,6 +30,7 @@
     <key>OLLAMA_MODELS</key><string>{{OLLAMA_MODELS}}</string>
     <key>HOME</key><string>{{JOB_HOME}}</string>
     <key>OLLAMA_NUM_PARALLEL</key><string>{{OLLAMA_NUM_PARALLEL}}</string>
+    <key>OLLAMA_KV_CACHE_DISK_SIZE</key><string>0</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

@@ -3,6 +3,9 @@
 # to the release docs/LINUX_HOST.md pins, without ever leaving the box
 # without a working Ollama.
 #
+# `ollama-upgrade.sh --restore` only puts the old one back after a swap that
+# was cut short (nothing to download).
+#
 # Run as root by apply-update.sh (reconcile_ollama_release), from the
 # root-owned copy in /usr/local/lib/domovoi-ollama-upgrade: under systemd
 # in a transient unit (domovoi-ollama-upgrade) the update does not wait for.
@@ -52,6 +55,12 @@ fail() {
   printf '%s\n' "$*" >"$STATUS" 2>/dev/null || true
   exit 1
 }
+# A try that got as far as the download leaves nothing big behind.
+fail_clean() {
+  rm -rf -- "${NEW:?}"
+  rm -f -- "${WORK:?}"/*.part
+  fail "$@"
+}
 served() {
   curl -fsS --max-time 5 "$API/api/version" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'
 }
@@ -69,16 +78,27 @@ restore_old() {
   log "the previous Ollama is back"
 }
 
+# Status 75 (try again later) when another run holds it.
+lock() {
+  command -v flock >/dev/null 2>&1 || return 0
+  exec 8>"$WORK/lock"
+  if ! flock -n 8; then log "another upgrade is running"; exit 75; fi
+}
+
 main() {
-  local version=$1 sha=$2 asset=$3 file=${4:-} stamp_v dest got v i free_work free_prefix
+  local version=${1:-} sha=${2:-} asset=${3:-} file=${4:-} stamp_v dest got v i free_work free_prefix need_work
+  local -a check=()
+  if [ "$version" = --restore ]; then
+    install -d -m 0755 "$WORK" "$SIDE"
+    lock
+    restore_old
+    exit 0
+  fi
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ $sha =~ ^[0-9a-f]{64}$ ]] \
     && [[ $asset =~ ^ollama-linux-(amd64|arm64)\.tar\.zst$ ]] \
     || { log "usage: ollama-upgrade.sh VERSION SHA256 ASSET [FILE]"; exit 2; }
   install -d -m 0755 "$WORK" "$SIDE"
-  if command -v flock >/dev/null 2>&1; then
-    exec 8>"$WORK/lock"
-    if ! flock -n 8; then log "another upgrade is running"; exit 0; fi
-  fi
+  lock
   restore_old
   [ -f "$STAMP" ] || fail "Ollama here was not installed by Domovoi, so it was left as it is."
   if [ "$(cat "$STAMP")" = "$version $sha" ]; then
@@ -97,9 +117,21 @@ main() {
   grep -qx 'ExecStart=/usr/local/bin/ollama serve' "$ROOT/etc/systemd/system/$UNIT" 2>/dev/null \
     || fail "There is no Domovoi ollama.service here, so Ollama was left as it is."
   systemctl is-active --quiet "$UNIT" || fail "Ollama is not running, so it was not upgraded; it is tried again at the next update or Restart."
+  # Before 2 GB is fetched: another program on the port stops it anyway.
+  v=$(served) || v=""
+  if [ -n "$v" ] && [ "$v" != "$stamp_v" ]; then
+    rm -rf -- "${NEW:?}"
+    rm -f -- "${WORK:?}"/*.part
+    fail "Another Ollama is using Domovoi's port 11434 (it reports version $v), so Ollama was not upgraded."
+  fi
   free_work=$(df -Pk "$WORK" | awk 'NR==2 {print $4}')
   free_prefix=$(df -Pk "$SIDE" | awk 'NR==2 {print $4}')
-  [ "${free_work:-0}" -ge "$NEED_WORK_KB" ] && [ "${free_prefix:-0}" -ge "$NEED_PREFIX_KB" ] \
+  # On one disk (the usual case) the two add up.
+  need_work=$NEED_WORK_KB
+  if [ "$(df -Pk "$WORK" | awk 'NR==2 {print $1}')" = "$(df -Pk "$SIDE" | awk 'NR==2 {print $1}')" ]; then
+    need_work=$(( NEED_WORK_KB + NEED_PREFIX_KB ))
+  fi
+  [ "${free_work:-0}" -ge "$need_work" ] && [ "${free_prefix:-0}" -ge "$NEED_PREFIX_KB" ] \
     || fail "Not enough free disk space to upgrade Ollama (about $(( (NEED_WORK_KB + NEED_PREFIX_KB) / 1048576 )) GB is needed); Ollama $stamp_v is still running."
 
   # Named by release, so a partial file is never resumed as another's.
@@ -112,7 +144,7 @@ main() {
     # -C - resumes what an earlier run left.
     if ! { [ -f "$dest" ] && [ "$(sha256sum "$dest" | cut -d' ' -f1)" = "$sha" ]; }; then
       got=0
-      curl -fL --retry 5 --retry-delay 5 --connect-timeout 30 --speed-limit 1024 --speed-time 300 -sS -C - \
+      curl -fL --proto '=https' --proto-redir '=https' --max-filesize 4294967296 --retry 5 --retry-delay 5 --connect-timeout 30 --speed-limit 1024 --speed-time 300 -sS -C - \
         -o "$dest" "https://github.com/ollama/ollama/releases/download/v$version/$asset" || got=$?
       # 22 (an HTTP error, "range not satisfiable" too) and 33 (no resume):
       # what is there can't be continued.
@@ -131,22 +163,26 @@ main() {
 
   rm -rf -- "${NEW:?}" "${OLD:?}"
   install -d -m 0755 "$NEW" "$OLD"
-  tar --no-same-owner --zstd -xf "$dest" -C "$NEW" || fail "Ollama $version could not be unpacked (is the disk full?); Ollama $stamp_v is still running."
+  tar --no-same-owner --zstd -xf "$dest" -C "$NEW" || fail_clean "Ollama $version could not be unpacked (is the disk full?); Ollama $stamp_v is still running."
   [ -x "$NEW/bin/ollama" ] && [ -d "$NEW/lib/ollama" ] \
-    || fail "The Ollama $version file does not hold the expected files; Ollama $stamp_v is still running."
-  timeout 120 "$NEW/bin/ollama" --version >/dev/null 2>&1 \
-    || fail "Ollama $version does not run on this computer; Ollama $stamp_v is still running."
+    || fail_clean "The Ollama $version file does not hold the expected files; Ollama $stamp_v is still running."
+  # As Ollama's own account, never as root, where there is one.
+  if [ -z "$ROOT" ] && id -u ollama >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then check=(runuser -u ollama --); fi
+  timeout 120 ${check[@]+"${check[@]}"} "$NEW/bin/ollama" --version >/dev/null 2>&1 \
+    || fail_clean "Ollama $version does not run on this computer; Ollama $stamp_v is still running."
   printf '%s %s\n' "$version" "$sha" >"$NEW/lib/ollama/.domovoi-provision"
 
   # Another program holding the port (the Ollama app on Windows, on WSL)
   # would answer for either one: nothing is swapped then.
   v=$(served) || v=""
   if [ -n "$v" ] && [ "$v" != "$stamp_v" ]; then
-    fail "Another Ollama is using Domovoi's port 11434 (it reports version $v), so Ollama was not upgraded."
+    fail_clean "Another Ollama is using Domovoi's port 11434 (it reports version $v), so Ollama was not upgraded."
   fi
 
   log "switching to Ollama $version (voice answers pause while it restarts)"
   trap restore_old EXIT
+  # On disk before the old one moves, so a power cut finds whole files.
+  sync
   : >"$SWAPPING"
   systemctl stop "$UNIT" || fail "Ollama could not be stopped, so it was not upgraded."
   mv -- "$BIN" "$OLD/ollama"
@@ -160,7 +196,11 @@ main() {
     [ "$v" != "$version" ] || break
     sleep 1
   done
-  [ "$v" = "$version" ] || fail "Ollama $version did not answer; Ollama $stamp_v was put back."
+  if [ "$v" != "$version" ]; then
+    rm -f -- "${WORK:?}"/*.part
+    fail "Ollama $version did not answer; Ollama $stamp_v was put back."
+  fi
+  sync
   rm -f -- "${SWAPPING:?}"
   trap - EXIT
   rm -rf -- "${SIDE:?}" "${dest:?}" "${STATUS:?}"

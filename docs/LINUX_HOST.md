@@ -908,7 +908,8 @@ unpacks it beside the old one, then stops `ollama.service`, swaps the two and
 starts it; if the new one does not answer with its version, the old one is
 put back. A failed try says why on the Version card at the next update or
 Restart, which tries again. From an offline kit the kit's copy is used, in
-the update itself. Under `INTERNET_ACCESS=never` without a kit nothing is
+the update itself (a server still on a release from before this sends no
+Ollama from a kit, so its first move needs internet). Under `INTERNET_ACCESS=never` without a kit nothing is
 downloaded, and the card says so. It never goes back to an older release,
 and an Ollama installed by hand (no stamp), by another unit, or elsewhere
 (`--ollama-url`) is left alone, as is every one with

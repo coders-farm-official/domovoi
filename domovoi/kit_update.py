@@ -64,6 +64,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from domovoi.kit_builder import host
+from domovoi import ollama_engine
 from domovoi.offline_kit import format as fmt
 from domovoi.offline_kit.sshsig import RELEASE_KEY
 
@@ -348,6 +349,9 @@ def plan_need(doc: dict[str, Any], target: tuple[str, str, str]) -> list[dict[st
             why = "phone"
         elif _rooms_file(kind, path) and not kit_rooms.held(path, entry["sha256"], entry["size"]):
             why = "rooms"
+        elif (kind == "ollama-runtime" and path.endswith(f"-linux-{deb_arch}.tar.zst")
+              and ollama_engine.kit_is_newer(comp.get("version") or "")):
+            why = "ollama"
         if why:
             picked.append((first.get(path, 3), path, {"entry": entry, "why": why}))
     # The Windows room Setup is held to the release's signed manifest
@@ -379,7 +383,7 @@ def _disk_needed(need: list[dict[str, Any]]) -> int:
     copy the update unit makes of the packages and images it installs, and
     a copy of the venv when the Python packages change."""
     to_come = sum(n["size"] - _received(n["path"], n["size"], n.get("file")) for n in need)
-    staged = sum(n["size"] for n in need if n["why"] in ("python", "images", "packages", "rooms"))
+    staged = sum(n["size"] for n in need if n["why"] in ("python", "images", "packages", "rooms", "ollama"))
     venv = _venv_bytes() if any(n["why"] == "python" for n in need) else 0
     return to_come + staged + venv + HEADROOM
 
@@ -399,7 +403,7 @@ def _public(state: dict[str, Any] | None) -> dict[str, Any]:
                 files_left=sum(1 for f in files if f["received"] < f["size"]),
                 chunk_max=CHUNK_MAX,
                 sends={w: sum(n["size"] for n in need if n["why"] == w)
-                       for w in ("release", "source", "python", "images", "packages", "phone", "rooms")})
+                       for w in ("release", "source", "python", "images", "packages", "phone", "rooms", "ollama")})
     return {"session": view, "running_version": running_version()}
 
 

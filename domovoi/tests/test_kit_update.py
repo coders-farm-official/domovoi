@@ -186,6 +186,18 @@ def test_the_uploaded_rooms_files_are_joined_and_kept_for_the_update_unit(tmp_pa
     assert (files / "wake/embedding_model.onnx").read_bytes() == b"emb" * 10
 
 
+@pytest.mark.parametrize("newer", [True, False])
+def test_the_kits_ollama_is_sent_only_when_an_update_would_install_it(monkeypatch, newer):
+    from domovoi import ollama_engine
+
+    monkeypatch.setattr(ollama_engine, "kit_is_newer", lambda version: newer and version == "0.40.26")
+    doc = {"components": [{"kind": "ollama-runtime", "name": "ollama", "version": "0.40.26", "files": [
+        {"path": "ollama/ollama-linux-amd64.tar.zst", "size": 3, "sha256": "a" * 64}]}]}
+    monkeypatch.setattr(kit_update, "missing_packages", lambda: [])
+    need = kit_update.plan_need(doc, ("pc-x86_64", "x86_64", "amd64"))
+    assert [n["why"] for n in need] == (["ollama"] if newer else [])
+
+
 def test_added_packages_match_apply_update():
     text = SCRIPT.read_text(encoding="utf-8")
     m = re.search(r"^ADDED_PACKAGES=\(([^)]*)\)", text, re.M)

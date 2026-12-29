@@ -5067,6 +5067,8 @@ do_ollama() {
     tar --zstd -xf "$tarball" -C "$OLLAMA_PREFIX" || die "unpacking $tarball failed"
     [ -x "$OLLAMA_BIN" ] || die "$tarball did not contain bin/ollama"
     printf '%s %s\n' "$OLLAMA_VERSION" "$OLLAMA_SHA256" >"$OLLAMA_STAMP"
+    # A half-done switch the update left is past: this install replaces it.
+    rm -rf -- "${OLLAMA_PREFIX:?}/lib/.domovoi-ollama-upgrade"
     [ "$KEEP_DOWNLOADS" = 1 ] || rm -f "$tarball"
     changed=1
   fi

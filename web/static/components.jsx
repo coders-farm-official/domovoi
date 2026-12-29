@@ -6168,8 +6168,8 @@ const aiEngineWords = (data) => {
     + (engine.remote ? ', on another computer (Domovoi doesn’t update that one)' : '');
   const ships = `This Domovoi ships ${engine.ships}`;
   const note = {
-    'next-update': `${ships}; it is installed at the next update or restart.`,
-    'needs-internet': `${ships}; installing it needs internet access, which is turned off (or an update from an offline kit).`,
+    'next-update': `${ships}; it is installed at the next update, or when you press Restart Domovoi.`,
+    'needs-internet': `${ships}; installing it needs internet access, which is turned off (or a later update from an offline kit).`,
     kept: `${ships}; the newer one here is kept.`,
     'not-managed': `${ships}; an update here doesn’t change this Ollama.`,
     unknown: `${ships}.`,

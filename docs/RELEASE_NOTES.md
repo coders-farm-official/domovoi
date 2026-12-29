@@ -15,7 +15,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   down in the background while everything keeps working, then the AI service
   restarts once (voice answers pause for a minute or so). If the download or
   its check fails, the old one keeps running and the next update or Restart
-  tries again. It needs internet access, or an update from an offline kit; an
+  tries again. This first time it needs internet access: with "No" under
+  Internet, a later update from an offline kit installs it. An
   Ollama you installed yourself is left alone, and a Mac gets it with the Mac
   part of the update. Settings → About & updates and → Models show which version the house
   uses.

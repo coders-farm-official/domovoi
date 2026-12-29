@@ -69,6 +69,13 @@ def _numbers(version: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", version.split("-")[0])[:3])
 
 
+def kit_is_newer(version: str) -> bool:
+    """Whether an offline kit's Ollama ``version`` is one an update here
+    would install: Domovoi's own, and newer than the one installed."""
+    stamp = _lines(STAMP_FILE)
+    return managed() and bool(stamp) and _numbers(version) > _numbers(stamp[0].split(" ")[0])
+
+
 def describe(running: str | None) -> dict[str, Any]:
     """``{"ships", "remote", "installs"}`` for the running ``version``
     (None: not known). Never raises; blocking (files, an address lookup)."""

@@ -3746,20 +3746,12 @@ ollama_pin() {
 # OLLAMA_INSTALLED (the version provision.sh's stamp names).
 ollama_upgrade_due() {
   local stamp=$TEST_ROOT/usr/local/lib/ollama/.domovoi-provision
-  local cut_short=$TEST_ROOT/usr/local/lib/.domovoi-ollama-upgrade
   OLLAMA_INSTALLED=""
   case "$(printf '%s' "$MANAGE_OLLAMA_RELEASE" | tr '[:upper:]' '[:lower:]')" in
     0|false|no|off) return 1 ;;
   esac
   grep -qx 'ExecStart=/usr/local/bin/ollama serve' "$OLLAMA_PARALLEL_UNIT_DIR/ollama.service" 2>/dev/null || return 1
   ollama_pin || return 1
-  # A switch cut short (a power cut) can have left no stamp where it
-  # belongs: the helper puts the old Ollama back first.
-  if [ -e "$cut_short/swapping" ]; then
-    OLLAMA_INSTALLED=$(cut -d' ' -f1 "$cut_short/old/lib/.domovoi-provision" 2>/dev/null) || OLLAMA_INSTALLED=""
-    OLLAMA_INSTALLED=${OLLAMA_INSTALLED:-"the previous one"}
-    return 0
-  fi
   [ -f "$stamp" ] && [ ! -L "$stamp" ] || return 1
   [ "$(cat "$stamp" 2>/dev/null)" != "$PIN_VERSION $PIN_SHA" ] || return 1
   OLLAMA_INSTALLED=$(cut -d' ' -f1 "$stamp")
@@ -3777,11 +3769,25 @@ ollama_upgrade_detach() {
   esac
 }
 
+# A swap cut short (a power cut) is undone whatever else holds: no download
+# is needed, and Ollama may have no binary until it is.
+restore_cut_short_ollama() {
+  local t0 side=$TEST_ROOT/usr/local/lib/.domovoi-ollama-upgrade
+  [ -e "$side/swapping" ] && [ -f "$OLLAMA_UPGRADE_SRC" ] || return 0
+  t0=$(now_ms)
+  if bash "$OLLAMA_UPGRADE_SRC" --restore; then
+    add_step ollama-restore ok "$t0" "a switch of Ollama that was cut short was undone: the previous one is back"
+  else
+    add_step ollama-restore warn "$t0" "a switch of Ollama was cut short and could not be undone (journalctl -u domovoi-update)"
+  fi
+}
+
 # See the header. A step only when an upgrade is due.
 reconcile_ollama_release() {
   local t0 policy kit="" last="" rc=0 tmp
   local -a run=()
   if [ "$(id -u)" != 0 ] && [ -z "$TEST_ROOT" ]; then return 0; fi
+  restore_cut_short_ollama
   ollama_upgrade_due || return 0
   [ -f "$OLLAMA_UPGRADE_SRC" ] || { log "no $OLLAMA_UPGRADE_SRC: Ollama left as it is"; return 0; }
   t0=$(now_ms)
@@ -3796,7 +3802,7 @@ reconcile_ollama_release() {
       return 0
     fi
     if [ "$policy" = never ]; then
-      add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: this Domovoi ships $PIN_VERSION, which is a download, and internet access is turned off (an update from an offline kit installs it)"
+      add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: this Domovoi ships $PIN_VERSION, which is a download, and internet access is turned off (a later update from an offline kit installs it)"
       return 0
     fi
   fi
@@ -3833,7 +3839,9 @@ reconcile_ollama_release() {
   ${run[@]+"${run[@]}"} bash "$OLLAMA_UPGRADE_LIB" "$PIN_VERSION" "$PIN_SHA" "$PIN_ASSET" ${kit:+"$kit"} >"$tmp" 2>&1 || rc=$?
   sed 's/^/    /' "$tmp"
   rm -f "$tmp"
-  if [ "$rc" = 0 ]; then
+  if [ "$rc" = 75 ]; then
+    add_step ollama-upgrade warn "$t0" "another upgrade of Ollama is already running; see the next update or Restart"
+  elif [ "$rc" = 0 ]; then
     add_step ollama-upgrade ok "$t0" "Ollama is now $PIN_VERSION (was $OLLAMA_INSTALLED)"
   else
     last=$(head -n 1 "$OLLAMA_UPGRADE_WORK/status" 2>/dev/null | cut -c1-200) || last=""
@@ -4039,8 +4047,6 @@ offline_stage() {
            wake/silero_vad.onnx wake/hey_jarvis_v0.1.onnx; do
     if as_src test -f "$OFFLINE_SOURCE/$d"; then sub+=("$d"); fi
   done
-  # The kit's Ollama, only when this run will install it.
-  if ollama_upgrade_due && as_src test -f "$OFFLINE_SOURCE/ollama/$PIN_ASSET"; then sub+=("ollama/$PIN_ASSET"); fi
   if [ "${#sub[@]}" -gt 0 ]; then
     if ! { as_src tar -C "$OFFLINE_SOURCE" -cf - -- "${sub[@]}" \
            | tar -C "$OFFLINE_STAGE" -xf - --no-same-owner --no-same-permissions; }; then
@@ -4049,6 +4055,18 @@ offline_stage() {
   fi
   if [ -n "$(find "$OFFLINE_STAGE" ! -type d ! -type f -print -quit)" ]; then
     echo "the offline kit's folder holds something other than files and folders: refused"; return 1
+  fi
+  # The kit's Ollama, only when this run will install it. Without it (no
+  # room for the copy, say) the update goes on and Ollama is left as it is.
+  if ollama_upgrade_due && as_src test -f "$OFFLINE_SOURCE/ollama/$PIN_ASSET"; then
+    if ! { as_src tar -C "$OFFLINE_SOURCE" -cf - -- "ollama/$PIN_ASSET" \
+           | tar -C "$OFFLINE_STAGE" -xf - --no-same-owner --no-same-permissions; } \
+        || [ -L "$OFFLINE_STAGE/ollama/$PIN_ASSET" ] || [ ! -f "$OFFLINE_STAGE/ollama/$PIN_ASSET" ]; then
+      rm -rf -- "${OFFLINE_STAGE:?}/ollama"
+      echo "the kit's Ollama could not be copied; it is left for the next update"
+    else
+      sub+=("ollama/$PIN_ASSET")
+    fi
   fi
   chmod -R u=rwX,go=rX "$OFFLINE_STAGE"
   d=$OFFLINE_STAGE/python/cp314-$(uname -m)

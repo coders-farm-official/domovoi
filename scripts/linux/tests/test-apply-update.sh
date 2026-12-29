@@ -7151,9 +7151,12 @@ case_ollama_release_cut_short_is_undone() {
   mv "$OSROOT/usr/local/bin/ollama" "$side/old/ollama"
   mv "$OSROOT/usr/local/lib/ollama" "$side/old/lib"
   : >"$side/swapping"
-  : >"$STATE/ollama-download-fails"
+  # No download is needed to put the old one back.
+  echo never >"$STATE/internet-policy"
   restart_over_ollama
-  check "step warn" step_is ollama-upgrade warn
+  check "restored" step_is ollama-restore ok
+  check "then says the newer one needs internet" step_is ollama-upgrade warn
+  check "no download" not_called "curl https://github.com/ollama/"
   ollama_is_old
   end_case
 }

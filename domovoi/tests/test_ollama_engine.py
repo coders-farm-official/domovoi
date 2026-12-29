@@ -71,6 +71,13 @@ def test_from_inside_a_mac_s_vm_nobody_is_named(house, monkeypatch):
     assert ollama_engine.describe("0.34.4") == {"ships": "0.40.26", "remote": False, "installs": "unknown"}
 
 
+def test_a_kits_ollama_is_wanted_only_when_newer_than_domovoi_s(house):
+    assert ollama_engine.kit_is_newer("0.40.26")
+    assert not ollama_engine.kit_is_newer("0.34.4")
+    (house / "stamp").unlink()
+    assert not ollama_engine.kit_is_newer("0.40.26")
+
+
 def test_the_pin_shipped_is_the_document_s():
     assert ollama_engine.shipped()
 
@@ -94,7 +101,7 @@ def test_the_words(tmp_path):
     assert proc.returncode == 0, proc.stderr
     old, same, remote, other, older_web = json.loads(proc.stdout)
     assert old["line"] == "AI engine: Ollama 0.34.4"
-    assert old["note"] == "This Domovoi ships 0.40.26; it is installed at the next update or restart."
+    assert old["note"] == "This Domovoi ships 0.40.26; it is installed at the next update, or when you press Restart Domovoi."
     assert same == {"line": "AI engine: Ollama 0.40.26", "note": None}
     assert "(version not known), on another computer" in remote["line"] and remote["note"] is None
     assert "not known" in other["line"] and "Ollama" not in other["line"]

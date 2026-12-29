@@ -1003,7 +1003,7 @@ def _pull_error_words(raw: str) -> str:
         # Only an Ollama Domovoi's own updates move (apply-update.sh).
         if ollama_engine.managed():
             return (head + "this Domovoi uses. Please choose a different model for now: a later "
-                    "Domovoi update brings a newer Ollama, so don't install it by hand.")
+                    "Domovoi update can bring a newer Ollama, so don't install it by hand.")
     return head + "the one this Domovoi uses. Please choose a different model for now."
 
 
