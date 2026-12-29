@@ -890,7 +890,7 @@ public final class ChatModel {
     /// reason rather than a code.
     public var visionRefusal: String? {
         guard visionMissing(models.data) else { return nil }
-        return visionMissingText(models.data?.visionModel)
+        return ChatErrors.visionMissingWords
     }
 
     private func loadMessages(_ id: Int64, resume: Bool = false) {
@@ -1323,6 +1323,16 @@ public final class ChatModel {
     public var offersScope: Bool {
         _ = identityTick
         return !onAway && ChatPrivacyRules.offersScope(adminSignedIn: container.admin.signedIn)
+    }
+
+    /// The line in the filter's place while this phone is not signed in as an
+    /// admin: "Signing in as admin shows all chats in the house", with a way
+    /// to sign in. The session lives in memory only, by design
+    /// (``AdminSession``), so every restart lands here until the person signs
+    /// in again.
+    public var offersScopeSignIn: Bool {
+        _ = identityTick
+        return ChatPrivacyRules.offersScopeSignIn(adminSignedIn: container.admin.signedIn, onAway: onAway)
     }
 
     public func showAllChats(_ all: Bool) {

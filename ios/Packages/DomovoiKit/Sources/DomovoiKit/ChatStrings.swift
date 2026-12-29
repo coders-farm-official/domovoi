@@ -102,6 +102,8 @@ public enum ChatStrings {
 
     /// `ChatHome.kt:393`.
     public static let backToChats = "back to chats"
+    /// A sheet's way out.
+    public static let close = "close"
 
     /// `archivedLabel` (`ChatHome.kt:523`). U+00B7, one space each side.
     public static func archivedLabel(_ count: Int) -> String { "archived · \(count)" }

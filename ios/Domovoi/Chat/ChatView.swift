@@ -382,6 +382,22 @@ struct ChatView: View {
                 Text(ChatPrivacyStrings.scopeAll).tag(true)
             }
             .pickerStyle(.segmented)
+        } else if chat.offersScopeSignIn {
+            // **Where the switch was.** The admin session lives in memory only
+            // (``AdminSession``), so after the app is closed and opened again
+            // the switch used to vanish with nothing to say why (finding 8,
+            // owner's iPhone, 2026-12-28). Say what signing in gives, and
+            // how.
+            VStack(alignment: .leading, spacing: 0) {
+                Text(ChatPrivacyStrings.scopeSignedOutLine)
+                    .font(.footnote)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                HomeLink(ChatPrivacyStrings.scopeSignIn) {
+                    model.openSettingsTab("admin-on-phone")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

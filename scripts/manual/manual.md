@@ -1043,7 +1043,9 @@ see [Chat on the phone](#node:phone-chat).
   shared.
 - **Admins** can read every chat in the house (**All chats in the house**
   above the list), and share or delete any of them, but can't write in
-  another device's private chat.
+  another device's private chat. On an iPhone that isn't signed in as admin
+  (the sign-in is forgotten when the app is closed), the list says that
+  signing in as admin shows all chats, with a link to sign in.
 - **Save to Documents** from a private chat saves a copy to Documents,
   where the household can see it.
 - **Pictures:** the paperclip adds up to 4 to a message (PNG, JPEG, GIF,
@@ -2186,7 +2188,10 @@ chats only ("home server chats show when you're home").
 - **search chats** finds words in titles and messages, in both kinds of
   chat.
 - Long-press a reply to **copy**, **share**, **try again**, see its
-  **details**, or **report this reply**.
+  **details**, or **report this reply**. **details** is the one place the
+  chat names the AI model that answered, and says why it was used (for
+  example, a vision model when pictures were attached). Errors under a reply
+  never name a model.
 - A line saying **earlier messages are beyond what Domovoi can keep in
   mind** marks where the model stops seeing the older part of a long chat.
 - **talk**: **hold to talk**, release to send, slide away to cancel. Up to

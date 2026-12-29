@@ -31,6 +31,10 @@ public enum ChatPrivacyStrings {
     /// The admin's list filter.
     public static let scopeMine = "My chats"
     public static let scopeAll = "All chats in the house"
+    /// Where the filter is when this phone is not signed in as admin: say why
+    /// it isn't there, and where to get it.
+    public static let scopeSignedOutLine = "Signing in as admin shows all chats in the house."
+    public static let scopeSignIn = "Sign in as admin"
     /// Phones only, once: the fully private place, where this build has one.
     public static let trulyPrivateNote = "Want it truly private? Chat with Domovoi on this phone: it never leaves the phone."
     /// Save to Documents from a private chat asks first.
@@ -150,6 +154,43 @@ public enum ChatPrivacyRules {
     /// never sent its admin session and the server sends `owner_name` to
     /// admins only (``ChatCaller``).
     public static func offersScope(adminSignedIn: Bool) -> Bool { adminSignedIn }
+
+    /// The room (points of height the conversation is given, measured from
+    /// the layout, so the keyboard and the safe areas are already out of it)
+    /// below which the privacy band steps aside, and the room it needs to
+    /// come back. The gap is the hysteresis: a keyboard opening and closing
+    /// on a small phone (a 13 mini sits near the line) must not flip the band
+    /// back and forth.
+    public static let bandHideBelow: Double = 360
+    public static let bandShowFrom: Double = 420
+
+    /// Whether the privacy band is drawn, given the conversation's measured
+    /// room and whether it was drawn a moment ago. 0 is "not measured yet":
+    /// drawn.
+    public static func showsBand(room: Double, wasShown: Bool) -> Bool {
+        if room <= 0 { return true }
+        return wasShown ? room >= bandHideBelow : room >= bandShowFrom
+    }
+
+    /// Below this much room the pinned header goes into the scroll instead,
+    /// so the composer always stays on screen (a short phone in landscape,
+    /// keyboard up). It is pinned again only from ``headerPinsFrom``, so a
+    /// rotation or a keyboard animation near the line doesn't flip it.
+    public static let headerScrollsBelow: Double = 300
+    public static let headerPinsFrom: Double = 340
+
+    public static func headerScrolls(room: Double, wasScrolling: Bool = false) -> Bool {
+        if room <= 0 { return false }
+        return wasScrolling ? room < headerPinsFrom : room < headerScrollsBelow
+    }
+
+    /// Whether the list says that signing in as admin shows every chat in
+    /// the house, in the place the filter is: at home, with no admin session.
+    /// (Android draws nothing there; the iPhone said nothing too, and the
+    /// switch simply vanished after a restart: 2026-12-28, finding 8.)
+    public static func offersScopeSignIn(adminSignedIn: Bool, onAway: Bool) -> Bool {
+        !adminSignedIn && !onAway
+    }
 
     /// Whether the list asks for every chat in the house: only an admin may
     /// (the server answers 403 `admin_required` otherwise), so a filter left

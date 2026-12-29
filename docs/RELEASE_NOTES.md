@@ -22,6 +22,22 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   empty after a read that failed before the token existed: it says "Couldn't
   load the names. Try again." and reads again when the token arrives.
 
+* **iPhone: chat fixes from the first phone test** <!-- manual: chat -->
+  (next iPhone app release). The keyboard now closes when you send a message,
+  and a tap or a swipe on the conversation closes it too; the bottom tab bar
+  steps aside while you type. The privacy line and the "Share with household"
+  card no longer cover the first message, and the line wraps instead of
+  ending in "…". No chat screen shows an AI model's name any more, at home
+  or away, on a reply, an error or a picture's answer (only the report you
+  can send about a reply still names it): press and hold a
+  message and choose **details** to see it, with why it was used (chat model,
+  vision model because pictures were attached, or chosen for this message),
+  when it was sent and how long it is. Errors such as "Pictures need a vision
+  model" say what to do without naming the model. VoiceOver users get
+  **details** and **copy** as actions on each message. Without an admin
+  sign-in the chat list now says that signing in as admin shows all chats in
+  the house, with a link to sign in, where the switch used to vanish.
+
 * **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
   (next iPhone app release). A phone set up as a room now tells the house
   whenever its Mute changes, including after the app restarts or reconnects

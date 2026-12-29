@@ -2533,7 +2533,7 @@
        "text": "**Share with household** (the chat's header) lets every phone and browser in the house read it and add to it. Turn it off and the other devices don't see it any more, including anything they wrote in it. Only the device that started a chat, or an admin, can share it, stop sharing it or delete it. On a shared screen (the kitchen tablet) every chat is shared."
       },
       {
-       "text": "**Admins** can read every chat in the house (**All chats in the house** above the list), and share or delete any of them, but can't write in another device's private chat."
+       "text": "**Admins** can read every chat in the house (**All chats in the house** above the list), and share or delete any of them, but can't write in another device's private chat. On an iPhone that isn't signed in as admin (the sign-in is forgotten when the app is closed), the list says that signing in as admin shows all chats, with a link to sign in."
       },
       {
        "text": "**Save to Documents** from a private chat saves a copy to Documents, where the household can see it."
@@ -4798,7 +4798,7 @@
        "text": "**search chats** finds words in titles and messages, in both kinds of chat."
       },
       {
-       "text": "Long-press a reply to **copy**, **share**, **try again**, see its **details**, or **report this reply**."
+       "text": "Long-press a reply to **copy**, **share**, **try again**, see its **details**, or **report this reply**. **details** is the one place the chat names the AI model that answered, and says why it was used (for example, a vision model when pictures were attached). Errors under a reply never name a model."
       },
       {
        "text": "A line saying **earlier messages are beyond what Domovoi can keep in mind** marks where the model stops seeing the older part of a long chat."
