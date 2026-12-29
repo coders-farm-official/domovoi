@@ -6,6 +6,8 @@ import com.domovoi.app.data.TokenVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -93,9 +95,19 @@ class AwayChatCopy(
     private val deleter: (File) -> Boolean = File::delete,
     /** The signed-in person bound to the copy of a server address now (null: nobody). */
     private val person: (String) -> Long? = { null },
+    /** The house names another person than the phone thinks it is: ask whose phone this
+     *  is again (once for each such pair, so a persistent disagreement can't loop). */
+    private val onPersonMismatch: (String) -> Unit = {},
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val wiped = ConcurrentHashMap<String, Int>()
+
+    private val _wipeTicks = MutableStateFlow(0)
+
+    /** Bumped by every [forget], at once: what is on screen from the copy looks again. */
+    val wipeTicks: StateFlow<Int> get() = _wipeTicks
+
+    @Volatile private var askedFor: Pair<Long?, Long?>? = null
 
     /** Houses with a wipe asked for and not applied yet. */
     private val pendingWipe = ConcurrentHashMap.newKeySet<String>()
@@ -155,10 +167,16 @@ class AwayChatCopy(
                 return false
             }
         }
-        if (said != person(clean)) {
+        val bound = person(clean)
+        if (said != bound) {
             forget(clean)
+            if (askedFor != said to bound) {
+                askedFor = said to bound
+                runCatching { onPersonMismatch(clean) }
+            }
             return false
         }
+        askedFor = null
         return saveList(house, list.threads, wipesSeen)
     }
 
@@ -196,6 +214,7 @@ class AwayChatCopy(
     fun forget(house: String) {
         val clean = ServerCredentials.normalize(house)
         wiped.merge(clean, 1, Int::plus)
+        _wipeTicks.value += 1
         pendingWipe.add(clean)
         // At once, too, and without the lock (a plain file delete, no Keystore): a kill before
         // the queued pass must not leave a copy that the same enrolment and person could open.

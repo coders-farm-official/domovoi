@@ -532,4 +532,44 @@ class AwayChatCopyTest {
         assertEquals(AwayListPerson.Person(5), AwayListPerson.merge(AwayListPerson.Person(5), AwayListPerson.Person(5)))
         assertEquals(AwayListPerson.Absent, AwayListPerson.merge(AwayListPerson.Absent, AwayListPerson.Absent))
     }
+
+    @Test fun everyWipeBumpsTheTick() {
+        val c = copy()
+        assertEquals(0, c.wipeTicks.value)
+        c.forget(house)
+        assertEquals(1, c.wipeTicks.value)
+        AwayLinks.onEnrolmentEnded(c::forget)
+        AwayLinks.enrolmentEnded(house)
+        assertTrue(c.wipeTicks.value >= 2)
+    }
+
+    @Test fun aPersonMismatchAsksWhoseThePhoneIsOncePerDisagreement() {
+        val asked = mutableListOf<String>()
+        var bound: Long? = 5L
+        val c = AwayChatCopy(dir, sealer, { tags[it] }, { clock }, { logs += it }, background = { it() },
+            person = { bound }, onPersonMismatch = { asked += it })
+        c.saveList(house, listOf(thread(7)))
+        assertFalse(c.saveListRead(house, fetched(AwayListPerson.Person(6), 7)))
+        assertFalse(c.saveListRead(house, fetched(AwayListPerson.Person(6), 7)))   // still disagreeing: not asked again
+        assertEquals(1, asked.size)
+        // Corrected: matches, saves, and a later disagreement asks again.
+        bound = 6L
+        assertTrue(c.saveListRead(house, fetched(AwayListPerson.Person(6), 7)))
+        bound = 5L
+        assertFalse(c.saveListRead(house, fetched(AwayListPerson.Person(6), 7)))
+        assertEquals(2, asked.size)
+        // Pages that disagree, an older house and a match never ask.
+        assertFalse(c.saveListRead(house, fetched(AwayListPerson.Mixed, 7)))
+        assertEquals(2, asked.size)
+    }
+
+    @Test fun thePagesOfOneReadAreJoinedWithTheirPerson() {
+        val one = AwayListPages().apply { add(page("5", 1, 2, next = "c")); add(page("5", 3)) }.result()
+        assertEquals(3, one.threads.size)
+        assertEquals(AwayListPerson.Person(5), one.person)
+        val partial = AwayListPages().apply { add(page("5", 1, next = "c")); add(page(null, 2)) }.result()
+        assertEquals(AwayListPerson.Mixed, partial.person)
+        assertEquals(AwayListPerson.Absent, AwayListPages().apply { add(page(null, 1)) }.result().person)
+        assertEquals(AwayListPerson.Nobody, AwayListPages().apply { add(page("null", 1, next = "c")); add(page("null", 2)) }.result().person)
+    }
 }

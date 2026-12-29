@@ -383,18 +383,15 @@ class AwayClient(
     /** [listAll] with whose chats the pages say they are (`person_id`; every
      *  page of a 1.6.0 house carries it, and the pages must agree: [AwayListPerson.merge]). */
     suspend fun listPages(archived: Boolean = false, maxPages: Int = 10): AwayChatList {
-        val out = mutableListOf<JsonObject>()
-        var person: AwayListPerson? = null
+        val pages = AwayListPages()
         var cursor: String? = null
         repeat(maxPages) {
             val page = list(archived, cursor)
-            (page["threads"] as? kotlinx.serialization.json.JsonArray)?.forEach { (it as? JsonObject)?.let(out::add) }
-            val said = AwayListPerson.of(page)
-            person = person?.let { AwayListPerson.merge(it, said) } ?: said
+            pages.add(page)
             cursor = (page["next"] as? JsonPrimitive)?.contentOrNull
-            if (cursor == null) return AwayChatList(out, person ?: AwayListPerson.Absent)
+            if (cursor == null) return pages.result()
         }
-        return AwayChatList(out, person ?: AwayListPerson.Absent)
+        return pages.result()
     }
 
     /** `chat.history`: `{thread, messages, more}`, oldest first in the page

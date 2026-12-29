@@ -132,6 +132,8 @@ class AppContainer(context: Context) {
         },
         log = { Log.w("AwayChats", it) },
         person = { prefs.deviceOwnerFor(it)?.id },
+        // The house says another person's chats than this phone thinks it is: ask whose phone this is.
+        onPersonMismatch = { askWhoseAgain() },
     )
 
     /** Admin on this phone (net/AdminSession.kt): the password signs in, the

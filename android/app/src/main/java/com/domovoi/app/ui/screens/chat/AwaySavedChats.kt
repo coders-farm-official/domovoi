@@ -55,3 +55,9 @@ internal fun awayKeptFor(house: String, entry: AwayEntry, chatId: Long?, title: 
         house = house, clientId = entry.clientId!!, text = entry.text, queuedAt = now,
         chatId = chatId, chatTitle = title, writtenAt = entry.writtenAt,
     )
+
+/** A wipe of the saved copy since it was shown ([baseline]: the wipe count then, [now]: now) while
+ *  it is still what shows ([savedShown], and the house's live answer hasn't replaced it:
+ *  [liveLoaded] false): what is on screen from it goes. Once the live answer is there, it stays. */
+internal fun awayDropSavedOnWipe(savedShown: Boolean, liveLoaded: Boolean, baseline: Int, now: Int): Boolean =
+    savedShown && !liveLoaded && now != baseline

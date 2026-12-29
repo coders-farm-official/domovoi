@@ -208,13 +208,25 @@ internal fun rememberAwayChatPlace(): ChatPlace {
     var savedAt by remember { mutableStateOf<Long?>(null) }
     var live by remember { mutableStateOf(false) }
     val houseKey = ServerCredentials.normalize(server)
+    // Wipes of the copy when it was shown: a later one (away chat turned off by the house, another
+    // person's list) takes it off the screen.
+    var savedWipes by remember { mutableIntStateOf(0) }
+    val copyTick by app.awayChats.wipeTicks.collectAsState()
+    LaunchedEffect(copyTick) {
+        if (awayDropSavedOnWipe(savedAt != null, live, savedWipes, app.awayChats.wipes(houseKey))) {
+            threads = emptyList()
+            savedAt = null
+        }
+    }
     LaunchedEffect(enrolled, houseKey) {
         if (!enrolled) {
             savedAt = null
             return@LaunchedEffect
         }
+        val wipesBefore = app.awayChats.wipes(houseKey)
         val saved = withContext(Dispatchers.IO) { runCatching { awaySavedList(app.awayChats.read(houseKey)) }.getOrNull() }
-        if (saved != null && !live && app.prefs.holdsAway(houseKey)) {
+        if (saved != null && !live && app.prefs.holdsAway(houseKey) && app.awayChats.wipes(houseKey) == wipesBefore) {
+            savedWipes = wipesBefore
             threads = saved.threads
             savedAt = saved.savedAt
             loaded = true
@@ -403,6 +415,15 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
     var savedAt by remember { mutableStateOf<Long?>(null) }
     var liveHistory by remember { mutableStateOf(false) }
     val copyWipesAtOpen = remember { app.awayChats.wipes(house) }
+    // A wipe of the copy while it is what shows: the saved lines go and the chat closes (as stale() does).
+    val copyTick by app.awayChats.wipeTicks.collectAsState()
+    LaunchedEffect(copyTick) {
+        if (awayDropSavedOnWipe(savedAt != null, liveHistory, copyWipesAtOpen, app.awayChats.wipes(house))) {
+            entries.removeAll { it.saved }
+            savedAt = null
+            frame.onBack()
+        }
+    }
     // Deleted on this screen: a read still on its way must not bring them back.
     val deletedHere = remember { mutableSetOf<String>() }
     // The last send waiting for its save: the next is queued after it.
@@ -552,7 +573,7 @@ private fun AwayConversation(session: AwaySession, thread: ThreadRow?, frame: Ch
         val saved = withContext(Dispatchers.IO) {
             runCatching { awaySavedEntries(app.awayChats.read(house), id, app.prefs.deviceId) }.getOrNull()
         } ?: return@LaunchedEffect
-        if (liveHistory || stale() || !app.prefs.holdsAway(house)) return@LaunchedEffect
+        if (liveHistory || stale() || !app.prefs.holdsAway(house) || app.awayChats.wipes(house) != copyWipesAtOpen) return@LaunchedEffect
         entries.addAll(0, saved.second)
         savedAt = saved.first
     }

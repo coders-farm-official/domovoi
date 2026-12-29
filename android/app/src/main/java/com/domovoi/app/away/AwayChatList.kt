@@ -45,3 +45,18 @@ sealed interface AwayListPerson {
 class AwayChatList(val threads: List<JsonObject>, val person: AwayListPerson) {
     override fun toString(): String = "AwayChatList(…)"
 }
+
+/** Joins the pages of one `chat.list` read: their threads, and whose they are
+ *  (the pages must agree, [AwayListPerson.merge]). */
+class AwayListPages {
+    private val threads = mutableListOf<JsonObject>()
+    private var person: AwayListPerson? = null
+
+    fun add(page: JsonObject) {
+        (page["threads"] as? kotlinx.serialization.json.JsonArray)?.forEach { (it as? JsonObject)?.let(threads::add) }
+        val said = AwayListPerson.of(page)
+        person = person?.let { AwayListPerson.merge(it, said) } ?: said
+    }
+
+    fun result(): AwayChatList = AwayChatList(threads.toList(), person ?: AwayListPerson.Absent)
+}

@@ -144,4 +144,32 @@ class AwaySavedChatsTest {
         assertEquals(1, tries.size)
         outbox.close()
     }
+
+    @Test fun aWipeTakesTheSavedCopyOffTheScreenUnlessTheLiveAnswerIsThere() {
+        // Showing the copy, a later wipe drops it.
+        assertTrue(awayDropSavedOnWipe(savedShown = true, liveLoaded = false, baseline = 0, now = 1))
+        // No wipe since: it stays.
+        assertFalse(awayDropSavedOnWipe(true, false, 1, 1))
+        // The house's live answer is already on screen: a wipe leaves it.
+        assertFalse(awayDropSavedOnWipe(true, true, 0, 1))
+        // The copy isn't what shows.
+        assertFalse(awayDropSavedOnWipe(false, false, 0, 1))
+    }
+
+    @Test fun theListResetsOnATickWhileTheCopyShows() {
+        val c = savedCopy()
+        val shownAt = c.wipes(house)
+        var threads = awaySavedList(c.read(house))!!.threads
+        var savedAt: Long? = 1L
+        var ticks = c.wipeTicks.value
+        // away_off: the enrolment record stays, nothing reruns, but the wipe ticks.
+        c.forget(house)
+        assertTrue(c.wipeTicks.value != ticks)
+        if (awayDropSavedOnWipe(savedAt != null, false, shownAt, c.wipes(house))) {
+            threads = emptyList()
+            savedAt = null
+        }
+        assertTrue(threads.isEmpty() && savedAt == null)
+        assertNull(awaySavedList(c.read(house)))
+    }
 }
