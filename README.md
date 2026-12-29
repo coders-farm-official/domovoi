@@ -305,7 +305,7 @@ Wi-Fi:
   gives to each room (until it has, or if the server can't download it, a
   satellite wakes on "Hey Jarvis", which older installs keep). You can train
   your own word on your server from the dashboard (it needs 24 GB of
-  memory and a one-time download of about 22 GB), and a satellite that wakes on
+  memory and a one-time download of about 23 GB), and a satellite that wakes on
   the TV or misses you has **Wake sensitivity** and **Wake confirmation**
   in its Settings tab. More in the
   [FAQ](docs/FAQ.md#can-i-rename-the-assistant-or-change-the-wake-word) and

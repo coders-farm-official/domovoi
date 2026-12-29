@@ -980,7 +980,12 @@ class WakeWordTrainer(Worker):
             # ever add a report (never touches the word).
             if wake_word_id in _TEST_QUEUE:
                 _TEST_QUEUE.remove(wake_word_id)
-            await self._test_word(wake_word_id)
+            from domovoi import wake_trainer_setup
+
+            if wake_trainer_setup.busy():
+                request_test(wake_word_id)   # the image may be rebuilding: later
+            else:
+                await self._test_word(wake_word_id)
         else:
             # Surface the tail of the output so the dashboard shows
             # something diagnosable without exposing the full multi-MB log
@@ -1001,8 +1006,12 @@ class WakeWordTrainer(Worker):
 
     async def _test_requested(self) -> int:
         """Run the oldest test the dashboard asked for; 0 when none waits."""
+        from domovoi import wake_trainer_setup
+
         if not _TEST_QUEUE or lifecycle.shutting_down():
             return 0
+        if wake_trainer_setup.busy():
+            return 0   # the image may be rebuilding under us; the test waits
         wake_word_id = _TEST_QUEUE.pop(0)
         await self._test_word(wake_word_id)
         return 1

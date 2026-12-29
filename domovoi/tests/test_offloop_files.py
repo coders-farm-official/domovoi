@@ -1,6 +1,5 @@
-"""File work stays off the event loop (2026-12-25: a stalled disk froze the
-house through the audiobook indexer and through a logged exception's
-traceback). DB-free: a fake session stands in for ``audiobooks``."""
+"""File work stays off the event loop (a stalled disk can freeze the house
+through the audiobook indexer or through a logged exception's traceback). DB-free: a fake session stands in for ``audiobooks``."""
 
 from __future__ import annotations
 

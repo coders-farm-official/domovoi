@@ -517,7 +517,7 @@ Windows bind mounts are dramatically slower for the I/O-heavy feature reads.
 | `mit_rirs/` | HF `davidscripka/MIT_environmental_impulse_responses` (streamed → 270 16 kHz 16-bit WAVs) | 6 MB | `.oww_rirs_complete` | `rir_paths` in `--augment_clips` |
 | `background_clips/` | openWakeWord-resources `fma_sample.zip` + `fsd50k_sample.zip` (Backblaze B2, extracted WAVs) | 1,200 clips, 0.45 GB | `.oww_background_complete` | `background_paths` in `--augment_clips` |
 
-17.9 GB in all. The RIR + background WAVs are **separate** from the feature
+17.9 GB in all (18.1 GB with the false-wake test's speech features). The RIR + background WAVs are **separate** from the feature
 `.npy`'s: the augment stage `os.scandir()`s `rir_paths`/`background_paths`
 for *real WAV files*, so they cannot point at the features dir. Per-run
 synthetic clips + computed features live under `/data/cache/runs/<slug>/`

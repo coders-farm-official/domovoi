@@ -260,8 +260,9 @@ const ChatPrivacy = ({ thread, sharedScreen, onShare }) => {
 
 /* Under the chat list, signed in: whether this person's chats follow them
  * here, and once, where else their new chats show. */
-const CHAT_FOLLOW_ON = (name) => `Chats you make while signed in as ${name} show up wherever you're `
-  + `signed in as ${name}. Chats made without signing in stay on that device.`;
+const CHAT_FOLLOW_ON = (name) => `New chats you type while signed in as ${name} also show on ${name}'s `
+  + 'other confirmed phones and browsers. Older chats, chats made by voice and chats made without '
+  + 'signing in stay where they are.';
 const CHAT_FOLLOW_OFF = (name) => `This browser doesn't show ${name}'s chats from other devices. To change `
   + `that, sign out here, sign in again and ask ${name}'s devices. On ${name}'s page under People that is `
   + '“not me” (press “this is me” first if it is the only button), then “this is me”, and a yes from a phone '

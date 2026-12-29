@@ -52,7 +52,7 @@ into five fields); only strings are replaced by strings.
 A traceback is turned into text here, once, and every handler prints that
 scrubbed text. On the event loop's thread it is made without source lines
 (file, line number and function only): reading them opens and stats source
-files, and a stalled disk then froze the whole house (2026-12-25).
+files, and on a stalled disk that freezes the whole house.
 
 Otherwise pure string work, no I/O. A failure while scrubbing the message or
 arguments leaves them as they were rather than losing the line; a failure

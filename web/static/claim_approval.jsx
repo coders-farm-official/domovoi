@@ -468,11 +468,11 @@ const ClaimApprovalHost = () => {
         const detail = q.kind === 'device_key'
           ? (adminOnly ? 'Only an admin (signed in) can replace a device’s key. Say no if it isn’t you.'
                        : 'To say yes, type the 4-digit code the asking device shows.')
-          : [showsChats ? 'Saying yes lets it see and write in the chats you make while signed in.' : null,
+          : [showsChats ? 'Saying yes lets it see and write in the new chats you type while signed in.' : null,
              // An admin's yes does it only while none of theirs shows their chats.
              !showsChats && q.kind === 'claim' && claimIsAdmin()
                ? 'If none of their phones or browsers shows their chats yet, saying yes lets this one see and '
-                 + 'write in the chats they make while signed in.'
+                 + 'write in the new chats they type while signed in.'
                : null,
              q.match_code ? `It should show the code ${q.match_code}.` : null]
               .filter(Boolean).join(' ') || null;
@@ -813,7 +813,7 @@ const ClaimAdminCard = ({ fire }) => {
             <span style={{ fontSize: 13, color: 'var(--fg)', flex: '1 1 260px' }}>
               {`${q.asker_name} (${q.asker_kind}) asks to ${what(q)}`}
               {q.replaces_key && ` · yes signs out the device called ${q.asker_name} that uses this key now`}
-              {q.kind === 'claim' && ' · yes lets it see and write in the chats they make while signed in, '
+              {q.kind === 'claim' && ' · yes lets it see and write in the new chats they type while signed in, '
                 + 'if the yes comes from a phone or browser of theirs that shows them, or none does yet'}
             </span>
             <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>

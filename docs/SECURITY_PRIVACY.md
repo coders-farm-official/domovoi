@@ -3575,7 +3575,7 @@ and from the system's own state (`domovoi/help_desk`, `/api/help`).
 
 1.5.0, owner decisions 2026-11-25 (design-notes PRIVATE-CHATS.md). A
 home-server chat is **private to the person**: the phone or browser that
-started it, plus, for a chat made while that device's sign-in was
+started it, plus, for a new typed chat made while that device's sign-in was
 confirmed, the person's other confirmed phones and browsers, and the house's
 admins. A chat made with nobody signed in stays on its device. A **Share with
 household** switch shares it with every paired phone and browser, and can
@@ -3673,8 +3673,8 @@ both the web and the core use it):
   client reads its list again.
 ### Chats follow the person
 
-Owner decision 2026-12-28: a chat made while signed in as a person shows
-everywhere that person is signed in. There is no per-person password or PIN,
+Owner decision 2026-12-28: a new chat typed while signed in as a person shows
+wherever that person's sign-in is confirmed. There is no per-person password or PIN,
 so a sign-in has to be **confirmed** before it shows chats from other devices.
 `devices.chats_person_id` (V133) records it and counts only while it equals
 `owner_person_id`. The claim writer (`apply_claim`) sets it when any of

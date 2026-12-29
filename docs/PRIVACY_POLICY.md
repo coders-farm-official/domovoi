@@ -236,10 +236,10 @@ whether the microphone is working.
 
 **Your chats on the server are private to you.** A chat you start
 with your home server (not "Domovoi on this phone") is kept on that server.
-The phone or browser that started it shows it, and, if you were signed in
-there when you made it, so do your other signed-in phones and browsers
-(a sign-in has to be confirmed first; signing out stops it). Other people's
-phones and browsers can't see it. The house's admins can read and delete
+The phone or browser that started it shows it. A new chat you type while your
+sign-in there is confirmed also shows on your other confirmed phones and
+browsers (signing out stops it); older chats and ones made by voice stay where
+they are. Other people's phones and browsers can't see it. The house's admins can read and delete
 every chat on the server (so a parent can see a child's), and can share
 one with the household; they can't write in yours. "Share with household"
 on a chat shares it with every phone and browser in the house, and you can

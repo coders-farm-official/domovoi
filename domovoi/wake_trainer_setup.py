@@ -38,8 +38,8 @@ dashboard, with no shell:
 3. :func:`auto_timeout_sec` sizes the worker's time limit to what the job
    found (``wake_word_train_timeout_sec`` = 0).
 
-One job at a time, never while a word is training (the image would change
-under it), and the worker trains nothing while a job runs.
+One job at a time, never while a word is training or being tested (the
+image would change under it), and the worker trains nothing while a job runs.
 """
 
 from __future__ import annotations
@@ -753,6 +753,7 @@ async def status() -> dict[str, Any]:
             "needs_cpu_confirm", "started_at", "finished_at")},
         "gpu_name": st.get("gpu_name"),
         "training_active": wwt.training_active(),
+        "testing_active": wwt.testing_active(),
         "timeout_sec": train_timeout_sec(),
         "timeout_auto": int(settings.wake_word_train_timeout_sec or 0) <= 0,
         "requirements": req,
@@ -1064,6 +1065,8 @@ async def start(cpu_ok: bool = False, disk_ok: bool = False) -> dict[str, Any]:
         raise Refused("Training is already being set up.")
     if wwt.training_active():
         raise Refused("A wake word is training right now; wait for it to finish.")
+    if wwt.testing_active():
+        raise Refused("A wake word is being tested right now; try again when the test finishes.")
     _STARTING = True
     try:
         return await _start(cpu_ok, disk_ok)
