@@ -14,7 +14,7 @@ it answers 409 ("change it there").
   host, as ``host/…``), never logged.
 * ``/phones/{device_id}`` — a household phone's snapshot of the calendars
   its owner chose to share (device tier, at most once a minute per phone,
-  8 MB; web/backend/middleware.py BODY_LIMITS). One row per (phone,
+  8 MB; transport_guard.CALENDAR_SHARE_BODY_BYTES). One row per (phone,
   calendar), so one phone never overwrites another's. A device id is
   self-asserted, so the phone's first snapshot is handed a calendar key
   and every later PUT or DELETE must carry it (``X-Domovoi-Calendar-Key``,
@@ -36,6 +36,7 @@ from sqlalchemy import text
 
 from domovoi import calendar_feeds, household_time
 from domovoi.admin_auth import require_admin_mutation, require_device, require_device_read
+from domovoi.signin_first import SignInBeforeBodyRoute
 from web.backend.db import session_scope
 from web.backend.schemas import (
     CalendarEvent,
@@ -49,7 +50,9 @@ from web.backend.schemas import (
     PhoneCalendarStored,
 )
 
-router = APIRouter(prefix="/api/calendar", tags=["calendar"])
+# The route class: a phone's snapshot has a raised body limit, so the sign-in
+# is checked before it is read (domovoi/signin_first.py).
+router = APIRouter(prefix="/api/calendar", tags=["calendar"], route_class=SignInBeforeBodyRoute)
 
 # ─── Auth tier (REV-1) ─────────────────────────────────────────────────────
 # Keeping the household calendar is an ordinary household action, so every write here takes the

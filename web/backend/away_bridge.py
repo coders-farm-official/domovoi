@@ -333,7 +333,10 @@ async def _history(viewer: Viewer, request: wire.Request, household: str | None)
     off = {"ai_off": bool(out.get("ai_off")), "ai_off_notice": out.get("ai_off_notice"),
            # 1.6.0: this house answers a lookup card's buttons from away
            # (chat.lookup); an older one leaves the key out.
-           "lookup_cards": True}
+           "lookup_cards": True,
+           # Whose chats this phone sees (as chat.list says it): a kept copy
+           # bound to someone else is dropped.
+           "person_id": viewer.person_id}
     body = {"thread": out["thread"], "messages": page, "more": more, **off}
     while page and _size(body) > MAX_RESP:
         page = page[1:]

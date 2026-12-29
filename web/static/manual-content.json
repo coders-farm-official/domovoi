@@ -6771,6 +6771,10 @@
     },
     {
      "type": "p",
+     "text": "**Upgrade from zip** on a plugin's card puts a newer file over the one you have. A plugin zip can be up to 100 MB, to install or to upgrade."
+    },
+    {
+     "type": "p",
      "text": "A repo on your own server needs an https certificate the house trusts. A home Gitea or NAS with a self-signed certificate can't be used yet: give it a certificate from a public authority, or install the plugin from its zip."
     },
     {

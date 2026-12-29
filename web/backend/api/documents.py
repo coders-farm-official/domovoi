@@ -127,6 +127,7 @@ from domovoi.admin_auth import (
 )
 from domovoi.config import settings as core_settings
 from domovoi.doc_extract import safe
+from domovoi.signin_first import SignInBeforeBodyRoute
 from web.backend.api.csrf_guard import require_requested_with
 from web.backend.api.files_security import (
     assert_storable,
@@ -154,7 +155,7 @@ MEDIA = [Depends(require_device_media)]
 DEVICE = [Depends(require_device)]
 ADMIN = [Depends(require_admin_mutation)]
 
-router = APIRouter(prefix="/api/documents", tags=["documents"])
+router = APIRouter(prefix="/api/documents", tags=["documents"], route_class=SignInBeforeBodyRoute)
 
 
 # ─── File-type views ────────────────────────────────────────────────

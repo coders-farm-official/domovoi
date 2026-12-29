@@ -60,12 +60,13 @@ from domovoi.doc_qa import answer as qa
 from domovoi.doc_qa import calc as qa_calc
 from domovoi.doc_qa import headsup
 from domovoi.doc_qa import notes as qa_notes
+from domovoi.signin_first import SignInBeforeBodyRoute
 from web.backend.api.inline_serve import inert_headers
 from web.backend.db import session_scope
 
 log = logging.getLogger(__name__)
 
-router = APIRouter()
+router = APIRouter(route_class=SignInBeforeBodyRoute)
 
 DOCS_DIR = Path.home() / ".domovoi" / "chat_uploads" / "documents"
 MAX_DOCUMENTS_PER_MESSAGE = 4

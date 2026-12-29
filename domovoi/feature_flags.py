@@ -131,7 +131,7 @@ FLAGS: tuple[Flag, ...] = (
          routes=("GET /api/capabilities/build",)),
     Flag("chats_follow_person",
          "A signed-in person's new chats are listed on their other confirmed devices; threads carry "
-         "follows, device rows chats_follow, chat.list person_id.",
+         "follows, device rows chats_follow, chat.list and chat.history person_id.",
          code=(("domovoi/chat_access.py", "follow_person_id"),
                (_WEB + "devices.py", "chats_follow"),
                ("web/backend/away_bridge.py", 'off["person_id"]'))),

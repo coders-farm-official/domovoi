@@ -32528,7 +32528,23 @@
           "content": {
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/Body_start_private_job_api_chat_doc_jobs_post"
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "contentMediaType": "application/octet-stream",
+                    "title": "File"
+                  },
+                  "question": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "title": "Question",
+                    "default": ""
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "file"
+                ]
               }
             }
           },
@@ -35471,26 +35487,6 @@
           "phone_id"
         ],
         "title": "Body_send_voice_api_chat_threads__thread_id__voice_post"
-      },
-      "Body_start_private_job_api_chat_doc_jobs_post": {
-        "properties": {
-          "file": {
-            "type": "string",
-            "contentMediaType": "application/octet-stream",
-            "title": "File"
-          },
-          "question": {
-            "type": "string",
-            "maxLength": 2000,
-            "title": "Question",
-            "default": ""
-          }
-        },
-        "type": "object",
-        "required": [
-          "file"
-        ],
-        "title": "Body_start_private_job_api_chat_doc_jobs_post"
       },
       "Body_upload_api_chat_uploads_post": {
         "properties": {

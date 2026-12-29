@@ -988,7 +988,7 @@ household device token instead of a caller's credential.
 | `POST /api/plugins/{slug}/check-source` | Admin, fail-closed (core) | — | Proxy of core `POST /v1/plugins/{slug}/check-source` (1.6.0). Needs `X-Requested-With`, like every write. |
 | `POST /api/plugins/sources/check-all` | Admin, fail-closed (core) | — | Proxy of core **Check all** (1.6.0). Needs `X-Requested-With`. |
 | `GET /api/plugins/{slug}/purge-preview` | **Admin (read)** (R7-ROUTE-5: the counts are an activity signal) | — | What uninstall-with-purge would drop: `{schema: "plugin_<slug>", tables: [{table, rows}]}`. |
-| `POST /api/plugins/install` | Admin, fail-closed (core gates) | zip upload or `{"github_url"}` | Proxy to core `POST /v1/plugins/install`, auth forwarded, response verbatim. `503` when the core is down; `413` for a body over 64 MB, refused here rather than buffered (`WEB_PLUGIN_MAX_UPLOAD_BYTES`). |
+| `POST /api/plugins/install` | Admin, fail-closed (core gates) | zip upload or `{"github_url"}` | Proxy to core `POST /v1/plugins/install`, auth forwarded, response verbatim. `503` when the core is down; `413` for a zip over 100 MB (101 MB with its form; `WEB_PLUGIN_MAX_UPLOAD_BYTES` can lower it). The same holds for `POST /api/plugins/{slug}/upgrade`. A body over the ordinary request size is read for an admin only. |
 | `POST /api/plugins/install/{staged_id}/confirm` | Admin, fail-closed (core) | — | Proxy of the confirm phase. |
 | `POST /api/plugins/{slug}/enable` | Admin, fail-closed (core) | — | Proxy. |
 | `POST /api/plugins/{slug}/disable` | Admin, fail-closed (core) | — | Proxy. |
@@ -4155,7 +4155,9 @@ phone's enrolled `noise_pub` as its static key), framed messages with a
 `kind`/`req`/`flags` header, and strict JSON (no duplicate keys, depth at
 most 4, unknown keys refused). The request set is closed: `chat.list`,
 `chat.history` (both also say `ai_off` and `ai_off_notice`, as the home
-thread list and messages do), `chat.send` (text up to 32,000 code points, an optional
+thread list and messages do, and `person_id`: the person the calling phone
+is linked to, or null; a phone drops a kept copy bound to someone else, and
+takes a reply without the key, as from an older house), `chat.send` (text up to 32,000 code points, an optional
 JPEG or WebP picture up to 1 MiB with its sha256, an optional phone admin
 grant counting for that turn only), `chat.stream`, `chat.cancel`,
 `chat.lookup` (1.6.0: `{chat_id, message_id, decision}` with `decision`
