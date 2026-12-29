@@ -399,22 +399,6 @@ class AwayClient(
     suspend fun history(chatId: Long, beforeId: Long? = null): JsonObject =
         single(AwayWire.history(chatId, beforeId)).also(::hearAiOff)
 
-    /** [history] for up to [maxPages] pages (the newest, then older ones while
-     *  the house says there are more), joined, with whose chat the pages say
-     *  it is (`person_id`; the pages must agree: [AwayListPerson.merge]). */
-    suspend fun historyPages(chatId: Long, maxPages: Int = 1): AwayHistoryRead {
-        val pages = AwayHistoryPages()
-        var before: Long? = null
-        repeat(maxPages) {
-            val page = history(chatId, before)
-            pages.add(page)
-            val read = pages.result()
-            before = (read.messages.firstOrNull()?.get("id") as? JsonPrimitive)?.longOrNull
-            if (!read.more || before == null) return read
-        }
-        return pages.result()
-    }
-
     /** `chat.cancel`: whether a running reply was stopped. */
     suspend fun cancel(chatId: Long): Boolean =
         (single(AwayWire.cancel(chatId))["cancelled"] as? JsonPrimitive)?.booleanOrNull == true

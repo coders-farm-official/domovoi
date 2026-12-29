@@ -607,15 +607,15 @@ class AwayChatCopyTest {
         assertEquals(AwayListPerson.Absent, AwayListPerson.of(historyPage(null, 1)))
         assertEquals(AwayListPerson.Nobody, AwayListPerson.of(historyPage("null", 1)))
         assertEquals(AwayListPerson.Person(9), AwayListPerson.of(historyPage("9", 1)))
-        fun joined(vararg p: String?) = AwayHistoryPages().apply { p.forEachIndexed { i, x -> add(historyPage(x, 10L - i, more = i < p.size - 1)) } }.result()
-        assertEquals(AwayListPerson.Person(5), joined("5", "5").person)
-        assertEquals(listOf(9L, 10L), joined("5", "5").messages.map { (it["id"] as kotlinx.serialization.json.JsonPrimitive).content.toLong() })
-        assertEquals(AwayListPerson.Mixed, joined("5", null).person)
-        assertEquals(AwayListPerson.Mixed, joined(null, "5").person)
-        assertEquals(AwayListPerson.Mixed, joined("5", "6").person)
-        assertEquals(AwayListPerson.Mixed, joined("null", "5").person)
-        assertEquals(AwayListPerson.Nobody, joined("null", "null").person)
-        assertEquals(AwayListPerson.Absent, joined(null, null).person)
+        fun joined(vararg p: String?) = AwayHistoryPages().apply { p.forEachIndexed { i, x -> add(historyPage(x, 10L - i, more = i < p.size - 1)) } }
+        assertEquals(AwayListPerson.Person(5), joined("5", "5").person())
+        assertEquals(listOf(9L, 10L), joined("5", "5").messages().map { (it["id"] as kotlinx.serialization.json.JsonPrimitive).content.toLong() })
+        assertEquals(AwayListPerson.Mixed, joined("5", null).person())
+        assertEquals(AwayListPerson.Mixed, joined(null, "5").person())
+        assertEquals(AwayListPerson.Mixed, joined("5", "6").person())
+        assertEquals(AwayListPerson.Mixed, joined("null", "5").person())
+        assertEquals(AwayListPerson.Nobody, joined("null", "null").person())
+        assertEquals(AwayListPerson.Absent, joined(null, null).person())
     }
 
     @Test fun aHistoryForAnotherPersonWipesAndSavesNothing() {
