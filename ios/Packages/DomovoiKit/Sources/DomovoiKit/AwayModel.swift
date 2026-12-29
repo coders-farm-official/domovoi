@@ -948,6 +948,10 @@ public final class AwayModel {
     /// are what make them work; without them the house's copy opens
     /// nothing). Away: `away.leave` (``AwayChatController/leave()``).
     public func turnOff() async {
+        // An explicit off ends a Yes still trying again (a Yes waits up to
+        // about three minutes): it must never turn chat back on afterwards.
+        // Before the busy check, so it holds even while a try is in flight.
+        offerTask?.cancel()
         guard !busy else { return }
         busy = true
         line = nil
