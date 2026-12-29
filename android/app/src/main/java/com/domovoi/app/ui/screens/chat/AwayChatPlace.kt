@@ -221,14 +221,17 @@ internal fun rememberAwayChatPlace(): ChatPlace {
             loaded = next.loaded
         }
     }
-    LaunchedEffect(enrolled, houseKey) {
-        if (!enrolled) {
+    // A shared screen never shows the saved copy (the iPhone's sharedScreenNow() rule). This place is
+    // not reachable there (AppShell's awayChat and listedPlaces both need !shared); this keeps it so.
+    val shared = com.domovoi.app.net.LocalSharedScreen.current
+    LaunchedEffect(enrolled, houseKey, shared) {
+        if (!enrolled || shared) {
             savedAt = null
             return@LaunchedEffect
         }
         val wipesBefore = app.awayChats.wipes(houseKey)
         val saved = withContext(Dispatchers.IO) { runCatching { awaySavedList(app.awayChats.read(houseKey)) }.getOrNull() }
-        if (saved != null && !live && app.prefs.holdsAway(houseKey) && app.awayChats.wipes(houseKey) == wipesBefore) {
+        if (saved != null && awayMayShowSavedList(shared, live, app.prefs.holdsAway(houseKey), wipesBefore, app.awayChats.wipes(houseKey))) {
             savedWipes = wipesBefore
             threads = saved.threads
             savedAt = saved.savedAt
@@ -421,6 +424,7 @@ private fun AwayConversation(
     // was read. Replaced by the house's answer.
     var savedAt by remember { mutableStateOf<Long?>(null) }
     var liveHistory by remember { mutableStateOf(false) }
+    val sharedScreen = com.domovoi.app.net.LocalSharedScreen.current
     val openedFromCopy = remember { fromCopy }
     val copyWipesAtOpen = remember { app.awayChats.wipes(house) }
     // A wipe of the copy while it is what shows: the saved lines go and the chat closes (as stale() does).
@@ -589,7 +593,7 @@ private fun AwayConversation(
         val saved = withContext(Dispatchers.IO) {
             runCatching { awaySavedEntries(app.awayChats.read(house), id, app.prefs.deviceId) }.getOrNull()
         } ?: return@LaunchedEffect
-        if (!awayMaySeedSaved(liveHistory, stale(), app.prefs.holdsAway(house), copyWipesAtOpen, app.awayChats.wipes(house))) return@LaunchedEffect
+        if (!awayMaySeedSaved(liveHistory, stale(), app.prefs.holdsAway(house), copyWipesAtOpen, app.awayChats.wipes(house), sharedScreen)) return@LaunchedEffect
         entries.addAll(0, saved.second)
         savedAt = saved.first
     }
