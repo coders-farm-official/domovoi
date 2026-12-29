@@ -77,7 +77,9 @@ where Ollama runs:
 
 When the two voice models are seen pushing each other off the card
 (domovoi/model_fit.py), Auto goes to 1 at once, where the core restarts
-Ollama, and stays there until a voice model or a window changes.
+Ollama, and stays there until a voice model or a window changes, or for
+:data:`NO_FIT_SEC` (after that the ordinary rules apply, which only go up
+where both fit: whatever filled the card may have gone).
 
 A new number waits for :data:`CONFIRM_CHECKS` checks in a row that agree
 (no flip-flop), and Ollama is restarted at most once every
@@ -657,6 +659,8 @@ UNMANAGED_SLOTS = 4
 #: Re-check every this often; look for a changed setting or model this often.
 CHECK_SEC = 300.0
 WATCH_SEC = 15.0
+#: How long "the voice models don't fit" holds Auto at 1.
+NO_FIT_SEC = 24 * 3600.0
 #: A new number is applied after this many checks in a row agree.
 CONFIRM_CHECKS = 2
 #: How long the apply waits for a quiet moment before trying again later;
@@ -992,7 +996,7 @@ class Headroom:
         self._task: asyncio.Task | None = None
         self._wake = asyncio.Event()
         #: The models and windows that were seen not to fit (model_fit).
-        self._no_fit: tuple[Any, ...] | None = None
+        self._no_fit: tuple[tuple[Any, ...], float] | None = None
         self._recheck = False
 
     def recheck(self) -> None:
@@ -1041,8 +1045,9 @@ class Headroom:
         if md == "auto" and known is not None and self.managed:
             fit_sig = sig[1:5]  # both models and both windows
             if await model_fit.confirmed():
-                self._no_fit = fit_sig
-            if self._no_fit == fit_sig:
+                self._no_fit = (fit_sig, time.monotonic())
+            held = self._no_fit
+            if held and held[0] == fit_sig and time.monotonic() - held[1] < NO_FIT_SEC:
                 d = Decision(1, "models_dont_fit",
                              "1 at a time: the graphics card can't hold both voice models with more")
         self.decision = d

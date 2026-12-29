@@ -339,16 +339,20 @@ def test_a_card_that_cant_hold_both_voice_models_answers_one_at_a_time(tmp_path)
 
 
 @requires_bash
-@pytest.mark.parametrize("usable, env_file, current, creating, small", [
-    (8704, False, "", False, True),        # a new install, 10 GB card
-    (10752, False, "", False, False),      # a new install, 12 GB card: both fit
-    ("", False, "", False, False),         # no card
-    (2000, False, "", False, False),       # a card too small to matter
-    (8704, True, "std", False, False),     # an existing house keeps its model
-    (8704, True, "std", True, True),       # the .env this run is writing
-    (8704, True, "floor", False, True),    # and keeps the small one on a re-run
+@pytest.mark.parametrize("usable, env_file, current, creating, mark, small", [
+    (8704, False, "", False, False, True),     # a new install, 10 GB card
+    (10752, False, "", False, False, False),   # a new install, 12 GB card: both fit
+    ("", False, "", False, False, False),      # no card
+    (2000, False, "", False, False, False),    # a card too small to matter
+    (8704, True, "std", False, False, False),  # an existing house keeps its model
+    (8704, True, "floor", False, False, False),  # one it chose itself isn't ours
+    (8704, True, "std", True, False, True),    # the .env this run is writing
+    (8704, True, "floor", False, True, True),  # our choice stays on a re-run
+    ("", True, "floor", False, True, True),    # ... with nvidia-smi silent
+    (20000, True, "floor", False, True, True),  # ... or a bigger card
+    (8704, True, "std", False, True, False),   # the household picked the standard one
 ])
-def test_only_a_new_install_takes_the_smaller_router(tmp_path, usable, env_file, current, creating, small):
+def test_only_a_new_install_takes_the_smaller_router(tmp_path, usable, env_file, current, creating, mark, small):
     script = SCRIPT.read_text(encoding="utf-8")
     fns = script[script.index("router_small() {"):script.index("tier_tool_digest() {")]
     if env_file:
@@ -356,10 +360,13 @@ def test_only_a_new_install_takes_the_smaller_router(tmp_path, usable, env_file,
         (tmp_path / "domovoi" / ".env").write_text("", encoding="utf-8")
     if creating:
         (tmp_path / "creating").write_text("", encoding="utf-8")
+    if mark:
+        (tmp_path / "mark").write_text("", encoding="utf-8")
     prog = (
         "set -euo pipefail\n"
         "declare -A M=([tier_floor_tool_model]=floor [tier_standard_tool_model]=std)\n"
-        f"TIER=auto; TIER_EFF=standard; CHECKOUT='{tmp_path.as_posix()}'; ENV_CREATING='{(tmp_path / 'creating').as_posix()}'\n"
+        f"TIER=auto; TIER_EFF=standard; CHECKOUT='{tmp_path.as_posix()}'\n"
+        f"ENV_CREATING='{(tmp_path / 'creating').as_posix()}'; ROUTER_SMALL_MARK='{(tmp_path / 'mark').as_posix()}'\n"
         "OLLAMA_GPU_USED_MIN_MIB=4096; OLLAMA_GPU_VOICE_WEIGHTS_MIB=7400\n"
         "kit() { return 1; }\n"
         f"ollama_smi_usable_mib() {{ printf '%s' '{usable}'; }}\n"

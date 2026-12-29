@@ -582,6 +582,8 @@ UNITS_CHANGED_FILE=$STATE_DIR/units-changed
 ENV_RECORD=$STATE_DIR/env-written
 ENV_STAMP=$STATE_DIR/env-stamp
 ENV_CREATING=$STATE_DIR/env-creating
+# A new install took the smaller routing model for its card (router_small).
+ROUTER_SMALL_MARK=$STATE_DIR/router-small
 # Present while the podcast episodes could not be moved into their Windows
 # folder (move_podcasts): the env step then runs again on the next run.
 PODCASTS_HELD=$STATE_DIR/podcasts-move-held
@@ -1812,19 +1814,23 @@ resolve_tier() {
 }
 # Whether this install takes the floor tier's smaller routing model on the
 # standard tier: its NVIDIA card can't hold the standard one beside the Q&A
-# model, so the two would reload on every turn. A new install only (no .env
-# yet, or one this script is still writing), or one that already has it: a
-# house's own model is never switched by a re-run. --tier and an offline
-# kit are left as asked.
+# model, so the two would reload on every turn. Decided from the card only
+# for a new install (no .env yet, or one this script is still writing), and
+# remembered (ROUTER_SMALL_MARK, do_env): a later run keeps it whatever
+# nvidia-smi says then, until the household picks the standard one. A
+# house without the mark is never touched. --tier and an offline kit are
+# left as asked.
 router_small() {
-  local card cur
-  [ "$TIER" = auto ] && [ "$TIER_EFF" = standard ] && ! kit || return 1
-  card=$(ollama_smi_usable_mib)
-  [ -n "$card" ] && [ "$card" -ge "$OLLAMA_GPU_USED_MIN_MIB" ] \
-    && [ "$card" -lt $(( OLLAMA_GPU_VOICE_WEIGHTS_MIB + $(ollama_slot_mib) )) ] || return 1
-  [ ! -f "$CHECKOUT/domovoi/.env" ] || [ -f "$ENV_CREATING" ] && return 0
-  cur=$(dotenv_get OLLAMA_TOOL_MODEL)
-  [ "$cur" = "${M[tier_floor_tool_model]}" ]
+  local card
+  if [ ! -f "$CHECKOUT/domovoi/.env" ] || [ -f "$ENV_CREATING" ]; then
+    [ "$TIER" = auto ] && [ "$TIER_EFF" = standard ] && ! kit || return 1
+    card=$(ollama_smi_usable_mib)
+    [ -n "$card" ] && [ "$card" -ge "$OLLAMA_GPU_USED_MIN_MIB" ] \
+      && [ "$card" -lt $(( OLLAMA_GPU_VOICE_WEIGHTS_MIB + $(ollama_slot_mib) )) ]
+    return
+  fi
+  [ -f "$ROUTER_SMALL_MARK" ] && [ "$TIER_EFF" = standard ] \
+    && [ "$(dotenv_get OLLAMA_TOOL_MODEL)" != "${M[tier_standard_tool_model]}" ]
 }
 tool_tier() { if router_small; then echo floor; else echo "$TIER_EFF"; fi; }
 tier_tool() { printf '%s' "${M[tier_$(tool_tier)_tool_model]}"; }
@@ -4512,6 +4518,7 @@ do_env() {
     [ -n "$line" ] || continue
     k=${line%%=*}; want[$k]=${line#*=}; order+=("$k")
   done < <(env_keys)
+  if router_small; then : >"$ROUTER_SMALL_MARK"; fi
   out=$(env_py "$PY_ENV_READ" PROVISION_ENV_NAMES="${ENV_MANAGED_KEYS[*]} ${order[*]}") || die "reading domovoi/.env failed"
   while IFS= read -r line; do
     [ -n "$line" ] || continue

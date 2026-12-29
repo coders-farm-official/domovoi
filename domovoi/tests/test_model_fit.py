@@ -137,6 +137,27 @@ async def test_a_card_with_plain_room_for_both_is_left_alone(house, monkeypatch,
     assert await model_fit.confirmed() is said
 
 
+async def test_answers_at_once_is_only_offered_when_it_is_higher(house, monkeypatch) -> None:
+    for _ in range(3):
+        _turn(house)
+
+    async def no_smaller():
+        return None
+
+    monkeypatch.setattr(model_fit, "_smaller_router", no_smaller)
+    model_slots.HEADROOM.managed, model_slots.HEADROOM.server_slots = True, 3
+    for mode, said in (("2", {"action": "one_at_a_time"}), ("1", None)):
+        monkeypatch.setattr(settings, "ollama_parallel", mode)
+        assert await model_fit.advice() == said
+
+
+def test_a_window_change_starts_over(house, monkeypatch) -> None:
+    for _ in range(3):
+        _turn(house)
+    monkeypatch.setattr(settings, "ollama_tool_num_ctx", 4096)
+    assert not model_fit.thrashing()
+
+
 def test_changing_a_model_starts_over(house, monkeypatch) -> None:
     for _ in range(3):
         _turn(house)
@@ -211,6 +232,10 @@ async def test_three_turns_are_noticed_fixed_and_said_once(house, helper, monkey
     model_fit.restarted()
     await head.check(_m(server_slots=1, loaded={}, mem_total_mib=128 * GIB, mem_available_mib=90 * GIB))
     assert head.decision.slots == 1 and head.target == 1
+    # A day on, the ordinary rules decide again.
+    head._no_fit = (head._no_fit[0], head._no_fit[1] - model_slots.NO_FIT_SEC - 1)
+    await head.check(_m(server_slots=1, loaded={}, mem_total_mib=128 * GIB, mem_available_mib=90 * GIB))
+    assert head.decision.reason != "models_dont_fit"
 
 
 async def test_the_house_check_offers_the_smaller_router(house, monkeypatch) -> None:

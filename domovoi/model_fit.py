@@ -51,7 +51,7 @@ SMALL_WINDOW_MIB = 1200
 
 class _State:
     def __init__(self) -> None:
-        self.models: tuple[str, str] = ("", "")
+        self.models: tuple[Any, ...] = ("", "")  # tool, qa, their windows
         self.used: dict[str, tuple[float, float, int]] = {}  # key -> (when, window, nth)
         self.uses = 0
         self.on_card: dict[str, int] = {}                 # key -> MiB on the card
@@ -87,9 +87,10 @@ def _keys() -> tuple[str, str] | None:
     tool, qa = _model_key(settings.ollama_tool_model), _model_key(settings.ollama_model)
     if not tool or not qa or tool == qa:
         return None
-    if _STATE.models != (tool, qa):
+    watched = (tool, qa, settings.ollama_tool_num_ctx, settings.ollama_num_ctx)
+    if _STATE.models != watched:
         reset()
-        _STATE.models = (tool, qa)
+        _STATE.models = watched
     return tool, qa
 
 
@@ -169,7 +170,12 @@ def thrashing() -> bool:
 
 
 async def gpu_total_mib() -> int | None:
-    """All the NVIDIA cards' memory, None when it can't be read."""
+    """All the NVIDIA cards' memory, None when it can't be read, or when
+    Ollama runs on another machine (its cards aren't these)."""
+    from domovoi import model_slots
+
+    if not model_slots.ollama_is_local():
+        return None
     try:
         from domovoi.handlers.homelab import _query_gpus
 
@@ -184,7 +190,7 @@ async def confirmed() -> bool:
     if not thrashing():
         return False
     total = await gpu_total_mib()
-    sizes = [_STATE.on_card.get(k) for k in _STATE.models]
+    sizes = [_STATE.on_card.get(k) for k in _STATE.models[:2]]
     return not (total and all(sizes) and sum(sizes) + FIT_MARGIN_MIB <= total)
 
 
@@ -221,15 +227,17 @@ async def advice() -> dict[str, Any] | None:
 
     ``action``: ``switching`` (Domovoi is lowering "Answers at once" itself),
     ``one_at_a_time`` (it was set higher by hand) or ``small_model``."""
-    if not await confirmed():
+    from domovoi import ai_features
+
+    if ai_features.turned_off() or not await confirmed():
         return None
     from domovoi import model_slots
 
     head = model_slots.HEADROOM
     mode = model_slots.mode()
     if head.managed and (head.server_slots or 1) > 1:
-        if mode != "auto":
+        if mode in ("2", "3"):
             return {"action": "one_at_a_time"}
-        if not head.error:
+        if mode == "auto" and not head.error:
             return {"action": "switching"}
     return await _smaller_router()
