@@ -1151,7 +1151,8 @@ by voice (a chat you start with the mic stays on that device).
   your house may not appear after you switch to another house; send it
   again once you're connected.
 
-- "Pictures need the vision model": an admin can install it in [Settings
+- "Pictures can't be read here yet" (an admin, or the app, may say
+  "Pictures need the vision model"): an admin can install it in [Settings
   → Chat & AI → Models](#settings/models).
 - Chat says "AI is off on this house" (an older app may still say "chat
   is off"): AI chat and questions are off for your home, and typed house
@@ -3382,7 +3383,7 @@ off](#node:ai-off).
   command words Domovoi gives speech recognition as a hint came back on
   their own. That is dropped when the room was quiet; if it still happens, an admin can set
   `STT_NAME_HINTS_ENABLED=false` (see `.env.example`) and restart.
-- **Chat says pictures need the vision model**: [Models](#node:models).
+- **Chat says pictures can't be read here**, or need the vision model: [Models](#node:models).
 - **App, from away: "getting ready", "isn't answering" or "May have been
   sent"**: see [Chat](#node:chat), under "If something's wrong".
 - **Something is greyed with "needs internet"**, or Chat can't look

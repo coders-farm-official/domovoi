@@ -196,9 +196,9 @@ FAILURES = {
                              "more; if it keeps happening, use Report a problem.",
     limits.CODE_FAILED: "Something went wrong while watching it. Attach it again to try once more.",
     limits.CODE_UNREADABLE: limits.UNREADABLE,
-    "vision_model_missing": "Looking at the pictures needs the vision model, which isn't installed. An admin adds "
-                            "it in Settings → Chat & AI → Models.",
-    "model_missing": "Writing the summary needs the chat model, which isn't installed. An admin adds it in "
+    "vision_model_missing": "Videos can't be watched here yet. An admin can turn this on in "
+                            "Settings → Chat & AI → Models.",
+    "model_missing": "A summary can't be written here yet. An admin can fix this in "
                      "Settings → Chat & AI → Models.",
     "model_unreachable": "Domovoi couldn't reach Ollama, the service that runs its models. Restarting the "
                          "server usually brings it back.",

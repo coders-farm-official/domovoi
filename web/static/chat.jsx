@@ -145,7 +145,7 @@ const ChatModelsLink = () => (
  * link for an admin when a model is the fix; an error the server never
  * coded (the browser's own, "Failed to fetch") stays a small red line. */
 const ChatReplyError = ({ m, admin }) => {
-  const err = ChatDetails.errorView(m);
+  const err = ChatDetails.errorView(m, admin);
   if (!err) return null;
   if (!err.code) {
     return (
@@ -170,7 +170,7 @@ const ChatPictureNote = ({ model, admin, onClose }) => (
     <div className="chat-note-row">
       <Icon name="image-off" size={14}/>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div>{ChatDetails.visionMissingText(model)}</div>
+        <div>{ChatDetails.visionMissingText(model, admin)}</div>
         <div className="chat-note-sub">{ChatDetails.ACCEPTS}</div>
         {admin && <ChatModelsLink/>}
       </div>
@@ -1329,7 +1329,7 @@ const ChatPageMain = ({ ai = true }) => {
   const clip = (
     <IconButton name="paperclip"
                 title={visionMissing
-                  ? "attach documents (pictures need the vision model, which isn't installed)"
+                  ? "attach documents (pictures can't be read here yet: an admin can turn this on in Settings → Chat & AI → Models)"
                   : videoOffered ? 'attach pictures or documents (up to 4 of each), or one short video'
                     : 'attach pictures or documents (up to 4 of each)'}
                 aria-label="attach pictures or documents"
@@ -1442,7 +1442,7 @@ const ChatPageMain = ({ ai = true }) => {
             </React.Fragment>
           ) : threadId == null && messages.length === 0 ? (
             <Empty glyph="sleeping" title="ask anything"
-                   sub="chats run on your own hardware — attach a document to ask about it, or an image for the vision model"
+                   sub={`chats run on your own hardware — attach a document${visionMissing ? '' : ' or a picture'} to ask about it`}
                    action={narrow && threads.length > 0
                      ? <Button icon="panel-left-open" onClick={() => setRailOpen(true)}>
                          your chats ({threads.length})
