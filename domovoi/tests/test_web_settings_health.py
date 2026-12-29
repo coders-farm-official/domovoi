@@ -347,7 +347,33 @@ API_FROZE = {**API_GREEN, "GET /api/satellites": [room("kitchen")], "GET /api/ho
 _HOUSEHOLD_AUTH = ("globalThis.Auth = { status: { setup_complete: true }, subscribe: () => () => {},"
                    " isLoggedIn: () => false, isPaired: () => true, headers: () => ({}) };")
 
+_GUEST_AUTH = ("globalThis.Auth = { status: { setup_complete: true }, subscribe: () => () => {},"
+               " isLoggedIn: () => false, isPaired: () => false, headers: () => ({}) };")
+
+# Two things only the server's sentence counts for a household member: no
+# row of the page says them (the disk row is the admin's).
+HOUSE_UNLISTED = {"ok": False, "attention": 2, "audience": "open",
+                  "summary": "Two things need attention: the server's disk is almost full and some answers start slowly.",
+                  "checks": [
+                      {"key": "disk", "label": "disk space", "tone": "warn", "text": "the server's disk is almost full",
+                       "fix": "#settings/models", "fix_label": "models"},
+                      {"key": "voice_models", "label": "voice models", "tone": "warn",
+                       "text": "some answers start slowly; an admin can fix it"},
+                      {"key": "rooms", "label": "rooms", "tone": "ok", "text": "the room is online"}]}
+
 SCENARIOS: dict[str, dict] = {
+    "panel_guest": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "setup": _GUEST_AUTH, "script": _PANEL,
+        "api": {**API_GREEN, "GET /api/acquisitions?status=pending&limit=100":
+                {"__error": {"status": 401, "message": "401"}}},
+    },
+    "unlisted_household": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "setup": _HOUSEHOLD_AUTH,
+        "api": {**API_GREEN, "GET /api/satellites": [room("kitchen")], "GET /api/house-check": HOUSE_UNLISTED},
+        "script": _PANEL,
+    },
     "froze_admin": {
         "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
         "api": API_FROZE, "script": _PANEL,
@@ -794,6 +820,36 @@ def test_a_household_member_in_an_admins_only_house_sees_no_details(driven) -> N
     for admin_read in ("/api/config/version", "/api/models/hardware", "/api/config/internet",
                        "/api/satellites/approvals", "/api/models/memory"):
         assert admin_read not in o["fetched"], admin_read
+
+
+def test_signed_out_the_hint_reads_as_what_an_admin_checks(driven) -> None:
+    """"... and rooms waiting for approval" read as if some were waiting."""
+    o = driven["unlisted_household"]
+    text = " ".join(o["text"].split())
+    assert ("sign in as the admin to also check for updates, disk space, memory, and whether any rooms"
+            " are waiting for approval") in text
+    assert "sign in as the admin" not in driven["panel_admin"]["text"]
+
+
+def test_a_browser_that_cant_read_the_rooms_says_sign_in_to_check(driven) -> None:
+    o = driven["panel_guest"]
+    rows = dict(o["rows"])
+    for key in ("rooms", "offline", "waiting", "kiosk", "acq"):
+        assert rows[key] == "idle", key
+    assert "sign in to check" in o["text"] and "not checked yet" not in o["text"]
+    assert "couldn’t check" not in o["text"]
+    assert "/api/satellites" not in o["fetched"] and "/api/house-check" not in o["fetched"]
+    assert "approvals" not in rows and "disk" not in rows
+
+
+def test_every_thing_the_header_counts_has_a_row(driven) -> None:
+    o = driven["unlisted_household"]
+    rows = dict(o["rows"])
+    assert o["summary"] == 2
+    assert rows["house-disk"] == "warn" and rows["house-voice_models"] == "warn"
+    assert "house-rooms" not in rows and "disk" not in rows
+    # Nothing an admin's: no numbers, and no link to a page to free space on.
+    assert "% full" not in o["text"] and "open models" not in o["text"]
 
 
 def test_the_banner_and_the_old_containers_address_open_health() -> None:
