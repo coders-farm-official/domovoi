@@ -3776,9 +3776,123 @@ const WAKE_TEST_SENSITIVITIES = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
 const _wakeCellStyle = { padding: '3px 10px 3px 0', fontSize: 12, textAlign: 'left',
                          borderBottom: '1px solid var(--border-soft)' };
 
+/* "All test voices": one line a test clip, with the few clips that were
+ * kept to listen to. Read only when opened. */
+const WAKE_VOICES_STEP = 100;
+
+const WakeTestVoices = ({ w, fire }) => {
+  const { data, error } = useApiObject(`/api/wake-words/${w.id}/test?all_voices=true`,
+    { quiet: true, refetchOnAuth: true, eventTypes: ['wake_words.changed'] });
+  const [missedOnly, setMissedOnly] = React.useState(true);
+  const [kind, setKind] = React.useState('');
+  const [level, setLevel] = React.useState('');
+  const [noise, setNoise] = React.useState('');
+  const [shown, setShown] = React.useState(WAKE_VOICES_STEP);
+  const [playing, setPlaying] = React.useState(null);
+  const audioRef = React.useRef(null);
+  React.useEffect(() => () => {
+    if (audioRef.current) audioRef.current.pause();
+    audioRef.current = null;               // a clip still loading isn't a failure
+  }, []);
+  const all = data && data.all_voices;
+  if (!all) {
+    return (
+      <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+        {error || data ? 'The test voices couldn’t be loaded.' : 'loading…'}
+      </div>
+    );
+  }
+  const kept = {};
+  all.samples.forEach((s) => { kept[`${s.voice}:${s.cond}`] = s.name; });
+  const rows = [];
+  all.voices.forEach((v) => {
+    all.conditions.forEach((c, i) => {
+      if (missedOnly && v.woke[i]) return;
+      if (kind && v.type !== kind) return;
+      if (level && c.level !== level) return;
+      if (noise && c.noise !== noise) return;
+      rows.push({ key: `${v.voice}:${i}`, woke: v.woke[i], sample: kept[`${v.voice}:${i}`],
+                  text: `${v.type === 'f' ? 'Woman' : 'Man'}, voice ${v.voice} · ${c.words}`
+                    + `${v.echo[i] ? ' · room echo' : ''} · ${v.woke[i] ? 'woke' : 'missed'}` });
+    });
+  });
+  // Clips that can be heard first.
+  rows.sort((a, b) => (b.sample ? 1 : 0) - (a.sample ? 1 : 0));
+  const play = (name) => {
+    if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
+    if (playing === name) { setPlaying(null); return; }
+    const a = new Audio(withDeviceToken(
+      `${API_BASE}/api/wake-words/${w.id}/test/samples/${encodeURIComponent(name)}/audio`));
+    audioRef.current = a;
+    setPlaying(name);
+    // A clip stopped or swapped for another isn't a failure.
+    const done = (failed) => {
+      if (audioRef.current !== a) return;
+      audioRef.current = null;
+      setPlaying(null);
+      if (failed) fire('playback failed');
+    };
+    a.onended = () => done(false);
+    a.onerror = () => done(true);
+    a.play().catch(() => done(true));
+  };
+  const pick = (label, value, set, options) => (
+    <select value={value} aria-label={label} style={_wakeFieldStyle}
+            onChange={(e) => { set(e.target.value); setShown(WAKE_VOICES_STEP); }}>
+      {options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+    </select>
+  );
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <input type="checkbox" checked={missedOnly}
+                 onChange={(e) => { setMissedOnly(e.target.checked); setShown(WAKE_VOICES_STEP); }}/>
+          missed only
+        </label>
+        {pick('voices', kind, setKind,
+              [['', 'all voices'], ['f', 'women’s voices'], ['m', 'men’s voices']])}
+        {pick('loudness', level, setLevel,
+              [['', 'any loudness'], ['normal', 'normal voice'], ['quiet', 'quiet voice']])}
+        {pick('noise', noise, setNoise,
+              [['', 'any background'], ['none', 'quiet room'], ['noise', 'noise'],
+               ['music', 'music'], ['talk', 'TV-like talk']])}
+        <span style={{ color: 'var(--fg-muted)' }}>{rows.length} shown</span>
+      </div>
+      {!all.samples.length && (
+        <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>
+          No clips were kept from this test, so there is nothing to play.
+        </div>
+      )}
+      {!rows.length && missedOnly && !kind && !level && !noise && (
+        <div style={{ fontSize: 12 }}>No test clip was missed.</div>
+      )}
+      {rows.slice(0, shown).map((r) => (
+        <div key={r.key} data-wake-voice=""
+             style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+          <StatusDot tone={r.woke ? 'ok' : 'warn'}/>
+          <span>{r.text}</span>
+          {r.sample && (
+            <IconButton name={playing === r.sample ? 'square' : 'play'}
+                        title={playing === r.sample ? 'stop' : `hear: ${r.text}`}
+                        onClick={() => play(r.sample)}/>
+          )}
+        </div>
+      ))}
+      {rows.length > shown && (
+        <div>
+          <Button variant="ghost" onClick={() => setShown((n) => n + WAKE_VOICES_STEP)}>
+            Show more</Button>
+        </div>
+      )}
+    </div>
+  );
+};
+
 const WakeTest = ({ w, fire, trainerState }) => {
   const [asked, setAsked] = React.useState('');
   const [open, setOpen] = React.useState(false);
+  const [voicesOpen, setVoicesOpen] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const { data, refresh } = useApiObject(
     `/api/wake-words/${w.id}/test${asked ? `?sensitivity=${asked}` : ''}`,
@@ -3882,6 +3996,11 @@ const WakeTest = ({ w, fire, trainerState }) => {
               <WakeTestFigures result={r.at}/>
             </div>
           )}
+          <div>
+            <Button variant="ghost" icon={voicesOpen ? 'chevron-down' : 'chevron-right'}
+                    onClick={() => setVoicesOpen((o) => !o)}>All test voices</Button>
+          </div>
+          {voicesOpen && <WakeTestVoices w={w} fire={fire}/>}
         </div>
       )}
     </div>

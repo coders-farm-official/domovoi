@@ -19,7 +19,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   the word works while it runs. The trainer needs rebuilding for this (updates
   do it where Domovoi manages the trainer and internet access is on), and the
   next training of each word speaks its practice clips again, so it takes as
-  long as a first one.
+  long as a first one. **All test voices** lists every test clip, and a
+  new test keeps a few you can play.
 * **Your chats follow you.** <!-- manual: chat -->
   A new chat you type while signed in as yourself now shows wherever else you're
   signed in, on your phone and in the browser. Older chats, chats made without

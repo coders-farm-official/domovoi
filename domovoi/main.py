@@ -6798,13 +6798,14 @@ async def _wake_test_facts(row: dict) -> dict[str, Any]:
     return facts
 
 
-async def _wake_test_view(row: dict, sensitivity: float | None = None) -> dict[str, Any]:
+async def _wake_test_view(row: dict, sensitivity: float | None = None,
+                          all_voices: bool = False) -> dict[str, Any]:
     import importlib.util
 
     from domovoi import wake_test
 
     facts = await _wake_test_facts(row)
-    return wake_test.page_view(
+    view = wake_test.page_view(
         **facts,
         threshold=float(row["threshold"]),
         sensitivity=sensitivity,
@@ -6817,15 +6818,27 @@ async def _wake_test_view(row: dict, sensitivity: float | None = None) -> dict[s
         has_score=not row.get("synthetic_only") and int(row.get("clip_count") or 0) > 0
         and importlib.util.find_spec("openwakeword") is not None,
     )
+    if view["result"] is not None:
+        from domovoi import wake_model_card
+
+        said = await asyncio.to_thread(wake_model_card.spoken_as, row["slug"])
+        if said and said["phrase"] != row["phrase"]:
+            view["result"]["notes"].append(wake_test.spelling_note(said))
+        if all_voices:
+            samples = await asyncio.to_thread(wake_model_card.read_test_samples, row["slug"])
+            view["all_voices"] = wake_test.voices_view(
+                facts["report"], samples, float(row["threshold"]))
+    return view
 
 
 @app.get("/v1/admin/wake/test/{wake_word_id}", dependencies=[Depends(require_admin_read)])
 async def admin_wake_test(
     wake_word_id: int, sensitivity: float | None = Query(None, ge=0.0, le=1.0),
+    all_voices: bool = Query(False),
 ) -> dict[str, Any]:
     """A word's test: the state, the words that go with it, and the figures
     at its wake sensitivity (and at ``sensitivity``, when asked)."""
-    return await _wake_test_view(await _wake_test_row(wake_word_id), sensitivity)
+    return await _wake_test_view(await _wake_test_row(wake_word_id), sensitivity, all_voices)
 
 
 @app.post("/v1/admin/wake/test/{wake_word_id}", dependencies=[Depends(require_admin_mutation)])

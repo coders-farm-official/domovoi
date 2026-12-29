@@ -325,6 +325,22 @@ def test_the_whole_test_is_numbers_only():
     assert len(words) == 300
 
 
+def test_a_few_clips_are_offered_to_listen_to():
+    kept = []
+    got, _ = _trace(save=lambda voice, cond, pcm: kept.append((voice, cond, len(pcm))))
+    voices = {v["voice"]: v["type"] for v in got["voices"]}
+    per_type = testset.CANDIDATES_WEAK + testset.CANDIDATES_STRONG
+    assert len(kept) == 2 * per_type
+    assert sum(voices[v] == "f" for v, _, _ in kept) == per_type
+    assert all(0 <= c < 12 and n > testset.RATE for _, c, n in kept)
+
+
+def test_the_weakest_and_strongest_are_the_candidates():
+    positives = [{"type": "f", "scores": [[0, i, i]] * 12} for i in range(100)]
+    got = testset.sample_candidates(positives)
+    assert {i for i, _ in got} == {0, 1, 2, 3, 99}
+
+
 def test_no_room_files_means_no_echo_rows():
     got, _ = _trace(rirs=[])
     assert not any(c["echo"] for c in got["conditions"])
