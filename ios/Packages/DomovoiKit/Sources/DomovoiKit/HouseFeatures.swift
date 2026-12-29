@@ -23,6 +23,9 @@ public final class HouseFeatures: Sendable {
     public static let faceThumbs = "face_thumbs"
     public static let timelineSort = "timeline_sort"
     public static let faceSuggestions = "face_suggestions"
+    /// "Chats follow the person" (V133): threads say `follows`, device rows
+    /// `chats_follow`, the away chat list `person_id`.
+    public static let chatsFollowPerson = "chats_follow_person"
 
     private struct State {
         var server: String?

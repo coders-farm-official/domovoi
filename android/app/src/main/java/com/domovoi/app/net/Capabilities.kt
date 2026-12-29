@@ -67,6 +67,12 @@ fun appScreenPluginForSlug(slug: String): AppScreenPlugin? =
  *  `features.chat`, which is the voice open-mic chat mode. */
 const val FEATURE_AI = "ai"
 
+/** `api_features` flag (domovoi/feature_flags.py): the house's chats follow a
+ *  signed-in person onto their other confirmed devices (V133). A flag means
+ *  "this house's code answers it", so an older house lacks it and its chat
+ *  wording stays as it was. */
+const val API_CHATS_FOLLOW_PERSON = "chats_follow_person"
+
 @Serializable
 data class CapabilityPlugin(
     val slug: String = "",
@@ -123,6 +129,9 @@ data class Capabilities(
     val plugins: List<CapabilityPlugin> = emptyList(),
     @SerialName("handler_display") val handlerDisplay: List<HandlerDisplay> = emptyList(),
     val features: Map<String, Boolean> = emptyMap(),
+    /** What this house's code can answer (`api_features`, the registry in
+     *  domovoi/feature_flags.py). Absent from an older house: none of them. */
+    @SerialName("api_features") val apiFeatures: List<String> = emptyList(),
     /** Not part of the manifest: whether Friend Houses shows on this
      *  server, from `GET /api/friend-houses` (friendhouses/FhGate). The
      *  shell sets it on the manifest it provides, so every launcher and the
@@ -161,6 +170,12 @@ data class Capabilities(
      *  Chat on a server that has its models. */
     val aiEnabled: Boolean
         get() = features[FEATURE_AI] != false
+
+    /** The house follows chats onto a person's confirmed devices
+     *  ([API_CHATS_FOLLOW_PERSON]). False on an older house or an unloaded
+     *  manifest: the one-device wording then. */
+    val chatsFollowPerson: Boolean
+        get() = API_CHATS_FOLLOW_PERSON in apiFeatures
 
     companion object {
         val EMPTY = Capabilities()

@@ -47,6 +47,7 @@ import com.domovoi.app.player.HttpUpNextApi
 import com.domovoi.app.player.ServerScope
 import com.domovoi.app.voice.PhoneVoice
 import kotlinx.coroutines.CoroutineScope
+import com.domovoi.app.away.followPerson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -116,6 +117,23 @@ class AppContainer(context: Context) {
         identity = { prefs.pinForServer(it)?.fingerprint },
         log = { Log.w("AwayKept", it) },
         background = true,
+    )
+
+    /** The saved copy of the away chat list and recent messages, so the list
+     *  shows with no connection (away/AwayChatCopy.kt). Sealed under the
+     *  outbox's Keystore key; wiped with it. */
+    val awayChats = com.domovoi.app.away.AwayChatCopy(
+        java.io.File(context.applicationContext.filesDir, com.domovoi.app.away.AwayChatCopy.DIR),
+        com.domovoi.app.data.KeystoreSealer(
+            com.domovoi.app.away.AwayKeptStore.KEY_ALIAS, com.domovoi.app.away.AwayChatCopy.AAD,
+        ),
+        enrolment = { server ->
+            prefs.awayEnrolmentFor(server)?.let { com.domovoi.app.away.AwayChatCopy.enrolmentTag(it, prefs.deviceOwnerFor(server)?.id) }
+        },
+        log = { Log.w("AwayChats", it) },
+        person = { prefs.deviceOwnerFor(it)?.id },
+        // The house says another person's chats than this phone thinks it is: ask whose phone this is.
+        onPersonMismatch = { askWhoseAgain() },
     )
 
     /** Admin on this phone (net/AdminSession.kt): the password signs in, the
@@ -226,6 +244,7 @@ class AppContainer(context: Context) {
             val check = com.domovoi.app.away.AwayEnroll.checkStatus(
                 awayHttp(), prefs.awayEnrolmentFor(server), awayTrust(server), pinned = prefs.awayPinFor(server),
             )
+            com.domovoi.app.away.AwayEnroll.noteHouseOff(server, check.status)
             if (check.keys == com.domovoi.app.away.AwayKeyCheck.OURS &&
                 com.domovoi.app.data.ServerCredentials.normalize(prefs.serverUrl.value) == server
             ) {
@@ -453,10 +472,18 @@ class AppContainer(context: Context) {
         // unpaired, away chat turned off here, revoked). Before anything can
         // wipe.
         com.domovoi.app.away.AwayLinks.onHouseGone(awayKept::forget)
+        com.domovoi.app.away.AwayLinks.onHouseGone(awayChats::forget)
+        com.domovoi.app.away.AwayLinks.onEnrolmentEnded(awayChats::forget)
+        // Another person on this phone: what was saved for the last one goes.
+        awayChats.followPerson(prefs.personScope)
         awayKept.submit { purge() }
+        scope.launch(Dispatchers.IO) {
+            runCatching { awayChats.purge(prefs.knownServers.value.map { it.url } + prefs.serverUrl.value) }
+        }
         // What the last person wrote and didn't send is not the next one's.
         prefs.onOwnerLeft { server ->
             awayKept.forget(server)
+            awayChats.forget(server)
             com.domovoi.app.ui.screens.chat.awayUnsentShelf.forget(server)
         }
         // Away chat's Tor client-auth key in plain text, left behind when
@@ -802,6 +829,8 @@ class AppContainer(context: Context) {
                 prefs.setAwayRecheck(server, true)
                 // Only a revoked phone drops its parked messages; a house that turned chat off may come back.
                 if (code == "revoked") com.domovoi.app.away.AwayLinks.houseGone(server)
+                // The house turned chat from away off: its saved chat list goes (a revoke wiped it above).
+                if (code == "away_off") com.domovoi.app.away.AwayLinks.enrolmentEnded(server)
                 when (code) {
                     "revoked" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.NOT_SET_UP)
                     "away_off" -> prefs.setAwayNote(server, com.domovoi.app.away.AwayText.AWAY_OFF)

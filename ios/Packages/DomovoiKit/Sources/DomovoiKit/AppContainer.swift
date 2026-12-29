@@ -522,6 +522,17 @@ public final class AppContainer: Sendable {
     /// killed app doesn't lose them (``AwayKeptStore``). Wiped with the
     /// house (``AwayKeyStore/houseGone``) and when the phone changes hands.
     public let awayKept: AwayKeptStore
+    /// The saved copy of the away chat list and opened chats (``AwayChatCopy``).
+    public let awayCopy: AwayChatCopy
+    /// Who is signed in on this phone at a house (the device owner's id): part of what the saved copy is bound to.
+    private let copyPerson: AwayCopyPersonSource
+
+    /// The shell says where the signed-in person is read from, then the copy
+    /// is checked against it: a copy made for another person goes at once.
+    public func attachAwayCopyPerson(_ f: @escaping @Sendable (String) -> String?) {
+        copyPerson.set(f)
+        awayCopy.submit { $0.purge() }
+    }
     /// Away chat's Tor engine (``AwayTransports/forApp()``) and its folders.
     public let awayTransport: any AwayTransport
     public let awayDirectories: AwayTorDirectories?
@@ -625,6 +636,7 @@ public final class AppContainer: Sendable {
         deviceKeys: DeviceKeyStore = DeviceKeyStore(),
         awayKeys: AwayKeyStore = AwayKeyStore(),
         awayKept: AwayKeptStore = AwayKeptStore.inMemory(),
+        awayCopy: AwayChatCopy = AwayChatCopy.inMemory(),
         awayTransport: any AwayTransport = TorAwayTransport(),
         awayDirectories: AwayTorDirectories? = nil,
         log: @Sendable @escaping (String, String) -> Void = { _, _ in },
@@ -637,13 +649,38 @@ public final class AppContainer: Sendable {
         self.deviceKeys = deviceKeys
         self.awayKeys = awayKeys
         self.awayKept = awayKept
+        self.awayCopy = awayCopy
+        let copyPerson = AwayCopyPersonSource()
+        self.copyPerson = copyPerson
+        // The copy is bound to the enrolment (a hash of its keys, never the
+        // keys) and to the house's pinned identity: another enrolment or
+        // another identity never reads it.
+        awayCopy.setBinding { server in
+            guard let e = awayKeys.enrolment(for: server) else { return nil }
+            let pin = IdentityGate.pinKey(server).flatMap { store.pinFor($0) }?.fingerprint ?? ""
+            let person = copyPerson.read(server)
+            return AwayChatCopy.binding(of: e, pin: pin, person: person)
+        }
+        awayCopy.setBoundPerson { server in copyPerson.read(server) }
+        awayCopy.currentHouseHint = store.serverURL
         // A message is shown or sent only while the identity pinned for its
         // house is the one it was written for.
         awayKept.setIdentity { server in IdentityGate.pinKey(server).flatMap { store.pinFor($0) }?.fingerprint }
         // The house is gone for away chat: what waits unsent for it goes.
-        awayKeys.houseGone = { awayKept.forget($0) }
+        awayKeys.houseGone = { awayKept.forget($0); awayCopy.forget() }
+        // Any removal of the away keys (a switch to another house, a re-enrolment,
+        // keys that weren't this phone's) empties the copy, even where the
+        // outbox's messages stay.
+        awayKeys.keysRemoved = { awayCopy.forget() }
+        // The house turning chat from away off empties the copy too (the keys stay).
+        // Only the house the copy is for: a late `away_off` from a stale session
+        // of another house (``AwayModel/connectionClosed``) leaves it alone.
+        awayKeys.houseAwayOff = { house in
+            if ServerCredentials.normalize(house) == ServerCredentials.normalize(store.serverURL) { awayCopy.forget() }
+        }
         // Expired messages go at launch, even if Chat is never opened.
         awayKept.submit { $0.purge() }
+        // The copy's own purge runs once the signed-in person is known (``attachAwayCopyPerson(_:)``).
         self.awayTransport = awayTransport
         self.awayDirectories = awayDirectories
         // No client-authorization key on disk at launch: Tor isn't running,
@@ -1381,7 +1418,7 @@ public final class AppContainer: Sendable {
     /// `unreachable` is passed in, not read from the container: it is the
     /// ``Reachability`` verdict, and the container does not own the loop that
     /// produces it.
-    public func serverChoice(_ inputs: ShellInputs, label: String, unreachable: Bool, looking: Bool = false) -> ServerChoice {
+    public func serverChoice(_ inputs: ShellInputs, label: String, unreachable: Bool, looking: Bool = false, tokenNeeded: Bool = false) -> ServerChoice {
         let needsToken: Bool
         if case .notRecognised = inputs.trouble { needsToken = true } else { needsToken = false }
         return DomovoiKit.serverChoice(
@@ -1389,7 +1426,7 @@ public final class AppContainer: Sendable {
             label: label,
             unreachable: unreachable,
             notOurs: inputs.notOurs,
-            pairingRequired: inputs.pairingRequired || needsToken,
+            pairingRequired: inputs.pairingRequired || needsToken || tokenNeeded,
             coreDown: inputs.coreDown,
             looking: looking
         )

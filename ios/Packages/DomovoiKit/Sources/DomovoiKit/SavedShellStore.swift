@@ -14,6 +14,13 @@ import Synchronization
 public protocol SavedState: Sendable {
     func read() -> Data?
     func write(_ blob: Data)
+    /// Forget the blob. A default that does nothing keeps every other place
+    /// as it was; only the ones that need a key gone (a migrated one) override.
+    func remove()
+}
+
+public extension SavedState {
+    func remove() {}
 }
 
 /// `UserDefaults`, which is the app's.
@@ -49,6 +56,7 @@ public struct UserDefaultsSavedState: SavedState, @unchecked Sendable {
 
     public func read() -> Data? { defaults.data(forKey: key) }
     public func write(_ blob: Data) { defaults.set(blob, forKey: key) }
+    public func remove() { defaults.removeObject(forKey: key) }
 }
 
 /// A box. For the tests, and for nothing else — the twin of
@@ -70,6 +78,7 @@ public final class SavedStateBox: SavedState {
 
     public func read() -> Data? { blob.withLock { $0 } }
     public func write(_ newValue: Data) { blob.withLock { $0 = newValue } }
+    public func remove() { blob.withLock { $0 = nil } }
 }
 
 /// The ``ShellStore`` that remembers: the server, the trust, the known-server

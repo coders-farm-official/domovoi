@@ -22,6 +22,25 @@ class ChatMessageActionsTest {
         assertNull(chatStamp("not a time", now, zone))
     }
 
+    @Test fun stampLineNeverCarriesTheModel() {
+        // A whole reply goes in, model and all: only its time comes out.
+        val reply = LiveMessage(
+            role = "assistant", content = "Hello!", model = "llama3.2:3b-instruct-q4_K_M",
+            createdAt = "2026-09-30T17:29:10Z",
+        )
+        assertEquals("12:29", messageStampLine(reply, now, zone))
+        assertNull(messageStampLine(LiveMessage(role = "assistant", content = "", model = "llama3.2:3b"), now, zone))
+    }
+
+    @Test fun modelStaysInDetailsForAReplyNotForTheUser() {
+        fun facts(role: String) = MessageFacts(
+            id = 1, threadId = 1, role = role, content = "hi", createdAt = "2026-09-30T17:37:05Z",
+            model = "llama3.2:3b-instruct-q4_K_M", error = null, imageNames = emptyList(),
+        )
+        assertEquals("llama3.2:3b-instruct-q4_K_M", detailRows(facts("assistant"), zone).toMap()["model"])
+        assertFalse(detailRows(facts("user"), zone).toMap().containsKey("model"))
+    }
+
     @Test fun detailsForAStreamedReply() {
         val rows = detailRows(
             MessageFacts(
@@ -56,6 +75,25 @@ class ChatMessageActionsTest {
         assertEquals("2 · cat.jpg, image", rows["images"])
         assertEquals("500 boom", rows["error"])
         assertEquals("thread #7 (not saved yet)", rows["message"])
+    }
+
+    @Test fun theModelRowSaysWhyEachRoleWasUsed() {
+        fun row(role: String?, model: String? = "llama3.2:3b", vm: String? = null, from: String = "assistant") = modelRow(
+            MessageFacts(
+                id = 1, threadId = 1, role = from, content = "x", createdAt = null, model = model,
+                error = null, imageNames = emptyList(), stats = ChatStats(model_role = role, vision_model = vm),
+            ),
+        )
+        assertEquals("llama3.2:3b (chat model: answered from what was looked up)", row("lookup"))
+        assertEquals("llama3.2:3b (chat model: wrote the draft)", row("draft"))
+        assertEquals("llama3.2:3b (chat model: about the video)", row("video"))
+        assertEquals("llama3.2:3b (chat model: answered from the attached documents)", row("documents"))
+        assertEquals(
+            "qwen2.5vl:7b (vision model: read the picture) · llama3.2:3b (chat model: explained it)",
+            row("letter", vm = "qwen2.5vl:7b"),
+        )
+        assertEquals("llama3.2:3b (vision model: letter photo, not finished)", row("letter"))
+        assertNull(row("chat", from = "user"))
     }
 
     @Test fun lengthOfNothing() {

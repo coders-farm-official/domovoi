@@ -82,7 +82,8 @@ internal fun AwayCallWatch(calls: CallsController = LocalApp.current.calls) {
 }
 
 /**
- * The header's Call button, away from home: always there, with a badge
+ * The header's Call button, away from home: there while the phone has
+ * internet (none: hidden, and back with it), with a badge
  * beside it (a shape, and words where there is room; a tap says them) for
  * whether the house can be reached (ui/stage/HeaderReach.kt).
  * A tap on Call picks a room, or says why it can't call.
@@ -93,6 +94,8 @@ internal fun AwayCallButton() {
     val calls = app.calls
     val context = LocalContext.current
     val toast = LocalToast.current
+    val internet by rememberInternetWorks()
+    if (!internet) return
     val house by calls.awayHouse.collectAsState()
     val ready by calls.awayCallsReady.collectAsState()
     var open by remember { mutableStateOf(false) }

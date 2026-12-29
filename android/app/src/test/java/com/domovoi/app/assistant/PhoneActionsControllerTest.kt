@@ -369,7 +369,7 @@ class PhoneActionsControllerTest {
         assertTrue(engines.isEmpty())
     }
 
-    private fun inputs() = PhoneAnswerInputs(ClockStyle(la, Locale.US, false).at(nowMs), ClockStyle(la, Locale.US, false), phone, llm.name, LlmBackend.CPU)
+    private fun inputs() = PhoneAnswerInputs(ClockStyle(la, Locale.US, false).at(nowMs), ClockStyle(la, Locale.US, false), phone, LlmBackend.CPU)
 
 
     @Test fun showTheClockAppsTimersAtOnce() {

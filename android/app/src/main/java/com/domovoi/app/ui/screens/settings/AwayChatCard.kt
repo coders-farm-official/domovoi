@@ -421,6 +421,7 @@ internal fun AwayHomeHost(atHome: Boolean) {
     LaunchedEffect(asking, atHome, hasKey) {
         if (asking == null || !atHome || !hasKey) return@LaunchedEffect
         val st = AwayEnroll.status(app.awayHttp())
+        AwayEnroll.noteHouseOff(asking, st)
         // Set up there already, as the house says: nothing to offer (only
         // for a pairing or a claim; a re-check is what it says it is).
         houseEnrolled = st?.enrolled == true && again == null

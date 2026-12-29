@@ -40,6 +40,10 @@ struct AwayChatView: View {
     /// change of person, ends this screen).
     @State private var wasOpen = false
     @State private var typed = ""
+    /// The composer's focus, so a send or a tap on the conversation can close the keyboard.
+    @FocusState private var composerFocused: Bool
+    /// One details sheet for the conversation (see ``ChatConversationView``).
+    @State private var detailsTarget: ChatMessageDetailsTarget?
     @State private var picture: AwayPicture?
     @State private var photoItem: PhotosPickerItem?
     @State private var pickingPhoto = false
@@ -99,6 +103,7 @@ struct AwayChatView: View {
                 followLink()
             }
         }
+        .onChange(of: model.admin.state) { _, _ in chat?.adminMoved() }
         .onAppear {
             if let atHomeOpening {
                 opening = atHomeOpening
@@ -352,6 +357,12 @@ struct AwayChatView: View {
                 .disabled(model.away.busy)
             }
             unsentLines(chat)
+            if let line = chat.savedCopyLine(linkUp: controller.phase == .ready) {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             switch chat.content {
             case .waiting:
                 EmptyView()
@@ -403,6 +414,13 @@ struct AwayChatView: View {
         VStack(spacing: 0) {
             if let notice = chat.aiOffNotice { ChatAiOffNotice(text: notice) }
             stagePanel(chat, full: chat.transcript.messages.isEmpty)
+            if let line = chat.savedChatLine {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -415,7 +433,13 @@ struct AwayChatView: View {
                                     chat: chat,
                                     more: nil,
                                     isLastRow: index == messages.count - 1,
-                                    actions: ChatMoreRowActions(source: { _ in }, draft: { _, _ in }, report: { _ in })
+                                    actions: ChatMoreRowActions(source: { _ in }, draft: { _, _ in }, report: { _ in }),
+                                    onDetails: { shown in
+                                        detailsTarget = ChatMessageDetailsTarget(
+                                            id: shown.ordinal,
+                                            rows: ChatMessageDetails.rows(for: shown, threadID: chat.openThread)
+                                        )
+                                    }
                                 )
                                 if message.waiting { waiting(message, chat) }
                                 // The saved copy couldn't be made (or the picture's): said under it.
@@ -438,6 +462,10 @@ struct AwayChatView: View {
                     .padding(12)
                 }
                 .scrollDismissesKeyboard(.immediately)
+                // A tap on the conversation, outside the field, closes the
+                // keyboard too. `simultaneousGesture` so the rows' own
+                // buttons still get their taps.
+                .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
                 // Every new row, a growing reply, a thread opened or returned
                 // to (``ChatTranscript/followKey``).
                 .onChange(of: chat.transcript.followKey) { _, _ in follow(proxy) }
@@ -455,6 +483,9 @@ struct AwayChatView: View {
                     .disabled(!chat.canSend)
             }
             composer(chat)
+        }
+        .sheet(item: $detailsTarget) { target in
+            ChatMessageDetailsSheet(rows: target.rows)
         }
         .confirmationDialog(AwayStrings.deleteUnsentTitle, isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
@@ -593,6 +624,7 @@ struct AwayChatView: View {
                         .disabled(chat.sending || preparing)
                     }
                     TextField(ChatStrings.composerHint, text: $typed, axis: .vertical)
+                        .focused($composerFocused)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1...5)
                         .accessibilityLabel(ChatStrings.composerHint)
@@ -604,6 +636,9 @@ struct AwayChatView: View {
                             if chat.send(typed, picture: picture) {
                                 typed = ""
                                 picture = nil
+                                // The keyboard goes with the send, so the reply
+                                // can be read (finding 9).
+                                composerFocused = false
                             }
                         } label: {
                             Image(systemName: "arrow.up.circle.fill")
