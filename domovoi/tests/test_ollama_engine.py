@@ -66,6 +66,11 @@ def test_an_ollama_on_another_computer_is_remote(house, monkeypatch):
     assert ollama_engine.describe("0.34.4") == {"ships": "0.40.26", "remote": True, "installs": None}
 
 
+def test_from_inside_a_mac_s_vm_nobody_is_named(house, monkeypatch):
+    monkeypatch.setattr(settings, "ollama_url", "http://host.lima.internal:11434")
+    assert ollama_engine.describe("0.34.4") == {"ships": "0.40.26", "remote": False, "installs": "unknown"}
+
+
 def test_the_pin_shipped_is_the_document_s():
     assert ollama_engine.shipped()
 

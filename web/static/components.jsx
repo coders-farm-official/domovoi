@@ -6172,6 +6172,7 @@ const aiEngineWords = (data) => {
     'needs-internet': `${ships}; installing it needs internet access, which is turned off (or an update from an offline kit).`,
     kept: `${ships}; the newer one here is kept.`,
     'not-managed': `${ships}; an update here doesn’t change this Ollama.`,
+    unknown: `${ships}.`,
   }[engine.installs] || null;
   return { line, note };
 };

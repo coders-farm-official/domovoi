@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 import web.backend.api.models as models_api
+from domovoi import ollama_engine
 from domovoi.clients import ollama as ollama_client
 
 
@@ -233,3 +234,50 @@ def test_cancelling_a_pull_that_never_was_is_a_404() -> None:
     body = src[src.index("async def cancel_pull"):src.index("async def cancel_pull") + 1600]
     assert 'raise HTTPException(status_code=404, detail=f"no pull {job_id}")' in body
     assert 'return {"cancelled": None, "status": row[0]}' in body
+
+
+# ─── A model made for a newer Ollama ──────────────────────────────────────
+
+NEEDS_NEWER = (
+    "pull model manifest: 412: The model you are attempting to pull requires a newer version of "
+    "Ollama. Please download the latest version at https://ollama.com/download"
+)
+
+
+@pytest.mark.parametrize(
+    "url, own, says",
+    [
+        ("http://127.0.0.1:11434", True, "don't install Ollama by hand"),
+        ("http://localhost:11434", False, "choose a different model"),
+        ("http://192.168.1.50:11434", True, "Whoever runs that server"),
+        ("192.168.1.50:11434", True, "Whoever runs that server"),
+        ("gpubox:11434", True, "Whoever runs that server"),
+        ("http://host.docker.internal:11434", True, "choose a different model"),
+        ("http://host.lima.internal:11434", False, "choose a different model"),
+    ],
+)
+def test_a_model_needing_a_newer_ollama_is_said_plainly(
+        job_writes, monkeypatch, tmp_path, caplog, url, own, says):
+    stamp = tmp_path / ".domovoi-provision"
+    unit = tmp_path / "ollama.service"
+    unit.write_text("ExecStart=/usr/local/bin/ollama serve\n", encoding="utf-8")
+    if own:
+        stamp.write_text("0.0.0 x", encoding="utf-8")
+    monkeypatch.setattr(ollama_engine, "STAMP_FILE", stamp)
+    monkeypatch.setattr(ollama_engine, "UNIT_FILE", unit)
+    monkeypatch.setattr(ollama_engine, "UPDATE_DEFAULTS", tmp_path / "defaults")
+    monkeypatch.setattr(models_api.core_settings, "ollama_url", url)
+    _stream([{"status": "pulling manifest"}, {"error": NEEDS_NEWER}], monkeypatch)
+
+    asyncio.run(models_api._run_pull(9, "new:1b"))
+
+    fin = _finish_of(job_writes)
+    assert fin["status"] == "failed"
+    assert fin["error"].startswith("This model needs a newer Ollama than ")
+    assert says in fin["error"]
+    assert "ollama.com" not in fin["error"] and "412" not in fin["error"]
+    # An update is promised only for the Ollama Domovoi's updates move.
+    assert ("Domovoi update" in fin["error"]) == (says == "don't install Ollama by hand")
+    # Ollama's own words stay in the log.
+    assert NEEDS_NEWER in caplog.text
+

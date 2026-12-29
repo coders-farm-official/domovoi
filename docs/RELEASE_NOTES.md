@@ -16,9 +16,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   restarts once (voice answers pause for a minute or so). If the download or
   its check fails, the old one keeps running and the next update or Restart
   tries again. It needs internet access, or an update from an offline kit; an
-  Ollama you installed yourself is left alone, and a Mac gets it with its new
-  Setup. Settings → About & updates and → Models show which version the house
+  Ollama you installed yourself is left alone, and a Mac gets it with the Mac
+  part of the update. Settings → About & updates and → Models show which version the house
   uses.
+* **A model that needs a newer Ollama now says so in plain words.** <!-- manual: none (wording only, installing a model works as before) -->
+  Install showed Ollama's own error, which told you to download Ollama by
+  hand. It now says what applies to your house instead.
+* **Health no longer sounds as if rooms are waiting when you're signed out.** <!-- manual: none (wording only, the manual already lists these checks) -->
+  The line now says signing in as the admin also checks that. Each thing the
+  page counts as needing attention has its own row, and rows a signed-out
+  browser can't read say "sign in to check".
 * **"Just a moment, I'm getting ready" before every answer.** <!-- manual: health -->
   Some houses with a mid-size graphics card (12 GB, say) heard it on nearly
   every question: the two voice models didn't both fit, so one was loaded

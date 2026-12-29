@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 from . import egress, model_place
 from .config import settings
+from .ollama_address import dialled
 
 PIN_DOC = Path(__file__).resolve().parents[1] / "docs" / "LINUX_HOST.md"
 UNIT_FILE = Path("/etc/systemd/system/ollama.service")
@@ -32,6 +33,10 @@ NEEDS_INTERNET = "needs-internet"
 KEPT = "kept"
 #: Domovoi did not install this Ollama, so no update of it changes it.
 NOT_MANAGED = "not-managed"
+#: It can't be told from here who updates it.
+UNKNOWN = "unknown"
+#: How a VM or container names the computer it runs on.
+VM_HOST_NAMES = ("host.lima.internal", "host.docker.internal")
 
 
 def shipped() -> str | None:
@@ -50,7 +55,9 @@ def _lines(path: Path) -> list[str]:
         return []
 
 
-def _managed() -> bool:
+def managed() -> bool:
+    """Whether the Ollama on this computer is one an update of Domovoi
+    changes."""
     if "ExecStart=/usr/local/bin/ollama serve" not in _lines(UNIT_FILE) or not _lines(STAMP_FILE):
         return False
     opted = [ln.split("=", 1)[1].strip(" \t\"'").lower() for ln in _lines(UPDATE_DEFAULTS)
@@ -67,12 +74,17 @@ def describe(running: str | None) -> dict[str, Any]:
     (None: not known). Never raises; blocking (files, an address lookup)."""
     ships = shipped()
     try:
-        remote = not model_place.this_computer(urlsplit(settings.ollama_url).hostname or "")
+        host = (urlsplit(dialled(settings.ollama_url)).hostname or "").lower()
+        remote = not model_place.this_computer(host)
     except ValueError:
-        remote = True
+        host, remote = "", True
     installs = None
     if ships and running and not remote and _numbers(running) != _numbers(ships):
-        if not _managed():
+        if host in VM_HOST_NAMES:
+            # A Mac's Ollama seen from inside its VM: Domovoi's own (the Mac
+            # part of an update changes it) or one the Mac already had.
+            installs = UNKNOWN
+        elif not managed():
             installs = NOT_MANAGED
         elif _numbers(running) > _numbers(ships):
             installs = KEPT

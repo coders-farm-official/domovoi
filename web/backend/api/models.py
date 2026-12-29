@@ -52,8 +52,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -71,6 +73,7 @@ from domovoi.admin_auth import (
 from domovoi.clients import ollama as ollama_client
 from domovoi.config import settings as core_settings
 from domovoi.config_schema import EDITABLE_FIELDS
+from domovoi.ollama_address import dialled
 from web.backend.db import session_scope
 from web.backend.domovoi_client import (
     auth_forward_headers,
@@ -975,6 +978,35 @@ async def _confirm_installed(model: str) -> bool | None:
     return _normalize_model_name(model) in names
 
 
+#: Ollama's refusal of a model made for a later release (HTTP 412 on the
+#: manifest, as an error line on the pull stream). Its own words send the
+#: household to ollama.com, but Domovoi pins and verifies the Ollama it
+#: installs (docs/LINUX_HOST.md ``OLLAMA_VERSION``).
+_OLLAMA_TOO_OLD = re.compile(r"requires\s+a\s+newer\s+version\s+of\s+ollama", re.IGNORECASE)
+def _pull_error_words(raw: str) -> str:
+    """``raw`` as the job keeps it: plain words for "needs a newer Ollama",
+    which depend on whose Ollama was asked; anything else as it is."""
+    if not _OLLAMA_TOO_OLD.search(raw):
+        return raw
+    head = "This model needs a newer Ollama than "
+    url = dialled(core_settings.ollama_url)
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    # A Mac host's address from inside its VM: its Ollama may be Domovoi's
+    # or one the household already had, so neither is claimed.
+    if host not in ("host.lima.internal", "host.docker.internal"):
+        if ai_memory.models_elsewhere(url):
+            return (head + "the model server Domovoi uses has. Whoever runs that server needs to "
+                    "update it.")
+        # Only an Ollama Domovoi's own updates move (apply-update.sh).
+        if ollama_engine.managed():
+            return (head + "this Domovoi uses. Please choose a different model for now: a later "
+                    "Domovoi update brings a newer Ollama, so don't install it by hand.")
+    return head + "the one this Domovoi uses. Please choose a different model for now."
+
+
 async def _run_pull(job_id: int, model: str) -> None:
     """Stream the Ollama pull and persist throttled progress to ``model_jobs``,
     pg_notify-ing each write so the browser's progress bar tracks live. Marks
@@ -1026,7 +1058,8 @@ async def _run_pull(job_id: int, model: str) -> None:
         await _finish(job_id, "cancelled")
     except Exception as e:
         log.warning("model pull %s (%s) failed: %s", job_id, model, e)
-        await _finish(job_id, "failed", error=str(e)[:500])
+        # The log keeps Ollama's own words; the job says ours.
+        await _finish(job_id, "failed", error=_pull_error_words(str(e))[:500])
     finally:
         if stream is not None and hasattr(stream, "aclose"):
             try:

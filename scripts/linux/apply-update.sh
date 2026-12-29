@@ -4618,8 +4618,8 @@ full_update() {
     reconcile_os_jobs
     reconcile_added_packages
     if [ -n "$OFFLINE_STAGE" ]; then run_soft_step rooms offline_rooms; fi
-    reconcile_wake_trainer || true
     reconcile_ollama_release || true
+    reconcile_wake_trainer || true
     prune_python
     finish ok
     return
