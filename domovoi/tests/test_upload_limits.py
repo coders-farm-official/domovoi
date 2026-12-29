@@ -192,6 +192,35 @@ def test_a_phone_s_calendar_share_gets_eight_mb_at_both_web_hops_for_put_only() 
         assert tg.body_limit_for(other, "PUT") == tg.default_body_limit()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"calendars": [' + b"0," * MB + b"0]}",
+        b'{"calendars": [{"calendar_id": "1", "name": "a", "events": [' + b"0," * MB + b"0]}]}",
+    ],
+    ids=["junk calendars", "junk events"],
+)
+async def test_a_2_mb_snapshot_gets_in_and_junk_in_it_is_one_error(body, monkeypatch) -> None:
+    """Past both web guards and the sign-in to the validator (422, not 413),
+    which stops at the first bad element."""
+    install_fake_db(monkeypatch, admin=True, device_token="house-token")
+    headers = {**BROWSER, "Content-Type": "application/json", "X-Device-Token": "house-token"}
+    async with AsyncClient(transport=ASGITransport(app=web_app), base_url="http://test") as c:
+        r = await c.put("/api/calendar/phones/phone-1", content=body, headers=headers)
+    assert r.status_code == 422
+    assert len(r.json()["detail"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_snapshot_over_8_mb_is_413(monkeypatch) -> None:
+    install_fake_db(monkeypatch, admin=True, device_token="house-token")
+    headers = {**BROWSER, "Content-Type": "application/json", "X-Device-Token": "house-token"}
+    async with AsyncClient(transport=ASGITransport(app=web_app), base_url="http://test") as c:
+        r = await c.put("/api/calendar/phones/phone-1", content=b" " * (8 * MB + 1), headers=headers)
+    assert r.status_code == 413
+
+
 # ─── A route that takes a file has a limit ────────────────────────────────
 
 #: What a handler that reads a big or binary body looks like.
