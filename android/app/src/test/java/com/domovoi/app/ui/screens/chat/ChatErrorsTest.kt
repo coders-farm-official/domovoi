@@ -120,6 +120,16 @@ class ChatErrorsTest {
         assertTrue(vision.models)
     }
 
+    @Test fun aCallMeantForAnotherHouseNeverCarriesTheAdminToken() {
+        val here = "http://192.168.1.20:6369"
+        assertTrue(adminTokenMayGo(true, null, here))
+        assertTrue(adminTokenMayGo(true, "$here/", here))
+        assertFalse(adminTokenMayGo(true, "http://192.168.1.21:6369", here))
+        assertFalse(adminTokenMayGo(false, null, here))
+        val call = java.io.File("../../android/app/src/main/java/com/domovoi/app/ui/screens/chat/ChatAsAdmin.kt").readText()
+        assertTrue(call.contains("if (adminTokenMayGo(adminHere("))
+    }
+
     @Test fun anAdminSessionForAnotherHouseIsNotAnAdminHere() {
         val here = "http://192.168.1.20:6369"
         val signedIn = com.domovoi.app.net.AdminSession.State.SignedIn(here, null)
@@ -134,7 +144,7 @@ class ChatErrorsTest {
         assertTrue(place.contains("val asAdmin = adminHere(adminState, adminServer)"))
         assertFalse(place.contains("adminState is AdminSession.State.SignedIn"))
         val call = java.io.File(dir + "ChatAsAdmin.kt").readText()
-        assertTrue(call.contains("if (adminHere(app.admin.state.value, app.prefs.serverUrl.value)) {"))
+        assertTrue(call.contains("adminHere(app.admin.state.value, app.prefs.serverUrl.value)"))
         assertFalse(call.contains("app.admin.signedIn"))
         // A member's view can never offer the Models link, and an admin's does.
         for (code in listOf("vision_model_missing", "model_missing", "vision_unsupported", "model_memory")) {
