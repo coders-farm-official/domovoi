@@ -185,6 +185,20 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
     var unsentOpen by remember { mutableStateOf(false) }
     val unsentPlace = if (!away && (unsent.isNotEmpty() || unsentOpen)) rememberAwayUnsentPlace() else null
     val request by app.pendingChat.collectAsState()
+    // Under the list, signed in: whether this person's chats follow them
+    // onto this phone (ChatPrivacy.kt chatFollowNote). Home only.
+    val followOwners by app.prefs.deviceOwners.collectAsState()
+    val followKeyPending by app.prefs.keyPending.collectAsState()
+    val reconnectSet by app.prefs.reconnectNeeded.collectAsState()
+    val reconnectNote = remember(reconnectSet, serverUrl) { app.prefs.reconnectNeededAt(serverUrl) }
+    val followNote = if (away || server == null) null else chatFollowNote(
+        followsOn = com.domovoi.app.net.LocalCapabilities.current.chatsFollowPerson,
+        sharedScreen = shared,
+        owner = followOwners[ServerCredentials.normalize(serverUrl)],
+        keyPending = followKeyPending[ServerCredentials.normalize(serverUrl)] != null,
+        hasKey = serverKeyed,
+        reconnectNeeded = reconnectNote,
+    )
     // Away: how the connection to the house stands, for the list (ui/stage/).
     var listStatus: ChatStatus? = null
     var listStage: (@Composable (StageSize) -> Unit)? = null
@@ -266,6 +280,7 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
                 onUnsentOpen = { unsentOpen = it },
             )
         }
+        followNote?.let { Box(Modifier.padding(horizontal = 16.dp)) { ChatNote(it) } }
     }
     if (askAwayOff) {
         val toast = LocalToast.current

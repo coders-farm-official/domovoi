@@ -153,6 +153,11 @@ internal data class ThreadRow(
     val admin_view: Boolean = false,
     /** The owning device's name, for an admin; else null. */
     val owner_name: String? = null,
+    /** The chat is listed wherever its person is signed in (`follows`, V133).
+     *  False from a house that doesn't say. The server's field is the
+     *  authority: a chat reads as following whenever it says so
+     *  ([followsNow]), whatever the manifest lists. */
+    val follows: Boolean = false,
 )
 
 @Serializable
@@ -336,6 +341,7 @@ internal class LiveMessage(
         device = device,
         source = source,
         speaker = speakerPersonId?.let { speakerName ?: "person #$it" },
+        readNothing = readNothing(doc?.sources.orEmpty().map { it.text }),
         firstWordsMs = sentAtMs?.let { s -> firstWordsAtMs?.let { it - s } },
         totalMs = sentAtMs?.let { s -> doneAtMs?.let { it - s } },
     )
@@ -540,6 +546,9 @@ internal fun ConversationPane(
     /** A chat this screen made is gone on the house (an AI-off refusal of
      *  its first message, core-0103): the list reads again. */
     onDropped: () -> Unit = {},
+    /** A spoken turn ended in a chat that was new when the mic opened: the
+     *  house stops such a chat following its person, so the list reads again. */
+    onVoiceTurn: () -> Unit = {},
 ) {
     val app = LocalApp.current
     val toast = LocalToast.current
@@ -608,6 +617,11 @@ internal fun ConversationPane(
     var videoDraft by remember { mutableStateOf<VideoDraft?>(null) }
     var videoUpload by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val caps = com.domovoi.app.net.LocalCapabilities.current
+    // A followed chat says so by the server's own `follows` (ChatPrivacy.kt);
+    // after a spoken turn in a new chat the old row is not trusted until the
+    // list is read again.
+    // Per chat: switching chats starts it over.
+    var micPending by remember(current?.id) { mutableStateOf(false) }
     // AI off on the house (core-0100/0103): the notice at the top, the
     // message box for house commands, no attach. The thread's own answer
     // (ai_off), else the manifest's switch.
@@ -629,7 +643,10 @@ internal fun ConversationPane(
     // The hold-to-talk view (VoiceView.kt), over the conversation. It talks
     // to a thread, so a new chat makes its thread first.
     var voiceOpen by remember { mutableStateOf(false) }
+    // The chat had nothing in it when the mic opened (a new chat).
+    var micOnEmpty by remember { mutableStateOf(false) }
     val startVoice: () -> Unit = {
+        micOnEmpty = transcript.isEmpty()
         if (current != null) {
             voiceOpen = true
             frame.onSent()
@@ -727,6 +744,17 @@ internal fun ConversationPane(
     // an admin). A chat that was listed and no longer is may have been
     // unshared from this phone: asked once, and a 404 closes it.
     val listed = rowOf(current?.id)
+    // A read of the list says the chat no longer follows (the row says what
+    // the house holds now), or it didn't come in time: the row is trusted again.
+    LaunchedEffect(micPending, current?.follows) {
+        if (micPending && micClears(current?.follows)) micPending = false
+    }
+    LaunchedEffect(micPending) {
+        if (micPending) {
+            kotlinx.coroutines.delay(MIC_REFRESH_WAIT_MS)
+            micPending = false
+        }
+    }
     var seenInList by remember { mutableStateOf(false) }
     LaunchedEffect(listed) {
         val id = current?.id ?: return@LaunchedEffect
@@ -1234,7 +1262,7 @@ internal fun ConversationPane(
                 chatCall(app, "PATCH", "/api/chat/threads/${t.id}", buildJsonObject { put("shared", want) }).decode<ThreadRow>()
             }.onSuccess { r ->
                 current = current?.withAccessOf(r)
-                toast(if (want) CHAT_SHARED_TOAST else CHAT_UNSHARED_TOAST)
+                toast(if (want) CHAT_SHARED_TOAST else unsharedToast(r.followsNow()))
             }.onFailure { e ->
                 when {
                     isThreadGone(e) -> goneNow()
@@ -1250,7 +1278,7 @@ internal fun ConversationPane(
     if (unshareAsk) {
         com.domovoi.app.ui.components.ConfirmDialog(
             title = "stop sharing",
-            body = CHAT_UNSHARE_ASK,
+            body = unshareAsk(current?.followsNow(micPending) == true),
             confirmLabel = "stop sharing",
             onConfirm = { setShared(false) },
             onDismiss = { unshareAsk = false },
@@ -1263,7 +1291,14 @@ internal fun ConversationPane(
     // nothing; a field an older server didn't send denies nothing).
     val writable = open?.writable != false
     if (voiceOpen && open != null) {
-        VoiceView(open.id, transcript, onClose = { voiceOpen = false })
+        VoiceView(open.id, transcript, onClose = {
+            voiceOpen = false
+            if (reloadsAfterMic(micOnEmpty, transcript.any { it.source == "voice" })) {
+                // Only a chat the row says follows has an old row to distrust.
+                micPending = current?.follows != false
+                onVoiceTurn()
+            }
+        })
         return
     }
     reporting?.let { draftReport ->
@@ -1287,7 +1322,7 @@ internal fun ConversationPane(
             open != null && open.knowsSharing -> {
                 if (open.admin_view) ChatNote(adminBanner(open.owner_name))
                 val shared = open.shared == true
-                ChatPrivacyBar(privacyLine(shared, sharedScreen), shared || sharedScreen, showsShareSwitch(open, sharedScreen)) { want ->
+                ChatPrivacyBar(privacyLine(shared, sharedScreen, open.followsNow(micPending), open.mine == true), shared || sharedScreen, showsShareSwitch(open, sharedScreen)) { want ->
                     if (want) setShared(true) else unshareAsk = true
                 }
             }

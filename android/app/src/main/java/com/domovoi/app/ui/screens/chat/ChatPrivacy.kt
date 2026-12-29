@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.unit.dp
 import com.domovoi.app.net.ApiException
+import com.domovoi.app.net.DeviceOwner
 import com.domovoi.app.net.DomovoiJson
 import com.domovoi.app.ui.theme.Domovoi
 import kotlinx.serialization.json.JsonObject
@@ -48,6 +49,20 @@ import kotlinx.serialization.json.put
 /** A new chat's chip and header (§2.5). */
 const val CHAT_PRIVATE_LINE = "Private · only this device and the house's admins can see it"
 
+/** A chat that follows its person ([ThreadRow.follows]), as the dashboard
+ *  words it: the owner's own phone, and an admin reading it. */
+const val CHAT_FOLLOWS_LINE = "Private · only you and the house's admins can see it"
+const val CHAT_FOLLOWS_ADMIN_LINE = "Private · only its owner and the house's admins can see it"
+
+/** After a spoken turn the open chat's old row is distrusted until a list
+ *  read says the chat no longer follows ([rowFollows] false). A read that
+ *  still says it follows (an old one, or a chat that really does) clears
+ *  nothing: [MIC_REFRESH_WAIT_MS] ends the wait. */
+internal fun micClears(rowFollows: Boolean?): Boolean = rowFollows == false
+
+/** How long the plain private line stands in for a row that may be stale. */
+internal const val MIC_REFRESH_WAIT_MS = 10_000L
+
 /** The switch, and its helper line. */
 const val CHAT_SHARE_SWITCH = "Share with household"
 const val CHAT_SHARE_HELP = "Everyone's phones and browsers in the house can read and add to it."
@@ -55,6 +70,10 @@ const val CHAT_SHARE_HELP = "Everyone's phones and browsers in the house can rea
 /** Turning sharing off asks first. */
 const val CHAT_UNSHARE_ASK =
     "Stop sharing? Other phones and browsers won't see this chat any more, including anything they wrote in it."
+
+/** Turning sharing off, a chat that follows its person. */
+const val CHAT_UNSHARE_FOLLOWS_ASK =
+    "Stop sharing? Other people's phones and browsers won't see this chat any more, including anything they wrote in it."
 
 /** A shared chat's chip. */
 const val CHAT_SHARED_LINE = "Shared with the household"
@@ -91,6 +110,60 @@ const val CHAT_GONE_LINE = "This chat isn't shared with this device any more."
 /** The share switch's toasts (the dashboard's). */
 internal const val CHAT_SHARED_TOAST = "shared with the household"
 internal const val CHAT_UNSHARED_TOAST = "private to this device again"
+internal const val CHAT_UNSHARED_FOLLOWS_TOAST = "private again"
+
+/** Under the chat list, signed in (the dashboard's ChatFollowNote): whether
+ *  this person's chats follow them onto this phone. */
+internal fun chatFollowOn(name: String): String =
+    "Chats you make while signed in as $name show up wherever you're signed in as $name. " +
+        "Chats made without signing in stay on that device."
+
+internal fun chatFollowOff(name: String): String =
+    "This phone doesn't show $name's chats from other devices. To change that, open $name's page under People, " +
+        "press “not me” (press “this is me” first if it is the only button), then “this is me”, and get a yes " +
+        "from a phone or browser that shows these chats. If none does, an admin can set this phone to nobody, " +
+        "then to $name, in Settings → Phones & browsers."
+
+/**
+ * The note under the chat list, or null. Only on a house that follows chats
+ * ([followsOn]); never on a shared screen; only when the house said whether
+ * this sign-in is confirmed ([DeviceOwner.chatsFollow]); and not the
+ * "not confirmed" one while this phone is still waiting for its key
+ * ([keyPending]: its own card says so). Nor without a device key for the
+ * house ([hasKey]). Before first-run setup the shell shows the unclaimed
+ * screen instead of Chat (AppShell.kt), so the note is never reached then.
+ */
+internal fun chatFollowNote(
+    followsOn: Boolean, sharedScreen: Boolean, owner: DeviceOwner?, keyPending: Boolean, hasKey: Boolean = true,
+    reconnectNeeded: Boolean = false,
+): String? {
+    // No device key for this house: nothing can be confirmed, so nothing is said.
+    // A lost key waiting for an admin (core-0131): the phone shows nothing of its person's yet.
+    if (!followsOn || !hasKey || reconnectNeeded || sharedScreen || owner == null || owner.name.isBlank()) return null
+    return when (owner.chatsFollow) {
+        true -> chatFollowOn(owner.name)
+        false -> if (keyPending) null else chatFollowOff(owner.name)
+        null -> null
+    }
+}
+
+/** A chat reads as following when the server's own `follows` says so: the
+ *  field is the authority, whatever the manifest lists. Until the list is
+ *  read again after a spoken turn in a new chat ([micPending]) the old row
+ *  is not trusted: the plain private line shows. */
+internal fun ThreadRow.followsNow(micPending: Boolean = false): Boolean = follows && !micPending
+
+/** The stop-sharing question for [follows]. */
+internal fun unshareAsk(follows: Boolean): String = if (follows) CHAT_UNSHARE_FOLLOWS_ASK else CHAT_UNSHARE_ASK
+
+/** The toast after turning sharing off. */
+internal fun unsharedToast(follows: Boolean): String = if (follows) CHAT_UNSHARED_FOLLOWS_TOAST else CHAT_UNSHARED_TOAST
+
+/** Whether a new chat's first spoken turn may have ended its following (the
+ *  house stops a chat whose first words were spoken from following): the list
+ *  is then read again. [openedEmpty]: the chat had no messages when the mic
+ *  opened; [spoke]: a spoken message is in it now. */
+internal fun reloadsAfterMic(openedEmpty: Boolean, spoke: Boolean): Boolean = openedEmpty && spoke
 
 // ── What the thread JSON says ────────────────────────────────────────────
 
@@ -104,7 +177,7 @@ internal val ThreadRow.writable: Boolean get() = can_write != false
 /** This thread with [o]'s access fields (the server's word, newer). */
 internal fun ThreadRow.withAccessOf(o: ThreadRow): ThreadRow = copy(
     shared = o.shared, mine = o.mine, can_write = o.can_write, can_share = o.can_share,
-    can_delete = o.can_delete, admin_view = o.admin_view, owner_name = o.owner_name,
+    can_delete = o.can_delete, admin_view = o.admin_view, owner_name = o.owner_name, follows = o.follows,
 )
 internal val ThreadRow.deletable: Boolean get() = can_delete != false
 
@@ -113,10 +186,12 @@ internal fun showsShareSwitch(thread: ThreadRow, sharedScreen: Boolean): Boolean
     !sharedScreen && thread.can_share == true
 
 /** The chip for an open chat that [knowsSharing]. */
-internal fun privacyLine(shared: Boolean, sharedScreen: Boolean): String = when {
+internal fun privacyLine(shared: Boolean, sharedScreen: Boolean, follows: Boolean = false, mine: Boolean = false): String = when {
     sharedScreen -> CHAT_SHARED_SCREEN_LINE
     shared -> CHAT_SHARED_LINE
-    else -> CHAT_PRIVATE_LINE
+    !follows -> CHAT_PRIVATE_LINE
+    mine -> CHAT_FOLLOWS_LINE
+    else -> CHAT_FOLLOWS_ADMIN_LINE
 }
 
 /** A new chat's chip before it exists on the server: private by default when

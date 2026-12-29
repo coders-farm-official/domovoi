@@ -9,6 +9,18 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android: chats you make signed in follow you onto your other phones** <!-- manual: chat -->
+  (next Android app release; needs the matching server update). A chat you type
+  while signed in shows on your other confirmed phones and browsers, and the
+  chat's header says it is private to you and the house's admins. Stopping
+  sharing asks about other people's phones and browsers, and says "private
+  again" afterwards. Under Chat's list a note says whether this phone shows your
+  chats from other devices, and if it doesn't, how to change that
+  (**not me**, then **this is me**). A card asking to link another phone to you
+  says that yes lets it see and write in the chats you make while signed in.
+  A chat you start with the mic stays on this phone, so Chat reads its list
+  again after a spoken turn. The reply details now word their reasons as the
+  dashboard does.
 * **Android: a reply's model name is in its details, not under it** <!-- manual: chat -->
   (next Android app release). Under a Domovoi reply you now see only the time.
   Press and hold a message, then tap "details" to see which model wrote it,
