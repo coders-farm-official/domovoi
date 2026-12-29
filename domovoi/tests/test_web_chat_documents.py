@@ -76,7 +76,7 @@ MESSAGES = [
 ]
 API = {
     "GET /api/chat/threads": {"threads": [THREAD]},
-    "GET /api/chat/models": {"installed": [], "default_model": "m", "vision_model": "v", "vision_installed": True},
+    "GET /api/chat/models": {"installed": [], "default_model": "house-model", "vision_model": "v", "vision_installed": True},
     "GET /api/chat/threads/11/messages": {"messages": MESSAGES},
 }
 
@@ -143,5 +143,12 @@ def test_the_paperclip_takes_documents(driven):
 
 
 def test_the_model_is_named_in_a_replys_details_not_under_it(driven):
-    assert not any("llama3.2:3b" in x for x in driven["before"]), driven["before"]
+    # Nor the house's default model in the chat's header.
+    for name in ("llama3.2:3b", "house-model"):
+        assert not any(name in x for x in driven["before"]), driven["before"]
     assert "llama3.2:3b (chat model: answered from the attached documents)" in driven["details"]
+
+
+def test_attaching_a_picture_does_not_name_the_vision_model():
+    chat = (REPO_ROOT / "web" / "static" / "chat.jsx").read_text(encoding="utf-8")
+    assert "answers with" not in chat and "default_model" not in chat

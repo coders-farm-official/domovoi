@@ -3114,7 +3114,9 @@ V035; `PUT /api/devices/{device_id}/person`; People → a person → **this is
 me**, or the app's "This phone belongs to"). What it plays is then that
 person's listening history (and, in a later phase, their favourites), and
 it may clear that person's history without the admin password. That second
-part is why a claim is not free for all. The rules, in one place
+part is why a claim is not free for all. A claim can also be **confirmed**,
+and a confirmed one shows that person's private chats
+([Chats follow the person](#chats-follow-the-person)). The rules, in one place
 (`claim_decision` in `web/backend/api/devices.py`), also applied to the
 `owner_person_id` the Android app sends with a registration that changes it
 (where a refusal is quiet: the device registers and keeps the person it
@@ -3199,12 +3201,13 @@ says "Someone is waiting for an admin to say yes" and offers the sign-in. Every 
 People → the person → Devices to the person's own devices and admins,
 where an admin can remove any device; the approval card names the asking
 device and its kind, and both screens show a four-digit code to compare.
-**The weakest case, accepted:** a person linked only on a browser that
-others in the house use and that isn't marked shared: whoever is at it can
-approve. That browser already shows the person's private chats there, so
-approving a second device reaches nothing more than it could; mark it a
-shared screen, or unlink it, to close that. Replacing another device's key
-is never theirs to approve (below).
+**The weakest case:** a confirmed phone or browser that someone left signed
+in and unattended (a family tablet, a browser others use that isn't marked
+shared). Whoever is at it sees the chats that follow its person, and can say
+yes to another device, which then shows them too. Both stay visible: the new
+device is listed under People → the person → Devices. To close it, press
+"this is not me" on the device, or mark it a shared screen. Replacing another
+device's key is never theirs to approve (below).
 
 **First device keys (R7-CHAT-1).** A device id is self-asserted, so the
 household token alone no longer mints a row's FIRST device key when the
@@ -3246,7 +3249,9 @@ them.
 
 **A private chat is the device's AND the person's (owner decision,
 1.5.0).** A private chat belongs to the device and the person it was made
-under (`chat_threads.owner_person_id`, V090). Unclaimed ("This is not me"),
+under (`chat_threads.owner_person_id`, V090; a chat that also follows the
+person records it in `chat_threads.follow_person_id`, V133, below).
+Unclaimed ("This is not me"),
 or claimed by someone else, the device sees shared chats only; claimed
 again by the same person, they come back. A device that was nobody's
 keeps the chats it made meanwhile when it takes a person: they become that
@@ -3569,8 +3574,10 @@ and from the system's own state (`domovoi/help_desk`, `/api/help`).
 ## Private chats
 
 1.5.0, owner decisions 2026-11-25 (design-notes PRIVATE-CHATS.md). A
-home-server chat is **private to the phone or browser that started it**:
-only that device and the house's admins can see it. A **Share with
+home-server chat is **private to the person**: the phone or browser that
+started it, plus, for a chat made while that device's sign-in was
+confirmed, the person's other confirmed phones and browsers, and the house's
+admins. A chat made with nobody signed in stays on its device. A **Share with
 household** switch shares it with every paired phone and browser, and can
 be turned back off. The phone apps' own chat (on the phone) stays the fully
 private option: it never leaves the phone.
@@ -3624,13 +3631,15 @@ both the web and the core use it):
 | Viewer ↓ / chat → | Private, mine | Private, another device's | Shared | Admin-only |
 |---|---|---|---|---|
 | The device that started it, while it is still the person it was made under (V090) | everything | 404 | everything | 404 |
+| Another confirmed device of the person the chat follows (V133) | everything, as the owner | 404 | everything for that chat | the same person's chat: everything (its device is a shared screen now) |
 | The same device after "This is not me", or claimed by someone else | 404 (back when that person claims it again) | 404 | read and write (no share, no delete: 403) | 404 |
 | Another paired device, or one with no key | 404 | 404 | read and write (no share, no delete: 403) | 404 |
 | A shared screen | never owns one | 404 | read and write | 404 |
 | An admin (Bearer, or the cookie on reads) | as owner | read, share, delete; **never write** | everything | read, share, delete |
 | An unpaired browser | 401 | 401 | 401 | 401 |
 
-* **Identity comes from the key alone.** `X-Device-Id`, the
+* **Identity comes from the key alone.** The key gives the device; the
+  device's confirmed sign-in gives the person. `X-Device-Id`, the
   `domovoi-device-id` cookie, a body `device_id`, `?device_id=` and the
   voice turn's `phone_id` are ignored for chats; a message's device is the
   one the key resolved to. A wrong or missing key is a keyless household
@@ -3662,6 +3671,79 @@ both the web and the core use it):
   switch waits for it: a send that started before an unshare finishes, and
   its reply is saved. Any request after the switch gets the 404; every open
   client reads its list again.
+### Chats follow the person
+
+Owner decision 2026-12-28: a chat made while signed in as a person shows
+everywhere that person is signed in. There is no per-person password or PIN,
+so a sign-in has to be **confirmed** before it shows chats from other devices.
+`devices.chats_person_id` (V133) records it and counts only while it equals
+`owner_person_id`. The claim writer (`apply_claim`) sets it when any of
+these is true:
+
+| Case | Why |
+|---|---|
+| No other device is linked to the person, and no following chat of theirs was made on another device | there is nothing to disclose |
+| The yes (claim approval) came from a device of that person that is itself confirmed when the asker collects | the person consented |
+| A live admin links it (never the pre-setup window) and the person has no other confirmed device | recovery for a lost phone |
+
+Before first-run setup (and after `--reset-admin`) only the second row
+confirms anything. Otherwise the device is linked (listening history and so on) but not
+confirmed, and it reads and writes exactly what it did before. A keyless
+device or a shared screen is never confirmed. Confirmation ends on sign-out,
+a switch, an admin change, marking the device shared, deleting the person, and
+on **any new or replaced device key** (so approving a "lost key" request never
+hands over followed chats). To confirm a device that is linked but not
+confirmed: sign out there, sign in again and ask the person's devices, or an
+admin sets the person again once no other device of theirs is confirmed.
+**Sign-ins that existed at the update** count as confirmed only where the
+history shows the rule holds. The device claimed the person itself or was
+approved (not set by an admin from another device, and with no device key an
+admin placed since), and one of:
+
+* it is the person's only linked device (in a house with an admin password);
+* one of their devices approved it, not through an admin, and that approver is
+  their oldest signed-in device, signed in after the current admin password was
+  set, was never added as that person by an admin's yes, and had no key placed
+  by an admin since;
+* it is the device that asked to add them ("Someone new", after the current
+  admin password was set).
+
+Everything else starts unconfirmed (for example the first phone of someone with
+two or more devices): it reads and writes as before, and new chats do not
+follow to or from it until it is confirmed again.
+
+Two accepted limits. An admin's own browser that used "Someone new" to add a
+person counts as that device (there was nothing to show when it was added), and
+so do its approvals. And an admin who linked their own browser as a person
+before that person's own devices signed in, after the admin password was set,
+looks like the person's oldest device: its approvals are trusted. So does such
+a browser linked later, if the person's own first device has since said "this
+is me" again or was removed. The history cannot tell these apart. To close any
+of them, say "this is not me" on that browser, and on any device it approved
+that should not be signed in as that person. Likewise, a device whose first
+key an admin created by registering it left no record, and counts as before.
+
+**A lost or stolen device** that is signed in and confirmed keeps receiving
+that person's new chats until it is unlinked. If you no longer have it, an
+admin sets it to nobody (Settings → Household → Phones & browsers → Known
+devices). If you do have it, press "this is not me" on it.
+
+**What follows.** Only text chats made from then on, on a confirmed device:
+`chat_threads.follow_person_id`, set in the same INSERT. Older chats, chats
+made with nobody signed in, chats made on an unconfirmed device and chats made
+by voice (a "Photos: …" delivery, a letter, or a chat whose first words were
+spoken with the chat's mic) never follow, and nothing guesses
+a person for an old chat. A follower is the chat's owner: it reads, sends,
+renames, shares and deletes. Signing out, or an unlink, stops it on the next
+request. A shared screen never shows followed chats.
+
+**Admins.** Admins read, share and delete every chat already, and cannot write
+in another person's private chat. An admin who first unlinks **all** of a
+person's devices can then confirm their own, and so read and write as that
+person; that is visible under People and signs the person out. An admin who
+says yes to a request from one of the person's own confirmed devices counts as
+that device's yes.
+
 * **Room voice** (a letter taken by voice) makes a shared chat with no
   owner: it was said aloud in a shared room and saved into household
   Documents anyway. **Photos to a phone** make a chat private to one

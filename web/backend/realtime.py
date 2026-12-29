@@ -127,6 +127,7 @@ from typing import Any, Awaitable, Callable
 from fastapi import WebSocket
 from sqlalchemy import text
 
+from domovoi import chat_access
 from domovoi.config import settings as core_settings
 from domovoi.db.session import connect_url
 from domovoi.library_cover_version import cover_url
@@ -960,13 +961,15 @@ async def _snapshot_chat() -> dict[str, Any]:
     as one md5 under the HMAC (F-036: a renamed chat kept its old name in
     every other open rail)."""
     async with session_scope() as s:
+        follow = (" || '|' || COALESCE(follow_person_id::text, '')"
+                  if await chat_access.has_follow_columns(s) else "")
         row = (
             await s.execute(
                 text(
                     "SELECT COUNT(*)::bigint, MAX(updated_at), MAX(id), md5(COALESCE(string_agg("
                     "id::text || '|' || COALESCE(title, '') || '|' || archived::text || '|' "
                     "|| internet_allowed::text || '|' || shared::text || '|' "
-                    "|| COALESCE(owner_device_id, '') || '|' || COALESCE(owner_person_id::text, ''), "
+                    f"|| COALESCE(owner_device_id, '') || '|' || COALESCE(owner_person_id::text, ''){follow}, "
                     "',' ORDER BY id), '')) FROM chat_threads"
                 )
             )

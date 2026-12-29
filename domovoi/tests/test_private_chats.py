@@ -125,13 +125,13 @@ def test_who_owns_a_new_chat() -> None:
 def test_the_thread_fields() -> None:
     assert chat_access.flags(OWNER, PRIVATE) == {
         "shared": False, "mine": True, "can_write": True, "can_share": True, "can_delete": True,
-        "admin_view": False}
+        "admin_view": False, "follows": False}
     assert chat_access.flags(ADMIN, PRIVATE) == {
         "shared": False, "mine": False, "can_write": False, "can_share": True, "can_delete": True,
-        "admin_view": True}
+        "admin_view": True, "follows": False}
     assert chat_access.flags(OTHER, SHARED) == {
         "shared": True, "mine": False, "can_write": True, "can_share": False, "can_delete": False,
-        "admin_view": False}
+        "admin_view": False, "follows": False}
 
 
 def test_the_migration() -> None:

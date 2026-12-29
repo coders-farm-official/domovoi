@@ -427,7 +427,7 @@ async def create_thread(body: ThreadCreate, viewer: Viewer = VIEWER) -> dict[str
     title = chat_titles.plain_title(body.title) or None
     owner, shared = chat_access.new_thread(viewer, body.shared)
     async with session_scope() as s:
-        cols, vals, extra = await chat_access.create_columns(s, owner, shared)
+        cols, vals, extra = await chat_access.create_columns(s, owner, shared, follow=True)
         row = (
             await s.execute(
                 text(
