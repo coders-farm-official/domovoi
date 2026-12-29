@@ -5,6 +5,10 @@ the route's dependencies. Under a limit raised above the ordinary request
 size (domovoi/transport_guard.py), the sign-in gate therefore ran only
 after anyone's upload was already in memory or spooled to disk.
 
+A limit is keyed by path prefix, for every method, so a neighbour whose path
+parameter can spell the prefix's word is under it too (``PATCH
+/api/voices/{voice_id}`` asked as ``/api/voices/piper``).
+
 A router with such a route takes ``route_class=SignInBeforeBodyRoute``: the
 route's own sign-in gates then run first, on the headers alone, and again
 as ordinary dependencies. A handler that reads its body itself (no body
@@ -22,7 +26,7 @@ from starlette.requests import Request
 
 from domovoi import admin_auth
 from domovoi.auth import require_admin
-from domovoi.transport_guard import body_limit_for, default_body_limit
+from domovoi.transport_guard import DEFAULT_MAX_BODY_BYTES, body_limit_for
 
 #: The dependencies that say who the caller is, from the request's headers
 #: alone. Not ``require_admin_read``: a cookie passes it, so it is no gate
@@ -52,7 +56,7 @@ class SignInBeforeBodyRoute(APIRoute):
             return handler
 
         async def signed_in_first(request: Request):
-            if body_limit_for(request.scope["path"], request.method) > default_body_limit():
+            if body_limit_for(request.scope["path"], request.method) > DEFAULT_MAX_BODY_BYTES:
                 overridden = request.app.dependency_overrides
                 for gate in sign_in_gates(self.dependant):
                     if gate not in overridden:

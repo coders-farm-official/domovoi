@@ -41,6 +41,7 @@ from domovoi.admin_auth import require_admin_mutation
 from domovoi.canned_sounds import voice_slug
 from domovoi.config import settings
 from domovoi.db.repositories import VoicesRepository
+from domovoi.signin_first import SignInBeforeBodyRoute
 from domovoi.voice_sample import piper_sample_source
 from web.backend.api.files_security import os_error_detail
 from web.backend.api.voice import clip_response
@@ -55,7 +56,7 @@ from web.backend.domovoi_client import (
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/voices", tags=["voices"])
+router = APIRouter(prefix="/api/voices", tags=["voices"], route_class=SignInBeforeBodyRoute)
 
 # Cap an uploaded Piper model at a sane size. Piper voices are ~20–80 MB
 # (medium quality ~60 MB); 200 MB leaves headroom for high quality without

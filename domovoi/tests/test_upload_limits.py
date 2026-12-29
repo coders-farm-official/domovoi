@@ -12,6 +12,7 @@ import re
 
 import httpx
 import pytest
+from fastapi import params
 from httpx import ASGITransport, AsyncClient
 
 from domovoi import admin_auth
@@ -166,22 +167,41 @@ def _body_routes():
     return sorted(set(found))
 
 
-#: The web plugin proxy has no sign-in dependency: it reads a big body only
-#: for an admin (the proxy tests above).
-GATED_IN_THE_HANDLER = {
-    "/api/plugins/install",
-    "/api/plugins/install/{staged_id}/confirm",
-    "/api/plugins/{slug}/upgrade",
-}
-
 #: Gates that refuse before the first-run admin setup too; the others keep
 #: the pre-setup LAN grace.
 _CLOSED_BEFORE_SETUP = {require_admin, admin_auth.require_admin_security, admin_auth.require_device_after_setup}
 
+#: Every path a limit table names.
+_PREFIXES = sorted({p for p, _ in tg.UPLOAD_LIMITS} | {p for p, _ in mw.BODY_LIMITS})
+
+
+def _concrete(path: str) -> str:
+    return re.sub(r"\{[^}]+\}", "abc", path)
+
+
+def _spelled_under(template: str, prefix: str) -> str | None:
+    """``template`` asked so that it lies under ``prefix``: a path parameter
+    takes the prefix's own word. None when no spelling gets there."""
+    have, want = template.strip("/").split("/"), prefix.strip("/").split("/")
+    out: list[str] = []
+    for i, word in enumerate(want):
+        if i >= len(have):
+            if not have[-1].endswith(":path}"):
+                return None
+            out.append(word)
+        elif have[i].endswith(":path}"):
+            return "/" + "/".join(out + want[i:])
+        elif have[i].startswith("{") or have[i] == word:
+            out.append(word)
+        else:
+            return None
+    return "/" + "/".join(out + [_concrete(s) for s in have[len(want):]])
+
 
 def _raised_limit_routes():
-    """``(app, method, path, route, dependant)`` for every write whose body
-    limit is above the ordinary one, from the apps' own route tables."""
+    """``(app, method, path, asked, route, dependant)`` for every write some
+    spelling of which has a body limit above the ordinary one, from the
+    apps' own route tables."""
     out = []
     for app in (core_app, web_app):
         for rc in iter_route_contexts(app.routes):
@@ -189,40 +209,59 @@ def _raised_limit_routes():
             dependant = getattr(rc, "dependant", None)
             if not path or dependant is None:
                 continue
-            for method in (getattr(rc, "methods", None) or set()) & {"POST", "PUT", "PATCH"}:
-                if tg.body_limit_for(_concrete(path), method) > tg.default_body_limit():
-                    route = getattr(rc, "original_route", None) or getattr(rc, "route", rc)
-                    out.append((app, method, path, route, dependant))
-    return sorted(out, key=lambda r: (r[2], r[1]))
-
-
-def _concrete(path: str) -> str:
-    return re.sub(r"\{[^}]+\}", "abc", path)
+            spellings = [_concrete(path)] + [s for p in _PREFIXES if (s := _spelled_under(path, p))]
+            for method in sorted((getattr(rc, "methods", None) or set()) & {"POST", "PUT", "PATCH", "DELETE"}):
+                for asked in spellings:
+                    if tg.body_limit_for(asked, method) > tg.default_body_limit():
+                        route = getattr(rc, "original_route", None) or getattr(rc, "route", rc)
+                        out.append((app, method, path, asked, route, dependant))
+                        break
+    return out
 
 
 RAISED = _raised_limit_routes()
+
+
+def _proxies_to_the_core(path: str, dependant) -> bool:
+    """The web plugin proxy has no sign-in dependency: it holds a big body
+    only for an admin (the proxy tests above)."""
+    return path.startswith("/api/plugins/") and dependant.call.__module__ == plugins_api.__name__
 
 
 def test_every_route_with_a_raised_limit_asks_who_is_calling_first() -> None:
     """A new route under a raised limit needs a sign-in gate, and, when
     FastAPI reads its body (File(), Form(), a model), the route class that
     runs the gate before that (domovoi/signin_first.py)."""
-    paths = {path for _, _, path, _, _ in RAISED}
-    assert {"/api/chat/documents", "/api/files/upload", "/v1/print/jobs",
-            "/v1/plugins/{slug}/upgrade"} <= paths
+    found = {(method, asked) for _, method, _, asked, _, _ in RAISED}
+    assert {("POST", "/api/chat/documents"), ("POST", "/api/files/upload"), ("POST", "/v1/print/jobs"),
+            ("PATCH", "/api/voices/piper"), ("PATCH", "/api/wake-words/import"),
+            ("POST", "/v1/plugins/install/uninstall")} <= found
     missed = []
-    for _, method, path, route, dependant in RAISED:
-        if path in GATED_IN_THE_HANDLER:
+    for _, method, path, _, route, dependant in RAISED:
+        if _proxies_to_the_core(path, dependant):
+            assert not dependant.body_params, path
             continue
         if not list(sign_in_gates(dependant)):
             missed.append(f"{method} {path}: no sign-in gate")
-        elif dependant.body_params and not isinstance(route, SignInBeforeBodyRoute):
+        elif dependant.body_params and not (
+            isinstance(route, SignInBeforeBodyRoute) and list(sign_in_gates(route.dependant))
+        ):
             missed.append(f"{method} {path}: its body is read before the gate")
     assert missed == []
 
 
-async def _ask(app, method: str, path: str, headers: dict, cookies: dict | None = None) -> tuple[int, int]:
-    """``(status, body bytes the app took)`` for a 2 MiB request."""
+def _two_mib_body(dependant) -> tuple[str, bytes]:
+    """A body the route would read: a form for a File()/Form() route (sent
+    as anything else, Starlette takes it for an empty form and reads nothing)."""
+    filler = b"z" * (2 * MB)
+    if not any(isinstance(p.field_info, params.Form) for p in dependant.body_params):
+        return "application/json", filler
+    head = b'--edge\r\nContent-Disposition: form-data; name="file"; filename="a.bin"\r\n\r\n'
+    return "multipart/form-data; boundary=edge", head + filler + b"\r\n--edge--\r\n"
+
+
+async def _ask(app, method: str, path: str, dependant, headers: dict, cookies: dict | None) -> tuple[int, int]:
+    """``(status, body bytes the app took)``."""
     read = 0
 
     async def counting(scope, receive, send):
@@ -235,9 +274,10 @@ async def _ask(app, method: str, path: str, headers: dict, cookies: dict | None 
 
         await app(scope, counted, send)
 
+    kind, body = _two_mib_body(dependant)
     async with AsyncClient(transport=ASGITransport(app=counting), base_url="http://test", cookies=cookies) as c:
-        r = await c.request(method, _concrete(path), content=b"z" * (2 * MB),
-                            headers={**BROWSER, "Content-Type": "application/json", **headers})
+        r = await c.request(method, path, content=body,
+                            headers={**BROWSER, "Content-Type": kind, **headers})
     return r.status_code, read
 
 
@@ -245,9 +285,9 @@ async def _ask(app, method: str, path: str, headers: dict, cookies: dict | None 
 @pytest.mark.parametrize("caller", ["nobody", "a wrong token", "only the cookie", "before setup"])
 async def test_a_refused_caller_s_body_is_never_read(caller, monkeypatch) -> None:
     failed = []
-    for app, method, path, _, dependant in RAISED:
+    for app, method, path, asked, _, dependant in RAISED:
         gates = set(sign_in_gates(dependant))
-        if path in GATED_IN_THE_HANDLER:
+        if _proxies_to_the_core(path, dependant):
             continue
         if caller == "only the cookie" and gates == {admin_auth.require_device_read}:
             continue  # a cookie passes this read gate
@@ -257,9 +297,9 @@ async def test_a_refused_caller_s_body_is_never_read(caller, monkeypatch) -> Non
                         device_token="house-token")
         headers = bearer("wrong") if caller == "a wrong token" else {}
         cookies = {COOKIE: "admin-token"} if caller == "only the cookie" else None
-        status, read = await _ask(app, method, path, headers, cookies)
+        status, read = await _ask(app, method, asked, dependant, headers, cookies)
         if status not in (401, 403, 429, 501) or read:
-            failed.append(f"{method} {path}: {status}, {read} bytes read")
+            failed.append(f"{method} {asked}: {status}, {read} bytes read")
     assert failed == []
 
 
