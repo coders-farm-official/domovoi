@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A phone with a lot of calendar events can share them again.** <!-- manual: none (a fix: sharing works as before) -->
+  A shared calendar over about 1 MB was refused, and the phone said there
+  were too many events to send; the server now takes the 8 MB the phones
+  stay under.
 * **Upgrading a plugin from a file works for big plugins.** <!-- manual: plugins -->
   A plugin zip over about 1 MB can now be upgraded from a file; the limit is
   the same 100 MB as installing (through the dashboard it was about 64 MB). A

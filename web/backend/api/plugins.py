@@ -48,7 +48,7 @@ _PROXY_TIMEOUT = float(os.environ.get("WEB_PLUGIN_PROXY_TIMEOUT_SEC", "600"))
 # before handing it to the core: the house's one plugin limit
 # (domovoi/transport_guard.py). Lowering it here works; raising it does not,
 # the guards in front hold the same number. A body past the ordinary request
-# size is held for an admin only (_read_upload).
+# size is read for an admin only (_read_upload).
 _MAX_PROXY_BODY_BYTES = int(
     os.environ.get("WEB_PLUGIN_MAX_UPLOAD_BYTES", str(PLUGIN_UPLOAD_BODY_BYTES))
 )
@@ -67,9 +67,9 @@ def _upload_too_large() -> HTTPException:
 
 
 async def _read_upload(request: Request, declared: str | None) -> bytes:
-    """The body to forward. A big one (or one of unstated size) is held only
-    for an admin. Anyone else's is read and thrown away, and the core gets
-    the request without it: it refuses on the credentials alone, in its own
+    """The body to forward. A big one (or one of unstated size) is read only
+    for an admin. For anyone else it is left unread and the core gets the
+    request without it: it refuses on the credentials alone, in its own
     words (401 / 403 / 501), which the dashboard already understands."""
     small = (
         "transfer-encoding" not in request.headers
@@ -77,8 +77,6 @@ async def _read_upload(request: Request, declared: str | None) -> bytes:
     )
     if small or await _is_admin(request):
         return await request.body()
-    async for _ in request.stream():
-        pass
     return b""
 
 

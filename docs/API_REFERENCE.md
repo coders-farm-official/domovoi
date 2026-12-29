@@ -988,7 +988,7 @@ household device token instead of a caller's credential.
 | `POST /api/plugins/{slug}/check-source` | Admin, fail-closed (core) | — | Proxy of core `POST /v1/plugins/{slug}/check-source` (1.6.0). Needs `X-Requested-With`, like every write. |
 | `POST /api/plugins/sources/check-all` | Admin, fail-closed (core) | — | Proxy of core **Check all** (1.6.0). Needs `X-Requested-With`. |
 | `GET /api/plugins/{slug}/purge-preview` | **Admin (read)** (R7-ROUTE-5: the counts are an activity signal) | — | What uninstall-with-purge would drop: `{schema: "plugin_<slug>", tables: [{table, rows}]}`. |
-| `POST /api/plugins/install` | Admin, fail-closed (core gates) | zip upload or `{"github_url"}` | Proxy to core `POST /v1/plugins/install`, auth forwarded, response verbatim. `503` when the core is down; `413` for a zip over 100 MB (101 MB with its form; `WEB_PLUGIN_MAX_UPLOAD_BYTES` can lower it). The same holds for `POST /api/plugins/{slug}/upgrade`. A body over the ordinary request size is held for an admin only. |
+| `POST /api/plugins/install` | Admin, fail-closed (core gates) | zip upload or `{"github_url"}` | Proxy to core `POST /v1/plugins/install`, auth forwarded, response verbatim. `503` when the core is down; `413` for a zip over 100 MB (101 MB with its form; `WEB_PLUGIN_MAX_UPLOAD_BYTES` can lower it). The same holds for `POST /api/plugins/{slug}/upgrade`. A body over the ordinary request size is read for an admin only. |
 | `POST /api/plugins/install/{staged_id}/confirm` | Admin, fail-closed (core) | — | Proxy of the confirm phase. |
 | `POST /api/plugins/{slug}/enable` | Admin, fail-closed (core) | — | Proxy. |
 | `POST /api/plugins/{slug}/disable` | Admin, fail-closed (core) | — | Proxy. |
