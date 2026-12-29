@@ -412,6 +412,22 @@ object AwayEnroll {
     }
 
     /**
+     * A calls link (the in-app listen or the ring-only link) ended with the
+     * house's BYE [byeCode]. Only `away_off` is the house turning CHAT from
+     * away off: the saved copy goes ([noteHouseOff] path), and the phone asks
+     * at home again, as the chat link's own `away_off` does. Never the
+     * outbox (that is [AwayLinks.houseGone]'s). `calls_away_off` is a
+     * refusal that only turns away CALLS off, so it does not come here and
+     * the chat copy stays.
+     */
+    fun noteCallsBye(book: AwayRecheckBook, server: String, byeCode: String?) {
+        if (byeCode != "away_off") return
+        book.setAwayRecheck(server, true)
+        book.setAwayNote(server, AwayText.AWAY_OFF)
+        AwayLinks.enrolmentEnded(server)
+    }
+
+    /**
      * The re-check at home after the away link went quiet: [st] is the
      * UNSIGNED `GET /api/away/status`, which anyone who can alter answers on
      * the home network can forge. It never wipes the keys or the pin

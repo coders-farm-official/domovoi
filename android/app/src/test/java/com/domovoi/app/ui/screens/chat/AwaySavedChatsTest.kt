@@ -221,4 +221,20 @@ class AwaySavedChatsTest {
         // screen has no Chat tab for it unless the phone engine alone makes one, with no server place.
         assertFalse(com.domovoi.app.ui.shell.Route.Chat in com.domovoi.app.ui.shell.localTabs(assistant = false, shared = true, awayChat = false))
     }
+
+    @Test fun aListTurnedSharedDropsTheCopysRowsButNotALiveList() {
+        val row = ThreadRow(id = 1, title = "t")
+        val saved = AwayListShown(listOf(row), savedAt = 5L, loaded = true)
+        assertEquals(AwayListShown(emptyList(), null, false), awayListWhenCopyNotAllowed(saved, liveLoaded = false))
+        assertEquals(saved, awayListWhenCopyNotAllowed(saved, liveLoaded = true))
+        val live = AwayListShown(listOf(row), savedAt = null, loaded = true)
+        assertEquals(live, awayListWhenCopyNotAllowed(live, liveLoaded = false))
+    }
+
+    @Test fun anOpenChatTurnedSharedDropsOnlyTheCopysLines() {
+        assertTrue(awayDropSavedChatOnShared(savedShown = true, shared = true, liveHistory = false))
+        assertFalse(awayDropSavedChatOnShared(true, shared = false, liveHistory = false))
+        assertFalse(awayDropSavedChatOnShared(true, shared = true, liveHistory = true))
+        assertFalse(awayDropSavedChatOnShared(false, shared = true, liveHistory = false))
+    }
 }

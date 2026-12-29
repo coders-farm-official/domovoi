@@ -226,7 +226,11 @@ internal fun rememberAwayChatPlace(): ChatPlace {
     val shared = com.domovoi.app.net.LocalSharedScreen.current
     LaunchedEffect(enrolled, houseKey, shared) {
         if (!enrolled || shared) {
-            savedAt = null
+            // Not the copy's rows left standing as if live.
+            val next = awayListWhenCopyNotAllowed(AwayListShown(threads, savedAt, loaded), live)
+            threads = next.threads
+            savedAt = next.savedAt
+            loaded = next.loaded
             return@LaunchedEffect
         }
         val wipesBefore = app.awayChats.wipes(houseKey)
@@ -426,6 +430,13 @@ private fun AwayConversation(
     var liveHistory by remember { mutableStateOf(false) }
     val sharedScreen = com.domovoi.app.net.LocalSharedScreen.current
     val openedFromCopy = remember { fromCopy }
+    // The screen turned shared while the copy's lines show: they go (a shared screen never shows the copy).
+    LaunchedEffect(sharedScreen) {
+        if (awayDropSavedChatOnShared(savedAt != null || entries.any { it.saved }, sharedScreen, liveHistory)) {
+            entries.removeAll { it.saved }
+            savedAt = null
+        }
+    }
     val copyWipesAtOpen = remember { app.awayChats.wipes(house) }
     // A wipe of the copy while it is what shows: the saved lines go and the chat closes (as stale() does).
     val copyTick by app.awayChats.wipeTicks.collectAsState()
