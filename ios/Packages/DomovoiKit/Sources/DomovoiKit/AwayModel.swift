@@ -467,6 +467,9 @@ public final class AwayChatController {
         // The house said this phone was revoked: what waits unsent for it
         // goes (only when the phone hears it; `away_off` is not this).
         if why == .bye("revoked") { keys.houseGone?(ServerCredentials.normalize(server)) }
+        // The house turned chat from away off: the saved copy goes (heard
+        // here whether or not this is still the live session).
+        if why == .bye("away_off") { keys.houseAwayOff?(ServerCredentials.normalize(server)) }
         // Only the live session's far-side close breaks the pin: one from a
         // session since stopped or overtaken by a newer dial never does.
         guard sessionToken == token, session != nil else { return }
@@ -679,7 +682,11 @@ public final class AwayModel {
     /// more" one.
     private func rememberHouse(_ s: AwayStatus, at: String) {
         switch s.house {
-        case "away_off": keys.setNote(AwayStrings.awayOff, server: at)
+        case "away_off":
+            keys.setNote(AwayStrings.awayOff, server: at)
+            // Every way the phone learns it (the link, a recheck at home, any
+            // status read) ends here: the saved copy goes with the house's word.
+            keys.houseAwayOff?(ServerCredentials.normalize(at))
         case "internet_off": keys.setNote(AwayStrings.internetOff, server: at)
         default:
             if let n = keys.note(at), n == AwayStrings.awayOff || n == AwayStrings.internetOff { keys.setNote(nil, server: at) }
@@ -811,8 +818,18 @@ public final class AwayModel {
             } else if !busy {
                 busy = true
                 line = nil
+                let ordersBefore = offOrders
                 let done = await enrol(at: at)
                 busy = false
+                // Off was asked while this call was on its way: off wins. The
+                // enrolment it just made is taken down, and nothing is said on.
+                if offOrders != ordersBefore {
+                    // In a task of its own: this one was cancelled by the off,
+                    // and a cancelled task would cut the unenroll or the leave
+                    // short, leaving the house holding the enrolment.
+                    if enrolled { await Task { @MainActor [self] in await performTurnOff() }.value }
+                    return
+                }
                 if done { say(AwayStrings.offerOn); return }
                 last = line
                 if let why = lastRefusal {
@@ -941,6 +958,22 @@ public final class AwayModel {
     /// are what make them work; without them the house's copy opens
     /// nothing). Away: `away.leave` (``AwayChatController/leave()``).
     public func turnOff() async {
+        // An explicit off ends a Yes still trying again (a Yes waits up to
+        // about three minutes): it must never turn chat back on afterwards.
+        // Before the busy check, so it holds even while a try is in flight.
+        offerTask?.cancel()
+        // Counted even when the model is busy: an enrolment already in flight
+        // for a Yes sees it when its call returns and takes itself down
+        // (``carryOutOffer()``), so the person's off is never dropped.
+        offOrders += 1
+        await performTurnOff()
+    }
+
+    /// How many times the person has turned chat off; a Yes compares it
+    /// before and after its enrol call.
+    private var offOrders = 0
+
+    private func performTurnOff() async {
         guard !busy else { return }
         busy = true
         line = nil

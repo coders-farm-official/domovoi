@@ -501,6 +501,64 @@ final class AwayOfferYesTests: XCTestCase {
         XCTAssertTrue(m.enrolled)
     }
 
+    /// The person turns chat off while a Yes is still waiting to try again: the retry is
+    /// cancelled and never enrols afterwards (L3).
+    func testTurningItOffCancelsAYesStillTryingAgain() async {
+        let house = FakeAwayHouse()
+        let calls = AwayCalls()
+        calls.answers["POST /api/away/enroll"] = .failure(refusal(503, "starting"))
+        let release = Shared(false)
+        // The wait between tries lasts until released, and ends at once when cancelled.
+        let clock = AwayClock(now: { 0 }, sleep: { _ in
+            while !release.current { try await Task.sleep(for: .milliseconds(5)) }
+        })
+        let (m, _) = awayModel(house, keys: AwayKeyStore(), calls: calls, clock: clock)
+        m.offerRetryEvery = 0
+        m.offerAnswered(true)
+        let tried = await awayEventually { calls.seen.contains("POST /api/away/enroll") }
+        XCTAssertTrue(tried)
+
+        await m.turnOff()
+        // The house is ready now, and the wait is over: a live retry would enrol here.
+        calls.answer("POST /api/away/enroll", enrolAnswer(house, state: "ready"))
+        release.set(true)
+        try? await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertFalse(m.enrolled, "off stays off")
+        XCTAssertEqual(1, calls.seen.filter { $0 == "POST /api/away/enroll" }.count, "no second try after off")
+    }
+
+    /// Off is asked while the Yes's enrol call is still on its way: when it returns the phone
+    /// ends up not enrolled, and nothing tries again (L3, the in-flight case).
+    func testTurningItOffWhileTheEnrolCallIsInFlightLeavesItOff() async {
+        let house = FakeAwayHouse()
+        let calls = AwayCalls()
+        calls.answer("GET /api/away/status", #"{"house":"on","enrolled":false,"state":null}"#)
+        calls.answer("POST /api/away/enroll", enrolAnswer(house, state: "ready"))
+        let inFlight = Shared(false)
+        let release = Shared(false)
+        let keys = AwayKeyStore()
+        let (m, _) = awayModel(house, keys: keys, calls: calls, hold: { method, path in
+            guard method == "POST", path.hasPrefix("/api/away/enroll") else { return }
+            inFlight.set(true)
+            while !release.current { try? await Task.sleep(for: .milliseconds(5)) }
+        })
+        m.offerRetryEvery = 0
+        m.offerAnswered(true)
+        let started = await awayEventually { inFlight.current }
+        XCTAssertTrue(started)
+
+        await m.turnOff()          // the model is busy enrolling: the off is kept, not dropped
+        release.set(true)
+        try? await Task.sleep(for: .milliseconds(500))
+
+        XCTAssertFalse(m.enrolled, "off wins over the call that was in flight")
+        XCTAssertNil(keys.enrolment, "the keys it made are gone")
+        XCTAssertEqual(1, calls.seen.filter { $0 == "POST /api/away/enroll" }.count, "no retry")
+        XCTAssertTrue(calls.seen.contains("DELETE /api/away/enroll"),
+                      "the house was told: the unenroll ran outside the cancelled Yes")
+    }
+
     /// A refusal waiting cannot change is said at once, not retried.
     func testARefusalThatWaitingCannotChangeIsSaidAtOnce() async {
         let house = FakeAwayHouse()

@@ -47,6 +47,11 @@ final class HouseholdRoot {
             // Away messages that never reached the house, kept sealed on the
             // phone (``AwayKeptStore``).
             awayKept: AwayKeptStore.forApp(),
+            // The saved copy of away chats, sealed under Application Support
+            // with a Keychain key, so it survives the app being killed. Left
+            // out, the container's default is a temporary folder and a key in
+            // memory (``test_ios_app_container_stores`` fails if it is).
+            awayCopy: AwayChatCopy.forApp(),
             awayTransport: HouseholdRoot.awayTransport(),
             awayDirectories: AwayTorDirectories.forApp(),
             adminGrants: SavedGrantShelf(),

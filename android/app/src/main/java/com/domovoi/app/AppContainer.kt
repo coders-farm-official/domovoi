@@ -244,6 +244,7 @@ class AppContainer(context: Context) {
             val check = com.domovoi.app.away.AwayEnroll.checkStatus(
                 awayHttp(), prefs.awayEnrolmentFor(server), awayTrust(server), pinned = prefs.awayPinFor(server),
             )
+            com.domovoi.app.away.AwayEnroll.noteHouseOff(server, check.status)
             if (check.keys == com.domovoi.app.away.AwayKeyCheck.OURS &&
                 com.domovoi.app.data.ServerCredentials.normalize(prefs.serverUrl.value) == server
             ) {

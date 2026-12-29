@@ -44,9 +44,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   and a tap or a swipe on the conversation closes it too; the bottom tab bar
   steps aside while you type. The privacy line and the "Share with household"
   card no longer cover the first message, and the line wraps instead of
-  ending in "…". No chat screen shows an AI model's name any more, at home
-  or away, on a reply, an error or a picture's answer (only the report you
-  can send about a reply still names it): press and hold a
+  ending in "…". Chat screens no longer show an AI model's name, at home
+  or away, on a reply, an error or a picture's answer (the report you can send
+  about a reply still names it, and an admin signed in on the phone is told
+  which model to install): press and hold a
   message and choose **details** to see it, with why it was used (chat model,
   vision model because pictures were attached, or chosen for this message),
   when it was sent and how long it is. A reply that failed because a model is
@@ -122,8 +123,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   chat, read it and write into it: the message waits on the phone as **Not
   sent**, and goes only when you tap **Send now**. The copy is sealed on the
   phone, is replaced each time the house answers, is dropped after 7 days, and
-  is deleted when chat from away is turned off or set up again, or the house
-  or the person signed in on the phone changes.
+  is deleted when chat from away is turned off or set up again or the house
+  turns it off (the phone learns that from away, or when it next checks with the house at home),
+  or the house or the person signed in on the phone changes.
 
 * **Android: your chats still show when the phone can't reach the house** <!-- manual: chat -->
   (next Android app release). With chat from away turned on, the app now keeps a
@@ -135,8 +137,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   connection returns), and if it hasn't gone by then it waits as **Not sent**
   until you tap **Send now**. Back online, the live list replaces the copy. The copy is
   deleted when chat from away is turned off or set up again, the house turns it
-  off, the phone is unpaired, the house is forgotten or someone else uses the
-  phone, and after 7 days.
+  off (the phone learns that from away, or when it next checks with the house at home), the phone
+  is unpaired, the house is forgotten or the person signed in on the phone
+  changes, and after 7 days.
 
 * **iPhone: a muted room phone is never dropped in on or listened in to** <!-- manual: rooms, talk, phone-room -->
   (next iPhone app release). A phone set up as a room now tells the house

@@ -190,11 +190,51 @@ class AwaySavedChatsTest {
         assertFalse(awayMaySeedSaved(true, false, true, 2, 2))
         assertFalse(awayMaySeedSaved(false, true, true, 2, 2))
         assertFalse(awayMaySeedSaved(false, false, false, 2, 2))
+        // A shared screen never shows a saved chat (the iPhone's sharedScreenNow() rule).
+        assertFalse(awayMaySeedSaved(false, false, true, 2, 2, shared = true))
+        assertTrue(awayMaySeedSaved(false, false, true, 2, 2, shared = false))
     }
 
     @Test fun aChatOpenedFromTheCopyGoesBackOnAWipeEvenWithNoSavedLinesShowing() {
         // The screen's call: savedShown = savedAt != null || openedFromCopy.
         assertTrue(awayDropSavedOnWipe(savedShown = false || true, liveLoaded = false, baseline = 0, now = 1))
         assertFalse(awayDropSavedOnWipe(savedShown = true, liveLoaded = true, baseline = 0, now = 1))
+    }
+
+    @Test fun theSavedListIsNeverShownOnASharedScreen() {
+        assertTrue(awayMayShowSavedList(shared = false, live = false, holdsAway = true, baseline = 1, now = 1))
+        assertFalse(awayMayShowSavedList(shared = true, live = false, holdsAway = true, baseline = 1, now = 1))
+        assertFalse(awayMayShowSavedList(false, live = true, holdsAway = true, baseline = 1, now = 1))
+        assertFalse(awayMayShowSavedList(false, false, holdsAway = false, baseline = 1, now = 1))
+        assertFalse(awayMayShowSavedList(false, false, true, baseline = 1, now = 2))
+    }
+
+    /** Both ways in are closed on a shared screen: the Chat tab's away place needs !shared (AppShell),
+     *  and the place list has no server place for a shared screen away. */
+    @Test fun noRouteToAwayChatOnASharedScreen() {
+        val f = com.domovoi.app.ui.screens.chat.PlaceFacts(
+            away = true, serverChatOn = true, phoneEngine = true, phoneCapable = true, shared = true, awayChat = true,
+        )
+        assertFalse(ChatPlaceKind.Server in listedPlaces(f))
+        assertFalse(ChatPlaceKind.Server in startablePlaces(f))
+        // The shell's away Chat tab (AppShell: awayChat = offHome && !shared) is the other way in; a shared
+        // screen has no Chat tab for it unless the phone engine alone makes one, with no server place.
+        assertFalse(com.domovoi.app.ui.shell.Route.Chat in com.domovoi.app.ui.shell.localTabs(assistant = false, shared = true, awayChat = false))
+    }
+
+    @Test fun aListTurnedSharedDropsTheCopysRowsButNotALiveList() {
+        val row = ThreadRow(id = 1, title = "t")
+        val saved = AwayListShown(listOf(row), savedAt = 5L, loaded = true)
+        assertEquals(AwayListShown(emptyList(), null, false), awayListWhenCopyNotAllowed(saved, liveLoaded = false))
+        assertEquals(saved, awayListWhenCopyNotAllowed(saved, liveLoaded = true))
+        val live = AwayListShown(listOf(row), savedAt = null, loaded = true)
+        assertEquals(live, awayListWhenCopyNotAllowed(live, liveLoaded = false))
+    }
+
+    @Test fun anOpenChatTurnedSharedDropsOnlyTheCopysLines() {
+        assertTrue(awayDropSavedChatOnShared(savedShown = true, shared = true, liveHistory = false))
+        assertFalse(awayDropSavedChatOnShared(true, shared = false, liveHistory = false))
+        assertFalse(awayDropSavedChatOnShared(true, shared = true, liveHistory = true))
+        assertFalse(awayDropSavedChatOnShared(false, shared = true, liveHistory = false))
     }
 }

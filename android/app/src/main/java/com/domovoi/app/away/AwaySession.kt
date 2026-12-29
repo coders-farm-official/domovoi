@@ -288,6 +288,9 @@ class AwaySession(
         } catch (e: AwayRefused) {
             // A refusal is still the house answering, except that it is off.
             if (e.code != "away_off" && e.code != "internet_off") via.house?.let(::noteHouseAnswered)
+            // The house said chat from away is off, as a refusal: the same as its BYE (recheck, note,
+            // saved copy gone; never the outbox).
+            if (e.code == "away_off") (via.house ?: currentServer()).let { server -> if (held(server)) onSilence(server, "away_off") }
             keepWorseFailure(before)
             false
         } catch (e: Exception) {
