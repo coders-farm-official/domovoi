@@ -824,7 +824,10 @@ public final class AwayModel {
                 // Off was asked while this call was on its way: off wins. The
                 // enrolment it just made is taken down, and nothing is said on.
                 if offOrders != ordersBefore {
-                    if enrolled { await performTurnOff() }
+                    // In a task of its own: this one was cancelled by the off,
+                    // and a cancelled task would cut the unenroll or the leave
+                    // short, leaving the house holding the enrolment.
+                    if enrolled { await Task { @MainActor [self] in await performTurnOff() }.value }
                     return
                 }
                 if done { say(AwayStrings.offerOn); return }

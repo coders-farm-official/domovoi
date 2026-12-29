@@ -555,6 +555,8 @@ final class AwayOfferYesTests: XCTestCase {
         XCTAssertFalse(m.enrolled, "off wins over the call that was in flight")
         XCTAssertNil(keys.enrolment, "the keys it made are gone")
         XCTAssertEqual(1, calls.seen.filter { $0 == "POST /api/away/enroll" }.count, "no retry")
+        XCTAssertTrue(calls.seen.contains("DELETE /api/away/enroll"),
+                      "the house was told: the unenroll ran outside the cancelled Yes")
     }
 
     /// A refusal waiting cannot change is said at once, not retried.
