@@ -327,6 +327,65 @@ final class AwayChatCopyTests: XCTestCase {
         XCTAssertNil(keys.enrolment, "the keys went with it")
     }
 
+    /// The house's `away_off` goodbye over the away link empties the copy; the keys stay (M1).
+    func testTheHouseSayingAwayOffOverTheLinkWipesIt() async throws {
+        let house = FakeAwayHouse { m in
+            m.json["op"] as? String == "away.leave" ? [(.houseBye, 0, #"{"code":"away_off"}"#, false)] : []
+        }
+        let phone = Phone()
+        let keys = AwayKeyStore(items: phone.awayKeychain)
+        let enrolment = await fakeEnrolment(house: house, server: Self.server)
+        XCTAssertTrue(keys.keep(enrolment))
+        let r = rig(phone, link: onlineLink(), keys: keys)
+        r.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(r) { $0.open != nil && $0.chat(5) != nil }
+        r.model.stop()
+        let (m, _) = awayModel(house, keys: keys)
+        m.controller.homeChanged(atHome: false)
+        await m.turnOff()
+        await assertWiped(r, "away_off over the link")
+        XCTAssertNotNil(keys.enrolment, "chat being off at the house is not this phone leaving")
+    }
+
+    /// A status read at home that says `away_off` (a recheck) empties the copy (M1).
+    func testTheHouseSayingAwayOffAtHomeOnARecheckWipesIt() async throws {
+        let house = FakeAwayHouse()
+        let phone = Phone()
+        let keys = AwayKeyStore(items: phone.awayKeychain)
+        let enrolment = await fakeEnrolment(house: house, server: Self.server)
+        XCTAssertTrue(keys.keep(enrolment))
+        let r = rig(phone, link: onlineLink(), keys: keys)
+        r.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(r) { $0.open != nil && $0.chat(5) != nil }
+        r.model.stop()
+        let calls = AwayCalls()
+        calls.answer("GET /api/away/status", #"{"house":"away_off","enrolled":true,"state":null}"#)
+        let (m, _) = awayModel(house, keys: keys, calls: calls)
+        m.controller.homeChanged(atHome: true)
+        await m.checkAtHome(force: true)
+        await assertWiped(r, "away_off on a recheck at home")
+    }
+
+    /// A status that says the house is on leaves the copy alone (M1 must not over-wipe).
+    func testTheHouseSayingOnLeavesTheCopy() async throws {
+        let house = FakeAwayHouse()
+        let phone = Phone()
+        let keys = AwayKeyStore(items: phone.awayKeychain)
+        let enrolment = await fakeEnrolment(house: house, server: Self.server)
+        XCTAssertTrue(keys.keep(enrolment))
+        let r = rig(phone, link: onlineLink(), keys: keys)
+        r.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(r) { $0.open != nil && $0.chat(5) != nil }
+        r.model.stop()
+        let calls = AwayCalls()
+        calls.answer("GET /api/away/status", #"{"house":"on","enrolled":true,"state":null}"#)
+        let (m, _) = awayModel(house, keys: keys, calls: calls)
+        m.controller.homeChanged(atHome: true)
+        await m.checkAtHome(force: true)
+        await r.copy.submit { _ in () }.value
+        XCTAssertTrue(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
+    }
+
     /// A removal that fails once leaves the file; the key goes with it unless
     /// a save was made after the wipe. `background` queues the second half, so
     /// a save can come in between.

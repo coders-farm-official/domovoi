@@ -467,6 +467,9 @@ public final class AwayChatController {
         // The house said this phone was revoked: what waits unsent for it
         // goes (only when the phone hears it; `away_off` is not this).
         if why == .bye("revoked") { keys.houseGone?(ServerCredentials.normalize(server)) }
+        // The house turned chat from away off: the saved copy goes (heard
+        // here whether or not this is still the live session).
+        if why == .bye("away_off") { keys.houseAwayOff?(ServerCredentials.normalize(server)) }
         // Only the live session's far-side close breaks the pin: one from a
         // session since stopped or overtaken by a newer dial never does.
         guard sessionToken == token, session != nil else { return }
@@ -679,7 +682,11 @@ public final class AwayModel {
     /// more" one.
     private func rememberHouse(_ s: AwayStatus, at: String) {
         switch s.house {
-        case "away_off": keys.setNote(AwayStrings.awayOff, server: at)
+        case "away_off":
+            keys.setNote(AwayStrings.awayOff, server: at)
+            // Every way the phone learns it (the link, a recheck at home, any
+            // status read) ends here: the saved copy goes with the house's word.
+            keys.houseAwayOff?(ServerCredentials.normalize(at))
         case "internet_off": keys.setNote(AwayStrings.internetOff, server: at)
         default:
             if let n = keys.note(at), n == AwayStrings.awayOff || n == AwayStrings.internetOff { keys.setNote(nil, server: at) }
