@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from domovoi import config_env_writer, egress
+from domovoi import config_env_writer, egress, wake_tuning
 from domovoi import wake_trainer_setup as wts
 from domovoi.config import settings
 from domovoi.db import repositories
@@ -62,7 +62,7 @@ class FakeQueue:
     async def mark_failed(self, wid, error):
         FakeQueue.failed.append((wid, error))
 
-    async def mark_ready(self, wid, ref):
+    async def mark_ready(self, wid, ref, trained_clips=None):
         FakeQueue.ready.append((wid, ref))
 
     async def mark_stopped(self, wid):
@@ -200,6 +200,7 @@ async def test_the_test_after_a_training_waits_while_setup_is_starting(queue, mo
     monkeypatch.setattr(wwt, "run_train_command", fake_run)
     monkeypatch.setattr(wwt.WakeWordTrainer, "_test_word", fake_test)
     monkeypatch.setattr(wwt, "_TEST_QUEUE", [])
+    monkeypatch.setattr(wake_tuning, "is_tuned", lambda slug: False)
     with egress.override_policy("always"):
         await wwt.WakeWordTrainer().tick()
     assert [wid for wid, _ in FakeQueue.ready] == [7]
