@@ -436,10 +436,12 @@ public final class AwayChatClient: ChatAwayLink {
         var cursor: String?
         var seen: Set<String> = []
         var body: [String: Any] = [:]
+        var people = PagePeople()
         for _ in 0..<Self.maxListPages {
             let page = try await resp(.list(archived: archived, limit: AwayWire.maxLimit, cursor: cursor))
             all += page["threads"] as? [Any] ?? []
             Self.keepAiOff(of: page, in: &body)
+            people.note(page)
             guard let next = page["next"] as? String, !next.isEmpty else { break }
             // A cursor that doesn't move (the one just sent, or one already
             // seen) would be asked for again and again: stop (R8F-IOS-FIXES-4).
@@ -447,7 +449,29 @@ public final class AwayChatClient: ChatAwayLink {
             cursor = next
         }
         body["threads"] = all
+        people.put(in: &body)
         return try DomovoiClient.decode(try Self.data(body), as: ChatThreadList.self)
+    }
+
+    /// The `person_id` of every page of one read. All pages must say the same
+    /// (null included); pages that differ, or only some that say, are `mixed`
+    /// and the copy treats the read as a change of person.
+    struct PagePeople {
+        private var first: String?
+        private var value: Any = NSNull()
+        private(set) var mixed = false
+        mutating func note(_ page: [String: Any]) {
+            let token = page.keys.contains("person_id") ? "\(page["person_id"] ?? NSNull())" : "absent"
+            guard let first else {
+                self.first = token
+                value = page["person_id"] ?? NSNull()
+                return
+            }
+            if token != first { mixed = true }
+        }
+        func put(in body: inout [String: Any]) {
+            if mixed { body["person_mixed"] = true } else if let first, first != "absent" { body["person_id"] = value }
+        }
     }
 
     /// The house's AI switch on a `chat.list` / `chat.history` page
@@ -465,10 +489,12 @@ public final class AwayChatClient: ChatAwayLink {
         var body: [String: Any] = [:]
         var thread: Any?
         var before: Int64?
+        var people = PagePeople()
         for _ in 0..<Self.maxHistoryPages {
             let page = try await resp(.history(chatID: chatID, beforeID: before, limit: AwayWire.maxLimit))
             thread = thread ?? page["thread"]
             Self.keepAiOff(of: page, in: &body)
+            people.note(page)
             // 1.6.0: the house answers a lookup card's buttons from away.
             if body["lookup_cards"] == nil, page["lookup_cards"] as? Bool == true { body["lookup_cards"] = true }
             let messages = page["messages"] as? [Any] ?? []
@@ -483,6 +509,7 @@ public final class AwayChatClient: ChatAwayLink {
             before = oldest.int64Value
         }
         body["messages"] = pages.flatMap { $0 }
+        people.put(in: &body)
         if let thread, !(thread is NSNull) { body["thread"] = thread }
         return try DomovoiClient.decode(try Self.data(body), as: ChatMessageList.self)
     }

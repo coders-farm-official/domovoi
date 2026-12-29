@@ -332,6 +332,15 @@ public final class ShellModel {
         self.owners = owners
         let store = container.store
         listenerStore.attach(book: owners, server: { store.serverURL })
+        // The saved away-chat copy belongs to the person signed in on this phone.
+        container.attachAwayCopyPerson { server in owners.deviceOwner(for: server).map { String($0.id) } }
+        // The signed-in person changed (another is picked, they sign out, the phone
+        // changes hands): the saved away copy goes at once, not only at its next use.
+        let copyWatch = AwayCopyPersonWatch()
+        let personScope = container.personScope
+        personScope.observe(container.awayCopy, on: .person) { copy in
+            if copyWatch.moved(to: personScope.current) { copy.forget() }
+        }
         self.listens = Self.listenLog(
             container: container, outbox: listenOutbox, listeners: listenerStore, owners: owners,
             deviceSelf: deviceSelf
@@ -1303,6 +1312,7 @@ public final class ShellModel {
         // The phone changed hands ("not me", a claim, the house's word): the
         // previous person's unsent away messages go, for every saved house.
         container.awayKept.forgetAll()
+        container.awayCopy.forgetAll()
         let server = container.store.serverURL
         guard !ServerCredentials.isBlank(server) else { return }
         listeners.forgetPick(for: server)
@@ -2474,6 +2484,15 @@ public final class ShellModel {
         // (null when released). The owner this phone already holds (our own
         // claim's echo, or a repeat) moves the key above and nothing else.
         let says = Self.ownerNamed(in: frame.frame)
+        // A frame without `owner_person_id` says nothing here (`says` is nil):
+        // the wipe then falls to the re-read's own person change.
+        // Another owner than the one this phone holds (an explicit null counts):
+        // the saved away copy is the old person's, and goes now, not after the
+        // re-read, which may fail. The same id again (a repeat, our own
+        // claim's echo) moves nothing.
+        if case .some(let named) = says, named != owners.deviceOwner(for: active)?.id {
+            container.awayCopy.forget()
+        }
         if case .some(let owner) = says, owner == owners.deviceOwner(for: active)?.id {
             return
         }

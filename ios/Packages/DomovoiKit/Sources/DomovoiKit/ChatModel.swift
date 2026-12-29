@@ -357,6 +357,8 @@ public final class ChatModel {
         self.caller = caller
         let scope = self.scope
         let away = self.awayBox
+        let copy = container.awayCopy
+        let houseNow: @Sendable () -> String = { [store = container.store] in ServerCredentials.normalize(store.serverURL) }
         // Keyed by who asks, person included: a private chat belongs to the
         // device AND its person (core-0133: no owner sees shared chats only,
         // and a re-claim brings them back), so any identity change empties
@@ -367,7 +369,10 @@ public final class ChatModel {
             // epoch (the other way round only stays quiet).
             let epoch = away.epoch
             if let link = away.link {
-                return try await Self.answered(away, epoch, try await link.threads(archived: false))
+                let seen = copy.wipes
+                let list = try await link.threads(archived: false)
+                Self.saveList(copy, away, epoch, houseNow(), archived: false, list, seen)
+                return try await Self.answered(away, epoch, list)
             }
             // The admin's filter goes only with the admin's Bearer
             // (``ChatCaller``): signed out on the way, the phone's own list.
@@ -384,7 +389,10 @@ public final class ChatModel {
             // epoch (the other way round only stays quiet).
             let epoch = away.epoch
             if let link = away.link {
-                return try await Self.answered(away, epoch, try await link.threads(archived: true))
+                let seen = copy.wipes
+                let list = try await link.threads(archived: true)
+                Self.saveList(copy, away, epoch, houseNow(), archived: true, list, seen)
+                return try await Self.answered(away, epoch, list)
             }
             // The admin's filter goes only with the admin's Bearer
             // (``ChatCaller``): signed out on the way, the phone's own list.
@@ -434,12 +442,12 @@ public final class ChatModel {
 
     /// The main list: pinned first, then newest first, archived left out.
     public var rows: [ChatRow] {
-        ChatRules.orderChats(withPins(ChatRules.rows(of: threads.data ?? ChatThreadList())))
+        ChatRules.orderChats(withPins(ChatRules.rows(of: threads.data ?? savedList(archived: false) ?? ChatThreadList())))
     }
 
     /// The archived view, newest first.
     public var archivedRows: [ChatRow] {
-        ChatRules.archivedChats(withPins(ChatRules.rows(of: archivedThreads.data ?? ChatThreadList())))
+        ChatRules.archivedChats(withPins(ChatRules.rows(of: archivedThreads.data ?? savedList(archived: true) ?? ChatThreadList())))
     }
 
     /// How many archived chats there are, for the row at the end of the list.
@@ -515,7 +523,7 @@ public final class ChatModel {
     /// ``ChatRules/row(_:)``'s "new chat" substitution is the *list's* wording
     /// and must not short-circuit the chain's third link.
     private func listTitle(of id: Int64) -> String? {
-        let known = (threads.data?.threads ?? []) + (archivedThreads.data?.threads ?? [])
+        let known = allKnownThreads
         return known.first { $0.id == id }?.title
     }
 
@@ -627,13 +635,19 @@ public final class ChatModel {
     /// every paired device.
     public func setArchived(_ row: ChatRow, _ archived: Bool) {
         guard row.canWrite, let id = row.threadID else { return }
+        // The saved away copy moves the row between its lists (its messages
+        // stay), but only once the house has taken the change.
+        let house = server
+        let copy = container.awayCopy
+        let seen = copy.wipes
         write(
             verb: archived ? ChatStrings.verbArchive : ChatStrings.verbMoveBack,
             method: "PATCH",
             path: ChatPath.thread(id),
             body: ChatPath.patchBody(archived: archived),
             said: archived ? ChatStrings.archivedToast : ChatStrings.movedBackToast,
-            onlyTo: rowServer
+            onlyTo: rowServer,
+            onSuccess: { copy.submit { $0.moveThread(house, id: id, archived: archived, wipesSeen: seen) } }
         )
     }
 
@@ -681,7 +695,8 @@ public final class ChatModel {
         path: String,
         body: Data?,
         said: String? = nil,
-        onlyTo: String
+        onlyTo: String,
+        onSuccess: (@MainActor () -> Void)? = nil
     ) {
         // Away, the house takes no writes but a send (§6).
         guard awayBox.link == nil else { return }
@@ -693,6 +708,7 @@ public final class ChatModel {
                 // As an admin while signed in, and still only to `onlyTo`
                 // (``ChatCaller``).
                 try await caller.send(method: method, path: path, body: body, onlyTo: onlyTo)
+                onSuccess?()
             } catch let trouble as DomovoiError {
                 said = isAiOffRefusal(trouble) ? aiChatOffText : failureText(verb, trouble)
             } catch {
@@ -745,6 +761,113 @@ public final class ChatModel {
     /// The request numbers (``ApiRead/fetches``) of the lists' reads started by
     /// the spoken turn: a landing older than these cannot clear ``followStale``.
     private var followMark: (threads: Int, archived: Int) = (0, 0)
+
+    /// A list the house answered over the away link is kept as the saved copy
+    /// (``AwayChatCopy``), while it is still the current link and house. Off
+    /// the main thread, on the copy's queue; only the away path ever calls it.
+    nonisolated static func saveList(_ copy: AwayChatCopy, _ box: ChatAwayBox, _ epoch: Int, _ house: String,
+                                     archived: Bool, _ list: ChatThreadList, _ seen: Int) {
+        guard box.epoch == epoch, box.link != nil else { return }
+        copy.submit { $0.saveList(house, archived: archived, list, wipesSeen: seen) }
+    }
+
+    // MARK: - the saved copy (``AwayChatCopy``)
+
+    /// What the phone saved of the away list and of the chats opened, read
+    /// when the away link starts. Only ever shown on the away path, and
+    /// never on a shared screen (the copy holds this device's private chats).
+    public private(set) var savedCopy: AwayCopySnapshot?
+    /// The open chat's messages are the saved ones (the house hasn't answered yet).
+    public private(set) var savedChatShown = false
+
+    private func savedList(archived: Bool) -> ChatThreadList? {
+        guard awayBox.link != nil, !sharedScreenNow(), let saved = archived ? savedCopy?.archived : savedCopy?.open,
+              !saved.threads.isEmpty else { return nil }
+        return saved.list
+    }
+
+    private var allKnownThreads: [ChatThread] {
+        var known: [ChatThread] = []
+        if let open = threads.data ?? savedList(archived: false) { known.append(contentsOf: open.threads) }
+        if let archived = archivedThreads.data ?? savedList(archived: true) { known.append(contentsOf: archived.threads) }
+        return known
+    }
+
+    /// When the list now on screen was saved, if it is the saved copy and not the house's answer.
+    public var savedCopyAt: Int64? {
+        guard threads.data == nil, savedList(archived: false) != nil, let at = savedCopy?.open?.savedAt else { return nil }
+        return min(at, nowMs())
+    }
+
+    /// The one plain line over the list while it is the saved copy and the
+    /// house is not answering: the away link isn't up (`linkUp` false) or the
+    /// live read failed. Not while the first online read is still loading.
+    public func savedCopyLine(linkUp: Bool) -> String? {
+        guard let at = savedCopyAt, !linkUp || threads.error != nil else { return nil }
+        return AwayStrings.savedCopy(ago: relTimeMs(at, nowMs: nowMs()))
+    }
+
+    /// The line over a conversation that shows saved messages.
+    public var savedChatLine: String? {
+        guard savedChatShown, let id = openThread, let at = savedCopy?.chat(id)?.savedAt else { return nil }
+        return AwayStrings.savedCopy(ago: relTimeMs(min(at, nowMs()), nowMs: nowMs()))
+    }
+
+    @ObservationIgnored private var watchingWipes = false
+
+    /// A wipe while the saved copy is what is on screen: the saved rows and
+    /// the line go, and a conversation showing only saved messages goes back
+    /// to the list. A chat whose live history already loaded stays.
+    private func watchTheCopyBeingWiped() {
+        guard !watchingWipes else { return }
+        watchingWipes = true
+        container.awayCopy.onWipe(owner: self) { [weak self] in
+            Task { @MainActor [weak self] in self?.savedCopyWiped() }
+        }
+    }
+
+    private func savedCopyWiped() {
+        guard savedCopy != nil || savedChatShown else { return }
+        let showingSaved = savedChatShown
+        savedCopy = nil
+        if showingSaved { closeChat() }
+    }
+
+    /// Read the copy (on its queue) when the away link starts.
+    private func loadSavedCopy() {
+        let house = server
+        let copy = container.awayCopy
+        let epoch = houseEpoch
+        guard !house.isEmpty else { savedCopy = nil; return }
+        let seen = copy.wipes
+        let job = copy.submit { $0.load(house) }
+        Task { @MainActor [weak self] in
+            let snap = await job.value
+            // A wipe since the read began: what was read is not shown.
+            guard let self, self.stillHome(epoch), self.awayBox.link != nil, copy.wipes == seen else { return }
+            self.savedCopy = snap
+            // A chat opened before the copy was read shows what was saved of it.
+            if let id = self.openThread { self.showSavedMessages(id) }
+        }
+    }
+
+    /// Draw what was saved of chat `id`, if nothing else is drawn yet.
+    fileprivate func showSavedMessages(_ id: Int64) {
+        guard awayBox.link != nil, !sharedScreenNow(), transcript.messages.isEmpty,
+              let saved = savedCopy?.chat(id), !saved.messages.isEmpty else { return }
+        let list = saved.list
+        if let thread = list.thread, thread.id == id { storedAccess = thread }
+        if let off = list.aiOff { threadAiOff = (off, list.aiOffNotice) }
+        transcript.load(list.messages, thisDeviceID: deviceID)
+        savedChatShown = true
+    }
+
+    /// The house answered for chat `id`: keep it as the saved copy.
+    fileprivate func saveChat(_ id: Int64, _ list: ChatMessageList, seen: Int) {
+        savedChatShown = false
+        let house = server
+        container.awayCopy.submit { $0.saveChat(house, id: id, list, wipesSeen: seen) }
+    }
 
     private func refreshLists() {
         threads.refresh()
@@ -807,6 +930,7 @@ public final class ChatModel {
         unsharing = false
         resetAwayCards()
         transcript.clear()
+        savedChatShown = false
         beginOutboxConversation()
         // Away, a reply still being written for this phone is picked up once
         // the rows are in (`chat.stream`).
@@ -841,6 +965,7 @@ public final class ChatModel {
         privateNoteUp = false
         resetAwayCards()
         transcript.clear()
+        savedChatShown = false
         endOutboxConversation()
         refreshLists()
     }
@@ -1274,7 +1399,7 @@ public final class ChatModel {
     public var openAccess: ChatThread? {
         guard let openThread else { return nil }
         if let storedAccess, storedAccess.id == openThread { return storedAccess }
-        let known = (threads.data?.threads ?? []) + (archivedThreads.data?.threads ?? [])
+        let known = allKnownThreads
         return known.first { $0.id == openThread && $0.knowsSharing }
     }
 
@@ -1567,6 +1692,8 @@ public final class ChatModel {
         awayAiOff = false
         awayHold?.cancel()
         awayWaiting = false
+        savedCopy = nil
+        savedChatShown = false
         // The pins are **not** cleared: they are keyed by address, so the
         // other house's are simply not matched, and coming home finds them
         // where they were.
@@ -1711,6 +1838,8 @@ extension ChatModel {
             awayOrdinalID = [:]
         }
         resetAwayCards()
+        savedChatShown = false
+        if link == nil { savedCopy = nil } else { watchTheCopyBeingWiped(); loadSavedCopy() }
         refreshLists()
         if let openThread {
             if !keepLocal { transcript.clear() }
@@ -1813,10 +1942,14 @@ extension ChatModel {
     public var canCancelAwayReply: Bool { onAway && sending && !awayReconnecting && openThread != nil }
 
     fileprivate func loadAway(_ id: Int64, link: any ChatAwayLink, who: String?, epoch: Int, resume: Bool) {
+        // What was saved of this chat is drawn at once; the house's answer replaces it.
+        showSavedMessages(id)
+        let seen = container.awayCopy.wipes
         Task { @MainActor [weak self] in
             do {
                 let list = try await link.messages(id)
                 guard let self, self.stillHome(epoch), self.openThread == id else { return }
+                self.saveChat(id, list, seen: seen)
                 if let thread = list.thread, thread.id == id {
                     self.storedAccess = thread
                     self.followStale = nil

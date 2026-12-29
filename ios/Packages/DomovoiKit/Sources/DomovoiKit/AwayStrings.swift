@@ -102,6 +102,11 @@ public enum AwayStrings {
 
     // MARK: this app's own
 
+    /// The one line over a list or chat that is the phone's saved copy.
+    public static func savedCopy(ago: String) -> String {
+        "Saved copy from \(ago). New messages will show when you're back online."
+    }
+
     /// The marker in the chat's header on the away path.
     public static let marker = "Away"
     public static let markerLabel = "Away chat: talking to your house from away"

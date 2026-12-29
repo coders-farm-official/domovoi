@@ -187,6 +187,39 @@ public struct ChatThread: Equatable, Sendable, Decodable {
     }
 }
 
+/// The person an away `chat.list` says it is for.
+public enum AwayListPerson: Equatable, Sendable {
+    /// The house didn't say (an older house): nothing is concluded.
+    case absent
+    /// `person_id: null`: nobody is signed in on the phone there.
+    case nobody
+    case id(Int)
+    /// The pages of one read named different people (or only some named one).
+    case mixed
+}
+
+/// Reads `person_id` / `person_mixed` off a list or a history.
+struct AwayPersonField: Decodable {
+    let person: AwayListPerson
+    enum Keys: String, CodingKey { case personID = "person_id", mixed = "person_mixed" }
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: Keys.self)
+        if (try? values.decodeIfPresent(Bool.self, forKey: .mixed)) == true {
+            person = .mixed
+        } else if values.contains(.personID) {
+            if (try? values.decodeNil(forKey: .personID)) == true {
+                person = .nobody
+            } else if let id = try? values.decode(Int.self, forKey: .personID) {
+                person = .id(id)
+            } else {
+                person = .absent
+            }
+        } else {
+            person = .absent
+        }
+    }
+}
+
 /// `{threads: [...]}` — the shape both the list and the archived view and the
 /// search all answer with (`chat.py:281`).
 public struct ChatThreadList: Equatable, Sendable, Decodable {
@@ -196,11 +229,16 @@ public struct ChatThreadList: Equatable, Sendable, Decodable {
     /// it isn't). Nil from a house that doesn't say.
     public let aiOff: Bool?
     public let aiOffNotice: String?
+    /// Whose chats an away list is (`person_id`, V133): absent from a house
+    /// that doesn't say, `.nobody` for an ownerless phone.
+    public let person: AwayListPerson
 
-    public init(threads: [ChatThread] = [], aiOff: Bool? = nil, aiOffNotice: String? = nil) {
+    public init(threads: [ChatThread] = [], aiOff: Bool? = nil, aiOffNotice: String? = nil,
+                person: AwayListPerson = .absent) {
         self.threads = threads
         self.aiOff = aiOff
         self.aiOffNotice = aiOffNotice
+        self.person = person
     }
 
     public init(from decoder: any Decoder) throws {
@@ -208,6 +246,7 @@ public struct ChatThreadList: Equatable, Sendable, Decodable {
         threads = try values.decodeIfPresent([ChatThread].self, forKey: .threads) ?? []
         aiOff = try? values.decodeIfPresent(Bool.self, forKey: .aiOff)
         aiOffNotice = try? values.decodeIfPresent(String.self, forKey: .aiOffNotice)
+        person = (try? AwayPersonField(from: decoder).person) ?? .absent
     }
 
     enum CodingKeys: String, CodingKey {
@@ -553,9 +592,12 @@ public struct ChatMessageList: Equatable, Sendable, Decodable {
     /// buttons over away chat (`chat.lookup`). False from an older house,
     /// and at home, where the card is answered by its own route.
     public let lookupCards: Bool
+    /// Whose chat this is, when the house says (`person_id`, away only).
+    public let person: AwayListPerson
 
     public init(messages: [ChatMessage] = [], thread: ChatThread? = nil, aiOff: Bool? = nil, aiOffNotice: String? = nil,
-                lookupCards: Bool = false) {
+                lookupCards: Bool = false, person: AwayListPerson = .absent) {
+        self.person = person
         self.messages = messages
         self.thread = thread
         self.aiOff = aiOff
@@ -570,6 +612,7 @@ public struct ChatMessageList: Equatable, Sendable, Decodable {
         aiOff = try? values.decodeIfPresent(Bool.self, forKey: .aiOff)
         aiOffNotice = try? values.decodeIfPresent(String.self, forKey: .aiOffNotice)
         lookupCards = (try? values.decodeIfPresent(Bool.self, forKey: .lookupCards)) == true
+        person = (try? AwayPersonField(from: decoder).person) ?? .absent
     }
 
     enum CodingKeys: String, CodingKey {

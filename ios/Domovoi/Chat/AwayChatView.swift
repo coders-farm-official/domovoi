@@ -357,6 +357,12 @@ struct AwayChatView: View {
                 .disabled(model.away.busy)
             }
             unsentLines(chat)
+            if let line = chat.savedCopyLine(linkUp: controller.phase == .ready) {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             switch chat.content {
             case .waiting:
                 EmptyView()
@@ -408,6 +414,13 @@ struct AwayChatView: View {
         VStack(spacing: 0) {
             if let notice = chat.aiOffNotice { ChatAiOffNotice(text: notice) }
             stagePanel(chat, full: chat.transcript.messages.isEmpty)
+            if let line = chat.savedChatLine {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(Color.fgMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
