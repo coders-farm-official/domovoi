@@ -527,8 +527,9 @@ private fun AwayConversation(
         val h = session.client.history(id, before)
         val said = historyReads.onPage(before, h)
         // An older page naming another person (or none, after one did) wipes the copy and is not
-        // shown; what is on screen follows the wipe through wipeTicks.
-        if (before != null && !withContext(Dispatchers.IO) { runCatching { app.awayChats.checkHistoryPerson(house, said) }.getOrDefault(true) }) return false
+        // shown; what is on screen follows the wipe through wipeTicks. A check that fails
+        // to answer counts as no (fail closed).
+        if (before != null && !withContext(Dispatchers.IO) { runCatching { app.awayChats.checkHistoryPerson(house, said) }.getOrDefault(false) }) return false
         (h["thread"] as? JsonObject)?.let { t ->
             runCatching { DomovoiJson.decodeFromJsonElement(ThreadRow.serializer(), t) }.getOrNull()?.let {
                 title = it.title ?: title

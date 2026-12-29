@@ -14,8 +14,6 @@ class AwayHistoryPersonTest {
         """{"thread":{"id":7},"messages":[{"id":$id,"role":"user","content":"m$id"}],"more":$more""" +
             (if (person == null) "" else ""","person_id":$person""") + "}"
 
-    /** What the screen does with each reply: the real client's replies, fed to [AwayHistoryReads]
-     *  as the screen does (the first the newest page, the rest older: before = the oldest id so far). */
     private fun obj(s: String) = kotlinx.serialization.json.Json.parseToJsonElement(s) as kotlinx.serialization.json.JsonObject
 
     /** The real client's replies, fed to [AwayHistoryReads] as the screen does: the first is the
