@@ -88,9 +88,44 @@ data class AwayCallView(
     }
 }
 
-/** Whether the away Call buttons show: away calling can work here (the
+/** Whether the away Call buttons show: the phone has a working internet
+ *  connection to call over ([internet]), away calling can work here (the
  *  house says so, its listen answered with audio, the app carries it), and
- *  there is a room to call. */
-fun awayCallButtonsShown(ready: Boolean, rooms: List<CallRoom>): Boolean = ready && rooms.isNotEmpty()
+ *  there is a room to call. The house's own state is never a reason to hide
+ *  them beyond that; a tap says why (CallWhy). */
+fun awayCallButtonsShown(ready: Boolean, rooms: List<CallRoom>, internet: Boolean = true): Boolean =
+    internet && ready && rooms.isNotEmpty()
+
+/** Said where the Call card was when the phone has no internet. */
+const val CALLS_NEED_INTERNET = "Calls need an internet connection."
+
+/** Whether the away Call card shows [CALLS_NEED_INTERNET] instead of its
+ *  buttons: this phone has no internet, and there are rooms it would call. */
+fun awayCallsNeedInternetLine(internet: Boolean, rooms: List<CallRoom>): Boolean =
+    !internet && rooms.isNotEmpty()
+
+/** Whether a network has working internet: the system's validated check
+ *  (`NET_CAPABILITY_VALIDATED`) on a network that claims internet. */
+fun internetWorks(hasInternet: Boolean, validated: Boolean): Boolean = hasInternet && validated
 
 private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+/** Whether the phone has internet, from the default network's callbacks.
+ *  [onLost] for a network that is no longer the default (the phone moved to
+ *  another one, whose capabilities have already arrived) changes nothing. */
+class InternetTracker(initial: Boolean = true) {
+    var works: Boolean = initial
+        private set
+    private var current: Any? = null
+
+    fun onCapabilities(network: Any, works: Boolean) {
+        current = network
+        this.works = works
+    }
+
+    fun onLost(network: Any) {
+        if (network != current) return
+        current = null
+        works = false
+    }
+}

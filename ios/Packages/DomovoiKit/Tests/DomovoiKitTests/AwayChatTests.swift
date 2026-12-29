@@ -34,6 +34,62 @@ final class AwayChatClientTests: XCTestCase {
         await session.stop()
     }
 
+    /// `person_id` of each page of a list read, through the client's own page loop.
+    private func listPerson(_ first: String, _ second: String) async throws -> AwayListPerson {
+        let house = FakeAwayHouse { m in
+            if m.json["cursor"] as? String == nil {
+                return [(.resp, m.req, #"{"threads":[{"id":9,"title":"a"}],"next":"p2"\#(first)}"#, false)]
+            }
+            return [(.resp, m.req, #"{"threads":[{"id":4,"title":"b"}],"next":null\#(second)}"#, false)]
+        }
+        let (c, session) = await client(house)
+        let person = try await c.threads(archived: false).person
+        await session.stop()
+        return person
+    }
+
+    func testAListWhosePagesDisagreeOnThePersonReadsAsMixed() async throws {
+        let three = #","person_id":3"#, four = #","person_id":4"#, null = #","person_id":null"#
+        let a = try await listPerson(three, three)
+        XCTAssertEqual(a, .id(3), "pages that agree")
+        let b = try await listPerson(three, four)
+        XCTAssertEqual(b, .mixed, "two people")
+        let c = try await listPerson(three, "")
+        XCTAssertEqual(c, .mixed, "only the first page says")
+        let d = try await listPerson("", three)
+        XCTAssertEqual(d, .mixed, "only the second page says")
+        let e = try await listPerson(null, null)
+        XCTAssertEqual(e, .nobody)
+        let f = try await listPerson("", "")
+        XCTAssertEqual(f, .absent)
+    }
+
+    /// The same for a history, which reads back page by page.
+    private func historyPerson(_ first: String, _ second: String) async throws -> AwayListPerson {
+        let house = FakeAwayHouse { m in
+            if m.json["before_id"] is NSNull {
+                return [(.resp, m.req, #"{"thread":{"id":12},"messages":[{"id":5,"role":"user","content":"x"}],"more":true\#(first)}"#, false)]
+            }
+            return [(.resp, m.req, #"{"thread":{"id":12},"messages":[{"id":3,"role":"user","content":"hi"}],"more":false\#(second)}"#, false)]
+        }
+        let (c, session) = await client(house)
+        let person = try await c.messages(12).person
+        await session.stop()
+        return person
+    }
+
+    func testAHistoryWhosePagesDisagreeOnThePersonReadsAsMixed() async throws {
+        let three = #","person_id":3"#, four = #","person_id":4"#
+        let a = try await historyPerson(three, three)
+        XCTAssertEqual(a, .id(3))
+        let b = try await historyPerson(three, four)
+        XCTAssertEqual(b, .mixed)
+        let c = try await historyPerson(three, "")
+        XCTAssertEqual(c, .mixed)
+        let d = try await historyPerson("", "")
+        XCTAssertEqual(d, .absent)
+    }
+
     func testHistoryReadsBackToTheStartAndKeepsPictureEntries() async throws {
         let house = FakeAwayHouse { m in
             if m.json["before_id"] is NSNull {

@@ -332,6 +332,15 @@ public final class ShellModel {
         self.owners = owners
         let store = container.store
         listenerStore.attach(book: owners, server: { store.serverURL })
+        // The saved away-chat copy belongs to the person signed in on this phone.
+        container.attachAwayCopyPerson { server in owners.deviceOwner(for: server).map { String($0.id) } }
+        // The signed-in person changed (another is picked, they sign out, the phone
+        // changes hands): the saved away copy goes at once, not only at its next use.
+        let copyWatch = AwayCopyPersonWatch()
+        let personScope = container.personScope
+        personScope.observe(container.awayCopy, on: .person) { copy in
+            if copyWatch.moved(to: personScope.current) { copy.forget() }
+        }
         self.listens = Self.listenLog(
             container: container, outbox: listenOutbox, listeners: listenerStore, owners: owners,
             deviceSelf: deviceSelf
@@ -400,6 +409,12 @@ public final class ShellModel {
         // Friend Houses: a verdict that changed re-checks the open route and
         // takes a notification tap that was waiting for it.
         friendHouses.onChange = { [weak self] in self?.friendHousesChanged() }
+        // The house names another person's chats than this phone thinks it
+        // is (the saved copy is wiped first): ask whose phone this is again,
+        // as Android's `askWhoseAgain` does.
+        container.awayCopy.setPersonMismatch { [weak self] _ in
+            Task { @MainActor [weak self] in await self?.register() }
+        }
         owners.changed = { [weak self] in
             Task { @MainActor in self?.ownersChanged() }
         }
@@ -475,6 +490,11 @@ public final class ShellModel {
         updateWaitTick()
         // The away home check reads the house's version from the manifest.
         away.serverVersion = { [weak self] in self?.capabilities.serverVersion }
+        // A Yes to the away-chat offer says what came of it where it was
+        // tapped, and waits for the connection and the token (owner's
+        // finding 4, 2026-12-28).
+        away.say = { [weak self] text in self?.showToast(text) }
+        away.connectionReady = { [weak self] in self?.connectionStatus == .connected }
         // Who the requests are made as at launch: the key every per-person
         // cache is held under from here on.
         personIdentityMayHaveMoved()
@@ -608,12 +628,86 @@ public final class ShellModel {
         dismissedPairing && dismissedWithToken == container.store.token(for: inputs.serverURL)
     }
 
+    // MARK: - asking for the token on its own, and saying what is happening
+
+    /// The server that answered, proved itself, and holds no token for this
+    /// phone: the one that has to be asked for it.
+    ///
+    /// **Why this exists.** The pairing screen used to come only from a
+    /// tracked read's `401`, and a fresh install beside its house raised
+    /// none: the socket stays parked without a token (it sends nothing), and
+    /// the reads that did run could be cleared by an open route's `200`. The
+    /// phone sat on a Home that said "not connected" and left finding the
+    /// "pair" link to the person (owner's finding 1, 2026-12-28).
+    ///
+    /// It is set from the identity gate's cache — which the reachability
+    /// probe warms — so nothing is sent, and **no token is involved**: a
+    /// server that has not proved itself (``IdentityGate/admitsPairingPrompt(_:)``)
+    /// never invites a paste. Kept as the server, like ``answeredServer``, so
+    /// the cache's ten-minute expiry cannot take the screen away and a switch
+    /// starts over; it stops counting the moment a token is held.
+    public private(set) var tokenNeededServer: String?
+
+    /// The active server needs a token this phone does not have, **and still
+    /// qualifies to be asked now**.
+    ///
+    /// The flag outlives the identity cache's expiry (so ten idle minutes do
+    /// not take the pairing screen away), but it is only honoured while the
+    /// house is not out of reach and the gate has not since said no: a phone
+    /// that joined another network, where something else answers at the same
+    /// address, must fall back to local media, not keep a paste box up
+    /// (`pairingRequired` outranks `unreachable` in ``shellMode``).
+    public var tokenNeeded: Bool {
+        tokenNeededServer == inputs.serverURL && !isPaired && !unreachable
+            && container.client.automaticPairingPrompt() != .no
+    }
+
+    /// Notice that the active server answered, offered an identity, and wants
+    /// a token; and withdraw the flag when the gate says no. Called wherever
+    /// one of those can have just changed.
+    func noticeTokenNeeded() {
+        let url = inputs.serverURL
+        if tokenNeededServer == url, container.client.automaticPairingPrompt() == .no {
+            tokenNeededServer = nil
+        }
+        guard !ServerCredentials.isBlank(url), tokenNeededServer != url, answeredOnce,
+              !isPaired, !inputs.preferLocal, !container.lock.roomModeActive,
+              container.client.automaticPairingPrompt() == .yes
+        else { return }
+        tokenNeededServer = url
+    }
+
+    /// How many token checks are in flight (the pairing screen's, Settings'
+    /// and the trouble card's fields), so the status can say "pairing…".
+    public private(set) var pairingChecks = 0
+
+    /// A token field started or finished checking a pasted token. Pass this
+    /// to ``PairingFieldModel``'s `onChecking`.
+    public func pairingCheckChanged(_ running: Bool) {
+        pairingChecks = max(0, pairingChecks + (running ? 1 : -1))
+    }
+
+    /// What the phone is doing about its connection to the house: Settings →
+    /// Server and the Home header's pill both read this
+    /// (``connectionStatus(serverURL:socketUp:pairingCheckRunning:paired:tokenNeeded:unreachable:held:)``).
+    public var connectionStatus: ConnectionStatus {
+        DomovoiKit.connectionStatus(
+            serverURL: inputs.serverURL,
+            socketUp: connected,
+            pairingCheckRunning: pairingChecks > 0,
+            paired: isPaired,
+            tokenNeeded: tokenNeeded || inputs.pairingRequired,
+            unreachable: unreachable,
+            held: inputs.identityChanged || inputs.notOurs || inputs.trouble != nil
+        )
+    }
+
     /// Part 1's seven-leaf decision, for the state as it is now.
     public var screen: ShellScreen {
         shellScreen(
             serverURL: inputs.serverURL,
             unreachable: unreachable,
-            pairingRequired: inputs.pairingRequired,
+            pairingRequired: inputs.pairingRequired || tokenNeeded,
             preferLocal: inputs.preferLocal,
             identityChanged: inputs.identityChanged,
             trouble: inputs.trouble,
@@ -657,7 +751,7 @@ public final class ShellModel {
 
     /// The connection dialog's server side.
     public var serverChoice: ServerChoice {
-        container.serverChoice(inputs, label: serverLabel, unreachable: unreachable, looking: looking)
+        container.serverChoice(inputs, label: serverLabel, unreachable: unreachable, looking: looking, tokenNeeded: tokenNeeded)
     }
 
     /// Whether a yes could be offered for this identity — a mismatch that
@@ -920,6 +1014,9 @@ public final class ShellModel {
         dismissedPairing = false
         dismissedWithToken = nil
         refresh()
+        // A token was just accepted (maybe a replacement for one that was
+        // held): names read under the old one are read again.
+        if claimsBuilt { claims.houseInputsMayHaveChanged(force: true) }
         // The away chat offer, right after pairing (1.5.0, core-0092).
         let away = self.away
         Task { await away.offer(after: .paired) }
@@ -1221,6 +1318,7 @@ public final class ShellModel {
         // The phone changed hands ("not me", a claim, the house's word): the
         // previous person's unsent away messages go, for every saved house.
         container.awayKept.forgetAll()
+        container.awayCopy.forgetAll()
         let server = container.store.serverURL
         guard !ServerCredentials.isBlank(server) else { return }
         listeners.forgetPick(for: server)
@@ -1656,8 +1754,11 @@ public final class ShellModel {
         ownersChanged()
         updateReachability()
         updateWaitTick()
+        noticeTokenNeeded()
         container.socket.serverChanged()
         container.socket.wake()
+        // Names read before the token existed are read again now.
+        if claimsBuilt { claims.houseInputsMayHaveChanged() }
         // And every read keyed to the address, for the same reason and in the
         // same place: `AppContainer.onServerChange`'s own note says why this
         // is a registry rather than a line in Home.
@@ -1790,7 +1891,10 @@ public final class ShellModel {
         socketChanged(connected: up, sendRegister: registerSender)
         guard up else { return }
         // Friend Houses: the live connection came back.
-        if !wasUp { friendHouses.refresh() }
+        if !wasUp {
+            friendHouses.refresh()
+            if claimsBuilt { claims.socketCameUp() }
+        }
         Task { @MainActor [weak self] in
             await self?.refreshCapabilities()
         }
@@ -2386,6 +2490,15 @@ public final class ShellModel {
         // (null when released). The owner this phone already holds (our own
         // claim's echo, or a repeat) moves the key above and nothing else.
         let says = Self.ownerNamed(in: frame.frame)
+        // A frame without `owner_person_id` says nothing here (`says` is nil):
+        // the wipe then falls to the re-read's own person change.
+        // Another owner than the one this phone holds (an explicit null counts):
+        // the saved away copy is the old person's, and goes now, not after the
+        // re-read, which may fail. The same id again (a repeat, our own
+        // claim's echo) moves nothing.
+        if case .some(let named) = says, named != owners.deviceOwner(for: active)?.id {
+            container.awayCopy.forget()
+        }
         if case .some(let owner) = says, owner == owners.deviceOwner(for: active)?.id {
             return
         }
@@ -2688,6 +2801,7 @@ public final class ShellModel {
             guard server == inputs.serverURL else { return }
             answeredServer = server
             lookingServer = nil
+            noticeTokenNeeded()
         case .looking(let server):
             guard server == inputs.serverURL else { return }
             lookingServer = server

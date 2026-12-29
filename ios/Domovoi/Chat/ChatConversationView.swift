@@ -24,6 +24,21 @@ struct ChatConversationView: View {
     let model: ShellModel
 
     @State private var typed = ""
+    /// The composer's focus: a send and a tap on the conversation close the
+    /// keyboard (finding 9; a swipe already does, ``transcript``).
+    @FocusState private var composerFocused: Bool
+    /// Whether the privacy band is drawn, decided from the height the whole
+    /// conversation is given (the keyboard and the safe areas already out
+    /// of it), with hysteresis so a small phone's keyboard opening and
+    /// closing does not flip it back and forth
+    /// (``ChatPrivacyRules/showsBand(room:wasShown:)``).
+    @State private var bandShown = true
+    /// Whether the header went into the scroll for want of room; kept so the
+    /// swap has a gap (``ChatPrivacyRules/headerScrolls(room:wasScrolling:)``).
+    @State private var headerScrolling = false
+    /// The message whose details are open: one sheet for the whole
+    /// conversation, not one per bubble.
+    @State private var detailsTarget: ChatMessageDetailsTarget?
 
     /// The rest of the conversation -- the extras, the cards, the jobs, the
     /// chip and a spoken turn (``ChatMoreModel``). Built in `.task` for
@@ -123,12 +138,29 @@ struct ChatConversationView: View {
             // commands, and the model-only controls are gone.
             if let notice = chat.aiOffNotice { ChatAiOffNotice(text: notice) }
             transcript
+                // Never drawn up under the header above it.
+                .clipped()
             // Every live and interrupted long-document job of this thread,
             // under the transcript and above the composer
             // (`ChatScreen.kt:1036`).
             if let more { ChatMoreJobCardsView(more: more) }
             composer
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            bandShown = ChatPrivacyRules.showsBand(room: Double(height), wasShown: bandShown)
+            headerScrolling = ChatPrivacyRules.headerScrolls(room: Double(height), wasScrolling: headerScrolling)
+        }
+        // The message details sheet, one per conversation.
+        .sheet(item: $detailsTarget) { target in
+            ChatMessageDetailsSheet(rows: target.rows)
+        }
+    }
+
+    private func showDetails(_ message: ChatLiveMessage) {
+        detailsTarget = ChatMessageDetailsTarget(
+            id: message.ordinal,
+            rows: ChatMessageDetails.rows(for: message, threadID: chat.openThread)
+        )
     }
 
     /// Build the screen's own models once, then point them at the thread.
@@ -144,7 +176,10 @@ struct ChatConversationView: View {
                 reopen: { [weak chat] in
                     guard let chat, let id = chat.openThread else { return }
                     chat.open(thread: id, title: chat.openTitle)
-                }
+                },
+                // A chat made with the mic stops following its person at its
+                // first spoken turn (V133): read the list again.
+                spokenTurnDone: { [weak chat] in chat?.spokenTurnDone() }
             )
         }
         if draft == nil {
@@ -419,8 +454,12 @@ struct ChatConversationView: View {
     /// lands. ``exitRow`` is pinned at every size for that reason; only the
     /// name, the place and the internet switch go with the scroll
     /// (``scrollingChrome``).
+    ///
+    /// **Also when there is hardly any room** (a short phone in landscape with
+    /// the keyboard up): the header goes into the scroll so the composer
+    /// always stays on screen (``ChatPrivacyRules/headerScrolls(room:wasScrolling:)``).
     private var chromeScrolls: Bool {
-        dynamicTypeSize.isAccessibilitySize
+        dynamicTypeSize.isAccessibilitySize || headerScrolling
     }
 
     /// The title row with the place, the per-thread internet switch, and the
@@ -435,9 +474,20 @@ struct ChatConversationView: View {
     }
 
     /// Who can see this chat, and the switch (1.5.0, ``ChatPrivacyBand``).
-    private var privacyBand: some View {
-        ChatPrivacyBand(chat: chat)
-            .padding(.horizontal, 12)
+    ///
+    /// **Never compressed.** Finding 10 (owner's iPhone, 2026-12-28): the band
+    /// overlapped the top of the transcript and its first line was cut at
+    /// "can s…". The stack gives a flexible child whatever height is left, and
+    /// with the keyboard up the scroll view and the composer left the band
+    /// less than its own text, so it was laid out short and drew past its
+    /// frame. `fixedSize(vertical:)` makes it ask for the height its words
+    /// need; the transcript takes what is left and is clipped to it.
+    @ViewBuilder private var privacyBand: some View {
+        if bandShown {
+            ChatPrivacyBand(chat: chat)
+                .padding(.horizontal, 12)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     /// The way out, pinned at every size.
@@ -503,6 +553,7 @@ struct ChatConversationView: View {
             shareButton
         }
         .padding(.horizontal, 12)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// ``ChatStrings/backToChats`` serves both ways out of this screen — the
@@ -736,7 +787,8 @@ struct ChatConversationView: View {
                                 isLastRow: index == messages.count - 1,
                                 actions: rowActions,
                                 video: video,
-                                newestUnsent: isNewestUnsent(message)
+                                newestUnsent: isNewestUnsent(message),
+                                onDetails: { showDetails($0) }
                             )
                             .id(message.ordinal)
                         }
@@ -769,7 +821,8 @@ struct ChatConversationView: View {
             }
             // **A drag frees the keyboard's 336 points**, as the thread list
             // already does (``ChatView``'s `.scrollDismissesKeyboard`). The
-            // composer keeps focus after a send, and on a thread that also
+            // composer used to keep focus after a send (it no longer does:
+            // ``send()`` closes the keyboard), and on a thread that also
             // carries a long-document job the strip, the composer and the
             // phone bar left the transcript **68 points** tall on a
             // Simulator -- the reply a person had just asked for could not be
@@ -789,6 +842,9 @@ struct ChatConversationView: View {
             // where a flick has to be enough, because when the keyboard is
             // up there is nowhere else to flick.
             .scrollDismissesKeyboard(.immediately)
+            // A tap on the conversation, outside the field, closes it too.
+            // `simultaneousGesture` so the rows' own buttons keep their taps.
+            .simultaneousGesture(TapGesture().onEnded { composerFocused = false })
             // Follow the reply down the screen as it is written. Keyed on
             // ``tail``, which moves on a new message **and** on a delta, so
             // the view scrolls while a reply grows rather than once when it
@@ -1120,6 +1176,7 @@ struct ChatConversationView: View {
             prompt: ShellHintPrompt.text(ChatStrings.composerHint),
             axis: .vertical
         )
+            .focused($composerFocused)
             .textFieldStyle(.roundedBorder)
             .lineLimit(1...5)
             .accessibilityLabel(ChatStrings.composerHint)
@@ -1276,6 +1333,11 @@ struct ChatConversationView: View {
         let token = video?.takeForSend()
         if chat.send(typed, videoToken: token) {
             typed = ""
+            // The keyboard goes with the send, so the reply can be read: it
+            // used to stay up with no way to close it (finding 9, owner's
+            // iPhone, 2026-12-28). A tap or a swipe on the conversation, or
+            // the field, brings it back.
+            composerFocused = false
         } else {
             video?.sendRefused(token)
         }
@@ -1334,6 +1396,11 @@ struct ChatBubbleView: View {
     var video: ChatVideoModel? = nil
     var newestUnsent: Bool = false
 
+    /// Opens the conversation's details sheet for a message (long-press or
+    /// the VoiceOver action "details"): where the model is named. Nil draws
+    /// neither the menu nor the action.
+    var onDetails: ((ChatLiveMessage) -> Void)? = nil
+
     private var mine: Bool { message.role == "user" }
 
     /// Whether something else is the reply: a lookup card, a heads-up card or
@@ -1372,10 +1439,35 @@ struct ChatBubbleView: View {
                 RoundedRectangle(cornerRadius: 12)
                     .fill(Color.fgMuted.opacity(mine ? 0.16 : 0.08))
             )
+            // Android's long-press menu: copy, or open the details
+            // (`ChatScreen.kt:1816`). Only a message with words has either.
+            // **The words are not `.textSelection`**: a long-press on
+            // selectable text starts a selection and the menu never shows;
+            // the menu's copy takes the whole message instead.
+            .contextMenu {
+                if hasMenu {
+                    Button(ChatMessageDetails.menuDetails, systemImage: "info.circle") { openDetails() }
+                    Button(ChatMessageDetails.menuCopy, systemImage: "doc.on.doc") { copyWords() }
+                }
+            }
+            // The same two, as VoiceOver actions: the context menu is not
+            // reachable by a swipe through the rows.
+            .accessibilityAction(named: Text(ChatMessageDetails.menuDetails)) {
+                if hasMenu { openDetails() }
+            }
+            .accessibilityAction(named: Text(ChatMessageDetails.menuCopy)) {
+                if hasMenu { copyWords() }
+            }
             if !mine { Spacer(minLength: 32) }
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
+
+    private var hasMenu: Bool { onDetails != nil && !message.content.isEmpty }
+
+    private func openDetails() { onDetails?(message) }
+
+    private func copyWords() { UIPasteboard.general.string = message.content }
 
     /// A "May I look this up online?" card away from home: its words (the
     /// row's own), then, on a house that answers it from away
@@ -1479,60 +1571,45 @@ struct ChatBubbleView: View {
         } else {
             Text(message.content)
                 .font(.body)
-                .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
         }
     }
 
-    /// The model that answered, and which install asked.
+    /// Which install asked (``ChatMessageDetails/attribution(for:)``).
     ///
     /// ``ChatLiveMessage/device`` is already ``ChatStrings/thisPhone`` for a
     /// message sent from here and the device's own name for another
     /// (`ChatScreen.kt:523`), so there is nothing to decide here — a person
     /// reading one thread on two devices can tell which words were theirs.
+    ///
+    /// **The model is not here.** The owner's rule (2026-12-28): the model
+    /// goes only in a message's details, never as a line under each reply.
     @ViewBuilder
     private var attribution: some View {
-        let parts = [mine ? nil : message.model, message.device].compactMap { $0 }
-        if !parts.isEmpty {
-            Text(parts.joined(separator: " · "))
+        if let line = ChatMessageDetails.attribution(for: message) {
+            Text(line)
                 .font(.caption2)
                 .foregroundStyle(Color.fgMuted)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    /// Why the reply stopped, in the server's own words.
-    ///
-    /// ``chatErrorView(error:code:model:)`` is the wording, and the one thing
-    /// this view chooses is **which model name the vision refusal names**. An
-    /// `error` event for `vision_model_missing` need not carry one
-    /// (`ChatStreamError.model` is optional), and with no name the sentence
-    /// falls back to "none is set on this Domovoi" — which is wrong about a
-    /// house that has one configured and not installed.
-    /// ``ChatModel/react(to:)`` re-reads `/models` on exactly that code so
-    /// that ``ChatModel/visionRefusal`` can say which model it is, and this is
-    /// where that re-read reaches a person.
-    ///
-    /// **Nothing points at Settings → Models**, although
-    /// ``ChatErrorView/models`` says where the fix lives: this app has no
-    /// Models panel to send anybody to. The sentence itself names it, which
-    /// is a direction rather than a dead control.
+    /// Why the reply stopped. ``chatErrorView(error:code:modelRole:model:admin:)``
+    /// is the wording: plain for a member, naming the model for a signed-in
+    /// admin only (the details name it for everyone).
     @ViewBuilder
     private var failure: some View {
-        if let view = chatErrorView(error: message.error, code: message.errorCode, model: message.model) {
-            Text(houseWorded(view))
+        if let view = chatErrorView(
+            error: message.error, code: message.errorCode, modelRole: message.stats?.modelRole,
+            model: message.model, admin: chat.adminLive
+        ) {
+            Text(view.text)
                 .font(.caption)
                 .foregroundStyle(Color.errInk)
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
         }
-    }
-
-    private func houseWorded(_ view: ChatErrorView) -> String {
-        guard view.code == ChatErrors.visionModelMissing, message.model == nil,
-              let refusal = chat.visionRefusal else { return view.text }
-        return refusal
     }
 }
 
@@ -1550,5 +1627,47 @@ struct ChatAiOffNotice: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(Color.fgMuted.opacity(0.08))
+    }
+}
+
+/// The message a details sheet is open for, with its rows read when it was
+/// asked for.
+struct ChatMessageDetailsTarget: Identifiable {
+    let id: Int
+    let rows: [ChatMessageDetails.Row]
+}
+
+/// A message's details: label and value rows, in Android's order
+/// (``ChatMessageDetails/rows(for:threadID:timeZone:)``).
+struct ChatMessageDetailsSheet: View {
+
+    let rows: [ChatMessageDetails.Row]
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(Array(rows.enumerated()), id: \.offset) { _, row in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.label)
+                        .font(.caption)
+                        .foregroundStyle(Color.fgMuted)
+                    Text(row.value)
+                        .font(.body)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            .listStyle(.plain)
+            .navigationTitle(ChatMessageDetails.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(ChatStrings.close) { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

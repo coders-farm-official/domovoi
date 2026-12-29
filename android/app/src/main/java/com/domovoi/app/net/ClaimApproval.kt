@@ -729,15 +729,40 @@ fun answerNeedsAdmin(q: ApprovalRequest): Boolean = q.adminOnly || q.replacesKey
 
 /** The card's second line: who may say yes, how (a typed code), or the
  *  match code. [liveAdmin]: an admin is signed in on this phone right now. */
-fun approvalDetail(q: ApprovalRequest, liveAdmin: Boolean = false): String? = when {
+fun approvalDetail(q: ApprovalRequest, liveAdmin: Boolean = false, showsChats: Boolean = false, adminChats: Boolean = false): String? = when {
     q.replacesKey && q.adminOnly && !liveAdmin ->
         "That key was used in the last day, so only an admin (signed in) can say yes. Say no if it isn’t you."
     answerNeedsAdmin(q) && !liveAdmin ->
         "Only an admin (signed in on this phone) can say yes to a new key in place of a lost one. Say no if it isn’t you."
     answerNeedsTypedCode(q) -> "To say yes, type the 4-digit code the asking device shows."
-    !q.matchCode.isNullOrBlank() -> "It should show the code ${q.matchCode}."
-    else -> null
+    // A yes from a confirmed phone of theirs also shows their chats there
+    // (the dashboard's card says the same words).
+    else -> listOfNotNull(
+        APPROVAL_SHOWS_CHATS.takeIf { showsChats && q.kind == AskKind.Claim },
+        APPROVAL_ADMIN_CHATS.takeIf { adminChats && !showsChats && q.kind == AskKind.Claim },
+        q.matchCode?.takeIf { it.isNotBlank() }?.let { "It should show the code $it." },
+    ).joinToString(" ").ifEmpty { null }
 }
+
+/** Added to a claim card when this phone is confirmed for that person (web
+ *  claim_approval.jsx). */
+const val APPROVAL_SHOWS_CHATS = "Saying yes lets it see and write in the new chats you type while signed in."
+
+/** Added to a claim card when an admin is live on this phone and this phone
+ *  isn't confirmed for that person (web claim_approval.jsx, `claimIsAdmin()`). */
+const val APPROVAL_ADMIN_CHATS =
+    "If none of their phones or browsers shows their chats yet, saying yes lets this one see and write in the new chats they type while signed in."
+
+/** The claim card says [APPROVAL_ADMIN_CHATS]: the house follows chats, an
+ *  admin is live ([liveAdmin]), and this phone isn't confirmed for that
+ *  person ([approvalShowsChats] false). */
+fun approvalAdminChats(q: ApprovalRequest, chatsFollowPerson: Boolean, owner: DeviceOwner?, liveAdmin: Boolean): Boolean =
+    chatsFollowPerson && liveAdmin && q.kind == AskKind.Claim && !approvalShowsChats(q, chatsFollowPerson, owner)
+
+/** The claim card says [APPROVAL_SHOWS_CHATS] when the house follows chats,
+ *  this phone's sign-in is confirmed, and it is that person's request. */
+fun approvalShowsChats(q: ApprovalRequest, chatsFollowPerson: Boolean, owner: DeviceOwner?): Boolean =
+    chatsFollowPerson && q.kind == AskKind.Claim && owner?.chatsFollow == true && q.personId == owner.id
 
 /** The answer's body. [code]: typed for a key replacement's yes. */
 fun answerBody(yes: Boolean, code: String? = null): JsonObject = buildJsonObject {
@@ -919,6 +944,9 @@ data class PersonDevice(
     val approvedByAdmin: Boolean,
     val approvedAt: String?,
     val thisDevice: Boolean,
+    /** This device's sign-in is confirmed: the person's chats follow onto it
+     *  (`chats_follow`, V133). False from a house that doesn't say. */
+    val chatsFollow: Boolean = false,
 )
 
 fun personDevices(json: JsonElement?): List<PersonDevice> =
@@ -935,6 +963,7 @@ fun personDevices(json: JsonElement?): List<PersonDevice> =
             approvedByAdmin = (o["approved_by_admin"] as? JsonPrimitive)?.booleanOrNull == true,
             approvedAt = o.str("approved_at"),
             thisDevice = (o["this_device"] as? JsonPrimitive)?.booleanOrNull == true,
+            chatsFollow = (o["chats_follow"] as? JsonPrimitive)?.booleanOrNull == true,
         )
     }
 

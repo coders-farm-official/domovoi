@@ -227,6 +227,9 @@ final class ChatMoreModelTests: XCTestCase {
         }
     }
 
+    /// How many times the chat list was told a spoken turn landed.
+    private let spoken = Shared<Int>(0)
+
     private func rig(
         house: House = House(),
         headsUp: ChatMoreHeadsUpStore = ChatMoreHeadsUpStore(place: SavedStateBox()),
@@ -248,7 +251,8 @@ final class ChatMoreModelTests: XCTestCase {
             deviceID: deviceID,
             headsUp: headsUp,
             now: { Date(timeIntervalSince1970: 1_762_110_000) },
-            reopen: { reopened.mutate { $0 += 1 } }
+            reopen: { reopened.mutate { $0 += 1 } },
+            spokenTurnDone: { [spoken] in spoken.mutate { $0 += 1 } }
         )
         return (model, house, reopened)
     }
@@ -620,6 +624,29 @@ final class ChatMoreModelTests: XCTestCase {
         XCTAssertEqual(model.talkHint, ChatMoreStrings.askedYouSomething)
     }
 
+    /// A chat opened with the mic stops following its person at its first
+    /// spoken turn (V133), so the chat list is read again, once, and only for a
+    /// turn that landed: not for one that was refused, and not for a card answer.
+    func testASpokenTurnTellsTheChatListToReload() async {
+        let (model, house, reopened) = rig()
+        house.voiceBody.set(Self.voiceAnswer())
+        await open(model, 7)
+        XCTAssertEqual(spoken.current, 0)
+        XCTAssertTrue(model.talk(pcm: Self.clip))
+        await settleUntil({ model.talkPhase != .sending }, "the turn")
+        XCTAssertEqual(reopened.current, 1)
+        XCTAssertEqual(spoken.current, 1, "the list is read again after the spoken turn")
+    }
+
+    func testARefusedSpokenTurnLeavesTheChatListAlone() async {
+        let (model, house, _) = rig()
+        house.voiceStatus.set(413)
+        await open(model, 7)
+        XCTAssertTrue(model.talk(pcm: Self.clip))
+        await settleUntil({ model.talkNote != nil }, "the refusal")
+        XCTAssertEqual(spoken.current, 0)
+    }
+
     /// No audio from the server means **nothing is spoken** — the phase never
     /// enters `speaking`, so no control claims a voice that will not come.
     func testATurnWithNoAudioGoesQuietRatherThanClaimingAVoice() async {
@@ -793,6 +820,20 @@ final class ChatMoreModelTests: XCTestCase {
         let (again, _, _) = rig(headsUp: ChatMoreHeadsUpStore(place: saved))
         XCTAssertTrue(again.silencedKinds.contains("scanned"))
         XCTAssertTrue(again.headsUpSilenced(kind: "scanned"))
+    }
+
+    /// "warn again" in Settings (the book) shows on a model that is already
+    /// open, with no reopen and no tap on a card.
+    func testAWarnAgainInSettingsShowsOnAnOpenModel() async {
+        let book = AiSettingsHeadsUpBook(place: SavedStateBox())
+        book.neverWarn("scanned")
+        let (model, _, _) = rig(headsUp: ChatMoreHeadsUpStore(book: book, legacy: nil))
+        await open(model, 7)
+        XCTAssertTrue(model.headsUpSilenced(kind: "scanned"))
+        book.warnAgain("scanned")
+        XCTAssertFalse(model.headsUpSilenced(kind: "scanned"), "the model kept a stale copy")
+        book.neverWarn("calc")
+        XCTAssertTrue(model.headsUpSilenced(kind: "calc"))
     }
 
     /// The thread's own internet flag is served **only** on the list row, so a

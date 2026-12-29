@@ -68,8 +68,6 @@ data class PhoneAnswerInputs(
     val now: ZonedDateTime,
     val style: ClockStyle,
     val phone: PhoneContext,
-    /** The model answering, for "which model are you": "Gemma 4 E2B". */
-    val modelName: String,
     val backend: LlmBackend,
     /** Phone chats can look things up here (after an allow card). */
     val lookups: Boolean = false,
@@ -268,7 +266,7 @@ object PhoneQuestions {
                 ?: "I can't read this phone's memory."
             PhoneQuestion.ANDROID_VERSION -> r.device()?.let { d -> "This phone runs Android ${d.android}." }
                 ?: "I can't read the Android version."
-            PhoneQuestion.WHICH_MODEL -> "I'm Domovoi, running ${inputs.modelName.substringBefore(" (")} on this phone's ${inputs.backend.name}, with no internet."
+            PhoneQuestion.WHICH_MODEL -> "I'm Domovoi, running on this phone's ${inputs.backend.name}, with no internet."
             PhoneQuestion.CALENDAR_TODAY -> {
                 val end = inputs.now.truncatedTo(ChronoUnit.DAYS).plusDays(1).toInstant().toEpochMilli()
                 calendar(r.calendar(nowMs, end), inputs, "today", rest = true)

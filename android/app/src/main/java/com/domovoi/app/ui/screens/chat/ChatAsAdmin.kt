@@ -34,6 +34,12 @@ internal fun chatListAll(adminSignedIn: Boolean, wantAll: Boolean): Boolean = ad
  *  the dashboard shows it to a signed-in admin (chat.jsx `admin &&`). */
 internal fun offersAdminScope(adminSignedIn: Boolean): Boolean = adminSignedIn
 
+/** The admin session's Bearer goes only to the active house: a call meant for
+ *  another server ([onlyTo], normalized) is made as the phone, never as the admin. */
+internal fun adminTokenMayGo(adminHere: Boolean, onlyTo: String?, activeServer: String): Boolean =
+    adminHere && (onlyTo == null ||
+        com.domovoi.app.data.ServerCredentials.normalize(onlyTo) == com.domovoi.app.data.ServerCredentials.normalize(activeServer))
+
 /**
  * One home-server chat call, as an admin while this phone holds an admin
  * session for the active server, else as the phone. [onlyTo]: the server
@@ -47,7 +53,7 @@ internal suspend fun chatCall(
     onlyTo: String? = null,
 ): JsonElement {
     val payload = { body?.toString()?.toRequestBody(JSON) ?: if (method == "GET" || method == "DELETE") null else "{}".toRequestBody(JSON) }
-    if (app.admin.signedIn) {
+    if (adminTokenMayGo(adminHere(app.admin.state.value, app.prefs.serverUrl.value), onlyTo, app.prefs.serverUrl.value)) {
         try {
             return parsed(app.admin.call { h, srv -> app.api.raw(method, path, payload(), headers = h, onlyTo = onlyTo ?: srv) })
         } catch (e: AdminSession.NotSignedIn) {

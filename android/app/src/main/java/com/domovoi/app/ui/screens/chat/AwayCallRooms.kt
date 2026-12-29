@@ -25,7 +25,12 @@ import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.calls.CallActivity
 import com.domovoi.app.calls.CallRoom
+import com.domovoi.app.calls.CALLS_NEED_INTERNET
 import com.domovoi.app.calls.awayCallButtonsShown
+import com.domovoi.app.calls.awayCallsNeedInternetLine
+import com.domovoi.app.calls.rememberInternetWorks
+import com.domovoi.app.ui.theme.Domovoi
+import androidx.compose.foundation.layout.padding
 
 /** The words on a room's Call button. */
 internal fun callButtonLabel(room: CallRoom): String = "Call ${room.name}"
@@ -35,7 +40,9 @@ internal const val CALL_NEEDS_MIC = "A call needs the microphone. Allow it for D
 
 /**
  * Away from home, in Chat: a Call button for each room that can take a call
- * from away (calls from away, 1.6.0). Shown only while away calling can work
+ * from away (calls from away, 1.6.0). With no internet on the phone they are
+ * hidden and one muted line says so (and they return with the internet).
+ * Otherwise shown only while away calling can work
  * ([com.domovoi.app.calls.CallsController.awayCallsReady]: the house says it
  * can carry calls, its `call.listen` answered with audio, and this app
  * carries the audio). The shell keeps the app's own `call.listen` open while
@@ -47,7 +54,17 @@ internal fun AwayCallRooms() {
     val calls = app.calls
     val ready by calls.awayCallsReady.collectAsState()
     val rooms = remember(ready) { calls.awayRooms() }
-    if (!awayCallButtonsShown(ready, rooms)) return
+    val internet by rememberInternetWorks()
+    if (awayCallsNeedInternetLine(internet, rooms)) {
+        Text(
+            CALLS_NEED_INTERNET,
+            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+            color = Domovoi.colors.fgMuted,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        return
+    }
+    if (!awayCallButtonsShown(ready, rooms, internet)) return
     val context = LocalContext.current
     val toast = LocalToast.current
     var pending by remember { mutableStateOf<CallRoom?>(null) }

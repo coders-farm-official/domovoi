@@ -78,6 +78,10 @@ public struct ChatThread: Equatable, Sendable, Decodable {
     public let adminView: Bool
     /// The owning device's name, for an admin; else nil.
     public let ownerName: String?
+    /// The chat is listed wherever its person is signed in (V133, "chats
+    /// follow the person"). Nil from a house that doesn't say, which then
+    /// keeps today's wording.
+    public let follows: Bool?
 
     /// The server sent the access fields.
     public var knowsSharing: Bool { shared != nil }
@@ -92,7 +96,8 @@ public struct ChatThread: Equatable, Sendable, Decodable {
             archived: archived, titleByUser: titleByUser, matchSnippet: matchSnippet,
             internetAllowed: internetAllowed, usedInternet: usedInternet,
             shared: other.shared, mine: other.mine, canWrite: other.canWrite, canShare: other.canShare,
-            canDelete: other.canDelete, adminView: other.adminView, ownerName: other.ownerName
+            canDelete: other.canDelete, adminView: other.adminView, ownerName: other.ownerName,
+            follows: other.follows
         )
     }
 
@@ -113,8 +118,10 @@ public struct ChatThread: Equatable, Sendable, Decodable {
         canShare: Bool? = nil,
         canDelete: Bool? = nil,
         adminView: Bool = false,
-        ownerName: String? = nil
+        ownerName: String? = nil,
+        follows: Bool? = nil
     ) {
+        self.follows = follows
         self.shared = shared
         self.mine = mine
         self.canWrite = canWrite
@@ -151,6 +158,7 @@ public struct ChatThread: Equatable, Sendable, Decodable {
         case canDelete = "can_delete"
         case adminView = "admin_view"
         case ownerName = "owner_name"
+        case follows
     }
 
     public init(from decoder: any Decoder) throws {
@@ -175,6 +183,40 @@ public struct ChatThread: Equatable, Sendable, Decodable {
         canDelete = try values.decodeIfPresent(Bool.self, forKey: .canDelete)
         adminView = try values.decodeIfPresent(Bool.self, forKey: .adminView) ?? false
         ownerName = try values.decodeIfPresent(String.self, forKey: .ownerName)
+        follows = (try? values.decodeIfPresent(Bool.self, forKey: .follows)) ?? nil
+    }
+}
+
+/// The person an away `chat.list` says it is for.
+public enum AwayListPerson: Equatable, Sendable {
+    /// The house didn't say (an older house): nothing is concluded.
+    case absent
+    /// `person_id: null`: nobody is signed in on the phone there.
+    case nobody
+    case id(Int)
+    /// The pages of one read named different people (or only some named one).
+    case mixed
+}
+
+/// Reads `person_id` / `person_mixed` off a list or a history.
+struct AwayPersonField: Decodable {
+    let person: AwayListPerson
+    enum Keys: String, CodingKey { case personID = "person_id", mixed = "person_mixed" }
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: Keys.self)
+        if (try? values.decodeIfPresent(Bool.self, forKey: .mixed)) == true {
+            person = .mixed
+        } else if values.contains(.personID) {
+            if (try? values.decodeNil(forKey: .personID)) == true {
+                person = .nobody
+            } else if let id = try? values.decode(Int.self, forKey: .personID) {
+                person = .id(id)
+            } else {
+                person = .absent
+            }
+        } else {
+            person = .absent
+        }
     }
 }
 
@@ -187,11 +229,16 @@ public struct ChatThreadList: Equatable, Sendable, Decodable {
     /// it isn't). Nil from a house that doesn't say.
     public let aiOff: Bool?
     public let aiOffNotice: String?
+    /// Whose chats an away list is (`person_id`, V133): absent from a house
+    /// that doesn't say, `.nobody` for an ownerless phone.
+    public let person: AwayListPerson
 
-    public init(threads: [ChatThread] = [], aiOff: Bool? = nil, aiOffNotice: String? = nil) {
+    public init(threads: [ChatThread] = [], aiOff: Bool? = nil, aiOffNotice: String? = nil,
+                person: AwayListPerson = .absent) {
         self.threads = threads
         self.aiOff = aiOff
         self.aiOffNotice = aiOffNotice
+        self.person = person
     }
 
     public init(from decoder: any Decoder) throws {
@@ -199,6 +246,7 @@ public struct ChatThreadList: Equatable, Sendable, Decodable {
         threads = try values.decodeIfPresent([ChatThread].self, forKey: .threads) ?? []
         aiOff = try? values.decodeIfPresent(Bool.self, forKey: .aiOff)
         aiOffNotice = try? values.decodeIfPresent(String.self, forKey: .aiOffNotice)
+        person = (try? AwayPersonField(from: decoder).person) ?? .absent
     }
 
     enum CodingKeys: String, CodingKey {
@@ -237,19 +285,18 @@ public struct ChatImageRef: Equatable, Sendable, Decodable {
 /// A reply's figures, as the server keeps them in `chat_messages.stats`
 /// (`ChatMessageActions.kt:41`).
 ///
-/// **Two fields of twenty-three.** Android's `ChatStats` decodes the lot
-/// because its details dialog draws them; this port has no details sheet, so
-/// the rest would be twenty-one dead properties with a doc comment apiece.
-/// ``errorCode`` words a failed reply (``chatErrorView(error:code:model:)``)
+/// **A few fields of twenty-three.** Android's `ChatStats` decodes the lot
+/// because its details dialog draws them all; this port's details sheet
+/// draws fewer, so only the fields something here reads are decoded.
+/// ``errorCode`` words a failed reply (``chatErrorView(error:code:)``)
 /// and ``windowFromId`` places the window divider. Unknown keys are ignored
 /// rather than refused, so the batch that draws the figures adds properties
 /// here and changes nothing else.
 ///
-/// `model_role` was the third, with a doc comment saying it "is what the error
-/// wording keys on when the model name is absent" — and nothing passed it to
-/// ``chatErrorView(error:code:model:)``, here or in the Kotlin. It decoded for
-/// one assertion in `ChatModelsTests` and no reader, so it is gone; the key
-/// still arrives and is still ignored, like the other twenty-one.
+/// ``modelRole`` is the third: why that model answered, which the details
+/// sheet words next to its name (``ChatMessageDetails``). ``visionModel`` is
+/// the fourth: a letter photo's reader. The rest of the keys still arrive and
+/// are still ignored.
 public struct ChatStats: Equatable, Sendable, Decodable {
 
     /// Why a reply has an error, for this app's own wording
@@ -259,6 +306,17 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     /// The oldest message the model was given (`chat.py:1574`). Everything
     /// before it is still shown, under ``ChatStrings/windowNote``.
     public let windowFromId: Int64?
+
+    /// Why the model that answered was used: `chat`, `vision` (images were
+    /// attached), `override` (chosen for this message), `documents`, `lookup`,
+    /// `draft`, `video` or `letter` (a letter photo, see ``visionModel``); other
+    /// roles (`voice`, `media` …) say nothing in the details.
+    public let modelRole: String?
+
+    /// A letter photo's reader: the vision model that read the picture. The
+    /// reply's own `model` is then the one that explained it
+    /// (``ChatMessageDetails``). Nil on every other reply.
+    public let visionModel: String?
 
     /// The reply asks a yes/no question and the house waits for the answer
     /// (core-0104/0106: `stats.yes_no` AND `stats.expect_followup`, both
@@ -277,10 +335,13 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     /// line itself (core-0103): shown as it is, never added again.
     public let aiOffNotice: Bool
 
-    public init(errorCode: String? = nil, windowFromId: Int64? = nil, yesNo: Bool = false,
-                hasLookupCard: Bool = false, aiOffNotice: Bool = false, lookupCard: ChatMoreLookupCard? = nil) {
+    public init(errorCode: String? = nil, windowFromId: Int64? = nil, modelRole: String? = nil, yesNo: Bool = false,
+                hasLookupCard: Bool = false, aiOffNotice: Bool = false, lookupCard: ChatMoreLookupCard? = nil,
+                visionModel: String? = nil) {
+        self.visionModel = visionModel
         self.errorCode = errorCode
         self.windowFromId = windowFromId
+        self.modelRole = modelRole
         self.yesNo = yesNo
         self.hasLookupCard = hasLookupCard || lookupCard != nil
         self.lookupCard = lookupCard
@@ -290,6 +351,8 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     enum CodingKeys: String, CodingKey {
         case errorCode = "error_code"
         case windowFromId = "window_from_id"
+        case modelRole = "model_role"
+        case visionModel = "vision_model"
         case yesNo = "yes_no"
         case expectFollowup = "expect_followup"
         case lookupCard = "lookup_card"
@@ -300,6 +363,8 @@ public struct ChatStats: Equatable, Sendable, Decodable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         errorCode = try values.decodeIfPresent(String.self, forKey: .errorCode)
         windowFromId = try values.decodeIfPresent(Int64.self, forKey: .windowFromId)
+        modelRole = try? values.decodeIfPresent(String.self, forKey: .modelRole)
+        visionModel = (try? values.decodeIfPresent(String.self, forKey: .visionModel)) ?? nil
         yesNo = (try? values.decodeIfPresent(Bool.self, forKey: .yesNo)) == true
             && (try? values.decodeIfPresent(Bool.self, forKey: .expectFollowup)) == true
         hasLookupCard = values.contains(.lookupCard) && (try? values.decodeNil(forKey: .lookupCard)) == false
@@ -358,6 +423,11 @@ public struct ChatMessage: Equatable, Sendable, Decodable {
     public let hasDocReply: Bool
     public let hasDraft: Bool
 
+    /// A letter photo whose picture gave no words: `doc.sources` has entries
+    /// and every one is blank. Nothing was explained then, so the details name
+    /// only the model that read it (the dashboard's `nothing`).
+    public let docReadNothing: Bool
+
     /// Set on a retry's `done` row when the retry **failed** and the old reply
     /// was kept (`chat.py:1641`). The map does not mention it; the server
     /// sends it, and it is the difference between "here is your new reply" and
@@ -389,8 +459,10 @@ public struct ChatMessage: Equatable, Sendable, Decodable {
         hasDocReply: Bool = false,
         hasDraft: Bool = false,
         kept: Bool = false,
-        replaces: Int64? = nil
+        replaces: Int64? = nil,
+        docReadNothing: Bool = false
     ) {
+        self.docReadNothing = docReadNothing
         self.id = id
         self.role = role
         self.content = content
@@ -451,8 +523,31 @@ public struct ChatMessage: Equatable, Sendable, Decodable {
         hasDocuments = try Self.carries(ChatImageRef.self, values, .documents)
         hasDocReply = try Self.present(values, .doc)
         hasDraft = try Self.present(values, .draft)
+        docReadNothing = (try? values.decodeIfPresent(DocSources.self, forKey: .doc))?.readNothing ?? false
         kept = try values.decodeIfPresent(Bool.self, forKey: .kept) ?? false
         replaces = try values.decodeIfPresent(Int64.self, forKey: .replaces)
+    }
+
+    /// `doc.sources`, read for the one fact the details need.
+    private struct DocSources: Decodable {
+        struct Source: Decodable {
+            let text: String?
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: Keys.self)
+                text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? nil
+            }
+            enum Keys: String, CodingKey { case text }
+        }
+        let sources: [Source]?
+        enum Keys: String, CodingKey { case sources }
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            sources = (try? c.decodeIfPresent([Source].self, forKey: .sources)) ?? nil
+        }
+        var readNothing: Bool {
+            guard let sources, !sources.isEmpty else { return false }
+            return sources.allSatisfy { ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
     }
 
     /// Whether `key` holds a non-empty **array**, whatever its elements are.
@@ -497,9 +592,12 @@ public struct ChatMessageList: Equatable, Sendable, Decodable {
     /// buttons over away chat (`chat.lookup`). False from an older house,
     /// and at home, where the card is answered by its own route.
     public let lookupCards: Bool
+    /// Whose chat this is, when the house says (`person_id`, away only).
+    public let person: AwayListPerson
 
     public init(messages: [ChatMessage] = [], thread: ChatThread? = nil, aiOff: Bool? = nil, aiOffNotice: String? = nil,
-                lookupCards: Bool = false) {
+                lookupCards: Bool = false, person: AwayListPerson = .absent) {
+        self.person = person
         self.messages = messages
         self.thread = thread
         self.aiOff = aiOff
@@ -514,6 +612,7 @@ public struct ChatMessageList: Equatable, Sendable, Decodable {
         aiOff = try? values.decodeIfPresent(Bool.self, forKey: .aiOff)
         aiOffNotice = try? values.decodeIfPresent(String.self, forKey: .aiOffNotice)
         lookupCards = (try? values.decodeIfPresent(Bool.self, forKey: .lookupCards)) == true
+        person = (try? AwayPersonField(from: decoder).person) ?? .absent
     }
 
     enum CodingKeys: String, CodingKey {
@@ -632,10 +731,18 @@ public enum ChatPath {
         return body
     }
 
-    /// The send body. Android also puts `heads_up` and `images` in it
-    /// (`ChatScreen.kt:334`); both belong to features this port does not have,
-    /// and the server defaults them (`SendBody`, `chat.py:638`), so they are
-    /// left out rather than sent empty.
+    /// The send body (`messageSendBody`, `ChatScreen.kt:355-377`).
+    ///
+    /// `heads_up` is `{off, skip}` and rides on **every** message to the home
+    /// server, switch on or off (Android puts it in first, `ChatScreen.kt:364`,
+    /// from `headsUpBody`, `ChatDocsApi.kt:105`); the server's own rules decide
+    /// whether a card shows, the phone only says what it silenced. `skip` is
+    /// sorted, as the Kotlin sorts it. It is left out (`nil`) only where
+    /// Android leaves it out: a chat from away (`AwayChatPlace.kt`), a retry,
+    /// a lookup answer and a voice turn.
+    ///
+    /// `images` is left out: this app has no photo send, and the server
+    /// defaults it (`SendBody`, `chat.py:638`).
     ///
     /// `device_id` **is** sent, because it is what the message's own row
     /// records about which install typed it, and a message with no device is a
@@ -645,8 +752,14 @@ public enum ChatPath {
     /// `POST /api/chat/videos` answered with — and only when there is one:
     /// `content` may then be empty, and whatever words go with the clip are
     /// its question, answered once it has been watched.
-    public static func sendBody(content: String, deviceID: String?, videoToken: String? = nil) -> Data {
+    public static func sendBody(
+        content: String,
+        deviceID: String?,
+        videoToken: String? = nil,
+        headsUp: ChatMoreHeadsUpPrefs? = nil
+    ) -> Data {
         var object: [String: Any] = ["content": content]
+        if let headsUp { object["heads_up"] = ["off": headsUp.off, "skip": headsUp.skip.sorted()] as [String: Any] }
         if let deviceID, !deviceID.isEmpty { object["device_id"] = deviceID }
         if let videoToken, !videoToken.isEmpty { object["videos"] = [["token": videoToken]] }
         return json(object)

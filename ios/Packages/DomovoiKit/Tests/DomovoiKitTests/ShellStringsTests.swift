@@ -1179,7 +1179,6 @@ final class ShellStringsTests: XCTestCase {
     /// The conversation, the share text, and the words a failed write says.
     func testTheChatConversationSaysWhatTheKotlinSays() {
         XCTAssertEqual("couldn't try again: offline", ChatStrings.couldNotTryAgain("offline"))
-        assertKotlinSaysWhole(visionMissingText(nil), "U+2192 arrow in Settings → Models")
         for code in ChatErrors.modelCodes.sorted() {
             assertKotlinSaysWhole(code, "a code the server sends, matched by value")
         }

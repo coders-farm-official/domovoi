@@ -930,8 +930,8 @@ private fun OfflineShell(choice: ServerChoice, verdict: IdentityVerdict?) {
                     )
                     Box(Modifier.weight(1f))
                     // Away from home, calling the house is the first thing
-                    // to reach for: always there, and it says why when it
-                    // can't (calls/AwayCallHeader.kt).
+                    // to reach for: there while the phone has internet, and it
+                    // says why when it can't (calls/AwayCallHeader.kt).
                     val awayCalls = choice is ServerChoice.Unreachable && !shared &&
                         !com.domovoi.app.net.HouseholdLock.roomModeActive
                     if (awayCalls) {

@@ -5506,6 +5506,10 @@ final class StubHouseUITests: XCTestCase {
             containing(app, "vision_model_missing").exists,
             "the screen shows the server's code instead of its sentence"
         )
+        XCTAssertFalse(
+            containing(app, StubChat.visionModel).exists,
+            "the failed reply names the model outside its details"
+        )
         // Settings → Models is named **in the sentence** and nothing links
         // there: this app has no Models panel to send anybody to, and a
         // control that cannot do what it says is not drawn.
@@ -5871,7 +5875,10 @@ enum StubChat {
     static let visionAsked = "Describe this photograph for me."
     /// The **app's** wording for that code, which is what must be on screen
     /// instead of the code itself.
-    static let visionSentence = "Pictures need the vision model llava:7b"
+    static let visionSentence = "Pictures need a vision model that isn't installed"
+    /// The model the stub's server sentence names: only a reply's details
+    /// may show it (owner's rule, 2026-12-28).
+    static let visionModel = "llava:7b"
 
     /// Thread 11's fifth message came from another phone, which the house has
     /// a name for.

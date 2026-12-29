@@ -500,7 +500,8 @@ struct HomeView: View {
             // no model yet there is nothing pending either, so `true`.
             countsReady: home?.rooms.answered ?? true,
             live: model.connected,
-            paired: model.isPaired
+            paired: model.isPaired,
+            status: model.connectionStatus
         )
     }
 

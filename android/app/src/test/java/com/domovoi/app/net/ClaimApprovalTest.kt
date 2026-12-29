@@ -455,7 +455,10 @@ class ClaimApprovalTest {
         val ui = repoFile("android/app/src/main/java/com/domovoi/app/ui/screens/people/ClaimApprovalUi.kt").readText()
         assertTrue(ui.contains("if (com.domovoi.app.net.answerNeedsTypedCode(q)) typing = q else answer(q, true)"))
         assertTrue(ui.contains("if (yes && com.domovoi.app.net.answerNeedsAdmin(q)) {"))
-        assertTrue(ui.contains("detail = approvalDetail(q, liveAdmin)"))
+        assertTrue(ui.contains("detail = approvalDetail("))
+        assertTrue(ui.contains("q, liveAdmin,"))
+        assertTrue(ui.contains("showsChats = "))
+        assertTrue(ui.contains("adminChats = "))
         // The holder's "No, keep mine" is a plain no, sent with its own key.
         assertTrue(DeviceKeyRoutes.carries("/api/claim-requests/$rid/answer"))
         assertEquals("Someone asked to replace this phone’s key.", KEY_REPLACE_TITLE)

@@ -25,6 +25,10 @@ struct WorkspaceView: View {
     /// Seeded once and only once: a `NavigationStack` whose path is refilled
     /// behind the person's back cannot be navigated out of.
     @State private var seededPush = false
+    /// The keyboard's height: the phone bar and the mini player go while it is
+    /// up, as Android's do (`BottomChrome`, `AppShell.kt:714`). Finding 9: the
+    /// bar sat on top of the keyboard while typing.
+    @State private var keyboardHeight: CGFloat = 0
 
     var body: some View {
         layout.task { await seedPushIfAsked() }
@@ -92,10 +96,13 @@ struct WorkspaceView: View {
             // a bar laid out in the stack cannot produce a third.
             VStack(spacing: 0) {
                 stack
-                // In the stack, for the bar's reason above (2026-11-20).
-                MiniPlayerDock(model: model)
-                if AuditStrip.active != .phoneBar { PhoneBarView(model: model) }
+                if keyboardHeight == 0 {
+                    // In the stack, for the bar's reason above (2026-11-20).
+                    MiniPlayerDock(model: model)
+                    if AuditStrip.active != .phoneBar { PhoneBarView(model: model) }
+                }
             }
+            .keyboardHeight($keyboardHeight)
         case .sidebar:
             NavigationSplitView {
                 SidebarList(model: model)
