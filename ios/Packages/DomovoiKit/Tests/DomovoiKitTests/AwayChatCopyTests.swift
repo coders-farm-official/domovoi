@@ -708,6 +708,13 @@ final class AwayChatCopyTests: XCTestCase {
         XCTAssertEqual(m.images.count, 1)
     }
 
+    func testASavedMessageWithNoStatsFieldsHasNoStats() throws {
+        let plain = Data("""
+        {"id":4,"role":"assistant","content":"hi","model":"m","createdAt":"2026-12-28T10:00:00","pictures":0}
+        """.utf8)
+        XCTAssertNil(try JSONDecoder().decode(AwayCopyMessage.self, from: plain).message.stats)
+    }
+
     // MARK: orphans, moves
 
     private func seededCopy(_ phone: Phone) -> AwayChatCopy {
