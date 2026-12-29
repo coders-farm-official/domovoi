@@ -247,7 +247,7 @@ NEEDS_NEWER = (
 @pytest.mark.parametrize(
     "url, own, says",
     [
-        ("http://127.0.0.1:11434", True, "don't install Ollama by hand"),
+        ("http://127.0.0.1:11434", True, "don't install it by hand"),
         ("http://localhost:11434", False, "choose a different model"),
         ("http://192.168.1.50:11434", True, "Whoever runs that server"),
         ("192.168.1.50:11434", True, "Whoever runs that server"),
@@ -277,7 +277,7 @@ def test_a_model_needing_a_newer_ollama_is_said_plainly(
     assert says in fin["error"]
     assert "ollama.com" not in fin["error"] and "412" not in fin["error"]
     # An update is promised only for the Ollama Domovoi's updates move.
-    assert ("Domovoi update" in fin["error"]) == (says == "don't install Ollama by hand")
+    assert ("Domovoi update" in fin["error"]) == (says == "don't install it by hand")
     # Ollama's own words stay in the log.
     assert NEEDS_NEWER in caplog.text
 

@@ -61,8 +61,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import (admin_auth, ai_features, ai_memory, egress, llm_endpoint, net_safety, off_switches,
-                     ollama_engine, whisper_cache)
+from domovoi import admin_auth, ai_features, ai_memory, egress, llm_endpoint, net_safety, off_switches, whisper_cache
+from domovoi import ollama_engine
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
