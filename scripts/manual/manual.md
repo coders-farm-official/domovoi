@@ -2770,6 +2770,8 @@ listens.
   The test also counts false wakes over about 11 hours of people reading
   aloud; TV and music aren't covered. If the figure is missing the row says
   why, and **Test again** appears when it can add it.
+- A downloaded word takes its test results with it, at the end of
+  `MODEL_CARD.md`.
 - **Download** (on a ready word) gives a zip with the model, `SHA256SUMS`, `MODEL_CARD.md` and `LICENSE-NOTICE.md`. You may share it non-commercially, under CC BY-NC-SA 4.0 with that notice ([why](docs/LICENSES.md#the-wake-word-trainer)). A word trained on your household's voices is your call to share: the model card says whether they went in.
 - **Add a wake word from a file** takes that zip (leave it zipped), from this house or another. It shows the model card and licence notice first, then you name it and push it to a room. Only add files from people you trust: Domovoi can't check what really wakes a model.
 

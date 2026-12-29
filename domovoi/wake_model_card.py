@@ -558,6 +558,9 @@ def build_card(row: dict[str, Any], *, model: Path, companion: Path | None,
     score = record.get("score") if isinstance(record.get("score"), dict) else None
     if score and score.get("model_sha256") != digest:
         score = None
+    tested = wake_test.parse_report(record.get("test"))
+    if tested and tested["model_sha256"] != digest:
+        tested = None
 
     if training and training.get("trained_at"):
         trained_at = training["trained_at"]
@@ -700,12 +703,20 @@ def build_card(row: dict[str, Any], *, model: Path, companion: Path | None,
         a(f"Score on the household's recordings: {NOT_RECORDED}. On the server, "
           "open the wake word's clips and use Score clips, then Download again.")
     a("")
-    a(f"- False wakes per hour: {NOT_RECORDED}. To measure: run the model at the "
-      "recommended threshold over several hours of speech, TV and music that never "
-      "says the phrase, and count the wakes.")
-    a(f"- Missed wakes on voices it never heard: {NOT_RECORDED}. To measure: record "
-      "the phrase from people (and rooms) not in the training, then score them at the "
-      "recommended threshold.")
+    if tested and tested["false_wakes"]:
+        a("- False wakes: measured over people reading aloud, not over TV or music; see "
+          "Test results below.")
+    else:
+        a(f"- False wakes per hour: {NOT_RECORDED}. To measure: run the model at the "
+          "recommended threshold over several hours of speech, TV and music that never "
+          "says the phrase, and count the wakes.")
+    if tested and tested["held_out"]["voices"]:
+        a("- Missed wakes on voices it never heard: measured on computer voices only; see "
+          "Test results below.")
+    else:
+        a(f"- Missed wakes on voices it never heard: {NOT_RECORDED}. To measure: record "
+          "the phrase from people (and rooms) not in the training, then score them at the "
+          "recommended threshold.")
     a("")
     a("## Before sharing")
     a("")
@@ -738,7 +749,17 @@ def build_card(row: dict[str, Any], *, model: Path, companion: Path | None,
       "4.0, with the attribution in LICENSE-NOTICE.md, and never commercially. "
       "Domovoi's own code stays MIT.")
     a("")
-    return "\n".join(L)
+    card = "\n".join(L)
+    # Last, so it is found at the very end of the card.
+    if tested:
+        # The spelling itself stays here: it may not be something to share.
+        said = next((h.get("phrase") for h in (record.get("training"), record.get("trained_as"))
+                     if isinstance(h, dict) and h.get("model_sha256") == digest
+                     and h.get("phrase")), None)
+        card += "\n" + wake_test.card_section(
+            tested, float(row.get("threshold") or 0.7),
+            respelled=said is not None and said != row["phrase"])
+    return card
 
 
 def build_notice(row: dict[str, Any], cfg: dict[str, Any]) -> str:
