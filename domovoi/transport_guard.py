@@ -275,8 +275,6 @@ UPLOAD_LIMITS: tuple[tuple[str, int], ...] = (
     # A Piper voice: the .onnx plus its .onnx.json (voices.py caps the
     # model itself at 200 MB).
     ("/api/voices/piper", 512 * 1024 * 1024),
-    # Satellite media prepare/refresh — a media payload for a Pi.
-    ("/api/satellites/media", 2 * 1024 * 1024 * 1024),
     # Documents and the chat surface.
     ("/api/documents/upload", 512 * 1024 * 1024),
     ("/api/documents/drawings/write", 64 * 1024 * 1024),
