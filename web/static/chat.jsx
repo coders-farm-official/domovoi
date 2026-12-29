@@ -223,17 +223,23 @@ const ChatThreadRow = ({ t, active, onSelect, onDelete, onRename, onArchive }) =
  * that started it (or an admin). A thread from before the server knew
  * about sharing carries no `shared` field: nothing is said then. */
 const CHAT_PRIVATE_LINE = 'Private · only this device and the house\'s admins can see it';
+// A chat that follows its person (`follows`): listed wherever they're signed in.
+const CHAT_FOLLOWS_LINE = 'Private · only you and the house\'s admins can see it';
+const CHAT_FOLLOWS_ADMIN_LINE = 'Private · only its owner and the house\'s admins can see it';
 const CHAT_SHARED_LINE = 'Shared with the household';
 const CHAT_SHARED_SCREEN_LINE = 'Shared · chats on this screen are shared with the household';
 const CHAT_SHARE_HELP = "Everyone's phones and browsers in the house can read and add to it.";
 const CHAT_UNSHARE_ASK = "Stop sharing? Other phones and browsers won't see this chat any more, "
   + 'including anything they wrote in it.';
+const CHAT_UNSHARE_FOLLOWS_ASK = "Stop sharing? Other people's phones and browsers won't see this chat "
+  + 'any more, including anything they wrote in it.';
 const CHAT_GONE_LINE = "This chat isn't shared with this device any more.";
 const CHAT_SAVE_PRIVATE_ASK = 'Saves a copy to Documents, where the household can see it.';
 
 const ChatPrivacy = ({ thread, sharedScreen, onShare }) => {
   if (!thread || typeof thread.shared !== 'boolean') return null;
-  const line = sharedScreen ? CHAT_SHARED_SCREEN_LINE : thread.shared ? CHAT_SHARED_LINE : CHAT_PRIVATE_LINE;
+  const line = sharedScreen ? CHAT_SHARED_SCREEN_LINE : thread.shared ? CHAT_SHARED_LINE
+    : !thread.follows ? CHAT_PRIVATE_LINE : thread.mine ? CHAT_FOLLOWS_LINE : CHAT_FOLLOWS_ADMIN_LINE;
   return (
     <span className="chat-privacy">
       <span className="chat-privacy-chip" title={line}>
@@ -249,6 +255,66 @@ const ChatPrivacy = ({ thread, sharedScreen, onShare }) => {
         </label>
       )}
     </span>
+  );
+};
+
+/* Under the chat list, signed in: whether this person's chats follow them
+ * here, and once, where else their new chats show. */
+const CHAT_FOLLOW_ON = (name) => `Chats you make while signed in as ${name} show up wherever you're `
+  + `signed in as ${name}. Chats made without signing in stay on that device.`;
+const CHAT_FOLLOW_OFF = (name) => `This browser doesn't show ${name}'s chats from other devices. To change `
+  + `that, sign out here, sign in again and ask ${name}'s devices. On ${name}'s page under People that is `
+  + '“not me” (press “this is me” first if it is the only button), then “this is me”, and a yes from a phone '
+  + `or browser that shows these chats. If none does, an admin can set this browser to nobody, then to ${name}, `
+  + 'in Settings → Phones & browsers.';
+
+const ChatFollowNote = ({ sharedScreen }) => {
+  const read = () => { try { return DeviceIdentity.owner(); } catch { return null; } };
+  const [me, setMe] = React.useState(read);
+  React.useEffect(() => {
+    try { return DeviceIdentity.subscribeOwner(() => setMe(read())); } catch { return undefined; }
+  }, []);
+  const personId = me && me.chatsFollow ? me.id : null;
+  // The other places this person's new chats show, told once per browser.
+  const [others, setOthers] = React.useState([]);
+  const seenName = personId == null ? null : `domovoi-chats-follow-seen:${personId}`;
+  // Per house: person ids repeat between houses one browser visits.
+  const seenKey = seenName && typeof House !== 'undefined' ? House.key(seenName) : seenName;
+  React.useEffect(() => {
+    setOthers([]);
+    if (personId == null) return undefined;
+    try { if (localStorage.getItem(seenKey)) return undefined; } catch { return undefined; }
+    let gone = false;
+    apiFetch(`/api/people/${personId}/devices`, { noPrompt: true }).then((rows) => {
+      if (gone || !Array.isArray(rows)) return;
+      // An admin's read marks no row as this device, so compare the id too.
+      let here = null;
+      try { here = DeviceIdentity.id(); } catch { /* none */ }
+      setOthers(rows.filter((r) => r.chats_follow && !r.this_device && r.device_id !== here).map((r) => r.name));
+    }).catch(() => { /* not readable now: asked again next time */ });
+    return () => { gone = true; };
+  }, [personId, seenKey]);
+  if (sharedScreen || !me || !me.name || typeof me.chatsFollow !== 'boolean') return null;
+  // Before first-run setup nothing can be confirmed, so there is nothing to do.
+  const unclaimed = typeof Auth !== 'undefined' && !!Auth.status && Auth.status.setup_complete === false;
+  if (!me.chatsFollow && unclaimed) return null;
+  // A browser still waiting for its key says so itself (claim_approval.jsx).
+  if (!me.chatsFollow && (() => { try { return !!DeviceIdentity.keyPending(); } catch { return false; } })()) {
+    return null;
+  }
+  return (
+    <div className="chat-follow-note" role="note">
+      <span>{me.chatsFollow ? CHAT_FOLLOW_ON(me.name) : CHAT_FOLLOW_OFF(me.name)}</span>
+      {others.length > 0 && (
+        <span>
+          Your new chats also show on: {others.join(', ')}.{' '}
+          <button type="button" onClick={() => {
+            try { localStorage.setItem(seenKey, '1'); } catch { /* shown again next time */ }
+            setOthers([]);
+          }}>got it</button>
+        </span>
+      )}
+    </div>
   );
 };
 
@@ -1011,11 +1077,12 @@ const ChatPageMain = ({ ai = true }) => {
   // "Share with household" on or off (the owning device or an admin).
   const setShared = async (shared) => {
     if (threadId == null) return;
-    if (!shared && !await askConfirm(CHAT_UNSHARE_ASK, { confirmLabel: 'Stop sharing' })) return;
+    const ask = openThread && openThread.follows ? CHAT_UNSHARE_FOLLOWS_ASK : CHAT_UNSHARE_ASK;
+    if (!shared && !await askConfirm(ask, { confirmLabel: 'Stop sharing' })) return;
     try {
       const t = await apiPatch(`/api/chat/threads/${threadId}`, { shared });
       if (t && typeof t.shared === 'boolean') setOpenThread(t);
-      fire(shared ? 'shared with the household' : 'private to this device again');
+      fire(shared ? 'shared with the household' : t && t.follows ? 'private again' : 'private to this device again');
       refreshAll();
     } catch (e) { fire((typeof apiErrorText === 'function' && apiErrorText(e, 0)) || 'could not change it'); }
   };
@@ -1331,6 +1398,7 @@ const ChatPageMain = ({ ai = true }) => {
               </button>
             )}
           </div>
+          <ChatFollowNote sharedScreen={!!sharedScreen}/>
         </div>
       )}
 
