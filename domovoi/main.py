@@ -6751,7 +6751,7 @@ def _a_room_can_record() -> bool:
 
 async def _wake_test_facts(row: dict) -> dict[str, Any]:
     """What decides which of the page's test states a word is in."""
-    from domovoi import egress, wake_clip_quality, wake_model_card, wake_trainer_setup
+    from domovoi import egress, wake_clip_quality, wake_model_card, wake_test, wake_trainer_setup
     from domovoi.workers import wake_word_trainer as wwt
 
     # Before the record is read: a test that ends in between then reads as
@@ -6761,6 +6761,11 @@ async def _wake_test_facts(row: dict) -> dict[str, Any]:
     def read() -> dict[str, Any]:
         slug = row["slug"]
         report, run_state = wake_model_card.read_test(slug)
+        added = wake_model_card.imported(slug)
+        unreadable = False
+        if added is not None:
+            # A word from a file has only what its card claims.
+            report, unreadable = wake_test.parse_card(added["card"], added["model_sha256"])
         cmd = (settings.wake_word_train_command or "").strip()
         trainer_on = wake_trainer_setup.enabled()
         # A hand-written command trains, but only the repo's wrapper tests.
@@ -6775,7 +6780,8 @@ async def _wake_test_facts(row: dict) -> dict[str, Any]:
             "report": report,
             "run_state": run_state,
             "has_model": wake_model_card.model_sha256(slug) is not None,
-            "imported": wake_model_card.imported(slug) is not None,
+            "imported": added is not None,
+            "unreadable": unreadable,
             "supported": wake_trainer_setup.unsupported_reason() is None and not own_command,
             "trainer_on": trainer_on,
             "image": image,
@@ -6824,7 +6830,8 @@ async def _wake_test_view(row: dict, sensitivity: float | None = None,
     if view["result"] is not None:
         from domovoi import wake_model_card
 
-        said = await asyncio.to_thread(wake_model_card.spoken_as, row["slug"])
+        said = None if facts["imported"] else await asyncio.to_thread(
+            wake_model_card.spoken_as, row["slug"])
         if said and said["phrase"] != row["phrase"]:
             view["result"]["notes"].append(wake_test.spelling_note(said))
         if all_voices:
@@ -7141,6 +7148,10 @@ async def admin_wake_import_check(request: Request) -> dict[str, Any]:
     from domovoi.wake_default import household_slug
 
     bundle = await _read_wake_zip(request)
+    from domovoi import wake_test
+
+    _report, unreadable = await asyncio.to_thread(
+        wake_test.parse_card, bundle.card, bundle.sha256)
     phrase = wake_import.suggested_phrase(bundle)
     name = (phrase or bundle.stem.replace("_", " "))[:80].strip().title()
     async with session_scope() as s:
@@ -7154,6 +7165,8 @@ async def admin_wake_import_check(request: Request) -> dict[str, Any]:
         "size": len(bundle.model),
         "sha256": bundle.sha256,
         "name_problem": problem,
+        # The word is added all the same; only its figures are dropped.
+        "test_problem": wake_test.UNREADABLE if unreadable else None,
     }
 
 

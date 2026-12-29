@@ -25,7 +25,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   next training of each word speaks its practice clips again, so it takes as
   long as a first one. **All test voices** lists every test clip, and a
   new test keeps a few you can play. **Download** puts the test results in the
-  model card.
+  model card, and a word added from a file shows them as reported by the house
+  that made it, not checked here.
 * **Your chats follow you.** <!-- manual: chat -->
   A new chat you type while signed in as yourself now shows wherever else you're
   signed in, on your phone and in the browser. Older chats, chats made without
