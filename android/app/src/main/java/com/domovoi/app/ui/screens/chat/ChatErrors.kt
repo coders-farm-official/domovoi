@@ -138,6 +138,12 @@ internal fun attachAction(info: ChatModelsInfo?, attached: Int, cap: Int = MAX_C
 /** Codes whose fix is a model to install or pick, in Settings → Models. */
 private val MODEL_CODES = setOf("vision_model_missing", "model_missing", "vision_unsupported", "model_memory")
 
+/** An admin is signed in on this phone for THIS house: a session for another
+ *  server (normalized) reveals no model name and no Models button here. */
+internal fun adminHere(state: com.domovoi.app.net.AdminSession.State, activeServer: String): Boolean =
+    (state as? com.domovoi.app.net.AdminSession.State.SignedIn)?.server
+        ?.let { com.domovoi.app.data.ServerCredentials.normalize(it) == com.domovoi.app.data.ServerCredentials.normalize(activeServer) } == true
+
 /** How a reply's error reads. [models]: Settings → Chat & AI → Models is where it is fixed. */
 internal data class ChatErrorView(val text: String, val code: String?, val models: Boolean)
 
@@ -155,7 +161,8 @@ internal fun chatErrorView(
     if (error.isNullOrBlank()) return null
     var text = if (code == "vision_model_missing") visionMissingText(model, admin) else error
     if (!admin) text = memberErrorText(code, modelRole) ?: text
-    return ChatErrorView(text, code, code in MODEL_CODES)
+    // The Models link is an admin's: never true for a member.
+    return ChatErrorView(text, code, admin && code in MODEL_CODES)
 }
 
 // ---------------------------------------------------------------------------

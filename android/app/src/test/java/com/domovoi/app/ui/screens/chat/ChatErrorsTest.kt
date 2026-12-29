@@ -76,7 +76,7 @@ class ChatErrorsTest {
         val view = chatErrorView("The vision model qwen2.5vl:7b isn't installed", "vision_model_missing")!!
         assertEquals(PICTURES_OFF_TEXT, view.text)
         assertEquals("vision_model_missing", view.code)
-        assertTrue(view.models)
+        assertFalse("a member is offered no Models link", view.models)
     }
 
     // ── Member and admin, as the dashboard words them (chat_details.js) ──
@@ -120,6 +120,24 @@ class ChatErrorsTest {
         assertTrue(vision.models)
     }
 
+    @Test fun anAdminSessionForAnotherHouseIsNotAnAdminHere() {
+        val here = "http://192.168.1.20:6369"
+        val signedIn = com.domovoi.app.net.AdminSession.State.SignedIn(here, null)
+        assertTrue(adminHere(signedIn, here))
+        assertTrue("normalized: a trailing slash", adminHere(signedIn, "$here/"))
+        assertFalse(adminHere(signedIn, "http://192.168.1.21:6369"))
+        assertFalse(adminHere(com.domovoi.app.net.AdminSession.State.SignedOut, here))
+        // A member's view can never offer the Models link, and an admin's does.
+        for (code in listOf("vision_model_missing", "model_missing", "vision_unsupported", "model_memory")) {
+            assertFalse(code, chatErrorView("x", code, admin = false)!!.models)
+            assertTrue(code, chatErrorView("x", code, admin = true)!!.models)
+        }
+        val src = java.io.File("../../android/app/src/main/java/com/domovoi/app/ui/screens/chat/ChatScreen.kt")
+            .takeIf { it.isFile }!!.readText()
+        assertTrue(src.contains("val chatAdmin = adminHere(chatAdminState, app.prefs.serverUrl.value)"))
+        assertTrue(src.contains("val chatAdmin = adminHere(bubbleAdminState, app.prefs.serverUrl.value)"))
+    }
+
     @Test fun otherErrorsAreTheSameForMembersAndAdmins() {
         for (admin in listOf(false, true)) {
             assertEquals("Domovoi couldn't reach it.", chatErrorView("Domovoi couldn't reach it.", "model_unreachable", admin)!!.text)
@@ -160,7 +178,7 @@ class ChatErrorsTest {
         for (code in listOf("vision_model_missing", "model_missing", "vision_unsupported", "model_memory")) {
             val view = chatErrorView("The model llama3.2:3b isn't installed. qwen2.5vl:7b too.", code)!!
             assertFalse(code, view.text.contains("llama") || view.text.contains("qwen"))
-            assertTrue(code, view.models)
+            assertFalse(code, view.models)
         }
     }
 

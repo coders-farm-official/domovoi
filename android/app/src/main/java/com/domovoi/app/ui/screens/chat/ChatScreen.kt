@@ -639,7 +639,7 @@ internal fun ConversationPane(
     var pictureNote by remember { mutableStateOf(false) }
     // Only a signed-in admin is told which model to install (ChatErrors.kt).
     val chatAdminState by app.admin.state.collectAsState()
-    val chatAdmin = chatAdminState is com.domovoi.app.net.AdminSession.State.SignedIn
+    val chatAdmin = adminHere(chatAdminState, app.prefs.serverUrl.value)
     // Why a picked picture didn't reach the chat (photoFailureText), until
     // it is closed or the next pick.
     var uploadNote by remember { mutableStateOf<String?>(null) }
@@ -1821,7 +1821,7 @@ internal fun MessageBubble(
     val isUser = m.role == "user"
     // Only a signed-in admin reads which model a refusal names (ChatErrors.kt).
     val bubbleAdminState by app.admin.state.collectAsState()
-    val chatAdmin = bubbleAdminState is com.domovoi.app.net.AdminSession.State.SignedIn
+    val chatAdmin = adminHere(bubbleAdminState, app.prefs.serverUrl.value)
     var menu by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     val copy = {
