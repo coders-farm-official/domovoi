@@ -961,7 +961,7 @@ def test_shell_chats_three_own_strings_are_not_in_the_kotlin_at_all() -> None:
         ios("ChatStrings.emptyHint"),
         "the server wouldn't answer this",
     )
-    has(k.haystack, "attach a picture and it reads it")
+    has(k.haystack, "attach a document")
 
 
 def test_chat_phone_the_chips() -> None:
