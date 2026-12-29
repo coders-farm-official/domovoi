@@ -107,11 +107,20 @@ async def counts(s: Any, frm: str, to: str) -> dict[str, int]:
         # A private chat is its device's only while the device is the
         # person it was made under: the moved chats the new id won't show
         # until it is that person (say "this is me").
+        # Not the ones that follow the person the new id is confirmed for
+        # (V133): it lists those.
+        followed = ""
+        if await chat_access.has_follow_columns(s):
+            followed = (
+                " AND (t.follow_person_id IS NULL OR t.follow_person_id IS DISTINCT FROM "
+                "(SELECT d.chats_person_id FROM devices d WHERE d.device_id = :to "
+                f"AND {chat_access.CONFIRMED_SQL}))"
+            )
         hidden = (await s.execute(
             text(
                 "SELECT COUNT(*) FROM chat_threads t WHERE t.owner_device_id = :frm AND NOT t.shared "
                 "AND t.owner_person_id IS DISTINCT FROM "
-                "(SELECT d.owner_person_id FROM devices d WHERE d.device_id = :to)"
+                f"(SELECT d.owner_person_id FROM devices d WHERE d.device_id = :to){followed}"
             ),
             {"frm": frm, "to": to},
         )).scalar_one()

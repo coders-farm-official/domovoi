@@ -41,6 +41,16 @@ CASES = {
         "id": 1, "role": "assistant", "content": "x", "model": "m",
         "stats": {"load_ms": 40, "prompt_ms": 90, "generate_ms": 800, "done_reason": "stop",
                   "context_sent": 3, "context_in_thread": 3}}},
+    "letter_reply": {"now": NOW, "thread": 1, "rows": {
+        "id": 3, "role": "assistant", "content": "x", "model": "qwen3:8b",
+        "stats": {"model_role": "letter", "vision_model": "qwen2.5vl:7b"}}},
+    "letter_unread": {"now": NOW, "thread": 1, "rows": {
+        "id": 5, "role": "assistant", "content": "x", "model": "qwen3:8b",
+        "stats": {"model_role": "letter", "vision_model": "qwen2.5vl:7b"},
+        "doc": {"mode": "letter", "sources": [{"text": ""}, {"text": "  "}]}}},
+    "letter_failed": {"now": NOW, "thread": 1, "rows": {
+        "id": 4, "role": "assistant", "content": "", "model": "qwen2.5vl:7b",
+        "stats": {"model_role": "letter", "error_code": "model_error"}}},
     "user_unsaved": {"now": NOW, "thread": 7, "rows": {
         "id": "u-123", "role": "user", "content": "what is this?", "model": "ignored",
         "error": "500 boom", "device": "Kitchen tablet",
@@ -174,6 +184,14 @@ def test_a_warm_model_and_a_short_thread_read_plainly(out) -> None:
     assert rows["stopped"] == "finished normally"
     assert rows["context"] == "saw all 3 messages in the thread"
     assert rows["model"] == "m"
+
+
+def test_a_letter_photos_details_name_both_models(out) -> None:
+    assert dict(out["letter_reply"])["model"] == (
+        "qwen2.5vl:7b (vision model: read the picture) · qwen3:8b (chat model: explained it)")
+    assert dict(out["letter_failed"])["model"] == "qwen2.5vl:7b (vision model: letter photo, not finished)"
+    # No words in the photo: the chat model was never asked.
+    assert dict(out["letter_unread"])["model"] == "qwen2.5vl:7b (vision model: read the picture)"
 
 
 def test_a_user_message_not_saved_yet(out) -> None:
