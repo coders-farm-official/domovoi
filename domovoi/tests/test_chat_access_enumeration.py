@@ -180,6 +180,8 @@ SQL_ALLOWED: dict[str, tuple[str, str]] = {
     # A device that was nobody's taking a person keeps the chats it made
     # meanwhile (owner_person_id NULL -> the person); nothing is read out.
     "web/backend/api/devices.py::adopt_ownerless_chats": (WORKER, "tags its own ownerless chats with its new person"),
+    "web/backend/api/devices.py::_confirms_chats": (
+        AGGREGATE, "whether a chat following the person was made on another device: yes or no"),
     # The admin's "move earlier chats to this device": counts and owner ids
     # for the admin's pick, and the move itself (admin tier at the gate).
     "web/backend/api/device_moves.py::counts": (ADMIN, "counts of what would move, no content"),
@@ -544,12 +546,26 @@ async def _ask(c: Any, method: str, url: str, headers: dict[str, str], body: dic
 from domovoi.tests.conftest import requires_db  # noqa: E402
 
 
+async def _sign_in(s: Any, device_id: str, person_id: int, *, confirmed: bool) -> None:
+    await s.execute(text(
+        "UPDATE devices SET owner_person_id = :p, chats_person_id = :q WHERE device_id = :d"),
+        {"p": person_id, "q": person_id if confirmed else None, "d": device_id})
+
+
 @requires_db
 @pytest.mark.asyncio
-async def test_another_device_asking_for_a_chat_by_id(_db, tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("who", [
+    "nobody",                       # signed in as nobody
+    "another_person",               # confirmed, as someone else
+    "same_person_unconfirmed",      # the owner's name, never confirmed
+    "same_person_confirmed",        # V133: the chat follows onto it
+])
+async def test_another_device_asking_for_a_chat_by_id(who, _db, tmp_path, monkeypatch) -> None:
     """Generated from the route list. MODE "private": another device gets
     exactly the answer a missing chat gets, and an admin's GET gets 200.
-    MODE "shared": it gets the chat (anything but that answer)."""
+    MODE "shared": it gets the chat (anything but that answer). The one
+    exception (V133): a confirmed device of the person the chat follows
+    gets the chat on every route."""
     from domovoi.db.session import session_scope
     from domovoi.tests.auth_testkit import HEADER, bearer, claim_admin, db_device_token
     from web.backend.api import chat as chat_api
@@ -584,6 +600,16 @@ async def test_another_device_asking_for_a_chat_by_id(_db, tmp_path, monkeypatch
         owner = await device(f"browser-own{uuid.uuid4().hex[:8]}")
         other = await device(f"browser-oth{uuid.uuid4().hex[:8]}")
         admin_h = {**base, **bearer(admin)}
+        follows = who == "same_person_confirmed"
+        async with session_scope() as s:
+            people = [(await s.execute(text("INSERT INTO people (name) VALUES (:n) RETURNING id"),
+                                       {"n": f"p-{uuid.uuid4().hex[:8]}"})).scalar_one() for _ in range(2)]
+            if who != "nobody":
+                await _sign_in(s, owner["X-Device-Id"], people[0], confirmed=True)
+                await _sign_in(s, other["X-Device-Id"],
+                               people[1] if who == "another_person" else people[0],
+                               confirmed=who != "same_person_unconfirmed")
+            await s.commit()
 
         checked = 0
         for method, path in _child_routes():
@@ -604,7 +630,9 @@ async def test_another_device_asking_for_a_chat_by_id(_db, tmp_path, monkeypatch
                 gone = await _ask(c, method, _fill(path, ids, missing=True), owner, body)
                 got = await _ask(c, method, _fill(path, ids, missing=False), other, body)
                 hidden = got == gone
-                if MODE == "private":
+                if MODE == "private" and follows:
+                    assert not hidden, (method, path, got)
+                elif MODE == "private":
                     assert gone[0] == 404, (method, path, gone)
                     assert hidden, (method, path, got, gone)
                     if method == "GET":
