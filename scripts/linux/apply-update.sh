@@ -3772,10 +3772,13 @@ ollama_upgrade_detach() {
 # A swap cut short (a power cut) is undone whatever else holds: no download
 # is needed, and Ollama may have no binary until it is.
 restore_cut_short_ollama() {
-  local t0 side=$TEST_ROOT/usr/local/lib/.domovoi-ollama-upgrade
+  local t0 rc=0 side=$TEST_ROOT/usr/local/lib/.domovoi-ollama-upgrade
   [ -e "$side/swapping" ] && [ -f "$OLLAMA_UPGRADE_SRC" ] || return 0
   t0=$(now_ms)
-  if bash "$OLLAMA_UPGRADE_SRC" --restore; then
+  bash "$OLLAMA_UPGRADE_SRC" --restore || rc=$?
+  # 75: the upgrade is running right now, so nothing was cut short.
+  [ "$rc" != 75 ] || return 0
+  if [ "$rc" = 0 ]; then
     add_step ollama-restore ok "$t0" "a switch of Ollama that was cut short was undone: the previous one is back"
   else
     add_step ollama-restore warn "$t0" "a switch of Ollama was cut short and could not be undone (journalctl -u domovoi-update)"
@@ -4053,9 +4056,6 @@ offline_stage() {
       echo "copying ${sub[*]} out of the offline kit failed"; return 1
     fi
   fi
-  if [ -n "$(find "$OFFLINE_STAGE" ! -type d ! -type f -print -quit)" ]; then
-    echo "the offline kit's folder holds something other than files and folders: refused"; return 1
-  fi
   # The kit's Ollama, only when this run will install it. Without it (no
   # room for the copy, say) the update goes on and Ollama is left as it is.
   if ollama_upgrade_due && as_src test -f "$OFFLINE_SOURCE/ollama/$PIN_ASSET"; then
@@ -4067,6 +4067,9 @@ offline_stage() {
     else
       sub+=("ollama/$PIN_ASSET")
     fi
+  fi
+  if [ -n "$(find "$OFFLINE_STAGE" ! -type d ! -type f -print -quit)" ]; then
+    echo "the offline kit's folder holds something other than files and folders: refused"; return 1
   fi
   chmod -R u=rwX,go=rX "$OFFLINE_STAGE"
   d=$OFFLINE_STAGE/python/cp314-$(uname -m)

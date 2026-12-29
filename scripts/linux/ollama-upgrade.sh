@@ -138,7 +138,7 @@ main() {
   dest=$WORK/$version-$asset.part
   for v in "${WORK:?}"/*.part; do [ "$v" = "$dest" ] || rm -f -- "$v"; done
   if [ -n "$file" ]; then
-    cp -- "$file" "$dest" || fail "Ollama $version could not be copied from the offline kit; Ollama $stamp_v is still running."
+    cp -- "$file" "$dest" || fail_clean "Ollama $version could not be copied from the offline kit; Ollama $stamp_v is still running."
   else
     log "downloading Ollama $version ($asset)"
     # -C - resumes what an earlier run left.
@@ -184,12 +184,12 @@ main() {
   # On disk before the old one moves, so a power cut finds whole files.
   sync
   : >"$SWAPPING"
-  systemctl stop "$UNIT" || fail "Ollama could not be stopped, so it was not upgraded."
+  systemctl stop "$UNIT" || fail_clean "Ollama could not be stopped, so it was not upgraded."
   mv -- "$BIN" "$OLD/ollama"
   mv -- "$LIB" "$OLD/lib"
   mv -- "$NEW/bin/ollama" "$BIN"
   mv -- "$NEW/lib/ollama" "$LIB"
-  systemctl start "$UNIT" || fail "Ollama $version did not start; Ollama $stamp_v was put back."
+  systemctl start "$UNIT" || fail_clean "Ollama $version did not start; Ollama $stamp_v was put back."
   v=""
   for i in $(seq 1 "$START_WAIT"); do
     v=$(served) || v=""

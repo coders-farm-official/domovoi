@@ -904,7 +904,7 @@
     },
     {
      "type": "p",
-     "text": "**The AI engine's version.** [Settings → Chat & AI → Models](route:settings/models) and [Settings → System → About & updates](route:settings/about) say which Ollama the house uses. Where Domovoi installed it, an update moves it to the one Domovoi ships: about 2 GB in the background, then the AI service restarts once. If that fails, the old one keeps answering and the next update or Restart Domovoi tries again."
+     "text": "**The AI engine's version.** [Settings → Chat & AI → Models](route:settings/models) and [Settings → System → About & updates](route:settings/about) say which Ollama the house uses. Where Domovoi installed it, an update moves it to the one Domovoi ships: about 2 GB in the background, then the AI service restarts once. If that fails, the old one keeps answering and the next update or Restart Domovoi tries again. It is a download, so with \"No\" under Internet it waits for a later offline kit; on a Mac it comes with the Mac part of an update."
     },
     {
      "type": "p",

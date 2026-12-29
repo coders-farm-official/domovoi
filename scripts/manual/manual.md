@@ -134,7 +134,9 @@ Models](#settings/models) and [Settings → System → About &
 updates](#settings/about) say which Ollama the house uses. Where Domovoi
 installed it, an update moves it to the one Domovoi ships: about 2 GB in the
 background, then the AI service restarts once. If that fails, the old one
-keeps answering and the next update or Restart Domovoi tries again.
+keeps answering and the next update or Restart Domovoi tries again. It is a
+download, so with "No" under Internet it waits for a later offline kit; on a
+Mac it comes with the Mac part of an update.
 
 **Your own model server.** Domovoi normally runs its models with Ollama.
 An admin can point it at another server instead, one that speaks the
