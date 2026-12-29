@@ -291,6 +291,7 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
     val sharedAnswers by app.prefs.sharedScreens.collectAsState()
     val shared = ServerCredentials.sharedAnswerFor(sharedAnswers, server) == true
     val owner = owners[ServerCredentials.normalize(server)]
+    val caps = com.domovoi.app.net.LocalCapabilities.current
     val holdsKey = remember(server, keysChanged) { app.prefs.holdsDeviceKey(server) }
     val person = approverPerson(owner, holdsKey, shared)
     var reads by remember { mutableStateOf(0) }
@@ -396,7 +397,11 @@ fun ClaimApprovalHost(modifier: Modifier = Modifier) {
         cards.forEach { q ->
             NoticeCard(
                 text = approvalCardText(q, q.personName.ifBlank { person?.name.orEmpty() }),
-                detail = approvalDetail(q, liveAdmin),
+                detail = approvalDetail(
+                    q, liveAdmin,
+                    showsChats = com.domovoi.app.net.approvalShowsChats(q, caps.chatsFollowPerson, owner),
+                    adminChats = com.domovoi.app.net.approvalAdminChats(q, caps.chatsFollowPerson, owner, liveAdmin),
+                ),
             ) {
                 if (com.domovoi.app.net.approvalYesShown(q, liveAdmin)) {
                     Button(enabled = busy != q.id, onClick = { if (com.domovoi.app.net.answerNeedsTypedCode(q)) typing = q else answer(q, true) }) { Text("Yes") }

@@ -142,18 +142,36 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   playing, and following it to the next song. It shows only for a song in the
   library, and only when the house gives your phone lyrics.
 
+* **Android: new chats you type signed in follow you onto your other phones** <!-- manual: chat -->
+  (next Android app release; needs the matching server update). A new chat you type
+  while signed in shows on your other confirmed phones and browsers, and the
+  chat's header says it is private to you and the house's admins. Stopping
+  sharing asks about other people's phones and browsers, and says "private
+  again" afterwards. Under Chat's list a note says whether this phone shows your
+  chats from other devices, and if it doesn't, how to change that
+  (**not me**, then **this is me**). A card asking to link another phone to you
+  says that yes lets it see and write in the new chats you type while signed in.
+  A chat you start with the mic stays on this phone, so Chat reads its list
+  again after a spoken turn. The reply details now word their reasons as the
+  dashboard does.
 * **Android: a reply's model name is in its details, not under it** <!-- manual: chat -->
   (next Android app release). Under a Domovoi reply you now see only the time.
   Press and hold a message, then tap "details" to see which model wrote it,
   and why it was used. Chat's notes and errors about pictures no longer name
   a model either, and asking a phone chat "which model are you?" now says
-  only that it runs on this phone.
+  only that it runs on this phone. Chat's hints say "attach a document or a
+  picture to ask about it" (without "or a picture" when pictures can't be read
+  here). When pictures or a reply can't be done for want of a model, someone
+  who isn't a signed-in admin reads plain words ("Pictures can't be read here
+  yet. An admin can turn this on in Settings → Chat & AI → Models."), and only
+  a signed-in admin is told which model to install.
 
 * **Android: Call buttons need internet** <!-- manual: chat, talk -->
   (next Android app release). The Call buttons for calls from away show only
   while the phone has a working internet connection. Without one they are
   hidden and a line says "Calls need an internet connection."; they come back
   when the internet does.
+
 * **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
   If you agreed to a model while Domovoi couldn't reach its server, nothing is
   sent on that yes until the server answers. If it then says the model runs on

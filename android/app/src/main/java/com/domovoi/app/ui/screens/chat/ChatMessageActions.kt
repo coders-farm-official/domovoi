@@ -103,6 +103,9 @@ internal data class MessageFacts(
     val source: String? = null,
     /** Who voice identification heard (a spoken message), by name. */
     val speaker: String? = null,
+    /** A letter photo whose picture read no words (its sources are all
+     *  empty): nothing was explained, so only the reader is named. */
+    val readNothing: Boolean = false,
 )
 
 /**
@@ -131,22 +134,27 @@ internal fun chatStamp(iso: String?, now: Instant = Instant.now(), zone: ZoneId 
 internal fun messageStampLine(m: LiveMessage, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): String? =
     chatStamp(m.createdAt, now, zone)
 
+/** Whether a reply's `doc.sources` read no words at all: some were read and
+ *  every one is empty (web chat_details.js: "nothing was explained"). */
+internal fun readNothing(sourceTexts: List<String>): Boolean = sourceTexts.isNotEmpty() && sourceTexts.all { it.isBlank() }
+
 /** The details dialog's one "model" row: the only place a model is named in
- *  chat (owner's rule 2026-12-28), with why it was used. A letter photo names
- *  both: the one that read the picture and the one that explained it. */
+ *  chat (owner's rule 2026-12-28), with why it was used, in the dashboard's
+ *  words (web/static/chat_details.js). A letter photo names both: the one
+ *  that read the picture and the one that explained it; when no words were
+ *  read, nothing was explained, so only the reader. */
 internal fun modelRow(f: MessageFacts): String? {
     if (f.role == "user") return null
     val st = f.stats
-    val model = f.model?.takeIf { it.isNotBlank() }
+    val model = f.model?.takeIf { it.isNotBlank() } ?: return null
     if (st?.model_role == "letter") {
         val reader = st.vision_model?.takeIf { it.isNotBlank() }?.let { "$it (vision model: read the picture)" }
         return when {
-            model == null -> reader
             reader == null -> "$model (vision model: letter photo, not finished)"
+            f.readNothing -> reader
             else -> "$reader · $model (chat model: explained it)"
         }
     }
-    model ?: return null
     val why = when (st?.model_role) {
         "chat" -> " (chat model)"
         "vision" -> " (vision model: images attached)"
