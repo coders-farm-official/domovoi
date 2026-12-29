@@ -93,6 +93,8 @@ import com.domovoi.app.LocalToast
 import com.domovoi.app.assistant.AssistantSupport
 import com.domovoi.app.assistant.DeviceTier
 import com.domovoi.app.net.LocalCapabilities
+import com.domovoi.app.net.decode
+import com.domovoi.app.net.rememberApi
 import com.domovoi.app.net.LocalSharedScreen
 import com.domovoi.app.ui.components.ConfirmDialog
 import com.domovoi.app.ui.components.DomovoiCard
@@ -185,6 +187,11 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
     var unsentOpen by remember { mutableStateOf(false) }
     val unsentPlace = if (!away && (unsent.isNotEmpty() || unsentOpen)) rememberAwayUnsentPlace() else null
     val request by app.pendingChat.collectAsState()
+    // Whether the house can read a picture: the empty list's hint leaves out
+    // "or a picture" when it can't. Not asked away from home.
+    val hintModels = rememberApi("chat-models-hint", away) { a ->
+        if (away) null else a.api.get("/api/chat/models").decode<ChatModelsInfo>()
+    }
     // Under the list, signed in: whether this person's chats follow them
     // onto this phone (ChatPrivacy.kt chatFollowNote). Home only.
     val followOwners by app.prefs.deviceOwners.collectAsState()
@@ -264,7 +271,7 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
                 awayLine = if (away && server != null) listStatus?.line else awayLine?.takeIf { away },
                 awayStage = listStage,
                 subtitle = chatSubtitle(startable),
-                emptyHint = emptyHint(startable, unsupported),
+                emptyHint = emptyHint(startable, unsupported, visionMissing(hintModels.data)),
                 onUsed = { kind ->
                     app.prefs.setChatPlace(kind.key)
                     if (kind == ChatPlaceKind.Server) app.prefs.setChatServerShareSeen()
@@ -321,8 +328,8 @@ internal fun chatSubtitle(startable: List<ChatPlaceKind>): String = when {
 }
 
 /** The empty list's hint: how to start, or why nothing can start here. */
-internal fun emptyHint(startable: List<ChatPlaceKind>, unsupported: String?): String? = when {
-    ChatPlaceKind.Server in startable -> "start one — attach a picture and it reads it"
+internal fun emptyHint(startable: List<ChatPlaceKind>, unsupported: String?, picturesOff: Boolean = false): String? = when {
+    ChatPlaceKind.Server in startable -> "start one — ${attachHint(picturesOff)}"
     ChatPlaceKind.Phone in startable -> "start one — it runs on this phone, with no internet"
     else -> unsupported
 }

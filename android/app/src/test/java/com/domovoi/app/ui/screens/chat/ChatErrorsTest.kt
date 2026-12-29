@@ -25,10 +25,10 @@ class ChatErrorsTest {
 
     @Test fun theVisionRefusalNamesNoModel() {
         assertEquals(
-            "Pictures aren't set up on this Domovoi yet. An admin can turn them on in Settings → Models.",
-            VISION_MISSING_TEXT,
+            "Pictures can't be read here yet. An admin can turn this on in Settings → Chat & AI → Models.",
+            PICTURES_OFF_TEXT,
         )
-        assertFalse(VISION_MISSING_TEXT.contains("vision model"))
+        assertFalse(PICTURES_OFF_TEXT.contains("vision model"))
     }
 
     @Test fun theServerSaysWhetherAPictureWouldBeRefused() {
@@ -74,9 +74,86 @@ class ChatErrorsTest {
 
     @Test fun aVisionRefusalRendersAsTheExplanation() {
         val view = chatErrorView("The vision model qwen2.5vl:7b isn't installed", "vision_model_missing")!!
-        assertEquals(VISION_MISSING_TEXT, view.text)
+        assertEquals(PICTURES_OFF_TEXT, view.text)
         assertEquals("vision_model_missing", view.code)
         assertTrue(view.models)
+    }
+
+    // ── Member and admin, as the dashboard words them (chat_details.js) ──
+
+    @Test fun aMemberNeverReadsAModelNameInAnError() {
+        fun member(code: String, role: String?) = chatErrorView("The model m isn't installed.", code, admin = false, modelRole = role)!!.text
+        assertEquals("Chat can't answer here yet. An admin can fix this in Settings → Chat & AI → Models.", member("model_missing", "chat"))
+        assertEquals("Chat can't answer here yet. An admin can fix this in Settings → Chat & AI → Models.", member("model_missing", null))
+        assertEquals(PICTURES_OFF_TEXT, member("model_missing", "letter"))
+        assertEquals(PICTURES_OFF_TEXT, member("model_missing", "vision"))
+        assertEquals(PICTURES_OFF_TEXT, member("vision_unsupported", "vision"))
+        assertEquals(PICTURES_OFF_TEXT, member("vision_model_missing", "vision"))
+        assertEquals(
+            "This picture couldn't be read: there isn't enough memory free right now. Try again in a few minutes.",
+            member("model_memory", "vision"),
+        )
+        assertEquals(PICTURE_MEMORY_TEXT, member("model_memory", "letter"))
+        assertEquals(
+            "There isn't enough memory free to answer right now. Try again in a few minutes.",
+            member("model_memory", "documents"),
+        )
+    }
+
+    @Test fun aSignedInAdminReadsTheServersSentenceAndTheModelToInstall() {
+        val sentence = "The model llama3.2:3b isn't installed."
+        assertEquals(sentence, chatErrorView(sentence, "model_missing", admin = true, modelRole = "chat")!!.text)
+        assertEquals(sentence, chatErrorView(sentence, "model_memory", admin = true, modelRole = "vision")!!.text)
+        assertEquals(sentence, chatErrorView(sentence, "vision_unsupported", admin = true, modelRole = "vision")!!.text)
+        val vision = chatErrorView("x", "vision_model_missing", admin = true, model = "qwen2.5vl:7b")!!
+        assertEquals(
+            "Pictures need the vision model qwen2.5vl:7b, which isn't installed on this Domovoi. " +
+                "An admin can install it in Settings → Chat & AI → Models, or pick another vision model there.",
+            vision.text,
+        )
+        assertEquals(
+            "Pictures need a vision model, and none is set on this Domovoi. " +
+                "An admin can pick one in Settings → Chat & AI → Models.",
+            visionMissingText("", admin = true),
+        )
+        assertEquals(PICTURES_OFF_TEXT, visionMissingText("qwen2.5vl:7b", admin = false))
+        assertTrue(vision.models)
+    }
+
+    @Test fun otherErrorsAreTheSameForMembersAndAdmins() {
+        for (admin in listOf(false, true)) {
+            assertEquals("Domovoi couldn't reach it.", chatErrorView("Domovoi couldn't reach it.", "model_unreachable", admin)!!.text)
+        }
+    }
+
+    @Test fun theChatHintsAndNotesSayNoVisionModel() {
+        assertEquals("attach a document or a picture to ask about it", attachHint(picturesOff = false))
+        assertEquals("attach a document to ask about it", attachHint(picturesOff = true))
+        assertEquals("start one — attach a document or a picture to ask about it", emptyHint(listOf(ChatPlaceKind.Server), null))
+        assertEquals("start one — attach a document to ask about it", emptyHint(listOf(ChatPlaceKind.Server), null, picturesOff = true))
+        val src = java.io.File("../../android/app/src/main/java/com/domovoi/app/ui/screens/chat/ChatScreen.kt")
+            .takeIf { it.isFile } ?: java.io.File("../android/app/src/main/java/com/domovoi/app/ui/screens/chat/ChatScreen.kt")
+        val text = src.readText()
+        assertFalse(text.contains("aren't set up"))
+        assertTrue(text.contains("a picture (can't be read here yet)"))
+        // Only a live admin is offered the Models button.
+        val errors = (java.io.File("../../android/app/src/main/java/com/domovoi/app/ui/screens/chat/ChatErrors.kt")
+            .takeIf { it.isFile } ?: java.io.File("../android/app/src/main/java/com/domovoi/app/ui/screens/chat/ChatErrors.kt")).readText()
+        assertTrue(errors.contains("if (err.models && admin) OpenModelsButton()"))
+        assertTrue(errors.contains("if (admin) OpenModelsButton()"))
+        assertTrue(text.contains("chatErrorView(m.error, m.errorCode, chatAdmin, m.model, m.stats?.model_role)"))
+        assertTrue(text.contains("PictureNote(visionMissingText(models.data?.vision_model, chatAdmin), chatAdmin"))
+    }
+
+    @Test fun nothingInTheAppMatchesTheCoresVideoFailureSentences() {
+        // The core's video failures no longer say "vision model" or "chat model";
+        // the app shows a job's own words and never compares them.
+        val dir = (java.io.File("../../android/app/src/main/java/com/domovoi/app/ui/screens/chat").takeIf { it.isDirectory }
+            ?: java.io.File("../android/app/src/main/java/com/domovoi/app/ui/screens/chat"))
+        val all = dir.listFiles { f -> f.name.endsWith(".kt") }!!.joinToString("\n") { it.readText() }
+        for (old in listOf("Looking at the pictures needs", "Writing the summary needs", "Videos can't be watched here yet", "A summary can't be written here yet")) {
+            assertFalse(old, all.contains(old))
+        }
     }
 
     @Test fun noErrorUnderAReplyNamesAModel() {

@@ -637,6 +637,9 @@ internal fun ConversationPane(
         it.api.get("/api/chat/models").decode<ChatModelsInfo>()
     }
     var pictureNote by remember { mutableStateOf(false) }
+    // Only a signed-in admin is told which model to install (ChatErrors.kt).
+    val chatAdminState by app.admin.state.collectAsState()
+    val chatAdmin = chatAdminState is com.domovoi.app.net.AdminSession.State.SignedIn
     // Why a picked picture didn't reach the chat (photoFailureText), until
     // it is closed or the next pick.
     var uploadNote by remember { mutableStateOf<String?>(null) }
@@ -1481,7 +1484,7 @@ internal fun ConversationPane(
 
         val visionMissing = visionMissing(models.data)
         if (visionMissing && (pictureNote || attachments.isNotEmpty())) {
-            PictureNote(onClose = { pictureNote = false })
+            PictureNote(visionMissingText(models.data?.vision_model, chatAdmin), chatAdmin, onClose = { pictureNote = false })
         }
         uploadNote?.let { UploadNote(it, onClose = { uploadNote = null }) }
         docUploading?.let { ReadingLine(it) }
@@ -1529,7 +1532,7 @@ internal fun ConversationPane(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val action = attachAction(models.data, attachments.size)
-            // The paperclip: a picture (the vision model reads it) or a
+            // The paperclip: a picture or a
             // document (read on the home server, documents plan D1). Not
             // with AI off: they need the model (core-0100).
             if (!aiOff) Box {
@@ -1540,7 +1543,7 @@ internal fun ConversationPane(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                if (visionMissing) "a picture (pictures aren't set up)" else "a picture",
+                                if (visionMissing) "a picture (can't be read here yet)" else "a picture",
                                 color = if (action == AttachAction.Pick) Domovoi.colors.fg else Domovoi.colors.fgMuted,
                             )
                         },
@@ -1816,6 +1819,9 @@ internal fun MessageBubble(
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
     val isUser = m.role == "user"
+    // Only a signed-in admin reads which model a refusal names (ChatErrors.kt).
+    val bubbleAdminState by app.admin.state.collectAsState()
+    val chatAdmin = bubbleAdminState is com.domovoi.app.net.AdminSession.State.SignedIn
     var menu by remember { mutableStateOf(false) }
     var details by remember { mutableStateOf(false) }
     val copy = {
@@ -1900,9 +1906,9 @@ internal fun MessageBubble(
                             carryOnLeft?.let { left -> CarryOnButton(left, onCarryOn) }
                         }
                     }
-                    chatErrorView(m.error, m.errorCode)?.let { err ->
+                    chatErrorView(m.error, m.errorCode, chatAdmin, m.model, m.stats?.model_role)?.let { err ->
                         if (err.code != null) {
-                            ChatErrorNote(err)
+                            ChatErrorNote(err, chatAdmin)
                         } else {
                             Text(
                                 err.text,

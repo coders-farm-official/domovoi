@@ -26,7 +26,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   Press and hold a message, then tap "details" to see which model wrote it,
   and why it was used. Chat's notes and errors about pictures no longer name
   a model either, and asking a phone chat "which model are you?" now says
-  only that it runs on this phone.
+  only that it runs on this phone. Chat's hints say "attach a document or a
+  picture to ask about it" (without "or a picture" when pictures can't be read
+  here). When pictures or a reply can't be done for want of a model, someone
+  who isn't a signed-in admin reads plain words ("Pictures can't be read here
+  yet. An admin can turn this on in Settings → Chat & AI → Models."), and only
+  a signed-in admin is told which model to install.
 * **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
   If you agreed to a model while Domovoi couldn't reach its server, nothing is
   sent on that yes until the server answers. If it then says the model runs on
