@@ -86,6 +86,13 @@ public struct AwayCopyMessage: Codable, Equatable, Sendable, CustomStringConvert
     public var source: String?
     /// How many pictures it had (never the pictures).
     public var pictures: Int
+    /// Why this model answered (`stats.modelRole`) and, for a letter photo,
+    /// the vision model that read it: what the details sheet words. Absent in
+    /// files saved before they were kept.
+    public var modelRole: String?
+    public var visionModel: String?
+    /// A letter photo that gave no words. Absent in older files (false).
+    public var docReadNothing: Bool
 
     public init(_ m: ChatMessage) {
         id = m.id
@@ -97,12 +104,36 @@ public struct AwayCopyMessage: Codable, Equatable, Sendable, CustomStringConvert
         errorCode = m.stats?.errorCode
         source = m.source
         pictures = m.images.count
+        modelRole = m.stats?.modelRole
+        visionModel = m.stats?.visionModel
+        docReadNothing = m.docReadNothing
+    }
+
+    /// Older saved files lack the three newer fields: they still load.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int64.self, forKey: .id)
+        role = try c.decode(String.self, forKey: .role)
+        content = try c.decode(String.self, forKey: .content)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
+        errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        pictures = try c.decode(Int.self, forKey: .pictures)
+        modelRole = try c.decodeIfPresent(String.self, forKey: .modelRole)
+        visionModel = try c.decodeIfPresent(String.self, forKey: .visionModel)
+        docReadNothing = try c.decodeIfPresent(Bool.self, forKey: .docReadNothing) ?? false
     }
 
     public var message: ChatMessage {
-        ChatMessage(id: id, role: role, content: content, model: model, error: error, createdAt: createdAt,
-                    stats: errorCode.map { ChatStats(errorCode: $0) }, source: source,
-                    images: Array(repeating: ChatImageRef(), count: pictures))
+        let hasStats = errorCode != nil || modelRole != nil || visionModel != nil
+        let stats: ChatStats? = hasStats
+            ? ChatStats(errorCode: errorCode, modelRole: modelRole, visionModel: visionModel) : nil
+        return ChatMessage(id: id, role: role, content: content, model: model, error: error, createdAt: createdAt,
+                           stats: stats, source: source,
+                           images: Array(repeating: ChatImageRef(), count: pictures),
+                           docReadNothing: docReadNothing)
     }
 
     public var description: String { "AwayCopyMessage(…)" }

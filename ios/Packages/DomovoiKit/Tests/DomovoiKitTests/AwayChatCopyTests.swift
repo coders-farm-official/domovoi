@@ -681,6 +681,33 @@ final class AwayChatCopyTests: XCTestCase {
         XCTAssertFalse("\(t) \(m) \(String(reflecting: m))".contains("secret"))
     }
 
+    func testASavedLetterPhotoReplyKeepsItsModelRoleAndVisionModel() throws {
+        let reply = ChatMessage(
+            id: 7, role: "assistant", content: "It says hello", model: "explainer",
+            createdAt: "2026-12-28T10:00:00",
+            stats: ChatStats(modelRole: "letter", visionModel: "reader-vision"),
+            docReadNothing: true)
+        let data = try JSONEncoder().encode(AwayCopyMessage(reply))
+        let back = try JSONDecoder().decode(AwayCopyMessage.self, from: data).message
+        XCTAssertEqual(back.stats?.modelRole, "letter")
+        XCTAssertEqual(back.stats?.visionModel, "reader-vision")
+        XCTAssertEqual(back.model, "explainer")
+        XCTAssertTrue(back.docReadNothing)
+    }
+
+    func testAnOldSavedMessageWithoutTheNewFieldsStillLoads() throws {
+        let old = Data("""
+        {"id":3,"role":"assistant","content":"hi","model":"m","createdAt":"2026-12-28T10:00:00","errorCode":"boom","pictures":1}
+        """.utf8)
+        let m = try JSONDecoder().decode(AwayCopyMessage.self, from: old).message
+        XCTAssertEqual(m.id, 3)
+        XCTAssertEqual(m.stats?.errorCode, "boom")
+        XCTAssertNil(m.stats?.modelRole)
+        XCTAssertNil(m.stats?.visionModel)
+        XCTAssertFalse(m.docReadNothing)
+        XCTAssertEqual(m.images.count, 1)
+    }
+
     // MARK: orphans, moves
 
     private func seededCopy(_ phone: Phone) -> AwayChatCopy {
