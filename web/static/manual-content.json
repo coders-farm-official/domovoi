@@ -2538,7 +2538,10 @@
        "text": "**Lost or stolen?** It keeps getting your new chats until it is unlinked. An admin sets it to nobody under [Settings → Household → Phones & browsers](route:settings/phones-and-browsers). If you still have it, press **not me** on it."
       },
       {
-       "text": "Just after updating, some places you were already signed in may need confirming again, as above (mostly if you're signed in on more than one). Your chats on them are still there."
+       "text": "**Just after updating**, these carry over by themselves: your only signed-in phone or browser; otherwise your first one, the ones your first one said yes to, and the one that added you with **Someone new**. The others need confirming again, as above: for example one you signed in without a yes from your first one, one an admin set or approved, or, if the admin password has been reset since, ones from before that. A house with no admin password confirms none. All your chats are still there."
+      },
+      {
+       "text": "If an admin once used their own browser as you before you signed in anywhere, it counts as your first one. Unlink it under [Settings → Household → Phones & browsers](route:settings/phones-and-browsers)."
       }
      ]
     },
