@@ -1214,7 +1214,7 @@ const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup', 'docke
   'memory_limit', 'unsaved_settings', 'lost_settings', 'held_copy'];
 /* The page's own rows that say the same thing as a server check. */
 const HEALTH_HOUSE_SAME_AS = {
-  speech: ['stt', 'answers'], disk: ['disk'], rooms: ['offline', 'waiting'],
+  speech: ['stt'], disk: ['disk'], rooms: ['offline', 'waiting'],
   containers: ['containers'], voice_models: [],
 };
 /* `problems`: the problem rows the page lists below. `admin`: the disk's
@@ -1523,8 +1523,8 @@ const HealthPanel = ({ marks = [] }) => {
       <ModelWaitingCard admin={admin}/>
       {!admin && viewer.known && (
         <div className="ctr-hint">
-          sign in as the admin to also check for updates, disk space, memory, and whether any rooms
-          are waiting for approval ·{' '}
+          sign in as the admin for every check, including updates, disk space, memory, and whether
+          any rooms are waiting for approval ·{' '}
           <button type="button" className="home-link"
                   onClick={() => { try { Auth.requestLogin(); } catch { /* no auth module */ } }}>sign in</button>
         </div>

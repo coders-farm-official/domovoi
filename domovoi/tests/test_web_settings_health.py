@@ -368,6 +368,15 @@ SCENARIOS: dict[str, dict] = {
         "api": {**API_GREEN, "GET /api/acquisitions?status=pending&limit=100":
                 {"__error": {"status": 401, "message": "401"}}},
     },
+    "listed_household": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "setup": _HOUSEHOLD_AUTH,
+        "api": {**API_GREEN, "GET /api/house-check": {
+            "ok": False, "attention": 1, "audience": "open",
+            "summary": "One thing needs attention: Home Office is offline.",
+            "checks": [{"key": "rooms", "label": "rooms", "tone": "warn", "text": "Home Office is offline"}]}},
+        "script": _PANEL,
+    },
     "unlisted_household": {
         "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
         "setup": _HOUSEHOLD_AUTH,
@@ -826,8 +835,10 @@ def test_signed_out_the_hint_reads_as_what_an_admin_checks(driven) -> None:
     """"... and rooms waiting for approval" read as if some were waiting."""
     o = driven["unlisted_household"]
     text = " ".join(o["text"].split())
-    assert ("sign in as the admin to also check for updates, disk space, memory, and whether any rooms"
-            " are waiting for approval") in text
+    hint = ("sign in as the admin for every check, including updates, disk space, memory, and whether"
+            " any rooms are waiting for approval")
+    assert hint in text
+    assert hint in " ".join(driven["panel_guest"]["text"].split())
     assert "sign in as the admin" not in driven["panel_admin"]["text"]
 
 
@@ -850,6 +861,13 @@ def test_every_thing_the_header_counts_has_a_row(driven) -> None:
     assert "house-rooms" not in rows and "disk" not in rows
     # Nothing an admin's: no numbers, and no link to a page to free space on.
     assert "% full" not in o["text"] and "open models" not in o["text"]
+
+
+def test_a_problem_the_page_lists_gets_no_second_row(driven) -> None:
+    o = driven["listed_household"]
+    rows = dict(o["rows"])
+    assert rows["offline"] == "warn" and "house-rooms" not in rows
+    assert o["summary"] == 1
 
 
 def test_the_banner_and_the_old_containers_address_open_health() -> None:

@@ -52,6 +52,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any, Literal
@@ -72,6 +73,7 @@ from domovoi.admin_auth import (
 from domovoi.clients import ollama as ollama_client
 from domovoi.config import settings as core_settings
 from domovoi.config_schema import EDITABLE_FIELDS
+from domovoi.ollama_address import dialled
 from web.backend.db import session_scope
 from web.backend.domovoi_client import (
     auth_forward_headers,
@@ -972,10 +974,7 @@ async def _confirm_installed(model: str) -> bool | None:
 #: manifest, as an error line on the pull stream). Its own words send the
 #: household to ollama.com, but Domovoi pins and verifies the Ollama it
 #: installs (docs/LINUX_HOST.md ``OLLAMA_VERSION``).
-_OLLAMA_TOO_OLD = re.compile(
-    r"requires\s+a\s+newer\s+version\s+of\s+ollama|pull\s+model\s+manifest:\s*412\b",
-    re.IGNORECASE,
-)
+_OLLAMA_TOO_OLD = re.compile(r"requires\s+a\s+newer\s+version\s+of\s+ollama", re.IGNORECASE)
 #: What provision.sh leaves beside the Ollama it installed (``OLLAMA_STAMP``).
 _OWN_OLLAMA_STAMP = Path("/usr/local/lib/ollama/.domovoi-provision")
 
@@ -986,7 +985,7 @@ def _pull_error_words(raw: str) -> str:
     if not _OLLAMA_TOO_OLD.search(raw):
         return raw
     head = "This model needs a newer Ollama than "
-    url = str(core_settings.ollama_url or "")
+    url = dialled(core_settings.ollama_url)
     try:
         host = (urlsplit(url).hostname or "").lower()
     except ValueError:
@@ -995,10 +994,11 @@ def _pull_error_words(raw: str) -> str:
     # or one the household already had, so neither is claimed.
     if host not in ("host.lima.internal", "host.docker.internal"):
         if ai_memory.models_elsewhere(url):
-            return (head + "the model server Domovoi uses has. Whoever runs the server at that "
-                    "address needs to update it.")
-        if _OWN_OLLAMA_STAMP.is_file():
-            return (head + "this Domovoi uses. A later Domovoi update brings it; please don't "
+            return (head + "the model server Domovoi uses has. Whoever runs that server needs to "
+                    "update it.")
+        if os.path.isfile(_OWN_OLLAMA_STAMP):
+            # No promise that an update brings it: apply-update.sh leaves Ollama alone.
+            return (head + "this Domovoi uses. Please choose a different model for now, and don't "
                     "install Ollama by hand.")
     return head + "the one this Domovoi uses. Please choose a different model for now."
 
