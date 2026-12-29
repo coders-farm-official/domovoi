@@ -339,7 +339,6 @@ def test_the_limit_is_configurable(monkeypatch):
         ("/api/files/upload", 1024 * 1024 * 1024),
         ("/api/files/import", 1024 * 1024 * 1024),
         ("/api/voices/piper", 256 * 1024 * 1024),
-        ("/api/satellites/media/prepare", 512 * 1024 * 1024),
         ("/api/documents/upload", 64 * 1024 * 1024),
         ("/api/chat/uploads", 16 * 1024 * 1024),
         ("/v1/plugins/install", 64 * 1024 * 1024),
@@ -359,6 +358,9 @@ def test_upload_routes_keep_room_to_upload(path, at_least):
         "/v1/admin/announce",
         "/api/satellites/kitchen/config",
         "/api/music/play",
+        # Small JSON, one of them (claim) answered before any sign-in.
+        "/api/satellites/media/claim",
+        "/api/satellites/media/prepare",
         # Adjacent to an upload prefix, but not under it.
         "/api/documents/uploaded-by-someone-else",
         "/api/music/library/reindex",

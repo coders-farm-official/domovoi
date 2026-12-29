@@ -42,6 +42,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from domovoi import egress, executors, net_safety
 from domovoi.auth import require_admin
+from domovoi.signin_first import SignInBeforeBodyRoute
+from domovoi.transport_guard import PLUGIN_ZIP_MAX_BYTES
 from domovoi.plugins_runtime import registry as reg
 from domovoi.plugins_runtime import tree_hash
 from domovoi.plugins_runtime.contracts import ContractError, friend_houses_open_routes
@@ -82,7 +84,7 @@ from domovoi.plugins_runtime.open_endpoints import (
 log = logging.getLogger(__name__)
 
 # §7.4 caps — module-level so tests can tighten them.
-MAX_ZIP_BYTES = 100 * 1024 * 1024          # compressed upload / download
+MAX_ZIP_BYTES = PLUGIN_ZIP_MAX_BYTES       # compressed upload / download (100 MB)
 MAX_EXTRACTED_BYTES = 500 * 1024 * 1024    # sum of uncompressed sizes
 MAX_ZIP_ENTRIES = 10_000
 # What the stage-time validators PARSE before the trust screen — the
@@ -949,7 +951,8 @@ async def stage_zip(
     """§3.2 Phase A, steps 2–8. Raises InstallError (→ 422) on rejection."""
     if len(data) > MAX_ZIP_BYTES:
         raise InstallError(
-            "zip_too_large", f"upload exceeds {MAX_ZIP_BYTES} bytes"
+            "zip_too_large",
+            f"That plugin file is too large: plugin zips can be up to {MAX_ZIP_BYTES // (1024 * 1024)} MB.",
         )
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
@@ -2216,7 +2219,7 @@ def _kept_migrations(
 
 # ─── the admin HTTP surface (§3.2/§7.3 gated list) ──────────────────────────
 
-plugins_admin_router = APIRouter(tags=["plugins-admin"])
+plugins_admin_router = APIRouter(tags=["plugins-admin"], route_class=SignInBeforeBodyRoute)
 
 
 def _install_error_response(e: InstallError) -> HTTPException:

@@ -102,6 +102,7 @@ from domovoi.admin_auth import (
     require_device_media,
     require_device_read,
 )
+from domovoi.signin_first import SignInBeforeBodyRoute
 from web.backend.api.audio_serve import (
     AUDIO_EXTENSIONS,
     VIDEO_EXTENSIONS,
@@ -143,7 +144,7 @@ from web.backend.domovoi_client import auth_forward_headers, post_admin
 
 log = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/files", tags=["files"])
+router = APIRouter(prefix="/api/files", tags=["files"], route_class=SignInBeforeBodyRoute)
 
 # Bounded fan-out caps (mirror music.py:_MAX_ZIP_MEMBERS). Guard a recursive
 # delete / a dir zip / an import copytree against unbounded work.

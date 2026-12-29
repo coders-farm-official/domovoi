@@ -24,7 +24,14 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from domovoi import admin_auth
-from domovoi.transport_guard import lan_origin_regex
+from domovoi.transport_guard import (
+    CALENDAR_SHARE_BODY_BYTES,
+    CALENDAR_SHARE_PATH,
+    PLUGIN_UPGRADE_PATH,
+    PLUGIN_UPLOAD_BODY_BYTES,
+    coded_413,
+    lan_origin_regex,
+)
 
 from web.backend.api.csrf_guard import REQUESTED_WITH_HEADER
 
@@ -50,8 +57,9 @@ BODY_LIMITS: tuple[tuple[str, int], ...] = (
     ("/api/voices/piper", 210 * MB),
     # A plugin zip on its way to the core, which is what actually decides
     # whether this caller may install anything (api/plugins.py keeps the
-    # same ceiling for a body that arrives without a Content-Length).
-    ("/api/plugins/install", 66 * MB),
+    # same ceiling for a body that arrives without a Content-Length). The
+    # upgrade route gets the same number, in body_limit_for below.
+    ("/api/plugins/install", PLUGIN_UPLOAD_BODY_BYTES),
     # A chat picture: the handler takes 20 MB (api/chat.py
     # _MAX_UPLOAD_BYTES); the transport guard's 64 MB ceiling for it is
     # narrowed to that plus its form, so nothing bigger is spooled first.
@@ -62,9 +70,6 @@ BODY_LIMITS: tuple[tuple[str, int], ...] = (
     # One release APK on its way to the core, which checks it against
     # android/release.json (domovoi/android_app.py caps an APK at 200 MiB).
     ("/api/satellites/android-app/upload", 210 * MB),
-    # A phone's shared calendars (api/calendar.py, at most 20,000 events
-    # of a few hundred bytes each).
-    ("/api/calendar/phones", 8 * MB),
     # An update from an offline kit: kit.json (at most 64 MiB), then each
     # file in chunks of at most 16 MiB (domovoi/kit_update.py CHUNK_MAX).
     ("/api/offline-kit/update", 65 * MB),
@@ -74,7 +79,11 @@ BODY_LIMITS: tuple[tuple[str, int], ...] = (
 )
 
 
-def body_limit_for(path: str) -> int | None:
+def body_limit_for(path: str, method: str = "POST") -> int | None:
+    if method == "POST" and PLUGIN_UPGRADE_PATH.fullmatch(path):
+        return PLUGIN_UPLOAD_BODY_BYTES
+    if method == "PUT" and CALENDAR_SHARE_PATH.fullmatch(path):
+        return CALENDAR_SHARE_BODY_BYTES
     for prefix, limit in BODY_LIMITS:
         if path == prefix or path.startswith(prefix + "/"):
             return limit
@@ -112,7 +121,7 @@ class BodyLimitMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit = body_limit_for(scope.get("path", ""))
+        limit = body_limit_for(scope.get("path", ""), scope.get("method", ""))
         if limit is None:
             await self.app(scope, receive, send)
             return
@@ -403,8 +412,8 @@ def _content_length(scope: Scope) -> int | None:
 
 async def _too_large(limit: int, scope: Scope, receive: Receive, send: Send) -> None:
     log.info("refused an oversized body on %r (budget %d bytes)", scope.get("path"), limit)
-    response = JSONResponse(
-        status_code=413,
-        content={"detail": f"request body too large (limit {limit} bytes)"},
-    )
+    content = coded_413(scope.get("path", ""), limit) or {
+        "detail": f"request body too large (limit {limit} bytes)"
+    }
+    response = JSONResponse(status_code=413, content=content)
     await response(scope, receive, send)

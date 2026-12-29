@@ -47,6 +47,7 @@ from domovoi.cover_art_writer import cover_cache_file
 from domovoi.doc_extract import safe
 from domovoi.library_cover_version import cover_url
 from domovoi.player_relay import redact as redact_relay
+from domovoi.signin_first import SignInBeforeBodyRoute
 from web.backend.api import music_search, paging
 from web.backend.api.files_security import is_sensitive_name, os_error_detail, unstorable_reason
 from web.backend.api.paging import SortKey
@@ -83,6 +84,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/api/music", tags=["music"],
     dependencies=[Depends(require_room_id_path)],
+    route_class=SignInBeforeBodyRoute,
 )
 
 # ─── Auth tiers (REV-1) ────────────────────────────────────────────────────

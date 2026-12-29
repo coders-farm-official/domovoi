@@ -58,7 +58,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 
@@ -71,6 +71,7 @@ from domovoi.clients import ollama as ollama_client
 from domovoi.doc_extract import runner
 from domovoi.doc_qa import answer as qa
 from domovoi.doc_qa import longdoc
+from domovoi.transport_guard import read_multipart
 from web.backend.api import chat_documents as _docs
 from web.backend.db import session_scope
 from web.backend.domovoi_client import domovoi_url, service_auth_headers
@@ -997,14 +998,40 @@ async def doc_speed(chars: int = Query(0, ge=0, le=doc_extract.MAX_TEXT_CHARS * 
             "parts": len(sizes) or None, "estimate_s": round(est, 1) if est is not None else None}
 
 
-@router.post("/doc-jobs", dependencies=SEND, responses=_docs._REFUSALS)
-async def start_private_job(file: UploadFile = File(...), question: str = Form("", max_length=2000)) -> Any:
+# The form is parsed in the handler, after SEND: File()/Form() parameters
+# would have FastAPI read the whole upload (101 MB here) for anyone before
+# the sign-in was looked at.
+@router.post(
+    "/doc-jobs", dependencies=SEND, responses=_docs._REFUSALS,
+    openapi_extra={"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
+        "type": "object", "required": ["file"],
+        "properties": {
+            "file": {"type": "string", "contentMediaType": "application/octet-stream", "title": "File"},
+            "question": {"type": "string", "maxLength": 2000, "title": "Question", "default": ""},
+        }}}}}},
+)
+async def start_private_job(request: Request) -> Any:
     """"Use home server" from a phone chat: summarize ``file`` here and send
     the progress and the summary back over SSE (``event: job``, ``event:
     progress``, ``event: done``). Nothing is kept: the file is deleted as
     soon as it has been read, its text lives in this process's memory
     only, and the job is forgotten when the phone deletes it
     (``DELETE /doc-jobs/{id}``), after 24 hours, or at a restart."""
+    if not (request.headers.get("content-type") or "").lower().startswith("multipart/form-data"):
+        raise HTTPException(status_code=422, detail="send the document as a multipart form (file, question)")
+    form = await read_multipart(request, max_files=1, max_fields=4)
+    try:
+        file, question = form.get("file"), form.get("question") or ""
+        if file is None or isinstance(file, str):
+            raise HTTPException(status_code=422, detail="the upload needs the document (file)")
+        if not isinstance(question, str) or len(question) > 2000:
+            raise HTTPException(status_code=422, detail="question must be at most 2000 characters")
+        return await _reserve_private(file, question)
+    finally:
+        await form.close()
+
+
+async def _reserve_private(file: UploadFile, question: str) -> Any:
     why = await asyncio.to_thread(model_place.consent_refusal, "qa")
     if why is not None:
         return _docs._refused(409, "model_waiting", why)
