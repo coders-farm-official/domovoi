@@ -659,13 +659,30 @@ public final class AdminSession: Sendable {
             self?.endReached(end)
         }
         inner.withLock { inner in
-            if inner.timerEnd == end { inner.endTimer = task } else { task.cancel() }
+            if inner.timerEnd == end {
+                // One timer at a time: an earlier task for the same end (a
+                // change away and back) is stopped, not left running.
+                inner.endTimer?.cancel()
+                inner.endTimer = task
+            } else {
+                task.cancel()
+            }
         }
     }
 
+    /// The timer woke. Before the end (an early wake, or the clock stepped
+    /// back) it waits again for the time left; at or past it the state is
+    /// recomputed.
     private func endReached(_ end: Int64) {
-        guard now() >= end else { return }
+        guard now() >= end else {
+            armEndTimer(at: end)
+            return
+        }
         refresh()
+    }
+
+    deinit {
+        inner.withLock { $0.endTimer?.cancel() }
     }
 
     /// A grant that couldn't be kept goes back at once (no credential needed

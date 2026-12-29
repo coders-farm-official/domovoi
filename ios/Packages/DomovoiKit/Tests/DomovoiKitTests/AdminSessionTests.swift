@@ -36,6 +36,8 @@ final class AdminSessionTests: XCTestCase {
     /// The server takes the phone-grant routes only with this device key
     /// (1.5.0: the grant is bound to the per-device key).
     private var keyRequired: Shared<Bool>!
+    /// When the exchange says the resumed session ends.
+    private var exchangeExpiry: Shared<String>!
     private static let deviceKey = "dk-1-" + String(repeating: "A", count: 38)
     private var lock: HouseholdLock!
     private var client: DomovoiClient!
@@ -52,6 +54,7 @@ final class AdminSessionTests: XCTestCase {
         freshSignIn = Shared(true)
         grantExpired = Shared(false)
         keyRequired = Shared(false)
+        exchangeExpiry = Shared("2026-11-25T10:00:00Z")
         lock = HouseholdLock()
         locker = FakeLocker()
         shelf = InMemoryGrantShelf()
@@ -77,6 +80,7 @@ final class AdminSessionTests: XCTestCase {
         let freshSignIn = freshSignIn!
         let grantExpired = grantExpired!
         let keyRequired = keyRequired!
+        let exchangeExpiry = exchangeExpiry!
         StubURLProtocol.dispatch { request in
             let keyed = request.value(forHTTPHeaderField: "X-Domovoi-Device-Key") == Self.deviceKey
             let path = request.url?.path ?? ""
@@ -116,7 +120,7 @@ final class AdminSessionTests: XCTestCase {
                     return .json(#"{"detail":"phone grant not valid"}"#, status: 401)
                 }
                 return .json(
-                    #"{"token":"\#(String(repeating: "b", count: 64))","grant_expires_at":"2026-11-25T10:00:00Z","idle_timeout_min":60,"idle_until":"x","idle_in_sec":3600}"#
+                    #"{"token":"\#(String(repeating: "b", count: 64))","grant_expires_at":"\#(exchangeExpiry.current)","idle_timeout_min":60,"idle_until":"x","idle_in_sec":3600}"#
                 )
             case "/api/auth/phone-grant/revoke":
                 return .json(#"{"ok":true}"#)
@@ -831,6 +835,78 @@ final class AdminSessionTests: XCTestCase {
         gate.set(true)
         await settleOnWall({ s.state == .signedOut }, "the state follows the hard end")
         XCTAssertEqual(heard.current.last, .signedOut, "and the sink was told")
+    }
+
+    /// A session that is forgotten before its end says nothing at the end.
+    func testAForgottenSessionsTimerTellsTheSinkNothing() async {
+        let gate = Shared(false)
+        let asked = Shared(0)
+        let s = keeping(sleep: { _ in
+            asked.mutate { $0 += 1 }
+            while !gate.current { try await Task.sleep(for: .milliseconds(1)) }
+        })
+        _ = await signIn(s)
+        _ = await s.keepToday(label: "phone")
+        s.forget()
+        _ = await s.resume()
+        await settleOnWall({ asked.current >= 1 }, "the timer is set")
+        s.forget()
+        let heard = Shared(0)
+        s.onChange { _ in heard.mutate { $0 += 1 } }
+        clock.set(Self.ms("2026-11-25T10:00:01Z"))
+        gate.set(true)
+        try? await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(heard.current, 0, "a timer for a session that is gone does nothing")
+        XCTAssertEqual(asked.current, 1, "and it did not arm again")
+    }
+
+    /// A renewal to a later end: the first timer's wake, past the old end,
+    /// leaves the session signed in.
+    func testARenewalToALaterEndSurvivesTheFirstTimersWake() async {
+        let gate = Shared(false)
+        let asked = Shared<[Int64]>([])
+        let s = keeping(sleep: { ms in
+            asked.mutate { $0.append(ms) }
+            while !gate.current { try await Task.sleep(for: .milliseconds(1)) }
+        })
+        _ = await signIn(s)
+        _ = await s.keepToday(label: "phone")
+        s.forget()
+        _ = await s.resume()
+        await settleOnWall({ asked.current.count >= 1 }, "the first timer")
+        exchangeExpiry.set("2026-11-25T12:00:00Z")
+        s.forget()
+        _ = await s.resume()
+        await settleOnWall({ asked.current.count >= 2 }, "the second timer")
+        // Past the first end, before the second; every wake goes through.
+        clock.set(Self.ms("2026-11-25T10:00:01Z"))
+        gate.set(true)
+        try? await Task.sleep(for: .milliseconds(150))
+        guard case .signedIn = s.state else { return XCTFail("signed out by the old timer: \(s.state)") }
+        XCTAssertTrue(s.signedIn)
+    }
+
+    /// A timer that wakes early waits again for the time left.
+    func testAnEarlyWakeWaitsAgain() async {
+        let gate = Shared(false)
+        let asked = Shared<[Int64]>([])
+        let s = keeping(sleep: { ms in
+            asked.mutate { $0.append(ms) }
+            // The first call wakes at once (early); the next waits for the gate.
+            if asked.current.count == 1 { return }
+            while !gate.current { try await Task.sleep(for: .milliseconds(1)) }
+        })
+        _ = await signIn(s)
+        _ = await s.keepToday(label: "phone")
+        s.forget()
+        _ = await s.resume()
+        await settleOnWall({ asked.current.count >= 2 }, "it asked again after the early wake")
+        let end = Self.ms("2026-11-25T10:00:00Z")
+        XCTAssertEqual(asked.current[1], end - clock.current + 1, "for the time left")
+        guard case .signedIn = s.state else { return XCTFail("\(s.state)") }
+        clock.set(end + 1)
+        gate.set(true)
+        await settleOnWall({ s.state == .signedOut }, "and the end still signs it out")
     }
 
     func testSignOutRevokesTheGrantAndDeletesTheKey() async {
