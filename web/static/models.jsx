@@ -551,6 +551,8 @@ const PullJob = ({ j, onCancel }) => {
 const _pullActive = (j) => j.status === 'pending' || j.status === 'running';
 const _samePull = (a, b) => a.status === b.status && a.pct === b.pct
   && a.status_text === b.status_text && a.error === b.error;
+/* One model however it was typed ("library/x:y" is "x:y"). */
+const _boxKey = (name) => { const p = _pullParts(name); return `${p.repo}:${p.tag}`; };
 
 /* Ollama's progress lines in household words. A line that comes after the
  * download has a full bar. */
@@ -567,6 +569,7 @@ const _pullPhase = (text) => {
 /* Why a download didn't finish, in one sentence. The raw words go behind
  * "details". */
 const _pullWhy = (job) => {
+  if (job.refused) return "The server didn't start the download.";
   const err = String(job.error || '');
   if (job.status === 'cancelled') {
     if (/internet access/i.test(err)) return 'Internet access was turned off.';
@@ -580,15 +583,17 @@ const _pullWhy = (job) => {
 
 const BoxPullRow = ({ e, installed, roles, onCancel, onDismiss, onShowActive, onRetry }) => {
   const j = e.job;
-  const have = installed.find((m) => _ollamaKey(m.name) === _ollamaKey(e.model));
+  const have = installed.find((m) => _boxKey(m.name) === _boxKey(e.model));
   // Off the job list before this page saw how it ended: the installed list
   // says whether it got there.
   const status = e.lost ? (have ? 'done' : 'unknown') : j.status;
   const active = !e.lost && _pullActive(j);
   const phase = active ? _pullPhase(j.status_text) : null;
   const pct = active ? (phase.full ? 100 : j.pct) : null;
-  const usedBy = roles.filter((r) => r.role !== 'stt' && _ollamaKey(r.model) === _ollamaKey(e.model))
+  const usedBy = roles.filter((r) => r.role !== 'stt' && r.model && _boxKey(r.model) === _boxKey(e.model))
     .map((r) => ROLE_LABEL[r.role]);
+  // No job above uses a model that only embeds text.
+  const pickable = !/embed/i.test(e.model);
   const gb = have ? _gb(have.size_bytes) : null;
   const muted = { fontSize: 12, color: 'var(--fg-muted)' };
   return (
@@ -614,14 +619,16 @@ const BoxPullRow = ({ e, installed, roles, onCancel, onDismiss, onShowActive, on
                                                   alignItems: 'center', flexWrap: 'wrap' }}>
           <span>{`Installed${gb != null ? ` (${_fmtGb(gb)})` : ''}. ${usedBy.length
             ? `Domovoi already uses it for ${usedBy.join(' and ')}.`
-            : 'Pick it under Active models to use it.'}`}</span>
-          <Button onClick={onShowActive}>Show Active models</Button>
+            : pickable ? 'Pick it under Active models to use it.' : ''}`.trim()}</span>
+          {(usedBy.length > 0 || pickable) && <Button onClick={onShowActive}>Show Active models</Button>}
         </div>
       )}
       {(status === 'failed' || status === 'cancelled') && (
         <div style={{ fontSize: 13, color: status === 'failed' ? 'var(--err-ink)' : 'var(--fg-muted)' }}>
-          {`${status === 'failed' ? 'Not installed.' : 'Stopped. Not installed.'} ${_pullWhy(j)}`.trim()}
-          {onRetry && !_PULL_NAME_MISSING.test(String(j.error || '')) && (
+          {/* A failed update leaves the copy that was there. */}
+          {[status === 'cancelled' && 'Stopped.', have ? 'Not updated.' : 'Not installed.',
+            _pullWhy(j), have && 'The copy you had is still installed.'].filter(Boolean).join(' ')}
+          {onRetry && (j.refused || !_PULL_NAME_MISSING.test(String(j.error || ''))) && (
             <div style={{ marginTop: 6 }}><Button onClick={() => onRetry(e.model)}>Try again</Button></div>
           )}
           {j.error && (
@@ -633,7 +640,7 @@ const BoxPullRow = ({ e, installed, roles, onCancel, onDismiss, onShowActive, on
         </div>
       )}
       {status === 'unknown' && (
-        <div style={muted}>This page missed how that ended. It isn't in the Installed list below.</div>
+        <div style={muted}>This page missed how that ended. Check the Installed list below.</div>
       )}
     </div>
   );
@@ -1409,19 +1416,21 @@ const ModelsPanel = () => {
       let next = null;
       const put = (id, e) => { if (!next) next = { ...cur }; next[id] = e; };
       for (const [id, e] of Object.entries(cur)) {
-        if (e.lost || !_pullActive(e.job)) continue;
+        if (!_pullActive(e.job)) continue;
         const j = jobs.find((x) => String(x.id) === id);
         if (j) {
-          if (!e.seen || !_samePull(j, e.job)) put(id, { ...e, job: j, seen: true });
-        } else if (e.seen || Date.now() - e.since > 60000) {
+          // Back after being given up on (an older answer of the list
+          // arrived late): it is followed again.
+          if (e.lost || !e.seen || !_samePull(j, e.job)) put(id, { ...e, job: j, seen: true, lost: false });
+        } else if (!e.lost && (e.seen || Date.now() - e.since > 60000)) {
           put(id, { ...e, lost: true });
         }
       }
       if (catalog && activeData) {
-        const elsewhere = new Set([...catOllama.map((m) => _ollamaKey(m.name)),
-          ...roles.map((r) => _ollamaKey(r.model))]);
+        const elsewhere = new Set([...catOllama.map((m) => _boxKey(m.name)),
+          ...roles.filter((r) => r.model).map((r) => _boxKey(r.model))]);
         for (const j of jobs) {
-          if (_pullActive(j) && !cur[j.id] && !elsewhere.has(_ollamaKey(j.model))) {
+          if (_pullActive(j) && !cur[j.id] && !elsewhere.has(_boxKey(j.model))) {
             put(j.id, { id: j.id, model: j.model, job: j, seen: true, since: Date.now() });
           }
         }
@@ -1429,7 +1438,7 @@ const ModelsPanel = () => {
       return next || cur;
     });
   }, [jobs, catalog, activeData]);
-  const boxList = Object.values(boxPulls).sort((a, b) => b.id - a.id);
+  const boxList = Object.values(boxPulls).sort((a, b) => b.since - a.since);
   const boxEnded = boxList.filter((e) => e.lost || !_pullActive(e.job)).map((e) => e.id).join(',');
   React.useEffect(() => {
     if (!boxEnded) return;
@@ -1441,11 +1450,20 @@ const ModelsPanel = () => {
     // A new try replaces how the last one ended.
     const next = {};
     for (const [id, e] of Object.entries(cur)) {
-      if (_ollamaKey(e.model) !== _ollamaKey(model)) next[id] = e;
+      if (_boxKey(e.model) !== _boxKey(model)) next[id] = e;
     }
     next[job.id] = { id: job.id, model, job, seen: false, since: Date.now() };
     return next;
   });
+  // The server answered with no job: said at the box too, not only in the
+  // toast. Behind a sign-in prompt the prompt is the message, so the name
+  // goes back in the box to press again.
+  const boxRefused = (name, e) => {
+    if (e && (e.authCancelled || e.loginPrompted)) { setPullName((cur) => cur || name); return; }
+    const error = isInternetOffError(e) ? INTERNET_OFF_MESSAGE : apiErrorText(e);
+    trackBoxPull({ id: `refused:${_boxKey(name)}`, model: name, status: 'failed', pct: null,
+                   status_text: null, error, refused: true }, name);
+  };
   const dismissBoxPull = (id) => setBoxPulls((cur) => {
     const next = { ...cur };
     delete next[id];
@@ -1517,7 +1535,7 @@ const ModelsPanel = () => {
       actions: pullable.map((s) => ({
         label: `install ${s.name}`,
         title: `download ${s.name} to this server`,
-        onClick: () => install(s.name),
+        onClick: () => install(s.name, { fromBox: true }),
       })),
     });
   };
@@ -1605,7 +1623,13 @@ const ModelsPanel = () => {
   // The job the server answers with is watched until it ends (above).
   const install = (name, { fromBox = false } = {}) =>
     guard(async () => {
-      const res = await apiPost('/api/models/pull', { model: name });
+      let res;
+      try {
+        res = await apiPost('/api/models/pull', { model: name });
+      } catch (e) {
+        if (fromBox) boxRefused(name, e);
+        throw e;
+      }
       const job = res && res.job;
       if (job && job.id != null) {
         setWatching((w) => ({ ...w, [job.id]: { model: job.model || name, since: Date.now(), seen: false } }));

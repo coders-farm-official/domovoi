@@ -37,7 +37,7 @@ def _job(status: str, **extra) -> dict:
             "error": None, **extra}
 
 
-def _api(*, jobs=None, roles=None, catalog=None, installed=None) -> dict:
+def _api(*, jobs=None, roles=None, catalog=None, installed=None, **extra) -> dict:
     return {
         "GET /api/config": {"bot_name": "Domovoi", "internet_access": ""},
         "GET /api/models/installed": {"installed": [_model(n) for n in installed or []],
@@ -50,8 +50,26 @@ def _api(*, jobs=None, roles=None, catalog=None, installed=None) -> dict:
         "GET /api/models/jobs": {"jobs": jobs or []},
         "POST /api/models/pull": {"job": _job("pending"), "attached": False},
         "POST /api/models/pull/9/cancel": {"cancelled": 9},
+        **extra,
     }
 
+
+# The harness's hooks re-read nothing and its timers never fire: these count
+# the re-reads and hold the 3 s poll so a scenario can run it.
+SPY = r"""
+globalThis.__n = { installed: 0, polls: 0, tick: null };
+const rereadInstalled = () => { __n.installed += 1; return Promise.resolve(); };
+const rereadJobs = () => { __n.polls += 1; return Promise.resolve(); };
+const refreshJobs = () => Promise.resolve();
+const obj = useApiObject;
+useApiObject = (p, o) => (p === '/api/models/installed'
+  ? { ...obj(p, o), refresh: rereadInstalled } : obj(p, o));
+const list = useApiList;
+useApiList = (p, o) => (p === '/api/models/jobs'
+  ? { ...list(p, o), refresh: refreshJobs, reread: rereadJobs } : list(p, o));
+setInterval = (fn, ms) => { if (ms === 3000) __n.tick = fn; return ms; };
+clearInterval = (id) => { if (id === 3000) __n.tick = null; };
+"""
 
 HELPERS = r"""
 const box = (el) => el.type === 'input' && String(el.props.placeholder || '').startsWith('Install');
@@ -87,6 +105,9 @@ PROGRESS_THEN_DONE = HELPERS + JOB + r"""
 const before = row();
 await start();
 const pressed = row();
+const n = h.global('__n');
+if (n.tick) n.tick();
+const polled = n.polls;
 await jobsAre([job('running', { pct: 43, status_text: 'pulling 6a0746a1ec1a' })]);
 const running = row();
 await h.click(button('Cancel'));
@@ -94,12 +115,16 @@ const cancels = posts('/api/models/pull/9/cancel').length;
 await jobsAre([job('running', { status_text: 'verifying sha256 digest' })]);
 const checking = row();
 await installedAre(['%(name)s']);
+const readsBefore = n.installed;
 await jobsAre([job('done', { pct: 100 })]);
 const done = row();
+const reread = n.installed - readsBefore;
+const stillPolling = !!n.tick;
 await jobsAre([]);           // the job list forgot it: the row stays
 const later = row();
 await h.click(button('dismiss %(name)s'));
-return { before, pressed, running, cancels, checking, done, later, dismissed: row() };
+return { before, pressed, running, cancels, checking, done, later, polled, reread, stillPolling,
+  dismissed: row() };
 """ % {"name": NAME}
 
 FAILS = HELPERS + JOB + r"""
@@ -126,6 +151,18 @@ return { gone, there: row() };
 
 ON_LOAD = HELPERS + "return row();"
 
+# An update of a model that is already there, stopped; and a refused POST.
+STOPPED = HELPERS + JOB + r"""
+await start();
+await jobsAre([job('cancelled')]);
+return row();
+"""
+
+REFUSED = HELPERS + r"""
+await start();
+return row();
+"""
+
 USED_BY_ROLE = HELPERS + JOB + r"""
 await start();
 await installedAre(['%(name)s']);
@@ -148,8 +185,11 @@ def results() -> dict:
         "came_back": (_api(jobs=[running]), ON_LOAD),
         "catalog_job": (_api(jobs=[running], catalog=[NAME]), ON_LOAD),
         "role": (_api(roles=[role]), USED_BY_ROLE),
+        "stopped": (_api(installed=[NAME]), STOPPED),
+        "refused": (_api(**{"POST /api/models/pull": {"__error": {
+            "status": 400, "message": "that registry address isn't allowed"}}}), REFUSED),
     }
-    payload = {name: {"files": FILES, "component": "ModelsPanel", "api": api,
+    payload = {name: {"files": FILES, "component": "ModelsPanel", "api": api, "setup": SPY,
                       "script": script} for name, (api, script) in scenarios.items()}
     proc = subprocess.run(
         [node, str(HARNESS), str(REPO_ROOT), json.dumps(payload)],
@@ -182,6 +222,24 @@ def test_a_finished_download_stays_until_dismissed(results) -> None:
         assert "Show Active models" in state["buttons"]
         assert "Cancel" not in state["buttons"]
     assert r["dismissed"]["rows"] == 0
+
+
+def test_the_page_polls_and_rereads_without_events(results) -> None:
+    r = results["progress"]
+    assert r["polled"] == 1
+    assert r["reread"] >= 1 and r["stillPolling"] is False
+
+
+def test_a_stopped_update_does_not_claim_the_model_is_missing(results) -> None:
+    said = _said(results["stopped"])
+    assert "Stopped. Not updated. The copy you had is still installed." in said
+    assert "Not installed" not in said
+
+
+def test_a_refused_install_is_said_at_the_box(results) -> None:
+    said = _said(results["refused"])
+    assert "Not installed. The server didn't start the download." in said
+    assert "that registry address isn't allowed" in said
 
 
 def test_a_failure_is_said_in_plain_words_with_the_rest_behind_details(results) -> None:
