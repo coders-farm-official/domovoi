@@ -372,7 +372,7 @@ async def _old_ask(asker: str, person: int, at: int, *, kind: str = "claim", by:
         "'1234', :h, :prior, :n, now(), 'collected', "
         "TIMESTAMPTZ '2026-01-01' + make_interval(mins => CAST(:at AS INT)), :by, :adm, "
         "CASE WHEN :col THEN TIMESTAMPTZ '2026-01-01' + make_interval(mins => CAST(:at AS INT)) END)",
-        id=f"cr_{asker}_{kind}", k=kind, p=person, a=asker, h="h" if kind == "device_key" else None,
+        id=f"cr_{asker}_{kind}_{at}", k=kind, p=person, a=asker, h="h" if kind == "device_key" else None,
         prior="old" if replaces else None, n="Kid" if kind == "new_person" else None, by=by, adm=admin,
         col=collected, at=at)
 
@@ -381,18 +381,26 @@ async def _old_ask(asker: str, person: int, at: int, *, kind: str = "claim", by:
 _BACKFILL = {
     "sole-ok": True, "sole-no-claim-key": False, "sole-no-device-key": False, "sole-shared": False,
     "sole-rekeyed-by-admin": False, "sole-key-replaced": False,
-    # Sam: the phone said "this is me" (no history); it approved the laptop.
-    "sam-phone": False, "sam-laptop": True, "parents-browser": False, "approved-by-parent": False,
+    # Sam: the phone said "this is me" (no history): the oldest; it approved the laptop.
+    "sam-phone": True, "sam-laptop": True, "parents-browser": False, "approved-by-parent": False,
     "admins-yes": False, "claimed-later": False,
     "rk-phone": False, "rk-second": False,
-    "gone-d": False, "gone-other": False,
+    "gone-d": False, "gone-other": True,
     "adm-first": False, "adm-d": False,
-    "late-first": False, "late-browser": False, "late-d": False,
+    "late-first": True, "late-browser": False, "late-d": False,
     "nok-first": False, "nok-d": False,
     "kid-first": True, "kid-second": True,
     "self-added": True, "self-added-sibling": False,
     "dk-d": False, "scr-d": False, "after-d": False, "timeless-d": False,
     "other-d": True, "early-d": False, "window-added": False,
+    # The oldest sign-in is confirmed only when it can be trusted.
+    "other-first": True, "early-first": False, "dk-first": False, "scr-first": False, "after-first": False,
+    "timeless-first": False, "old-set-first": False, "old-set-second": False,
+    "two-first": True, "two-second": False,
+    # An admin gave the oldest a key BEFORE its latest claim.
+    "kf-first": False, "kf-second": False,
+    # Confirmed by "Someone new" alone: an admin's link hides who is oldest.
+    "new-added": True, "new-admin-set": False,
 }
 
 
@@ -404,7 +412,7 @@ async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     # The admin password is older than every sign-in below (minute 0 is 2026).
     await _run("UPDATE admin_auth SET created_at = TIMESTAMPTZ '2025-01-01'")
     names = ("Ok", "NoClaim", "NoKey", "Wall", "Zed", "Rep", "Sam", "Rk", "Gone", "Away", "Adm", "Late",
-             "NoK", "Kid", "Self", "Dk", "Scr", "After", "Timeless", "Other", "Early", "Window")
+             "NoK", "Kid", "Self", "Dk", "Scr", "After", "Timeless", "Other", "Early", "Window", "OldSet", "Two", "KeyFirst", "New")
     p = await _people(*names)
     for n, dev, extra in (("Ok", "sole-ok", {}), ("NoClaim", "sole-no-claim-key", {"claim_key": False}),
                           ("NoKey", "sole-no-device-key", {"device_key": False}),
@@ -463,6 +471,8 @@ async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     await _old_link("after-first", p["After"], 5)
     await _old_link("after-d", p["After"], 3)
     await _old_ask("after-d", p["After"], 3, by="after-first")
+    # ...and was once added by an admin's yes, so is not trusted as the oldest.
+    await _old_ask("after-d", p["After"], 1, admin=True)
     await pair("Timeless", "timeless-first", "timeless-d", at=2)
     await _old_link("timeless-admin-set", p["Timeless"], None, claim_key=False)
     # An admin's yes for the approver as SOMEONE ELSE doesn't matter.
@@ -475,6 +485,21 @@ async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     await _old_link("window-added", p["Window"], -600_000)
     await _old_ask("window-added", p["Window"], -600_000, kind="new_person", collected=False)
     await _old_link("window-sibling", p["Window"], 2)
+
+    # The oldest is an admin's link (no claim key); two that both said "this
+    # is me" and the younger was never approved.
+    await _old_link("old-set-first", p["OldSet"], 1, claim_key=False)
+    await _old_link("old-set-second", p["OldSet"], 2)
+    await _old_link("two-first", p["Two"], 1)
+    await _old_link("two-second", p["Two"], 2)
+
+    await _old_link("kf-first", p["KeyFirst"], 5)
+    await _old_ask("kf-first", p["KeyFirst"], 1, kind="device_key", admin=True)
+    await _old_link("kf-second", p["KeyFirst"], 6)
+    await _old_ask("kf-second", p["KeyFirst"], 6, by="kf-first")
+    await _old_link("new-added", p["New"], 3)
+    await _old_ask("new-added", p["New"], 3, kind="new_person", admin=True)
+    await _old_link("new-admin-set", p["New"], None, claim_key=False)
 
     sql = MIGRATION.read_text(encoding="utf-8")
     update = sql[sql.index("UPDATE devices d"):sql.index("  END IF;")].rstrip().rstrip(";")

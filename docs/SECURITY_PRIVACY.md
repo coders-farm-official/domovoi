@@ -3695,33 +3695,39 @@ on **any new or replaced device key** (so approving a "lost key" request never
 hands over followed chats). To confirm a device that is linked but not
 confirmed: sign out there, sign in again and ask the person's devices, or an
 admin sets the person again once no other device of theirs is confirmed.
-**Sign-ins that existed at the update** count as confirmed only where the
-history shows the rule holds. The device claimed the person itself or was
-approved (not set by an admin from another device, and with no device key an
-admin placed since), and one of:
+**Sign-ins that existed at the update.** These count as confirmed. Each must
+have been made by the device itself or approved (not set by an admin from
+another device), hold its device key, have had no key placed by an admin since
+it signed in, and not be a shared screen:
 
-* it is the person's only linked device (in a house with an admin password);
-* one of their devices approved it, not through an admin, and that approver is
-  their oldest signed-in device, signed in after the current admin password was
-  set, was never added as that person by an admin's yes, and had no key placed
-  by an admin since;
-* it is the device that asked to add them ("Someone new", after the current
-  admin password was set).
+* the person's only signed-in device (in a house with an admin password);
+* their **oldest** signed-in device, if it signed in after the admin password
+  was set up (first setup, or the last `--reset-admin`; a later password change
+  does not count), was never added as that person by an admin's yes, never had
+  a key placed by an admin, and no device of theirs was linked by an admin from
+  elsewhere (then which is oldest cannot be told);
+* a device that such an oldest one approved (not through an admin);
+* the device that asked to add them ("Someone new", after the admin password
+  was set up).
 
-Everything else starts unconfirmed (for example the first phone of someone with
-two or more devices): it reads and writes as before, and new chats do not
-follow to or from it until it is confirmed again.
+Everyone else confirms again, for example: a second phone that said "this is
+me" without being approved, one an admin set or approved, one an admin gave a
+new key, one approved by a device other than the oldest, and, after
+`--reset-admin`, sign-ins from before it on a person with two or more devices.
+A house with no admin password confirms none. Until then such a device reads
+and writes as before, and new chats do not follow to or from it.
 
-Two accepted limits. An admin's own browser that used "Someone new" to add a
-person counts as that device (there was nothing to show when it was added), and
-so do its approvals. And an admin who linked their own browser as a person
-before that person's own devices signed in, after the admin password was set,
-looks like the person's oldest device: its approvals are trusted. So does such
-a browser linked later, if the person's own first device has since said "this
-is me" again or was removed. The history cannot tell these apart. To close any
-of them, say "this is not me" on that browser, and on any device it approved
-that should not be signed in as that person. Likewise, a device whose first
-key an admin created by registering it left no record, and counts as before.
+Accepted limits, which the history cannot tell apart. A phone or browser that
+signed in as someone **before that person had any device** of their own (an
+admin's browser, or any household device that picked a name nobody held) looks
+like their oldest sign-in: it counts, sees that person's new chats until
+unlinked, and its approvals are trusted. The same goes for an admin's browser
+linked later, if the person's own first device has since said "this is me"
+again or was removed. An admin's browser that used "Someone new" to add a
+person counts as that device (there was nothing to show when it was added). A
+device whose first key an admin created by registering it left no record, and
+counts as before. To close any of these, say "this is not me" on that browser,
+and on any device it approved that should not be signed in as that person.
 
 **A lost or stolen device** that is signed in and confirmed keeps receiving
 that person's new chats until it is unlinked. If you no longer have it, an

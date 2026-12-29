@@ -1052,9 +1052,14 @@ by voice (a chat you start with the mic stays on that device).
   An admin sets it to nobody under
   [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
   If you still have it, press **not me** on it.
-- Just after updating, some places you were already signed in may need
-  confirming again, as above (mostly if you're signed in on more than one).
-  Your chats on them are still there.
+- **Just after updating**, some of your sign-ins may need confirming once, as
+  above. The ones that usually carry over by themselves are your only
+  signed-in phone or browser, or your first one and the ones it said yes to.
+  Ones an admin set up for you, or gave a new key, may not. A house with no
+  admin password confirms none. All your chats are still there.
+- If someone else's phone or browser was signed in as you before any of yours
+  (an admin's, say), it counts as your first one. Unlink it under
+  [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
 
 **How to**
 
