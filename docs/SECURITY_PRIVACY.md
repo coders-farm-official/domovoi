@@ -3718,7 +3718,8 @@ before that person's own devices signed in, after the admin password was set,
 looks like the person's oldest device: its approvals are trusted. So does such
 a browser linked later, if the person's own first device has since said "this
 is me" again or was removed. The history cannot tell these apart. To close any
-of them, say "this is not me" on that browser. Likewise, a device whose first
+of them, say "this is not me" on that browser, and on any device it approved
+that should not be signed in as that person. Likewise, a device whose first
 key an admin created by registering it left no record, and counts as before.
 
 **A lost or stolen device** that is signed in and confirmed keeps receiving
