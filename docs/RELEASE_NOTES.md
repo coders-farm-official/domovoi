@@ -36,8 +36,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   can send about a reply still names it): press and hold a
   message and choose **details** to see it, with why it was used (chat model,
   vision model because pictures were attached, or chosen for this message),
-  when it was sent and how long it is. Errors such as "Pictures need a vision
-  model" say what to do without naming the model. VoiceOver users get
+  when it was sent and how long it is. A reply that failed because a model is
+  missing or short of memory says it in plain words ("Pictures can't be read
+  here yet. An admin can turn this on in Settings → Chat & AI → Models.");
+  only an admin who is signed in on the phone is told which model to install. VoiceOver users get
   **details** and **copy** as actions on each message. Without an admin
   sign-in the chat list now says that signing in as admin shows all chats in
   the house, with a link to sign in, where the switch used to vanish.

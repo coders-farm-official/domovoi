@@ -22,27 +22,91 @@ final class ChatErrorsTests: XCTestCase {
         XCTAssertEqual("the engine is busy", view?.text)
     }
 
-    /// The owner's rule (2026-12-28): a model's name is in a reply's details
-    /// and nowhere else, so the four codes whose server sentence names a model
-    /// are worded without it.
-    func testNoModelErrorNamesTheModel() {
-        let named = [
-            "vision_model_missing": "Pictures need the vision model llava:7b, which isn't installed on this Domovoi.",
-            "model_missing": "The model llama3.2:3b isn't installed on this Domovoi.",
-            "vision_unsupported": "The vision model llama3.2:3b can't read pictures.",
-            "model_memory": "The model llama3.2:3b needs more memory than this Domovoi has free right now.",
-        ]
-        XCTAssertEqual(Set(named.keys), ChatErrors.modelCodes)
-        for (code, said) in named {
-            let view = chatErrorView(error: said, code: code)
+    private let said = [
+        "vision_model_missing": "Pictures need the vision model llava:7b, which isn't installed on this Domovoi.",
+        "model_missing": "The model llama3.2:3b isn't installed on this Domovoi.",
+        "vision_unsupported": "The vision model llama3.2:3b can't read pictures.",
+        "model_memory": "The model llama3.2:3b needs more memory than this Domovoi has free right now.",
+    ]
+
+    /// A member of the household reads plain words, with no model name in
+    /// them, for each of the four codes (the dashboard's `memberErrorText`).
+    func testAMemberReadsNoModelName() {
+        XCTAssertEqual(Set(said.keys), ChatErrors.modelCodes)
+        for (code, server) in said {
+            let view = chatErrorView(error: server, code: code, model: "llava:7b")
             XCTAssertNotNil(view)
-            XCTAssertNotEqual(said, view?.text, "\(code): the app words this one itself")
-            for name in ["llava", "llama", ":7b", ":3b"] {
-                XCTAssertFalse(view?.text.contains(name) ?? true, "\(code) must not name the model")
+            XCTAssertNotEqual(server, view?.text, "\(code): a member reads the app's own plain words")
+            for name in ["llava", "llama", ":7b", ":3b", "vision model", "chat model"] {
+                XCTAssertFalse(view?.text.contains(name) ?? true, "\(code) must not say \(name) to a member")
             }
-            XCTAssertTrue(view?.models ?? false, "\(code): fixed in Settings → Models")
+            XCTAssertTrue(view?.models ?? false, "\(code): fixed in Settings → Chat & AI → Models")
         }
-        XCTAssertEqual(chatErrorView(error: "x", code: "vision_model_missing")?.text, ChatErrors.visionMissingWords)
+    }
+
+    /// The words, exactly as the dashboard's, by code and by what the reply
+    /// was about (a picture or a letter photo, or chat).
+    func testTheMemberWordsAreTheDashboards() {
+        let off = "Pictures can't be read here yet. An admin can turn this on in Settings → Chat & AI → Models."
+        XCTAssertEqual(ChatErrors.picturesOff, off)
+        func text(_ code: String, _ role: String?) -> String? {
+            chatErrorView(error: said[code] ?? "x", code: code, modelRole: role)?.text
+        }
+        XCTAssertEqual(text("vision_model_missing", nil), off)
+        XCTAssertEqual(text("vision_unsupported", "chat"), off)
+        XCTAssertEqual(text("model_missing", "vision"), off)
+        XCTAssertEqual(text("model_missing", "letter"), off)
+        XCTAssertEqual(text("model_missing", "chat"),
+                       "Chat can't answer here yet. An admin can fix this in Settings → Chat & AI → Models.")
+        XCTAssertEqual(text("model_missing", nil),
+                       "Chat can't answer here yet. An admin can fix this in Settings → Chat & AI → Models.")
+        XCTAssertEqual(text("model_memory", "letter"),
+                       "This picture couldn't be read: there isn't enough memory free right now. Try again in a few minutes.")
+        XCTAssertEqual(text("model_memory", "vision"), ChatErrors.pictureMemory)
+        XCTAssertEqual(text("model_memory", "chat"),
+                       "There isn't enough memory free to answer right now. Try again in a few minutes.")
+    }
+
+    /// A signed-in admin, who has to install the model, is told its name: the
+    /// server's own sentence, and for a missing vision model the dashboard's.
+    func testAnAdminIsToldTheModel() {
+        for code in ["model_missing", "vision_unsupported", "model_memory"] {
+            XCTAssertEqual(chatErrorView(error: said[code], code: code, modelRole: "chat", admin: true)?.text, said[code],
+                           "\(code): the server's own sentence")
+        }
+        XCTAssertEqual(
+            chatErrorView(error: "x", code: "vision_model_missing", model: "llava:7b", admin: true)?.text,
+            "Pictures need the vision model llava:7b, which isn't installed on this Domovoi. "
+                + "An admin can install it in Settings → Chat & AI → Models, or pick another vision model there.")
+        XCTAssertEqual(
+            chatErrorView(error: "x", code: "vision_model_missing", model: "  ", admin: true)?.text,
+            "Pictures need a vision model, and none is set on this Domovoi. "
+                + "An admin can pick one in Settings → Chat & AI → Models.")
+        // The same reply, read by a member: plain.
+        XCTAssertEqual(chatErrorView(error: "x", code: "vision_model_missing", model: "llava:7b")?.text,
+                       ChatErrors.picturesOff)
+    }
+
+    /// Where the phone words a picture refusal itself (a reply that arrives
+    /// refused), it follows the same split.
+    func testTheVisionRefusalFollowsTheSameSplit() {
+        XCTAssertEqual(ChatErrors.visionMissingText(model: "llava:7b", admin: false), ChatErrors.picturesOff)
+        XCTAssertTrue(ChatErrors.visionMissingText(model: "llava:7b", admin: true).contains("llava:7b"))
+    }
+
+    /// No hint, picture note or label a member reads says "vision model"
+    /// (the dashboard's 2026-12-28 wording); the one place the phrase may
+    /// appear is the admin's own text.
+    func testNoMemberFacingWordsSayVisionModel() {
+        let memberWords = [
+            ChatStrings.emptyHint, ChatErrors.picturesOff, ChatErrors.pictureMemory, ChatErrors.chatOff,
+            ChatErrors.chatMemory, ChatErrors.visionMissingText(model: "llava:7b", admin: false),
+            AssistantStrings.emptyHintPhone, ChatVideoStrings.guesses,
+        ]
+        for words in memberWords {
+            XCTAssertFalse(words.lowercased().contains("vision model"), words)
+            XCTAssertFalse(words.lowercased().contains("chat model"), words)
+        }
     }
 
     /// An error with **no code** is one the server never made — this phone's

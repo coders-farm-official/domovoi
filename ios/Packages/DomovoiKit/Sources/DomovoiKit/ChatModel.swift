@@ -914,8 +914,12 @@ public final class ChatModel {
     /// reason rather than a code.
     public var visionRefusal: String? {
         guard visionMissing(models.data) else { return nil }
-        return ChatErrors.visionMissingWords
+        return ChatErrors.visionMissingText(model: models.data?.visionModel, admin: adminLive)
     }
+
+    /// An admin is signed in on this phone now: the one reader a model's name
+    /// is told to, outside a reply's details.
+    public var adminLive: Bool { container.admin.signedIn }
 
     private func loadMessages(_ id: Int64, resume: Bool = false) {
         let caller = caller

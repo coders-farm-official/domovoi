@@ -389,3 +389,38 @@ final class ChatFollowCallSiteTests: XCTestCase {
         XCTAssertTrue(view.contains("spokenTurnDone: { [weak chat] in chat?.spokenTurnDone() }"))
     }
 }
+
+/// The core's video failure sentences no longer say "vision model" or "chat
+/// model" (domovoi/chat_video/context.py, 2026-12-28). Nothing on the phone may
+/// match on those sentences: a job's words are shown as the server wrote them,
+/// and the logic goes by `error_code`.
+final class ChatVideoSentencesTests: XCTestCase {
+
+    func testAFailedJobShowsTheServersSentenceWhateverItSays() throws {
+        for said in [
+            "Videos can't be watched here yet. An admin can turn this on in Settings → Chat & AI → Models.",
+            "A summary can't be written here yet. An admin can fix this in Settings → Chat & AI → Models.",
+            "Looking at the pictures needs the vision model, which isn't installed. An admin adds it in Settings.",
+        ] {
+            let json = #"{"id":"j1","state":"failed","error":"\#(said)","error_code":"vision_model_missing"}"#
+            let job = try JSONDecoder().decode(ChatVideoJob.self, from: Data(json.utf8))
+            XCTAssertEqual(job.error, said)
+            XCTAssertEqual(job.errorCode, "vision_model_missing")
+        }
+    }
+
+    func testNoVideoCodeMatchesOnAFailureSentence() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<2 { url.deleteLastPathComponent() }   // …/DomovoiKit/Tests
+        url.deleteLastPathComponent()                       // …/DomovoiKit
+        let sources = url.appendingPathComponent("Sources/DomovoiKit")
+        let files = try FileManager.default.contentsOfDirectory(atPath: sources.path).filter { $0.hasPrefix("ChatVideo") }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let text = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
+            for old in ["needs the vision model", "needs the chat model", "Writing the summary", "Looking at the pictures"] {
+                XCTAssertFalse(text.contains(old), "\(file) matches on the old failure sentence \(old)")
+            }
+        }
+    }
+}
