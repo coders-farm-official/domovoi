@@ -4721,11 +4721,16 @@ END {
 }
 
 # The same figure from nvidia-smi, for before Ollama has ever started.
-# Nothing without an NVIDIA card.
+# Nothing without an NVIDIA card; inside WSL only where the card's libcuda
+# is there (as scripts/linux/gpu-runtime.sh judges it).
 ollama_smi_usable_mib() {
   local smi=nvidia-smi
-  command -v "$smi" >/dev/null 2>&1 || smi=/usr/lib/wsl/lib/nvidia-smi
-  "$smi" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null \
+  if [ "${WSL:-0}" = 1 ]; then
+    [ -e "${ROOT:-}/usr/lib/wsl/lib/libcuda.so.1" ] || return 0
+    command -v "$smi" >/dev/null 2>&1 || smi=/usr/lib/wsl/lib/nvidia-smi
+  fi
+  command -v "$smi" >/dev/null 2>&1 || return 0
+  timeout 30 "$smi" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null \
     | awk -v reserve="$OLLAMA_GPU_RESERVE_MIB" '
 $1 ~ /^[0-9]+$/ { seen = 1; if ($1 > reserve) sum += $1 - reserve }
 END { if (seen) printf "%d\n", sum }' || true

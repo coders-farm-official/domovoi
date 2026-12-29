@@ -1852,21 +1852,19 @@ class RealOllamaClient:
         refused = await asyncio.to_thread(model_place.offline_refusal, "qa", kwargs.get("model"))
         if refused is not None:
             raise OllamaChatError(None, refused, ours=True)
-        reply = await self._send_chat(kwargs)
-        model_fit.note_used(kwargs.get("model"))
-        return reply
-
-    async def _send_chat(self, kwargs: dict[str, Any]) -> Any:
         keep_alive = self._keep_alive_for(kwargs.get("model"))
         if not self._send_keep_alive or keep_alive is None:
-            return await self._client.chat(**kwargs)
-        try:
-            return await self._client.chat(keep_alive=keep_alive, **kwargs)
-        except Exception as e:
-            if not self._looks_like_keep_alive_rejection(e):
-                raise
-            self._disable_keep_alive(e)
-            return await self._client.chat(**kwargs)
+            reply = await self._client.chat(**kwargs)
+        else:
+            try:
+                reply = await self._client.chat(keep_alive=keep_alive, **kwargs)
+            except Exception as e:
+                if not self._looks_like_keep_alive_rejection(e):
+                    raise
+                self._disable_keep_alive(e)
+                reply = await self._client.chat(**kwargs)
+        model_fit.note_used(kwargs.get("model"))
+        return reply
 
     async def _chat_for_route(
         self,
