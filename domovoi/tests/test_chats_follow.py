@@ -397,6 +397,10 @@ _BACKFILL = {
     "other-first": True, "early-first": False, "dk-first": False, "scr-first": False, "after-first": False,
     "timeless-first": False, "old-set-first": False, "old-set-second": False,
     "two-first": True, "two-second": False,
+    # An admin gave the oldest a key BEFORE its latest claim.
+    "kf-first": False, "kf-second": False,
+    # Confirmed by "Someone new" alone: an admin's link hides who is oldest.
+    "new-added": True, "new-admin-set": False,
 }
 
 
@@ -408,7 +412,7 @@ async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     # The admin password is older than every sign-in below (minute 0 is 2026).
     await _run("UPDATE admin_auth SET created_at = TIMESTAMPTZ '2025-01-01'")
     names = ("Ok", "NoClaim", "NoKey", "Wall", "Zed", "Rep", "Sam", "Rk", "Gone", "Away", "Adm", "Late",
-             "NoK", "Kid", "Self", "Dk", "Scr", "After", "Timeless", "Other", "Early", "Window", "OldSet", "Two")
+             "NoK", "Kid", "Self", "Dk", "Scr", "After", "Timeless", "Other", "Early", "Window", "OldSet", "Two", "KeyFirst", "New")
     p = await _people(*names)
     for n, dev, extra in (("Ok", "sole-ok", {}), ("NoClaim", "sole-no-claim-key", {"claim_key": False}),
                           ("NoKey", "sole-no-device-key", {"device_key": False}),
@@ -488,6 +492,14 @@ async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     await _old_link("old-set-second", p["OldSet"], 2)
     await _old_link("two-first", p["Two"], 1)
     await _old_link("two-second", p["Two"], 2)
+
+    await _old_link("kf-first", p["KeyFirst"], 5)
+    await _old_ask("kf-first", p["KeyFirst"], 1, kind="device_key", admin=True)
+    await _old_link("kf-second", p["KeyFirst"], 6)
+    await _old_ask("kf-second", p["KeyFirst"], 6, by="kf-first")
+    await _old_link("new-added", p["New"], 3)
+    await _old_ask("new-added", p["New"], 3, kind="new_person", admin=True)
+    await _old_link("new-admin-set", p["New"], None, claim_key=False)
 
     sql = MIGRATION.read_text(encoding="utf-8")
     update = sql[sql.index("UPDATE devices d"):sql.index("  END IF;")].rstrip().rstrip(";")
