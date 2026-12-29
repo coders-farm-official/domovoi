@@ -3174,6 +3174,11 @@ Friend Houses when it's on, and the last backup. Ask out loud or in the
 chat too: Domovoi answers with that sentence, then offers to go through the
 details. Who sees the problems follows the same setting as Home's rows.
 
+If your graphics card can't hold both voice models at once, some answers
+start slowly. Domovoi fixes what it safely can by itself; if there is
+something left to choose, the house check says so, and an admin finds one
+button for it on [Settings → Chat & AI → Models](#settings/models).
+
 **Try saying**
 
 - "is my house OK"

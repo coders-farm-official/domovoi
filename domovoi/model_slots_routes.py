@@ -32,7 +32,7 @@ from typing import Any, AsyncIterator
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
-from domovoi import model_slots
+from domovoi import model_fit, model_slots
 from domovoi.admin_auth import require_device_read
 
 router = APIRouter()
@@ -114,4 +114,8 @@ async def hold_slot(
 
 @router.get("/v1/admin/model-slots", dependencies=[Depends(require_device_read)])
 async def model_slots_status() -> dict[str, Any]:
-    return model_slots.HEADROOM.status()
+    out = model_slots.HEADROOM.status()
+    # Set while the two voice models don't fit together and there is
+    # something to do about it (domovoi/model_fit.py).
+    out["fit"] = await model_fit.advice()
+    return out

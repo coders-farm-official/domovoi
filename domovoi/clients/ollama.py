@@ -35,7 +35,7 @@ from typing import Any, AsyncIterator, Protocol
 # (web/backend/plugin_host.py), and this module is preloaded there.
 from domovoi.ollama_address import dialled
 from domovoi import model_place
-from domovoi import ai_features, llm_activity, llm_endpoint, model_slots, smart_memory
+from domovoi import ai_features, llm_activity, llm_endpoint, model_fit, model_slots, smart_memory
 from domovoi.clients import openai_compat
 from domovoi.clients.openai_compat import OllamaChatError
 from domovoi.config import normalize_think_setting, settings
@@ -1852,6 +1852,11 @@ class RealOllamaClient:
         refused = await asyncio.to_thread(model_place.offline_refusal, "qa", kwargs.get("model"))
         if refused is not None:
             raise OllamaChatError(None, refused, ours=True)
+        reply = await self._send_chat(kwargs)
+        model_fit.note_used(kwargs.get("model"))
+        return reply
+
+    async def _send_chat(self, kwargs: dict[str, Any]) -> Any:
         keep_alive = self._keep_alive_for(kwargs.get("model"))
         if not self._send_keep_alive or keep_alive is None:
             return await self._client.chat(**kwargs)
@@ -2106,6 +2111,7 @@ class RealOllamaClient:
         loaded = await _ps_or_none(self._url, 2.0)
         if loaded is None:
             return None
+        model_fit.observe(loaded)
         contexts: dict[str, Any] = {}
         for entry in loaded:
             if not isinstance(entry, dict):

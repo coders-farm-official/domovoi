@@ -808,6 +808,17 @@ Settings → System → Health → **This PC** sets):
   both at 4). A check that finds the voice models unloaded can't tell card
   from processor and never lowers the number.
 
+**A card that can't hold both voice models.** The core watches what
+`/api/ps` lists beside the model it used last (`domovoi/model_fit.py`):
+when a voice model used moments ago is gone and the other one sits on the
+card instead, three times over, the two don't fit together. Where
+Automatic restarts Ollama it then goes to 1 at once, and stays there until
+a voice model or a window changes. If that isn't enough (or can't be
+done), the house check and the Models page offer the smaller routing
+model; nothing switches or downloads it by itself. A new install on a card
+too small for the standard router starts with the smaller one, and one
+whose card can't take the windows of several slots starts with fewer.
+
 A new number must come out the same on two checks in a row. Going down,
 the core's own limit drops at once; either way the core then asks a small
 root helper to write the number into Ollama's unit and restart Ollama

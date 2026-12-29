@@ -28,6 +28,9 @@ itself keeps:
 * **memory** — only when there is something to say: Domovoi's AI or
   another part was stopped for want of memory in the last week, or its
   memory use can't be limited here (:mod:`domovoi.memory_limits`).
+* **voice models** — only when there is something to do: the two voice
+  models don't fit on the graphics card together, so they reload on every
+  turn (:mod:`domovoi.model_fit`).
 * **docker names** — only when there is something to say: what
   :func:`domovoi.docker_names.problems` holds (the house's Docker identity
   not known yet and why, a copy of this house found or unclear, Friend
@@ -92,6 +95,7 @@ FIX = {
     "friend_houses": "#settings/friend-houses",
     "backup": "#settings/backup",
     "docker_names": "#settings/health/containers",
+    "voice_models": "#settings/models",
 }
 FIX_LABEL = {
     "server": "about & updates",
@@ -103,6 +107,7 @@ FIX_LABEL = {
     "friend_houses": "Friend Houses",
     "backup": "backup & move",
     "docker_names": "containers",
+    "voice_models": "models",
 }
 
 
@@ -476,6 +481,32 @@ async def check_memory(*, admin: bool, now: float | None = None) -> Check | None
     return None
 
 
+async def check_voice_models(*, admin: bool) -> Check | None:
+    """The two voice models push each other off the graphics card, and there
+    is something to do about it (domovoi/model_fit.py): None otherwise."""
+    from domovoi import model_fit
+
+    found = await model_fit.advice()
+    if found is None:
+        return None
+    label = "voice models"
+    what = "The graphics card can't hold both voice models at once, so some answers start slowly"
+    if found["action"] == "switching":
+        return Check("voice_models", label, INFO,
+                     f"{what}. Domovoi is changing to one answer at a time to fix it.")
+    if not admin:
+        return Check("voice_models", label, WARN, "some answers start slowly; an admin can fix it",
+                     say="Some answers start slowly. An admin can fix it on the Models page.",
+                     problem="some answers start slowly", fix=("", ""))
+    if found["action"] == "one_at_a_time":
+        how = "Set Answers at once to 1 at a time."
+    else:
+        how = "Use the smaller routing model."
+    return Check("voice_models", label, WARN, f"{what}. {how}",
+                 say=f"{what}. An admin can fix it on the Models page.",
+                 problem="some answers start slowly")
+
+
 async def check_unsaved_settings(*, admin: bool) -> Check | None:
     """Off switches that are live but not in domovoi/.env yet
     (domovoi/off_switches.py): None while there are none."""
@@ -635,6 +666,7 @@ async def gather_checks(app: Any, *, admin: bool = False) -> list[Check]:
         _bounded("backup", "last backup", check_backup()),
         _bounded("docker_names", "Domovoi's Docker names", check_docker_names(admin=admin)),
         _bounded("memory_limit", "memory", check_memory(admin=admin)),
+        _bounded("voice_models", "voice models", check_voice_models(admin=admin)),
         _bounded("unsaved_settings", "settings", check_unsaved_settings(admin=admin)),
         _bounded("lost_settings", "settings", check_lost_settings(admin=admin)),
         _bounded("held_copy", "settings", check_held_copy(admin=admin)),

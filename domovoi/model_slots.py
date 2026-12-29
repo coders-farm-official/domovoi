@@ -75,6 +75,10 @@ where Ollama runs:
   check that finds the voice models unloaded can't tell where they live and
   never lowers the number.
 
+When the two voice models are seen pushing each other off the card
+(domovoi/model_fit.py), Auto goes to 1 at once, where the core restarts
+Ollama, and stays there until a voice model or a window changes.
+
 A new number waits for :data:`CONFIRM_CHECKS` checks in a row that agree
 (no flip-flop), and Ollama is restarted at most once every
 :data:`MIN_APPLY_INTERVAL_SEC` (memory running low, or the setting changed
@@ -119,7 +123,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from domovoi import llm_endpoint
-from domovoi import llm_activity, voice_activity
+from domovoi import llm_activity, model_fit, voice_activity
 from domovoi.config import settings
 
 log = logging.getLogger(__name__)
@@ -987,6 +991,14 @@ class Headroom:
         self._apply_task: asyncio.Task | None = None
         self._task: asyncio.Task | None = None
         self._wake = asyncio.Event()
+        #: The models and windows that were seen not to fit (model_fit).
+        self._no_fit: tuple[Any, ...] | None = None
+        self._recheck = False
+
+    def recheck(self) -> None:
+        """Check now (the voice models were just seen not to fit)."""
+        self._recheck = True
+        self._wake.set()
 
     @staticmethod
     def signature() -> tuple[Any, ...]:
@@ -1019,6 +1031,20 @@ class Headroom:
                          "Ollama runs outside Domovoi: its own setting decides how many at once")
         else:
             d = decide(m)
+            if not m.loaded and d.slots > known:
+                from domovoi import smart_memory
+
+                # Nothing loaded says nothing about the card: never raise
+                # on such a check there (it brought back the swapping).
+                if smart_memory.router_on_gpu():
+                    d = Decision(known, "ok", _plural(known))
+        if md == "auto" and known is not None and self.managed:
+            fit_sig = sig[1:5]  # both models and both windows
+            if await model_fit.confirmed():
+                self._no_fit = fit_sig
+            if self._no_fit == fit_sig:
+                d = Decision(1, "models_dont_fit",
+                             "1 at a time: the graphics card can't hold both voice models with more")
         self.decision = d
         self.checked_at = _now_iso()
         if first and known is not None:
@@ -1037,14 +1063,14 @@ class Headroom:
                 self._pending_count += 1
             else:
                 self.pending, self._pending_count = d.slots, 1
-            if changed or d.reason in ("override", "unmanaged") or self._pending_count >= CONFIRM_CHECKS:
+            if changed or d.reason in ("override", "unmanaged", "models_dont_fit") or self._pending_count >= CONFIRM_CHECKS:
                 self.target = d.slots
                 self.pending, self._pending_count = None, 0
         self._sync_capacity()
         now = time.monotonic()
         # Memory running low, or a number set by hand, restarts at once;
         # anything else at most once every MIN_APPLY_INTERVAL_SEC.
-        urgent = (d.reason == "override" or (d.reason == "low_memory" and known is not None
+        urgent = (d.reason in ("override", "models_dont_fit") or (d.reason == "low_memory" and known is not None
                                              and self.target < known))
         spaced = self._last_apply is None or now - self._last_apply >= MIN_APPLY_INTERVAL_SEC
         if (self.managed and known is not None and self.target != known
@@ -1150,6 +1176,7 @@ class Headroom:
             if ok:
                 self.error = None
                 self.applied_at = _now_iso()
+                model_fit.restarted()
                 self._failed.pop(n, None)
             else:
                 self._failed[n] = time.monotonic() + APPLY_BACKOFF_SEC
@@ -1198,8 +1225,8 @@ class Headroom:
 
                 if ai_features.turned_off():
                     pass  # nothing asks the models; Ollama may not even run
-                elif now - last >= CHECK_SEC or self.signature() != self._signature:
-                    last = now
+                elif now - last >= CHECK_SEC or self._recheck or self.signature() != self._signature:
+                    last, self._recheck = now, False
                     await self.check()
             except asyncio.CancelledError:
                 raise

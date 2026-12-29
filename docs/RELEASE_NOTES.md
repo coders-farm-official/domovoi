@@ -9,6 +9,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **"Just a moment, I'm getting ready" before every answer.** <!-- manual: health -->
+  Some houses with a mid-size graphics card (12 GB, say) heard it on nearly
+  every question: the two voice models didn't both fit, so one was loaded
+  again each time. Domovoi now notices, answers one request at a time where
+  that makes them fit, and otherwise offers an admin the smaller routing
+  model on the Models page. A room also says "getting ready" at most once in
+  five minutes. A new install picks its starting settings from the card.
 * **A phone with a lot of calendar events can share them again.** <!-- manual: none (a fix: sharing works as before) -->
   A shared calendar over about 1 MB was refused, and the phone said there
   were too many events to send; the server now takes the 8 MB the phones

@@ -1810,8 +1810,25 @@ resolve_tier() {
     fi
   fi
 }
-tier_tool() { printf '%s' "${M[tier_${TIER_EFF}_tool_model]}"; }
-tier_tool_digest() { printf '%s' "${M[tier_${TIER_EFF}_tool_digest]}"; }
+# Whether this install takes the floor tier's smaller routing model on the
+# standard tier: its NVIDIA card can't hold the standard one beside the Q&A
+# model, so the two would reload on every turn. A new install only (no .env
+# yet, or one this script is still writing), or one that already has it: a
+# house's own model is never switched by a re-run. --tier and an offline
+# kit are left as asked.
+router_small() {
+  local card cur
+  [ "$TIER" = auto ] && [ "$TIER_EFF" = standard ] && ! kit || return 1
+  card=$(ollama_smi_usable_mib)
+  [ -n "$card" ] && [ "$card" -ge "$OLLAMA_GPU_USED_MIN_MIB" ] \
+    && [ "$card" -lt $(( OLLAMA_GPU_VOICE_WEIGHTS_MIB + $(ollama_slot_mib) )) ] || return 1
+  [ ! -f "$CHECKOUT/domovoi/.env" ] || [ -f "$ENV_CREATING" ] && return 0
+  cur=$(dotenv_get OLLAMA_TOOL_MODEL)
+  [ "$cur" = "${M[tier_floor_tool_model]}" ]
+}
+tool_tier() { if router_small; then echo floor; else echo "$TIER_EFF"; fi; }
+tier_tool() { printf '%s' "${M[tier_$(tool_tier)_tool_model]}"; }
+tier_tool_digest() { printf '%s' "${M[tier_$(tool_tier)_tool_digest]}"; }
 tier_qa() { printf '%s' "${M[tier_${TIER_EFF}_qa_model]}"; }
 tier_qa_digest() { printf '%s' "${M[tier_${TIER_EFF}_qa_digest]}"; }
 tier_vision() { printf '%s' "${M[tier_${TIER_EFF}_vision_model]}"; }
@@ -4670,6 +4687,12 @@ OLLAMA_DEFAULT_CTX=8192
 OLLAMA_GPU_WEIGHTS_MIB=9400
 # Kept back on every card, whatever else it runs.
 OLLAMA_GPU_RESERVE_MIB=1536
+# The two voice models' weights as loaded (router, Q&A), without windows:
+# the standard tier's, and the floor tier's smaller router.
+OLLAMA_GPU_VOICE_WEIGHTS_MIB=7400
+OLLAMA_GPU_FLOOR_VOICE_WEIGHTS_MIB=5000
+# A card under this is not counted on: the models run on the processor.
+OLLAMA_GPU_USED_MIN_MIB=4096
 
 # The NVIDIA GPUs' memory, in MiB, that Ollama may count on: each card's
 # total at Ollama's last start this boot less OLLAMA_GPU_RESERVE_MIB,
@@ -4695,6 +4718,17 @@ END {
   for (k in card) sum += card[k]
   printf "%d\n", sum
 }' || true
+}
+
+# The same figure from nvidia-smi, for before Ollama has ever started.
+# Nothing without an NVIDIA card.
+ollama_smi_usable_mib() {
+  local smi=nvidia-smi
+  command -v "$smi" >/dev/null 2>&1 || smi=/usr/lib/wsl/lib/nvidia-smi
+  "$smi" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null \
+    | awk -v reserve="$OLLAMA_GPU_RESERVE_MIB" '
+$1 ~ /^[0-9]+$/ { seen = 1; if ($1 > reserve) sum += $1 - reserve }
+END { if (seen) printf "%d\n", sum }' || true
 }
 
 # A whole number from the manifest or .env, read in base 10 (a leading
@@ -4725,7 +4759,7 @@ ollama_parallel_owned() {
 
 # The OLLAMA_NUM_PARALLEL for this box.
 ollama_parallel() {
-  local n=1 slot gpu had line mem
+  local n=1 slot gpu had line mem card weights
   had=$(sed -n 's/^Environment=OLLAMA_NUM_PARALLEL=\([0-9]*\)$/\1/p' "$UNIT_DIR/ollama.service" 2>/dev/null) || had=""
   if ollama_parallel_owned; then
     # The core's number, as the helper wrote it into the unit.
@@ -4745,6 +4779,14 @@ ollama_parallel() {
     elif [ "$TIER_EFF" = standard ]; then n=2
     fi
     while [ "$n" -gt 1 ] && [ "$mem" -lt $(( line + (n - 1) * slot )) ]; do n=$((n - 1)); done
+    # A card that can't hold both voice models with n windows each: they
+    # would push each other off it on every turn.
+    card=${gpu:-$(ollama_smi_usable_mib)}
+    if [ -n "$card" ] && [ "$card" -ge "$OLLAMA_GPU_USED_MIN_MIB" ]; then
+      weights=$OLLAMA_GPU_VOICE_WEIGHTS_MIB
+      if [ "$(tool_tier)" = floor ]; then weights=$OLLAMA_GPU_FLOOR_VOICE_WEIGHTS_MIB; fi
+      while [ "$n" -gt 1 ] && [ "$card" -lt $(( weights + n * slot )) ]; do n=$((n - 1)); done
+    fi
   fi
   echo "$n"
 }

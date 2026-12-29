@@ -355,6 +355,22 @@ def test_a_check_with_the_models_unloaded_never_lowers():
     assert decide(_m(server_slots=2, cpu_cores=4)).slots == 1
 
 
+async def test_nothing_loaded_never_raises_on_a_graphics_card(helper, monkeypatch):
+    """A check with the voice models unloaded used to go up to 3 by the
+    box's memory and cores, and the card then swapped them on every turn."""
+    from domovoi import smart_memory
+
+    async def fake_apply(self, n):
+        return True
+
+    monkeypatch.setattr(model_slots.Headroom, "apply", fake_apply)
+    monkeypatch.setattr(smart_memory, "router_on_gpu", lambda: True)
+    h = model_slots.HEADROOM
+    for _ in range(3):
+        await h.check(_m(loaded={}, server_slots=1, mem_total_mib=128 * GIB, mem_available_mib=90 * GIB))
+    assert (h.target, h.decision.slots) == (1, 1)
+
+
 def test_cores_are_physical(monkeypatch):
     """Review L4: one slot per 4 PHYSICAL cores: 8 cores, 16 threads → 2."""
     import psutil

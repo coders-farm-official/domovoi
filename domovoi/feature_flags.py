@@ -55,6 +55,10 @@ FLAGS: tuple[Flag, ...] = (
          "GET /api/house-check carries the speech watchdog's timeouts; the open "
          "health answer no longer does.",
          code=(("domovoi/house_check.py", '"speech": _speech_detail()'),)),
+    Flag("voice_models_fit",
+         "GET /api/models/slots carries `fit` (null unless the two voice models "
+         "don't fit on the card together).",
+         code=(("domovoi/model_slots_routes.py", 'out["fit"]'),)),
     # ── Sign-in from outside the home ───────────────────────────────
     Flag("outside_signin",
          "A caller from outside the home network must be paired or signed in; "

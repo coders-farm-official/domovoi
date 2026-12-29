@@ -902,6 +902,34 @@ const ModelSlotsCard = ({ slots, onSet }) => {
   );
 };
 
+/* The two voice models don't fit on the graphics card together (the
+ * `fit` of GET /api/models/slots, domovoi/model_fit.py): said only while it
+ * is happening, with the one thing that can be done about it. */
+const ModelFitCard = ({ fit, pulling, onUse, onDownload, onOneAtATime }) => {
+  if (!fit) return null;
+  const size = fit.download_gb ? ` (about ${fit.download_gb} GB)` : '';
+  return (
+    <Card title="Some answers start slowly">
+      <div className="models-fit" style={{ padding: '10px 14px', fontSize: 13, display: 'flex',
+                                          flexDirection: 'column', gap: 8, alignItems: 'flex-start' }}>
+        <div>The graphics card can’t hold both voice models at once, so Domovoi has to load one again before some answers.</div>
+        {fit.action === 'switching' && (
+          <div>Domovoi is changing to one answer at a time to fix it. It restarts the AI models at a quiet moment.</div>
+        )}
+        {fit.action === 'one_at_a_time' && (
+          <Button type="button" onClick={onOneAtATime}>Answer one at a time</Button>
+        )}
+        {fit.action === 'small_model' && fit.installed && (
+          <Button type="button" onClick={() => onUse(fit.model)}>Use the smaller routing model</Button>
+        )}
+        {fit.action === 'small_model' && !fit.installed && (pulling.has(fit.model)
+          ? <div>Downloading the smaller routing model…</div>
+          : <Button type="button" onClick={() => onDownload(fit.model)}>{`Download a smaller routing model${size}`}</Button>)}
+      </div>
+    </Card>
+  );
+};
+
 /* Which server answers (GET/POST /api/models/endpoint, admins only;
  * domovoi/llm_endpoint.py): this house's Ollama, or another server that
  * speaks the OpenAI API, on this computer, the home network or the
@@ -1504,6 +1532,14 @@ const ModelsPanel = () => {
                            await refreshServer(); await refreshInstalled();
                            refreshActive(); refreshAi();
                          }}/>
+      )}
+      {aiOn && !remote && (
+        <ModelFitCard fit={slotsData && slotsData.fit} pulling={pulling} onDownload={install}
+                      onOneAtATime={() => setSlots('1')}
+                      onUse={async (model) => {
+                        await switchModel({ role: 'tool' }, model);
+                        refreshSlots();
+                      }}/>
       )}
       {aiOn && !remote && <ModelSlotsCard slots={slotsData} onSet={setSlots}/>}
 
