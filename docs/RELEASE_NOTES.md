@@ -9,7 +9,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
-* **iPhone: a fresh install asks for the household token on its own, and says what it is doing** <!-- manual: pair-phone, iphone -->
+* **iPhone: a fresh install asks for the household token on its own, and says what it is doing** <!-- manual: connect -->
   (next iPhone app release). Once the house answers and proves itself, a phone
   with no token goes straight to the pairing screen; nobody has to find the
   "pair" link. Settings → Server and the Home live pill now say "connecting…"

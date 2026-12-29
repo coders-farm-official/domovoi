@@ -71,7 +71,7 @@ public enum ChatStrings {
     public static let noArchivedChats = "no archived chats"
 
     /// The empty list's hint. **iOS-only.** Android's server branch is
-    /// `"start one — attach an image and the vision model reads it"`
+    /// `"start one — attach a picture and it reads it"`
     /// (`ChatHome.kt:181`), and this app has no photo picker: a hint that
     /// sends somebody looking for a paperclip that is not there is the
     /// sentence half of [[no-misleading-controls]], which is the same rule
