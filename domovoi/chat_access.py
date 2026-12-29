@@ -56,6 +56,18 @@ admin                  as owner         read share delete  all             read 
 A device marked a shared screen owns nothing while it is one: its earlier
 private chats read as admin-only until it is unmarked (no row is
 rewritten).
+
+**Chats follow a signed-in person (V133, owner decision 2026-12-28).** A
+text chat made on a device whose sign-in is CONFIRMED records that person
+(``chat_threads.follow_person_id``). Every confirmed, keyed, personal device
+of that person then counts as its owner too (:func:`is_mine`). A sign-in is
+confirmed when ``devices.chats_person_id`` equals ``owner_person_id``; only
+the claim writer (``web/backend/api/devices.py`` ``apply_claim``) sets it,
+and every new device key clears it. An unconfirmed device reads and writes
+exactly what it did before. Chats made before V133, chats nobody signed in
+made, and chats made by voice never follow. Where one of those chats would
+read as admin-only (its device is a shared screen now), its person's other
+confirmed devices still see it: it is theirs, not that screen's.
 """
 
 from __future__ import annotations
@@ -126,6 +138,9 @@ class Viewer:
     #: The person the device is now (``devices.owner_person_id``; None: an
     #: ownerless device). Its private chats are the ones created under it.
     person_id: int | None = None
+    #: The person whose following chats this device shows: ``person_id``
+    #: when its sign-in is confirmed (:func:`device_follow`), else None.
+    follow_person_id: int | None = None
 
     @property
     def keyed(self) -> bool:
@@ -153,6 +168,8 @@ class Thread:
     #: database without V090, where the device alone decides.
     owner_person_id: int | None = None
     person_columns: bool = False
+    #: The person the chat follows (V133; None: it stays on its device).
+    follow_person_id: int | None = None
 
     @property
     def state(self) -> str:
@@ -196,7 +213,7 @@ def refusal_response(exc: ChatAccessRefused) -> Any:
 
 
 _HIDDEN = Refusal(404, "thread_not_found", THREAD_NOT_FOUND)
-NOT_YOURS = Refusal(403, "not_yours", "only the phone or browser that started this chat, or an admin, can do that")
+NOT_YOURS = Refusal(403, "not_yours", "only whoever started this chat, or an admin, can do that")
 ADMIN_READ_ONLY = Refusal(
     403, "admin_read_only",
     "this is another phone or browser's private chat: an admin can read, share or delete it, not write in it",
@@ -205,19 +222,19 @@ ADMIN_REQUIRED = Refusal(403, "admin_required", "only an admin can list every ch
 
 
 def is_mine(viewer: Viewer, thread: Thread) -> bool:
-    """The caller is the thread's owning device (and not, right now, a
-    shared screen), and still the person it was created under (owner
-    decision, 1.5.0: unclaimed, or claimed by someone else, the device
-    sees shared chats only; claimed again by the same person, they come
-    back; an ownerless device's chats are its own while it stays
-    ownerless)."""
-    return (
-        thread.private_columns
-        and viewer.device_id is not None
-        and not viewer.shared_screen
-        and thread.owner_device_id == viewer.device_id
-        and (not thread.person_columns or thread.owner_person_id == viewer.person_id)
-    )
+    """The caller is the thread's owner: its owning device (not, right now,
+    a shared screen) while it is still the person it was created under
+    (owner decision, 1.5.0: unclaimed, or claimed by someone else, the
+    device sees shared chats only; claimed again by the same person, they
+    come back; an ownerless device's chats are its own while it stays
+    ownerless); or a confirmed device of the person the chat follows
+    (V133)."""
+    if not thread.private_columns or viewer.device_id is None or viewer.shared_screen:
+        return False
+    if (thread.owner_device_id == viewer.device_id
+            and (not thread.person_columns or thread.owner_person_id == viewer.person_id)):
+        return True
+    return viewer.follow_person_id is not None and thread.follow_person_id == viewer.follow_person_id
 
 
 def decide(viewer: Viewer, thread: Thread, action: Action) -> Refusal | None:
@@ -256,6 +273,8 @@ def flags(viewer: Viewer, thread: Thread) -> dict[str, Any]:
         "can_delete": can(viewer, thread, Action.DELETE),
         # Visible only because the caller is an admin.
         "admin_view": bool(viewer.admin and not mine and not household_view),
+        # The chat is listed wherever its person is signed in (V133).
+        "follows": bool(thread.private_columns and thread.follow_person_id is not None),
     }
 
 
@@ -316,9 +335,43 @@ async def _column_exists_cached_owner(s: Any) -> bool:
     return _HAS_DEVICE_OWNER
 
 
+_HAS_FOLLOW = False
+
+
+async def has_follow_columns(s: Any) -> bool:
+    """Whether V133's ``devices.chats_person_id`` and
+    ``chat_threads.follow_person_id`` are there (cached once both are).
+    Without them a chat stays on its device, as before."""
+    global _HAS_FOLLOW
+    if not _HAS_FOLLOW:
+        _HAS_FOLLOW = (await _column_exists(s, "devices", "chats_person_id")
+                       and await _column_exists(s, "chat_threads", "follow_person_id"))
+    return _HAS_FOLLOW
+
+
+#: A device row whose sign-in is confirmed: following chats are shown on it
+#: and the chats it makes follow (V133). ``d`` is the devices alias.
+CONFIRMED_SQL = (
+    "d.chats_person_id = d.owner_person_id AND d.device_key_hash IS NOT NULL "
+    "AND NOT COALESCE(d.shared_screen, false)"
+)
+
+
+async def device_follow(s: Any, device_id: str | None) -> int | None:
+    """The person whose following chats ``device_id`` shows, or None."""
+    if not device_id or not await has_follow_columns(s):
+        return None
+    v = (await s.execute(
+        text(f"SELECT d.chats_person_id FROM devices d WHERE d.device_id = :d AND {CONFIRMED_SQL}"),
+        {"d": device_id},
+    )).scalar_one_or_none()
+    return int(v) if v is not None else None
+
+
 def reset_column_cache() -> None:
     """For tests that drop or add the columns."""
-    global _HAS_PRIVATE, _HAS_DEVICE_KEYS, _HAS_THREAD_PERSON, _HAS_DEVICE_OWNER, _HAS_KEY_USED
+    global _HAS_PRIVATE, _HAS_DEVICE_KEYS, _HAS_THREAD_PERSON, _HAS_DEVICE_OWNER, _HAS_KEY_USED, _HAS_FOLLOW
+    _HAS_FOLLOW = False
     _HAS_PRIVATE = False
     _HAS_DEVICE_KEYS = False
     _HAS_THREAD_PERSON = False
@@ -466,7 +519,8 @@ async def viewer_from_request(request: Request, s: Any) -> Viewer:
     if found is None:
         return Viewer(admin=admin)
     return Viewer(device_id=found[0], admin=admin, shared_screen=found[1],
-                  person_id=await device_owner(s, found[0]))
+                  person_id=await device_owner(s, found[0]),
+                  follow_person_id=await device_follow(s, found[0]))
 
 
 async def device_owner(s: Any, device_id: str | None) -> int | None:
@@ -487,7 +541,8 @@ async def viewer_for_device(s: Any, device_id: str, *, admin: bool = False) -> V
         text("SELECT COALESCE(shared_screen, false) FROM devices WHERE device_id = :d"), {"d": device_id},
     )).scalar_one_or_none()
     return Viewer(device_id=device_id, admin=admin, shared_screen=bool(flag),
-                  person_id=await device_owner(s, device_id))
+                  person_id=await device_owner(s, device_id),
+                  follow_person_id=await device_follow(s, device_id))
 
 
 async def chat_viewer(request: Request) -> Viewer:
@@ -548,9 +603,11 @@ async def bridge_viewer(request: Request, viewer: Viewer) -> Viewer:
             )
         ).first()
         owner = await device_owner(s, str(row[0])) if row is not None else None
+        follow = await device_follow(s, str(row[0])) if row is not None else None
     if row is None:
         raise HTTPException(status_code=401, detail="not the web's away bridge")
-    return Viewer(device_id=str(row[0]), admin=viewer.admin, shared_screen=bool(row[1]), person_id=owner)
+    return Viewer(device_id=str(row[0]), admin=viewer.admin, shared_screen=bool(row[1]), person_id=owner,
+                  follow_person_id=follow)
 
 
 #: The enumeration test's marker: a route whose dependencies include a
@@ -579,11 +636,13 @@ VIEWER = _ViewerParam(chat_viewer)
 # ─── One thread ─────────────────────────────────────────────────────────
 
 
-def _thread_columns(private: bool, person: bool = False) -> str:
+def _thread_columns(private: bool, person: bool = False, follow: bool = False) -> str:
     if private:
         return "id, person_id, title, owner_device_id, shared, " + (
-            "owner_person_id" if person else "NULL AS owner_person_id")
-    return "id, person_id, title, NULL AS owner_device_id, TRUE AS shared, NULL AS owner_person_id"
+            "owner_person_id" if person else "NULL AS owner_person_id") + ", " + (
+            "follow_person_id" if follow else "NULL AS follow_person_id")
+    return ("id, person_id, title, NULL AS owner_device_id, TRUE AS shared, NULL AS owner_person_id, "
+            "NULL AS follow_person_id")
 
 
 async def load_thread(s: Any, thread_id: int, *, lock: str | None = None) -> Thread | None:
@@ -591,9 +650,10 @@ async def load_thread(s: Any, thread_id: int, *, lock: str | None = None) -> Thr
     lock clause (``"FOR NO KEY UPDATE"``)."""
     private = await has_private_columns(s)
     person = private and await has_thread_person(s)
+    follow = private and await has_follow_columns(s)
     row = (
         await s.execute(
-            text(f"SELECT {_thread_columns(private, person)} FROM chat_threads WHERE id = :id {lock or ''}"),
+            text(f"SELECT {_thread_columns(private, person, follow)} FROM chat_threads WHERE id = :id {lock or ''}"),
             {"id": int(thread_id)},
         )
     ).first()
@@ -603,6 +663,7 @@ async def load_thread(s: Any, thread_id: int, *, lock: str | None = None) -> Thr
         id=int(row[0]), person_id=row[1], title=row[2], owner_device_id=row[3],
         shared=bool(row[4]), private_columns=private,
         owner_person_id=int(row[5]) if row[5] is not None else None, person_columns=person,
+        follow_person_id=int(row[6]) if row[6] is not None else None,
     )
 
 
@@ -666,11 +727,17 @@ async def visible_sql(s: Any, alias: str, viewer: Viewer, *, scope: str = "mine"
     if viewer.device_id is None or viewer.shared_screen:
         return f"{alias}.shared", {}
     if await has_thread_person(s):
-        # The device AND the person it was created under (V090).
+        # The device AND the person it was created under (V090); a confirmed
+        # device also sees the chats that follow its person (V133). A NULL
+        # follow value matches nothing.
+        follow, params = "", {"ca_dev": viewer.device_id, "ca_person": viewer.person_id}
+        if viewer.follow_person_id is not None and await has_follow_columns(s):
+            follow = f" OR {alias}.follow_person_id = CAST(:ca_follow AS BIGINT)"
+            params["ca_follow"] = viewer.follow_person_id
         return (
             f"({alias}.shared OR ({alias}.owner_device_id = :ca_dev AND "
-            f"{alias}.owner_person_id IS NOT DISTINCT FROM CAST(:ca_person AS BIGINT)))",
-            {"ca_dev": viewer.device_id, "ca_person": viewer.person_id},
+            f"{alias}.owner_person_id IS NOT DISTINCT FROM CAST(:ca_person AS BIGINT)){follow})",
+            params,
         )
     return f"({alias}.shared OR {alias}.owner_device_id = :ca_dev)", {"ca_dev": viewer.device_id}
 
@@ -682,23 +749,31 @@ async def thread_flags_sql(s: Any, alias: str) -> str:
             f"{alias}.owner_person_id AS ca_owner_person, TRUE AS ca_person_cols"
             if await has_thread_person(s) else "NULL::bigint AS ca_owner_person, FALSE AS ca_person_cols"
         )
+        follow = (
+            f"{alias}.follow_person_id AS ca_follow, "
+            if await has_follow_columns(s) else "NULL::bigint AS ca_follow, "
+        )
         return (
+            follow +
             f"{alias}.owner_device_id AS ca_owner, {alias}.shared AS ca_shared, TRUE AS ca_private, "
             f"(SELECT d.name FROM devices d WHERE d.device_id = {alias}.owner_device_id) AS ca_owner_name, "
             + person
         )
-    return ("NULL::text AS ca_owner, TRUE AS ca_shared, FALSE AS ca_private, NULL::text AS ca_owner_name, "
+    return ("NULL::bigint AS ca_follow, "
+            "NULL::text AS ca_owner, TRUE AS ca_shared, FALSE AS ca_private, NULL::text AS ca_owner_name, "
             "NULL::bigint AS ca_owner_person, FALSE AS ca_person_cols")
 
 
 def thread_from_row(r: Any) -> Thread:
     """A :class:`Thread` from a list row carrying :func:`thread_flags_sql`."""
     person = r.get("ca_owner_person")
+    follow = r.get("ca_follow")
     return Thread(
         id=int(r["id"]), owner_device_id=r.get("ca_owner"), shared=bool(r.get("ca_shared", True)),
         private_columns=bool(r.get("ca_private", False)),
         owner_person_id=int(person) if person is not None else None,
         person_columns=bool(r.get("ca_person_cols", False)),
+        follow_person_id=int(follow) if follow is not None else None,
     )
 
 
@@ -773,22 +848,29 @@ def new_thread(viewer: Viewer, shared: bool | None = None) -> tuple[str | None, 
 
 
 async def create_columns(
-    s: Any, owner_device_id: str | None, shared: bool,
+    s: Any, owner_device_id: str | None, shared: bool, *, follow: bool = False,
 ) -> tuple[str, str, dict[str, Any]]:
     """The extra ``(columns, values, params)`` an ``INSERT INTO
     chat_threads`` adds for a new thread's owner and sharing; empty on a
-    database without V086."""
+    database without V086. ``follow`` (V133): the thread is a TEXT chat the
+    device itself starts, so it follows the device's confirmed person. Only
+    the two typed-chat routes pass it: anything made by voice (a "Photos: …"
+    delivery, a letter) never follows."""
     if not await has_private_columns(s):
         return "", "", {}
     if await has_thread_person(s):
         # The person the owning device is NOW (owner decision, 1.5.0): the
         # chat is private to that device while it is still that person's
         # (null: an ownerless device's, visible while it stays ownerless).
-        return (
-            ", owner_device_id, shared, owner_person_id",
-            ", :ca_owner, :ca_shared, (SELECT d.owner_person_id FROM devices d WHERE d.device_id = :ca_owner)",
-            {"ca_owner": owner_device_id, "ca_shared": bool(shared)},
-        )
+        cols = ", owner_device_id, shared, owner_person_id"
+        vals = ", :ca_owner, :ca_shared, (SELECT d.owner_person_id FROM devices d WHERE d.device_id = :ca_owner)"
+        if follow and await has_follow_columns(s):
+            # Read in the INSERT itself: the person the sign-in is confirmed
+            # for now, or NULL.
+            cols += ", follow_person_id"
+            vals += (", (SELECT d.chats_person_id FROM devices d WHERE d.device_id = :ca_owner "
+                     f"AND {CONFIRMED_SQL})")
+        return cols, vals, {"ca_owner": owner_device_id, "ca_shared": bool(shared)}
     return (
         ", owner_device_id, shared",
         ", :ca_owner, :ca_shared",

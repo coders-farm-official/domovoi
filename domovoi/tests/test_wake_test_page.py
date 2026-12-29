@@ -64,7 +64,8 @@ _FAILED = "The test didn't finish. The word is trained and ready."
     ({"has_model": False}, "Not tested. This word's model file is missing from the server.",
      False, False),
     ({"pending": "running"},
-     "Testing the word. This usually takes a few minutes; you can use it already.", False, True),
+     "Testing the word. This usually takes a few minutes, the first one longer; you can use "
+     "it already.", False, True),
     ({"pending": "waiting"},
      "Waiting to test this word. It starts when the trainer is free; you can use it already.",
      False, True),

@@ -1013,18 +1013,48 @@ on the [Plugins](#plugins) page; **Import FCC FM** asks for it.
 ## Chat and help
 
 **Intro:** Type to Domovoi on the dashboard or in the app. A chat on your
-home server is private to the phone or browser that started it, unless
-you share it with the household; a chat on the phone stays on the phone.
-Domovoi asks before anything goes online, and it answers questions about
-itself.
+home server is private to you unless you share it with the household; a
+chat on the phone stays on the phone. Domovoi asks before anything goes
+online, and it answers questions about itself.
 
 ### Chat
 
 Type to Domovoi in [Chat](#chat). A chat on the dashboard runs on your
-home server, with its models. It is private to the phone or browser that
-started it: only that device and the house's admins can see it. The app
+home server, with its models. It is private: the phone or browser that
+started it shows it, the house's admins can see it, and a chat you make
+while signed in also shows everywhere else you're signed in (see below). The app
 also has chats that run on the phone itself, which never leave the phone:
 see [Chat on the phone](#node:phone-chat).
+
+**Chats follow you.** Chats you make while signed in as Sam show up
+wherever you're signed in as Sam. Chats made without signing in stay on
+that device. Signing in here doesn't move older chats. They stay on the
+device where you made them. Only chats you type follow you, not ones made
+by voice (a chat you start with the mic stays on that device).
+
+- A phone or browser shows your chats from elsewhere only once its sign-in
+  is confirmed: there was nothing of yours anywhere else to show (no other
+  phone or browser of yours, no followed chats), one of your confirmed phones
+  or browsers said yes to it, or an admin set it and you had no other
+  confirmed one. The house needs its admin password set first.
+- If a browser says it doesn't show your chats, open your name under People
+  and press **not me** (if the only button is **this is me**, press it
+  first), then **this is me** again, and get a yes from a phone or browser
+  that does show them. If none does, an admin sets it to nobody and then to
+  you again in
+  [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
+- Saying **yes** on the card lets that phone or browser see and write in
+  the chats you make while signed in.
+- Signing out (**this is not me**) hides them at once. On a shared screen
+  they never show. Anyone using a phone or browser you stay signed in on can
+  read them.
+- **Lost or stolen?** It keeps getting your new chats until it is unlinked.
+  An admin sets it to nobody under
+  [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
+  If you still have it, press **not me** on it.
+- Just after updating, some places you were already signed in may need
+  confirming again, as above (mostly if you're signed in on more than one).
+  Your chats on them are still there.
 
 **How to**
 
@@ -1034,7 +1064,8 @@ see [Chat on the phone](#node:phone-chat).
 - Beside each chat: **rename**, **archive** and **delete** (the bin).
   **search chats** is above the list, and **archived** is at its end.
 - **Which model answered:** press the **…** under a reply (or right-click
-  it), then **details**.
+  it), then **details**. It is named only there, with why it was used (for
+  a picture, the vision model).
 - **Share with household** (the chat's header) lets every phone and
   browser in the house read it and add to it. Turn it off and the other
   devices don't see it any more, including anything they wrote in it. Only
@@ -2829,12 +2860,16 @@ are personal.
   On a browser where you're signed in as admin it just happens, "add me"
   included, which is how you make your own profile on a new house). What you
   play on it then counts as your listening, your private
-  chats are yours there, and the player's "listening as" starts at you.
+  chats are yours there, and the player's "listening as" starts at you. New
+  chats you make also show wherever else you're signed in; a yes on the card
+  from your own confirmed phone or browser shows them on the new one.
   Someone who already has a phone or browser presses **ask Sam's
   devices** on the second one: a card asks on Sam's other phones and
   browsers ("A phone wants to be Sam's too … Is it yours?", with a code
   to check) and the first **yes** adds it; an admin can say yes too, or
-  sign in as admin on the new one and pick the name there. A **no** makes it wait an hour. **Someone new?
+  sign in as admin on the new one and pick the name there (if Sam already
+  has a confirmed phone or browser, an admin adding this one doesn't show
+  Sam's chats on it). A **no** makes it wait an hour. **Someone new?
   Welcome!** on Home asks an admin to add a new person by name (signed in as
   admin, it adds them at once); with
   several waiting, an admin can say **no to all** of them at once on

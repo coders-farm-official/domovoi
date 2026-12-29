@@ -713,19 +713,30 @@ async def _write_turn(
             if assistant is None:
                 raise PhoneTurnRefused(409, "this message already has a reply", "already_answered")
             if user_row_id is None:
+                # A chat whose first words were SPOKEN is a voice-made chat:
+                # it stays on the device that started it (V133, owner: only
+                # text chats follow). A chat the person typed or attached
+                # something in first keeps following.
+                unfollow = (
+                    ", follow_person_id = CASE WHEN owner_device_id = :dev AND NOT EXISTS "
+                    "(SELECT 1 FROM chat_messages m WHERE m.thread_id = :t AND m.id < :u) "
+                    "THEN NULL ELSE follow_person_id END"
+                    if source == "voice" and await chat_access.has_follow_columns(s) else ""
+                )
                 await s.execute(
                     text(
-                        """
+                        f"""
                         UPDATE chat_threads
                            SET updated_at = now(),
-                               title = COALESCE(title, :c)
+                               title = COALESCE(title, :c){unfollow}
                          WHERE id = :t
                         """
                     ),
                     # The first five words, as a typed first message is titled
                     # (domovoi/chat_titles.py); the web's title job may then
                     # write a better one.
-                    {"t": thread_id, "c": first_words_title(transcript)},
+                    {"t": thread_id, "c": first_words_title(transcript)}
+                    | ({"dev": device_id, "u": user["id"]} if unfollow else {}),
                 )
             else:
                 await s.execute(text("UPDATE chat_threads SET updated_at = now() WHERE id = :t"),

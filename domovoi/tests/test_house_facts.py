@@ -107,8 +107,7 @@ MATRIX = [
      "Yes. This chat is kept until someone deletes it. " + hf.CHATS_WHO),
     # 1.5.0 private chats: who reads it follows the chat's own state.
     ("keep", R(BASE, device=hf.WEB_CHAT, chat_state="private"),
-     "Yes. This chat is kept until someone deletes it. This chat is private to the phone or browser "
-     "that started it; the house's admins can read it too."),
+     "Yes. This chat is kept until someone deletes it. " + hf.CHAT_PRIVATE),
     ("keep", R(BASE, device=hf.WEB_CHAT, chat_state="shared"),
      "Yes. This chat is kept until someone deletes it. This chat is shared with everyone in the house: "
      "every paired phone and browser can read it."),
@@ -126,9 +125,10 @@ MATRIX = [
      "there. An admin can answer it in Settings → Privacy → Internet."),
     # §9.7 / §15.14 / §9.11 / §15.16
     ("chats", BASE,
-     "A chat on this house's server is private to the phone or browser that started it, and the "
-     "house's admins can read it too. A chat shared with the household can be read on every paired "
-     "phone and browser. A message you send to a friend's house is seen there too, and only that message."),
+     "A chat on this house's server is private: the phone or browser that started it can see it, and so "
+     "can your other signed-in phones and browsers if you made it while signed in. The house's admins "
+     "can read it too. A chat shared with the household can be read on every paired phone and browser. "
+     "A message you send to a friend's house is seen there too, and only that message."),
     ("chats", R(BASE, friend_houses=False, friends=0), hf.CHATS_WHO),
     # §15.15
     ("friend_houses", BASE,
@@ -141,7 +141,8 @@ MATRIX = [
      f"Not entirely: anyone in the room can hear us. I keep the text of what's said for 90 days. {NO_REC}"),
     ("private", R(BASE, device=hf.WEB_CHAT), hf.CHATS_WHO),
     ("private", R(BASE, device=hf.WEB_CHAT, chat_state="private"),
-     "This chat is private to the phone or browser that started it; the house's admins can read it too."),
+     "This chat is private: the phone or browser that started it can see it, and, if it was made while "
+     "you were signed in, so can the other places you're signed in. The house's admins can read it too."),
     ("private", R(BASE, device=hf.WEB_CHAT, chat_state="shared"),
      "This chat is shared with everyone in the house: every paired phone and browser can read it."),
     ("private", R(BASE, device=hf.WEB_CHAT, chat_state="household"), hf.CHAT_SHARED),

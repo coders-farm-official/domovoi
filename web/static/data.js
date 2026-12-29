@@ -2070,7 +2070,10 @@ const DeviceIdentity = (() => {
     if (!row || !('owner_person_id' in row)) return;
     const next = row.owner_person_id != null
       ? { id: Number(row.owner_person_id), name: row.owner_person_name || '',
-          claimedAt: row.owner_claimed_at || null } : null;
+          claimedAt: row.owner_claimed_at || null,
+          // Whether this sign-in is confirmed (chats follow onto it);
+          // absent on a house that doesn't say.
+          chatsFollow: typeof row.chats_follow === 'boolean' ? row.chats_follow : undefined } : null;
     const before = owner();
     // The claim key comes once, in the answer to the claim that made it.
     // A device that is nobody's, or whose person changed without a new key
@@ -2079,7 +2082,8 @@ const DeviceIdentity = (() => {
     else if (!next || (before && before.id !== next.id)) ClaimKey.set(null);
     lastOwner = next;
     try { localStorage.setItem(_houseKey(OWNER_KEY), JSON.stringify(next)); } catch {}
-    if ((before && before.id) !== (next && next.id) || (before && before.name) !== (next && next.name)) {
+    if ((before && before.id) !== (next && next.id) || (before && before.name) !== (next && next.name)
+        || (before && before.chatsFollow) !== (next && next.chatsFollow)) {
       ownerListeners.forEach((fn) => { try { fn(next); } catch {} });
     }
   };
