@@ -432,15 +432,42 @@ public final class AwayChatCopy: @unchecked Sendable {
     /// fills it. A house that doesn't say changes nothing.
     private func personAllows(_ house: String, _ person: AwayListPerson) -> Bool {
         let find = personBox.withLock { $0 }
-        let bound = find(ServerCredentials.normalize(house))
+        let clean = ServerCredentials.normalize(house)
+        let bound = find(clean)
+        let said: String?
         switch person {
         case .absent: return true
-        case .nobody: if bound != nil { forget(); return false }
-        case .id(let id): if bound != String(id) { forget(); return false }
+        case .nobody: said = nil
+        case .id(let id): said = String(id)
         case .mixed: forget(); return false
         }
+        if said != bound {
+            forget()
+            // Whose phone this is, asked again (Android's `onPersonMismatch`
+            // -> `askWhoseAgain`), once for each pair of the house's word and
+            // the person held, so a list that keeps arriving does not ask over
+            // and over.
+            let key = "\(said ?? "-")|\(bound ?? "-")"
+            let first = askedFor.withLock { all -> Bool in
+                if all[clean] == key { return false }
+                all[clean] = key
+                return true
+            }
+            if first, let ask = mismatchBox.withLock({ $0 }) { ask(clean) }
+            return false
+        }
+        askedFor.withLock { _ = $0.removeValue(forKey: clean) }
         return true
     }
+
+    /// Told when the house names another person's chats than the one this
+    /// phone thinks it is (the copy is wiped first): the app asks the house
+    /// whose phone this is again.
+    public func setPersonMismatch(_ f: (@Sendable (String) -> Void)?) {
+        mismatchBox.withLock { $0 = f }
+    }
+    private let mismatchBox = Mutex<(@Sendable (String) -> Void)?>(nil)
+    private let askedFor = Mutex<[String: String]>([:])
 
     /// Replace the open or archived list. `wipesSeen` is ``wipes`` from before the fetch.
     @discardableResult

@@ -327,6 +327,65 @@ final class AwayChatCopyTests: XCTestCase {
         XCTAssertNil(keys.enrolment, "the keys went with it")
     }
 
+    /// The house's `away_off` goodbye over the away link empties the copy; the keys stay (M1).
+    func testTheHouseSayingAwayOffOverTheLinkWipesIt() async throws {
+        let house = FakeAwayHouse { m in
+            m.json["op"] as? String == "away.leave" ? [(.houseBye, 0, #"{"code":"away_off"}"#, false)] : []
+        }
+        let phone = Phone()
+        let keys = AwayKeyStore(items: phone.awayKeychain)
+        let enrolment = await fakeEnrolment(house: house, server: Self.server)
+        XCTAssertTrue(keys.keep(enrolment))
+        let r = rig(phone, link: onlineLink(), keys: keys)
+        r.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(r) { $0.open != nil && $0.chat(5) != nil }
+        r.model.stop()
+        let (m, _) = awayModel(house, keys: keys)
+        m.controller.homeChanged(atHome: false)
+        await m.turnOff()
+        await assertWiped(r, "away_off over the link")
+        XCTAssertNotNil(keys.enrolment, "chat being off at the house is not this phone leaving")
+    }
+
+    /// A status read at home that says `away_off` (a recheck) empties the copy (M1).
+    func testTheHouseSayingAwayOffAtHomeOnARecheckWipesIt() async throws {
+        let house = FakeAwayHouse()
+        let phone = Phone()
+        let keys = AwayKeyStore(items: phone.awayKeychain)
+        let enrolment = await fakeEnrolment(house: house, server: Self.server)
+        XCTAssertTrue(keys.keep(enrolment))
+        let r = rig(phone, link: onlineLink(), keys: keys)
+        r.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(r) { $0.open != nil && $0.chat(5) != nil }
+        r.model.stop()
+        let calls = AwayCalls()
+        calls.answer("GET /api/away/status", #"{"house":"away_off","enrolled":true,"state":null}"#)
+        let (m, _) = awayModel(house, keys: keys, calls: calls)
+        m.controller.homeChanged(atHome: true)
+        await m.checkAtHome(force: true)
+        await assertWiped(r, "away_off on a recheck at home")
+    }
+
+    /// A status that says the house is on leaves the copy alone (M1 must not over-wipe).
+    func testTheHouseSayingOnLeavesTheCopy() async throws {
+        let house = FakeAwayHouse()
+        let phone = Phone()
+        let keys = AwayKeyStore(items: phone.awayKeychain)
+        let enrolment = await fakeEnrolment(house: house, server: Self.server)
+        XCTAssertTrue(keys.keep(enrolment))
+        let r = rig(phone, link: onlineLink(), keys: keys)
+        r.model.open(thread: 5, title: "shopping")
+        _ = await awaitSaved(r) { $0.open != nil && $0.chat(5) != nil }
+        r.model.stop()
+        let calls = AwayCalls()
+        calls.answer("GET /api/away/status", #"{"house":"on","enrolled":true,"state":null}"#)
+        let (m, _) = awayModel(house, keys: keys, calls: calls)
+        m.controller.homeChanged(atHome: true)
+        await m.checkAtHome(force: true)
+        await r.copy.submit { _ in () }.value
+        XCTAssertTrue(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
+    }
+
     /// A removal that fails once leaves the file; the key goes with it unless
     /// a save was made after the wipe. `background` queues the second half, so
     /// a save can come in between.
@@ -838,6 +897,46 @@ final class AwayChatCopyTests: XCTestCase {
         XCTAssertEqual(copy.wipes, wipes + 1, "wiped by the announcement itself")
         XCTAssertFalse(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
         XCTAssertNil(copy.load(Self.server), "A's copy can't be loaded")
+    }
+
+    /// The house names another person's chats than the one this phone holds: the copy is
+    /// wiped and the app is told once to ask whose the phone is (Android's onPersonMismatch) (L4).
+    func testAListForAnotherPersonAsksWhoseThePhoneIsOnce() async throws {
+        let phone = Phone()
+        let copy = AwayChatCopy(dir: phone.dirCopy, sealer: KeychainAwayKeptSealer(items: phone.copyKeychain),
+                                binding: { _ in "b" }, clock: { [phone] in phone.clock })
+        copy.setBoundPerson { _ in "3" }
+        let asked = Locked<[String]>([])
+        copy.setPersonMismatch { house in asked.withLock { $0.append(house) } }
+        let other = ChatThreadList(threads: [Self.chat(5, "a")], person: .id(4))
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, other, wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }, [ServerCredentials.normalize(Self.server)])
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, other, wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }.count, 1, "the same disagreement does not ask again")
+        // The person it is bound to: kept, and a later disagreement asks afresh.
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")], person: .id(3)), wipesSeen: copy.wipes))
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, other, wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }.count, 2)
+        // Nobody named, while a person is held, is a disagreement too; a house that says nothing is not.
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, ChatThreadList(threads: [], person: .nobody), wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }.count, 3)
+        XCTAssertTrue(copy.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")]), wipesSeen: copy.wipes))
+        XCTAssertEqual(asked.withLock { $0 }.count, 3)
+    }
+
+    /// The shell wires that to a fresh registration, which is how it hears whose the phone is.
+    func testTheShellRegistersAgainWhenTheHouseNamesAnotherPerson() async throws {
+        let (shell, _, _, copy) = shellWithCopy(person: 3)
+        let registered = Locked(0)
+        StubURLProtocol.dispatch { request in
+            if request.httpMethod == "POST", request.url?.path == "/api/devices/register" { registered.withLock { $0 += 1 } }
+            return .json("{}")
+        }
+        _ = shell
+        let other = ChatThreadList(threads: [Self.chat(5, "a")], person: .id(4))
+        XCTAssertFalse(copy.saveList(Self.server, archived: false, other, wipesSeen: copy.wipes))
+        let did = await awayEventually(5) { registered.withLock { $0 } >= 1 }
+        XCTAssertTrue(did, "the phone asked the house whose it is")
     }
 
     func testAnExplicitNullOwnerAnnouncementWipesToo() async throws {

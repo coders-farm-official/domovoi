@@ -324,6 +324,12 @@ public final class AwayKeyStore: @unchecked Sendable {
     /// saved chat copy goes with them).
     public var keysRemoved: (@Sendable () -> Void)?
 
+    /// Told when the house says away chat is turned off there (its goodbye
+    /// `away_off`, or a status read that says so), with the keys staying. The
+    /// app wires it to the saved chat copy, which goes: with chat off at the
+    /// house, what was kept on the phone is not for anyone to read.
+    public var houseAwayOff: (@Sendable (String) -> Void)?
+
     /// Wipe the keys, whatever server they are for.
     /// False when the Keychain kept them (R7F-IOS-ID-5): the app reads none
     /// either way, and a person's own wipe says so.
