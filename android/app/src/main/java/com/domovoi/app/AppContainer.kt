@@ -131,6 +131,7 @@ class AppContainer(context: Context) {
             prefs.awayEnrolmentFor(server)?.let { com.domovoi.app.away.AwayChatCopy.enrolmentTag(it, prefs.deviceOwnerFor(server)?.id) }
         },
         log = { Log.w("AwayChats", it) },
+        person = { prefs.deviceOwnerFor(it)?.id },
     )
 
     /** Admin on this phone (net/AdminSession.kt): the password signs in, the

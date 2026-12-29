@@ -91,6 +91,8 @@ class AwayChatCopy(
     /** Runs a wipe's file work off the caller's thread (the app: IO). */
     private val background: ((() -> Unit) -> Unit) = { work -> ioScope.launch { work() } },
     private val deleter: (File) -> Boolean = File::delete,
+    /** The signed-in person bound to the copy of a server address now (null: nobody). */
+    private val person: (String) -> Long? = { null },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val wiped = ConcurrentHashMap<String, Int>()
@@ -133,6 +135,31 @@ class AwayChatCopy(
         // A wipe that landed while the copy was being opened: nothing is written after it.
         if (wipesSeen != null && wipes(clean) != wipesSeen) return false
         return write(clean, tag, CopyDoc(clean, tag, now, kept, fit(kept, old)), wipesSeen)
+    }
+
+    /**
+     * A complete list read, with whose chats the house says they are. When it
+     * names a person (or nobody) other than the one the copy is bound to, or
+     * its pages disagree, the copy is wiped first and nothing of this read is
+     * kept: nothing of the old copy may show after this answer. A house that
+     * doesn't say ([AwayListPerson.Absent]) changes nothing: this is [saveList].
+     */
+    fun saveListRead(house: String, list: AwayChatList, wipesSeen: Int? = null): Boolean {
+        val clean = ServerCredentials.normalize(house)
+        val said = when (val p = list.person) {
+            AwayListPerson.Absent -> return saveList(house, list.threads, wipesSeen)
+            AwayListPerson.Nobody -> null
+            is AwayListPerson.Person -> p.id
+            AwayListPerson.Mixed -> {
+                forget(clean)
+                return false
+            }
+        }
+        if (said != person(clean)) {
+            forget(clean)
+            return false
+        }
+        return saveList(house, list.threads, wipesSeen)
     }
 
     /** The newest messages of [chatId], read over the away link: replace that

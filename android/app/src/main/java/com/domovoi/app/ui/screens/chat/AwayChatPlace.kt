@@ -76,6 +76,8 @@ import com.domovoi.app.AppContainer
 import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.away.AwayCarrier
+import com.domovoi.app.away.AwayChatList
+import com.domovoi.app.away.AwayListPerson
 import com.domovoi.app.away.AwayDropped
 import com.domovoi.app.away.AwayLink
 import com.domovoi.app.away.KeptMessage
@@ -231,15 +233,16 @@ internal fun rememberAwayChatPlace(): ChatPlace {
         }
         try {
             val wipesSeen = app.awayChats.wipes(houseKey)
-            val open = session.client.listAll(archived = false)
-            val archived = session.client.listAll(archived = true)
-            val all = open + archived
+            val open = session.client.listPages(archived = false)
+            val archived = session.client.listPages(archived = true)
+            val all = open.threads + archived.threads
+            val read = AwayChatList(all, AwayListPerson.merge(open.person, archived.person))
             threads = all.mapNotNull { runCatching { DomovoiJson.decodeFromJsonElement(ThreadRow.serializer(), it) }.getOrNull() }
             loaded = true
             live = true
             savedAt = null
             // Replaces the copy (never after a wipe, never without an enrolment).
-            withContext(Dispatchers.IO) { runCatching { app.awayChats.saveList(houseKey, all, wipesSeen) } }
+            withContext(Dispatchers.IO) { runCatching { app.awayChats.saveListRead(houseKey, read, wipesSeen) } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

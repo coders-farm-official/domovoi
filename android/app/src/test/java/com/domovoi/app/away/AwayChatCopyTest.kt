@@ -459,4 +459,77 @@ class AwayChatCopyTest {
         assertEquals(clock, c.read(house)!!.savedAt)
         assertTrue(c.read(house)!!.savedAt < saved)
     }
+
+    // ---- whose chats the list says they are (person_id) ----
+
+    private fun page(person: String?, vararg ids: Long, next: String? = null) = Json.parseToJsonElement(
+        """{"threads":[${ids.joinToString(",") { thread(it).toString() }}],"next":${if (next == null) "null" else "\"$next\""}""" +
+            (if (person == null) "" else ""","person_id":$person""") + "}",
+    ) as JsonObject
+
+    private fun fetched(person: AwayListPerson, vararg ids: Long) = AwayChatList(ids.map { thread(it) }, person)
+
+    private fun personCopy(bound: Long?) =
+        AwayChatCopy(dir, sealer, { tags[it] }, { clock }, { logs += it }, background = { it() }, person = { bound })
+
+    @Test fun aListForTheSamePersonIsKeptAndReplacesTheOldOne() {
+        val c = personCopy(5)
+        assertTrue(c.saveListRead(house, fetched(AwayListPerson.Person(5), 7, 8)))
+        assertTrue(c.saveListRead(house, fetched(AwayListPerson.Person(5), 9)))
+        assertEquals(1, c.read(house)!!.threads.size)   // replaced, not merged
+    }
+
+    @Test fun aListForAnotherPersonWipesTheCopyBeforeSavingAnything() {
+        val c = personCopy(5)
+        c.saveList(house, listOf(thread(7)))
+        c.saveHistory(house, 7, listOf(message(1, "mine")))
+        assertFalse(c.saveListRead(house, fetched(AwayListPerson.Person(6), 9)))
+        assertNull(c.read(house))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun aNullPersonWhileOneIsBoundIsAChange() {
+        val c = personCopy(5)
+        c.saveList(house, listOf(thread(7)))
+        assertFalse(c.saveListRead(house, fetched(AwayListPerson.Nobody, 7)))
+        assertNull(c.read(house))
+    }
+
+    @Test fun aPersonWhileNobodyIsBoundIsAChangeToo() {
+        val c = personCopy(null)
+        c.saveList(house, listOf(thread(7)))
+        assertFalse(c.saveListRead(house, fetched(AwayListPerson.Person(5), 7)))
+        assertNull(c.read(house))
+        // Nobody and nobody agree.
+        assertTrue(c.saveListRead(house, fetched(AwayListPerson.Nobody, 7)))
+        assertNotNull(c.read(house))
+    }
+
+    @Test fun anOlderHouseThatSaysNothingChangesNothing() {
+        val c = personCopy(5)
+        c.saveList(house, listOf(thread(7)))
+        assertTrue(c.saveListRead(house, fetched(AwayListPerson.Absent, 7, 8)))
+        assertEquals(2, c.read(house)!!.threads.size)
+    }
+
+    @Test fun pagesThatDoNotAgreeCountAsAChangeAndKeepNothing() {
+        // The field on one page only, or two different people: the read can't be trusted to be one person's.
+        val onePageOnly = AwayListPerson.merge(AwayListPerson.of(page("5", 1, next = "c")), AwayListPerson.of(page(null, 2)))
+        val twoPeople = AwayListPerson.merge(AwayListPerson.of(page("5", 1, next = "c")), AwayListPerson.of(page("6", 2)))
+        assertEquals(AwayListPerson.Mixed, onePageOnly)
+        assertEquals(AwayListPerson.Mixed, twoPeople)
+        val c = personCopy(5)
+        c.saveList(house, listOf(thread(7)))
+        assertFalse(c.saveListRead(house, fetched(onePageOnly, 7)))
+        assertNull(c.read(house))
+    }
+
+    @Test fun thePersonIsReadFromThePage() {
+        assertEquals(AwayListPerson.Absent, AwayListPerson.of(page(null, 1)))
+        assertEquals(AwayListPerson.Nobody, AwayListPerson.of(page("null", 1)))
+        assertEquals(AwayListPerson.Person(12), AwayListPerson.of(page("12", 1)))
+        assertEquals(AwayListPerson.Mixed, AwayListPerson.of(page("\"x\"", 1)))
+        assertEquals(AwayListPerson.Person(5), AwayListPerson.merge(AwayListPerson.Person(5), AwayListPerson.Person(5)))
+        assertEquals(AwayListPerson.Absent, AwayListPerson.merge(AwayListPerson.Absent, AwayListPerson.Absent))
+    }
 }
