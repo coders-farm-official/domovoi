@@ -210,6 +210,21 @@ def record_test(slug: str, report: dict[str, Any]) -> bool:
         return True
 
 
+def trained_with_split(slug: str) -> bool:
+    """Blocking. The model of ``slug`` as it is now was trained by a trainer
+    that records what it held back (``<slug>.split``, written by the
+    trainer's entrypoint)."""
+    digest = model_sha256(slug)
+    if digest is None:
+        return False
+    try:
+        with open(models_dir() / f"{slug}.split", "rb") as f:
+            data = json.loads(f.read(4096))
+        return data["model_sha256"] == digest
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def read_test(slug: str) -> tuple[dict | None, str | None]:
     """Blocking. (the report, how the last run stands) for the model file
     of ``slug`` as it is now; (None, None) when it was never tested."""

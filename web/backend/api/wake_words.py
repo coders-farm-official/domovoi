@@ -1015,6 +1015,45 @@ async def score_wake_word(wake_word_id: int, request: Request):
     return bridge_response(status, payload)
 
 
+# ── the wake-word test ──────────────────────────────────────────────────
+# The core runs it and owns what it found (domovoi/wake_test.py); these
+# proxy /v1/admin/wake/test/*, at the trainer's own tiers.
+
+@router.get("/{wake_word_id}/test", dependencies=[Depends(require_admin_read)])
+async def wake_word_test(
+    wake_word_id: int, request: Request,
+    sensitivity: float | None = Query(None, ge=0.0, le=1.0),
+):
+    """A word's test: its state and words, the buttons that can work, and
+    the figures at its wake sensitivity (``at``: at ``sensitivity`` too)."""
+    query = "" if sensitivity is None else f"?sensitivity={sensitivity:.2f}"
+    status, payload = await get_admin(
+        f"/v1/admin/wake/test/{wake_word_id}{query}", timeout=60.0,
+        headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
+@router.post("/{wake_word_id}/test", dependencies=[Depends(require_admin_mutation)])
+async def wake_word_test_start(wake_word_id: int, request: Request):
+    """"Test this word". 409 with the reason when it can't."""
+    status, payload = await post_admin(
+        f"/v1/admin/wake/test/{wake_word_id}", {}, timeout=60.0,
+        headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
+@router.post("/{wake_word_id}/test/stop", dependencies=[Depends(require_admin_mutation)])
+async def wake_word_test_stop(wake_word_id: int, request: Request):
+    """Stop a word's test."""
+    status, payload = await post_admin(
+        f"/v1/admin/wake/test/{wake_word_id}/stop", {}, timeout=60.0,
+        headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
 @router.get(
     "/{wake_word_id}/export",
     # Admin READ: the dashboard cookie or the Bearer (a download).

@@ -246,9 +246,10 @@ _ROWS = (
     ("music_some", "Music (some)", lambda c, echo: c["noise"] == "music" and c["snr_db"] == 10),
     ("music_loud", "Music (loud)", lambda c, echo: c["noise"] == "music" and c["snr_db"] == 0),
     ("talk", "Other talk, like a TV", lambda c, echo: c["noise"] == "talk"),
-    ("slow", "Slow speech", lambda c, echo: c["speed"] == 0.75),
+    # "speed" is the generator's length scale: how long it takes to say.
+    ("slow", "Slow speech", lambda c, echo: c["speed"] == 1.25),
     ("normal_speed", "Normal speech", lambda c, echo: c["speed"] == 1.0),
-    ("fast", "Fast speech", lambda c, echo: c["speed"] == 1.25),
+    ("fast", "Fast speech", lambda c, echo: c["speed"] == 0.75),
     ("echo", "Room echo", lambda c, echo: echo),
     ("no_echo", "No echo", lambda c, echo: not echo),
 )
@@ -321,3 +322,162 @@ def verdict(headline: dict, rows: dict, false_wakes: dict | None) -> str:
     if quiet >= 0.90 and women >= 0.85 and men >= 0.85 and (rate is None or rate <= 0.5):
         return "works"
     return "most"
+
+
+# ── what the Wake words page shows ────────────────────────────────────────
+
+VERDICT_TEXT = {
+    "false_wakes": "Wakes by mistake too often. Try a higher wake sensitivity.",
+    "weak_women": "Weak for women's voices.",
+    "weak_men": "Weak for men's voices.",
+    "weak": "Weak: it often misses the word, even in a quiet room.",
+    "weak_in_noise": "Good in a quiet room. Weak when there is noise or music.",
+    "works": "Works well for the computer voices.",
+    "most": "Works for most of the computer voices, not all.",
+}
+NOT_TESTED = "Not tested."
+TRAINING_OFF = "Not tested. Turn on wake-word training above to test it."
+TRAINING_REFUSED = "Not tested. Wake-word training can't be turned on here: "
+SETTING_UP = "Not tested. The trainer is being set up; you can test when it's done."
+UPDATING = "Not tested. The trainer is being updated; you can test when it's done."
+NO_DOCKER = "Not tested. Docker isn't answering on this server, so words can't be tested."
+NO_TRAINER = "Not tested. The trainer isn't installed on this server."
+OLD_TRAINER = "Not tested. The trainer on this server can't test words yet."
+OLD_TRAINER_OFFLINE = ("Not tested. The trainer on this server needs an update to test words, "
+                       "and internet access is turned off.")
+NO_MODEL = "Not tested. This word's model file is missing from the server."
+TESTING = "Testing the word. This usually takes a few minutes; you can use it already."
+TESTING_BEFORE_TRAINING = ("The last model is still being tested. Training waits until the "
+                           "test ends.")
+WAITING = "Waiting to test this word. It starts when the trainer is free; you can use it already."
+EARLIER = "The figures shown are from an earlier test."
+DID_NOT_FINISH = "The test didn't finish. The word is trained and ready."
+NO_IMPORTED = "No test results came with this file."
+ADULTS = ("These are computer voices of adults. No children or accents are tested. "
+          "Real people in your rooms can differ")
+SCORE_CLIPS = "; Score clips shows how it does on your own recordings"
+PARTLY_HEARD = ("Some of these voices were partly heard in training, so this may read better "
+                "than it is.")
+TRAIN_AGAIN = " Train again for a fairer test."
+
+
+def next_step(verdict_key: str, *, synthetic_only: bool, can_train: bool, can_record: bool,
+              selected: int, min_clips: int) -> str | None:
+    """What to do about a weak result: only what can be done now.
+    ``can_record``: a connected room can record clips. ``selected``: the
+    word's clips picked for training."""
+    if verdict_key not in ("weak_women", "weak_men", "weak") or not can_train:
+        return None
+    later = "" if can_record else "No room can record right now. When one can, "
+    if synthetic_only:
+        step = "make a second word with this phrase and record the people it misses."
+        return (later or "To help it, ") + step
+    if not can_record:
+        return later + "record the people it misses, then train again."
+    need = min_clips - selected
+    if need > 0:
+        return (f"Training needs {need} more selected clips. Record them from the people it "
+                "misses, then train again.")
+    return "Record a few clips from the people it misses, then train again."
+
+
+def result_view(report: dict, *, threshold: float, sensitivity: float | None,
+                synthetic_only: bool, can_train: bool, has_score: bool, can_record: bool,
+                selected: int, min_clips: int, retrain_holds_out: bool) -> dict:
+    """The figures at today's sensitivity, with the words that go with them.
+    ``sensitivity``: another one asked about ("At 0.60 it would be").
+    ``retrain_holds_out``: training this word again would keep the test
+    voices out of it."""
+    now = summarize(report, threshold)
+    notes = [ADULTS + (SCORE_CLIPS if has_score else "") + "."]
+    if not report["held_out"]["voices"]:
+        # "Train again" as it stands: enough clips are selected already.
+        possible = can_train and (synthetic_only or selected >= min_clips)
+        notes.append(PARTLY_HEARD + (TRAIN_AGAIN if possible and retrain_holds_out else ""))
+    if percent(report["gate"]["threshold"]) != percent(threshold):
+        notes.append(f"Figures shown at today's wake sensitivity, {now['sensitivity']:.2f}.")
+    return {
+        **now,
+        "verdict_text": VERDICT_TEXT[now["verdict"]],
+        "next_step": next_step(now["verdict"], synthetic_only=synthetic_only,
+                               can_train=can_train, can_record=can_record,
+                               selected=selected, min_clips=min_clips),
+        "notes": notes,
+        "held_out_voices": report["held_out"]["voices"],
+        "tested_at": report["tested_at"],
+        "at": None if sensitivity is None or percent(sensitivity) == percent(threshold)
+        else summarize(report, sensitivity),
+    }
+
+
+def why_not_testable(*, trainer_on: bool, refusals: list[str], setting_up: bool,
+                     updating: bool, image: str | None, internet_off: bool,
+                     has_model: bool) -> str | None:
+    """Why this word can't be tested right now, as the sentence to show;
+    None when it can. ``image``: "yes", "old" (from before the test),
+    "missing" or "no_docker". ``refusals``: the trainer card's reasons it
+    has no "Turn on" button."""
+    if not has_model:                 # nothing else would help
+        return NO_MODEL
+    if not trainer_on:
+        if setting_up:
+            return SETTING_UP
+        if refusals:
+            return TRAINING_REFUSED + refusals[0]
+        return TRAINING_OFF
+    if image != "yes":
+        if image == "no_docker":
+            return NO_DOCKER
+        if setting_up:
+            return SETTING_UP
+        if updating:
+            return UPDATING
+        if image == "missing":
+            return NO_TRAINER
+        return OLD_TRAINER_OFFLINE if internet_off else OLD_TRAINER
+    return None
+
+
+def page_view(*, status: str, report: dict | None, run_state: str | None, pending: str | None,
+              imported: bool, supported: bool, trainer_on: bool, refusals: list[str],
+              setting_up: bool, updating: bool, image: str | None, internet_off: bool,
+              has_model: bool, **result_args: Any) -> dict:
+    """One word's test block: ``shown``; ``message`` (the state's words);
+    ``can_test`` / ``can_stop`` (a button only where it can work); ``result``.
+
+    ``supported``: this server can train and test at all. ``pending``:
+    "running", "waiting" or None. The rest: :func:`why_not_testable`."""
+    view = {"shown": False, "message": None, "can_test": False, "can_stop": False,
+            "test_again": False, "poll": False, "result": None}
+    # "Train again" while a test runs: the training waits, so Stop stays.
+    if status == "training" and pending == "running":
+        return {**view, "shown": True, "can_stop": True, "poll": True,
+                "message": TESTING_BEFORE_TRAINING}
+    if status != "ready":
+        return view
+    if imported:
+        return {**view, "shown": True, "message": NO_IMPORTED}
+    if report is not None:
+        view["result"] = result_view(report, **result_args)
+    # A waiting test never starts while training is off.
+    if pending == "running" or (pending == "waiting" and trainer_on):
+        return {**view, "shown": True, "can_stop": True, "poll": True,
+                "message": WAITING if pending == "waiting" else TESTING}
+    why = why_not_testable(trainer_on=trainer_on, refusals=refusals, setting_up=setting_up,
+                           updating=updating, image=image, internet_off=internet_off,
+                           has_model=has_model)
+    able = supported and why is None
+    # "running" or "waiting" with nothing pending: the server restarted.
+    unfinished = run_state in ("running", "waiting", "failed", "timed_out", "stopped")
+    if unfinished:
+        if view["result"] is not None:
+            view["result"]["notes"].append(EARLIER)
+        return {**view, "shown": True, "message": DID_NOT_FINISH, "can_test": able,
+                "test_again": True, "poll": why in (SETTING_UP, UPDATING)}
+    if report is not None:
+        return {**view, "shown": True}
+    if not supported:
+        return view
+    # Nothing announces the end of a setup or a rebuild: the page asks again.
+    return {**view, "shown": True, "message": why or NOT_TESTED, "can_test": able,
+            "poll": why in (SETTING_UP, UPDATING)}

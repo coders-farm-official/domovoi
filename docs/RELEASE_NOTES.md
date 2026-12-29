@@ -9,13 +9,23 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A new wake word now comes with a test result.** <!-- manual: wake-word -->
+  Where this server trains words: after training, Domovoi has computer voices it kept out of training say the
+  word, and the word's row on Settings → Voice → Wake words shows how many woke
+  it, women's and men's apart, in a quiet room and with noise or music, with a
+  plain verdict. A word you trained here before gets **Test this word**. These are
+  computer voices of adults, not real people: children and accents aren't
+  tested, and false wakes aren't measured yet. The test adds a few minutes and
+  the word works while it runs. The trainer needs rebuilding for this (updates
+  do it where Domovoi manages the trainer and internet access is on), and the
+  next training of each word speaks its practice clips again, so it takes as
+  long as a first one.
 * **Your chats follow you.** <!-- manual: chat -->
   A new chat you type while signed in as yourself now shows wherever else you're
   signed in, on your phone and in the browser. Older chats, chats made without
   signing in and ones made by voice stay where they are. Your first
   phone or browser, and the ones it said yes to, usually carry over; others
   you're signed in on may need confirming once.
-
 * **A stalled disk is waited out instead of restarted into.** <!-- manual: restart -->
   When the server's disk is so busy that Domovoi stops answering, it now waits
   for the disk, usually up to about three minutes, before restarting itself (a

@@ -210,6 +210,11 @@ def request_test(wake_word_id: int) -> None:
         _TEST_QUEUE.append(wake_word_id)
 
 
+def drop_waiting_tests() -> None:
+    """Training was turned off: nothing will run them."""
+    _TEST_QUEUE.clear()
+
+
 def request_stop_test(wake_word_id: int) -> bool:
     """Stop the test of this word, running or waiting."""
     if wake_word_id in _TEST_QUEUE:
@@ -1022,7 +1027,7 @@ class WakeWordTrainer(Worker):
         argv = wake_trainer_setup.test_argv(
             cmd_template, slug=slug, phrase=row["phrase"],
             models=str(Path(settings.wake_models_dir)), out=str(out_dir))
-        if argv is None or not await asyncio.to_thread(wake_trainer_setup.image_can_test):
+        if argv is None or await asyncio.to_thread(wake_trainer_setup.image_test_state) != "yes":
             return                      # this server can't test: nothing to report
         if await asyncio.to_thread(wake_model_card.imported, slug) is not None:
             return                      # added from a file: never run here

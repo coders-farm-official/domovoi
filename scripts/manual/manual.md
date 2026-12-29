@@ -2761,6 +2761,14 @@ listens.
   starts over.
 - A trained word can record more: its row counts the new clips, and
   **Train again** uses them. The rooms keep the current model until then.
+- **Test results** (on a ready word): after training, computer voices that
+  were kept out of training say the word, and the word's row shows how many
+  woke it, women's and men's voices apart, with noise, music and other talk
+  under **Show details**. It takes a few extra minutes; you can use the word
+  meanwhile. **Test this word** tests a word you trained here before (some of its
+  test voices were partly heard in training, and the row says so). These are
+  computer voices of adults, not people in your rooms: no children or accents,
+  and false wakes are not tested yet.
 - **Download** (on a ready word) gives a zip with the model, `SHA256SUMS`, `MODEL_CARD.md` and `LICENSE-NOTICE.md`. You may share it non-commercially, under CC BY-NC-SA 4.0 with that notice ([why](docs/LICENSES.md#the-wake-word-trainer)). A word trained on your household's voices is your call to share: the model card says whether they went in.
 - **Add a wake word from a file** takes that zip (leave it zipped), from this house or another. It shows the model card and licence notice first, then you name it and push it to a room. Only add files from people you trust: Domovoi can't check what really wakes a model.
 
