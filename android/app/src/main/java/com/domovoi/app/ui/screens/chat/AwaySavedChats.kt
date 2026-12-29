@@ -70,6 +70,16 @@ internal data class AwayListShown(val threads: List<ThreadRow>, val savedAt: Lon
 internal fun awayListOnWipe(cur: AwayListShown, liveLoaded: Boolean, baseline: Int, now: Int): AwayListShown =
     if (awayDropSavedOnWipe(cur.savedAt != null, liveLoaded, baseline, now)) AwayListShown(emptyList(), null, false) else cur
 
+/** The list when the copy may no longer be shown (the screen turned shared, or chat from away is off):
+ *  what came from the copy ([AwayListShown.savedAt] set, no live answer) is emptied and not "loaded", so
+ *  saved rows never stand in as live ones. Unchanged when the live list is there or no copy shows. */
+internal fun awayListWhenCopyNotAllowed(cur: AwayListShown, liveLoaded: Boolean): AwayListShown =
+    if (cur.savedAt != null && !liveLoaded) AwayListShown(emptyList(), null, false) else cur
+
+/** Whether the saved lines of an open chat go now: the screen is shared and they are still the copy's. */
+internal fun awayDropSavedChatOnShared(savedShown: Boolean, shared: Boolean, liveHistory: Boolean): Boolean =
+    shared && savedShown && !liveHistory
+
 /** Whether a saved chat may be shown: not once the live history is there, the screen is stale, chat
  *  from away is off, a wipe has happened since it opened, or this is a shared screen (the iPhone's
  *  `sharedScreenNow()` rule: a saved copy is one person's, never shown on a screen the household shares). */
