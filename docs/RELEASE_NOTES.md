@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Installing a model by name now shows how it's going.** <!-- manual: models -->
+  Under the box you now see the download's progress, a Cancel button, and
+  then whether it installed, until you dismiss it. Before, the only sign
+  was a message that faded.
 * **"Just a moment, I'm getting ready" before every answer.** <!-- manual: health -->
   Some houses with a mid-size graphics card (12 GB, say) heard it on nearly
   every question: the two voice models didn't both fit, so one was loaded
