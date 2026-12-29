@@ -82,7 +82,8 @@ internal fun rememberServerChatPlace(): ChatPlace {
     // admin session while it holds one (ChatAsAdmin.kt, CH-08); signing in
     // or out reads the list again.
     val adminState by app.admin.state.collectAsState()
-    val asAdmin = adminState is AdminSession.State.SignedIn
+    val adminServer by app.prefs.serverUrl.collectAsState()
+    val asAdmin = adminHere(adminState, adminServer)
     var wantAll by rememberSaveable { mutableStateOf(false) }
     val all = chatListAll(asAdmin, wantAll)
     // Who the list is read as (R7-APP-1): whose phone the server says this

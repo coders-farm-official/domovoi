@@ -47,7 +47,7 @@ internal suspend fun chatCall(
     onlyTo: String? = null,
 ): JsonElement {
     val payload = { body?.toString()?.toRequestBody(JSON) ?: if (method == "GET" || method == "DELETE") null else "{}".toRequestBody(JSON) }
-    if (app.admin.signedIn) {
+    if (adminHere(app.admin.state.value, app.prefs.serverUrl.value)) {
         try {
             return parsed(app.admin.call { h, srv -> app.api.raw(method, path, payload(), headers = h, onlyTo = onlyTo ?: srv) })
         } catch (e: AdminSession.NotSignedIn) {

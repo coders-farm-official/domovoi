@@ -127,6 +127,15 @@ class ChatErrorsTest {
         assertTrue("normalized: a trailing slash", adminHere(signedIn, "$here/"))
         assertFalse(adminHere(signedIn, "http://192.168.1.21:6369"))
         assertFalse(adminHere(com.domovoi.app.net.AdminSession.State.SignedOut, here))
+        // A day kept for later is not a live session: no admin until it is resumed.
+        assertFalse(adminHere(com.domovoi.app.net.AdminSession.State.Kept(here, 1L), here))
+        val dir = "../../android/app/src/main/java/com/domovoi/app/ui/screens/chat/"
+        val place = java.io.File(dir + "ServerChatPlace.kt").readText()
+        assertTrue(place.contains("val asAdmin = adminHere(adminState, adminServer)"))
+        assertFalse(place.contains("adminState is AdminSession.State.SignedIn"))
+        val call = java.io.File(dir + "ChatAsAdmin.kt").readText()
+        assertTrue(call.contains("if (adminHere(app.admin.state.value, app.prefs.serverUrl.value)) {"))
+        assertFalse(call.contains("app.admin.signedIn"))
         // A member's view can never offer the Models link, and an admin's does.
         for (code in listOf("vision_model_missing", "model_missing", "vision_unsupported", "model_memory")) {
             assertFalse(code, chatErrorView("x", code, admin = false)!!.models)
