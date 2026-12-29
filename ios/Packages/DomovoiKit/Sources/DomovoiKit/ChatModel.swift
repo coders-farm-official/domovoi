@@ -402,6 +402,10 @@ public final class ChatModel {
             if away.link != nil { throw AwayClosed.closedHere }
             return try await client.get(ChatPath.models, as: ChatModelsInfo.self)
         }
+        // A list that landed after a spoken turn carries the chat's own word
+        // again (``spokenTurnDone()``).
+        threads.onValue = { [weak self] in self?.listLanded(\.threads) }
+        archivedThreads.onValue = { [weak self] in self?.listLanded(\.archivedThreads) }
         // Last, because it captures `self`: who asks moved, and nothing read
         // as the last asker may be drawn again.
         container.personScope.observe(self, on: .person) { chat in chat.identityChanged() }
@@ -715,6 +719,33 @@ public final class ChatModel {
         return value
     }
 
+    /// A chat opened with the mic stops following its person at its first
+    /// spoken turn (V133), so the lists, which listed it as following, are
+    /// read again, and so is the open chat's access (its line).
+    /// A list read landed. If it holds the chat a spoken turn marked stale, its
+    /// row is the house's word after the turn, so the mark goes.
+    func listLanded(_ list: KeyPath<ChatModel, ApiRead<ChatThreadList>>) {
+        guard let stale = followStale, stale == openThread else { return }
+        // Only a read that started after the spoken turn (``spokenTurnDone()``
+        // marks the numbers): one that began before it holds the chat as it
+        // was, and says nothing about the turn.
+        let after = list == \.threads ? followMark.threads : followMark.archived
+        guard self[keyPath: list].landedFetch >= after else { return }
+        let rows = self[keyPath: list].data?.threads ?? []
+        if rows.contains(where: { $0.id == stale && $0.knowsSharing }) { followStale = nil }
+    }
+
+    public func spokenTurnDone() {
+        storedAccess = nil
+        followStale = openThread
+        refreshLists()
+        followMark = (threads.fetches, archivedThreads.fetches)
+    }
+
+    /// The request numbers (``ApiRead/fetches``) of the lists' reads started by
+    /// the spoken turn: a landing older than these cannot clear ``followStale``.
+    private var followMark: (threads: Int, archived: Int) = (0, 0)
+
     private func refreshLists() {
         threads.refresh()
         archivedThreads.refresh()
@@ -771,6 +802,7 @@ public final class ChatModel {
         newChat = false
         storedTitle = title
         storedAccess = nil
+        followStale = nil
         threadAiOff = nil
         unsharing = false
         resetAwayCards()
@@ -790,6 +822,7 @@ public final class ChatModel {
         newChat = true
         storedTitle = nil
         storedAccess = nil
+        followStale = nil
         threadAiOff = nil
         shareNew = false
         unsharing = false
@@ -803,6 +836,7 @@ public final class ChatModel {
         openThread = nil
         newChat = false
         storedAccess = nil
+        followStale = nil
         unsharing = false
         privateNoteUp = false
         resetAwayCards()
@@ -896,8 +930,26 @@ public final class ChatModel {
     /// reason rather than a code.
     public var visionRefusal: String? {
         guard visionMissing(models.data) else { return nil }
-        return ChatErrors.visionMissingWords
+        return ChatErrors.visionMissingText(model: models.data?.visionModel, admin: adminLive)
     }
+
+    /// An admin is signed in on this phone now: the one reader a model's name
+    /// is told to, outside a reply's details.
+    ///
+    /// ``AdminSession`` is not observable, so this reads ``adminRevision``,
+    /// which ``adminMoved()`` bumps when the admin state changes: a view that
+    /// reads this redraws when the phone signs in or out.
+    public var adminLive: Bool {
+        _ = adminRevision
+        return container.admin.signedIn
+    }
+
+    /// Moves each time admin on this phone started, ended or changed
+    /// (``adminMoved()``).
+    public private(set) var adminRevision = 0
+
+    /// Admin on this phone changed: what ``adminLive`` says is read again.
+    public func adminMoved() { adminRevision += 1 }
 
     private func loadMessages(_ id: Int64, resume: Bool = false) {
         let caller = caller
@@ -920,7 +972,10 @@ public final class ChatModel {
                 // other half, and it is also what drops a read from a house the
                 // person has left when nothing at all is open.
                 guard let self, self.stillHome(epoch), self.openThread == id else { return }
-                if let thread = list.thread, thread.id == id { self.storedAccess = thread }
+                if let thread = list.thread, thread.id == id {
+                    self.storedAccess = thread
+                    self.followStale = nil
+                }
                 if let off = list.aiOff { self.threadAiOff = (off, list.aiOffNotice) }
                 self.transcript.load(list.messages, thisDeviceID: who)
             } catch let trouble as DomovoiError {
@@ -1232,10 +1287,42 @@ public final class ChatModel {
     /// "Shared with the household".
     public var privacyLine: String? {
         if let access = openAccess {
-            return ChatPrivacyRules.line(shared: access.shared == true, sharedScreen: isSharedScreen)
+            return ChatPrivacyRules.line(
+                shared: access.shared == true, sharedScreen: isSharedScreen,
+                follows: openFollows, mine: access.mine == true
+            )
         }
         guard newChat else { return nil }
         return ChatPrivacyRules.newChatLine(hasKey: hasDeviceKey, sharedScreen: isSharedScreen, shareNew: shareNew)
+    }
+
+    /// The open chat is listed wherever its person is signed in (V133), on a
+    /// house that says so. False keeps today's words.
+    public var openFollows: Bool {
+        // Not between a spoken turn and the read that says whether the chat
+        // still follows: the old row's word is stale then.
+        if let followStale, followStale == openThread { return false }
+        return ChatPrivacyRules.follows(openAccess)
+    }
+
+    /// The thread a spoken turn just landed in, until its access is read
+    /// again (``spokenTurnDone()``): it may have stopped following.
+    private var followStale: Int64?
+
+    /// The stop-sharing question for the open chat.
+    public var unshareAsk: String { ChatPrivacyRules.unshareAsk(follows: openFollows) }
+
+    /// The note under the chat list (``ChatPrivacyRules/followNote(houseHas:owner:sharedScreen:keyPending:hasDeviceKey:setupComplete:)``):
+    /// `owner` is who this phone is at the house now, `keyPending` whether its
+    /// key still waits for a yes, `setupComplete` the house's first-run state
+    /// when the phone knows it. Nil when nothing is said, and always for a
+    /// phone with no device key.
+    public func followNote(owner: DeviceOwner?, keyPending: Bool, setupComplete: Bool? = nil) -> String? {
+        ChatPrivacyRules.followNote(
+            houseHas: container.houseFeatures.has(HouseFeatures.chatsFollowPerson),
+            owner: owner, sharedScreen: isSharedScreen, keyPending: keyPending,
+            hasDeviceKey: hasDeviceKey, setupComplete: setupComplete
+        )
     }
 
     /// Whether the chip's lock or people icon is the shared one.
@@ -1301,7 +1388,8 @@ public final class ChatModel {
                 let answer = try await caller.patch(ChatPath.thread(id), body: ChatPrivacyRules.shareBody(want), as: ChatThread.self)
                 guard let self, self.stillHome(epoch), self.openThread == id else { return }
                 if answer.knowsSharing { self.storedAccess = answer }
-                self.toast = want ? ChatPrivacyStrings.sharedToast : ChatPrivacyStrings.unsharedToast
+                let follows = ChatPrivacyRules.follows(answer)
+                self.toast = want ? ChatPrivacyStrings.sharedToast : ChatPrivacyRules.unsharedToast(follows: follows)
                 self.refreshLists()
             } catch {
                 guard let self, self.stillHome(epoch), self.openThread == id else { return }
@@ -1459,6 +1547,7 @@ public final class ChatModel {
         deleting = nil
         sharing = nil
         storedAccess = nil
+        followStale = nil
         shareNew = false
         unsharing = false
         wantAll = false
@@ -1728,7 +1817,10 @@ extension ChatModel {
             do {
                 let list = try await link.messages(id)
                 guard let self, self.stillHome(epoch), self.openThread == id else { return }
-                if let thread = list.thread, thread.id == id { self.storedAccess = thread }
+                if let thread = list.thread, thread.id == id {
+                    self.storedAccess = thread
+                    self.followStale = nil
+                }
                 if let off = list.aiOff { self.threadAiOff = (off, list.aiOffNotice) }
                 self.awayLookupCards = list.lookupCards
                 self.transcript.load(list.messages, thisDeviceID: who)

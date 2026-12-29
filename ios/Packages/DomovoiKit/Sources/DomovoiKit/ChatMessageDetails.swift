@@ -49,14 +49,7 @@ public enum ChatMessageDetails {
             rows.append(Row("device", device))
         }
         if !mine, let model = message.model?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-            let why: String
-            switch message.stats?.modelRole {
-            case "chat": why = " (chat model)"
-            case "vision": why = " (vision model: images attached)"
-            case "override": why = " (chosen for this message)"
-            default: why = ""
-            }
-            rows.append(Row("model", model + why))
+            rows.append(Row("model", modelLine(model, message: message)))
         }
         rows.append(Row("length", lengthLine(message.content)))
         if let error = message.error?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
@@ -70,6 +63,34 @@ public enum ChatMessageDetails {
         case (nil, nil): break
         }
         return rows
+    }
+
+    /// The model row's value: the name and why it answered, in the
+    /// dashboard's words (`chat_details.js`). A letter photo names two models,
+    /// the one that read the picture and the one that explained it; a failed
+    /// one stores only the reader, and not which step failed; and when no
+    /// words were read, nothing was explained.
+    static func modelLine(_ model: String, message: ChatLiveMessage) -> String {
+        let role = message.stats?.modelRole
+        if role == "letter" {
+            let reader = message.stats?.visionModel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            guard let reader else { return "\(model) (vision model: letter photo, not finished)" }
+            let read = "\(reader) (vision model: read the picture)"
+            if message.docReadNothing { return read }
+            return "\(read) · \(model) (chat model: explained it)"
+        }
+        let why: String
+        switch role {
+        case "chat": why = " (chat model)"
+        case "vision": why = " (vision model: images attached)"
+        case "override": why = " (chosen for this message)"
+        case "documents": why = " (chat model: answered from the attached documents)"
+        case "lookup": why = " (chat model: answered from what was looked up)"
+        case "draft": why = " (chat model: wrote the draft)"
+        case "video": why = " (chat model: about the video)"
+        default: why = ""
+        }
+        return model + why
     }
 
     /// `1 character · 1 word · 1 line`, Android's `lengthLine`.

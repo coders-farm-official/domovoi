@@ -176,7 +176,10 @@ struct ChatConversationView: View {
                 reopen: { [weak chat] in
                     guard let chat, let id = chat.openThread else { return }
                     chat.open(thread: id, title: chat.openTitle)
-                }
+                },
+                // A chat made with the mic stops following its person at its
+                // first spoken turn (V133): read the list again.
+                spokenTurnDone: { [weak chat] in chat?.spokenTurnDone() }
             )
         }
         if draft == nil {
@@ -1592,12 +1595,15 @@ struct ChatBubbleView: View {
         }
     }
 
-    /// Why the reply stopped. ``chatErrorView(error:code:)`` is the wording;
-    /// it names no model (the name is in the details), so there is nothing
-    /// here to look up.
+    /// Why the reply stopped. ``chatErrorView(error:code:modelRole:model:admin:)``
+    /// is the wording: plain for a member, naming the model for a signed-in
+    /// admin only (the details name it for everyone).
     @ViewBuilder
     private var failure: some View {
-        if let view = chatErrorView(error: message.error, code: message.errorCode) {
+        if let view = chatErrorView(
+            error: message.error, code: message.errorCode, modelRole: message.stats?.modelRole,
+            model: message.model, admin: chat.adminLive
+        ) {
             Text(view.text)
                 .font(.caption)
                 .foregroundStyle(Color.errInk)

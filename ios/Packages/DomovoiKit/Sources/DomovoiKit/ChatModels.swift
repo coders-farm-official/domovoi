@@ -78,6 +78,10 @@ public struct ChatThread: Equatable, Sendable, Decodable {
     public let adminView: Bool
     /// The owning device's name, for an admin; else nil.
     public let ownerName: String?
+    /// The chat is listed wherever its person is signed in (V133, "chats
+    /// follow the person"). Nil from a house that doesn't say, which then
+    /// keeps today's wording.
+    public let follows: Bool?
 
     /// The server sent the access fields.
     public var knowsSharing: Bool { shared != nil }
@@ -92,7 +96,8 @@ public struct ChatThread: Equatable, Sendable, Decodable {
             archived: archived, titleByUser: titleByUser, matchSnippet: matchSnippet,
             internetAllowed: internetAllowed, usedInternet: usedInternet,
             shared: other.shared, mine: other.mine, canWrite: other.canWrite, canShare: other.canShare,
-            canDelete: other.canDelete, adminView: other.adminView, ownerName: other.ownerName
+            canDelete: other.canDelete, adminView: other.adminView, ownerName: other.ownerName,
+            follows: other.follows
         )
     }
 
@@ -113,8 +118,10 @@ public struct ChatThread: Equatable, Sendable, Decodable {
         canShare: Bool? = nil,
         canDelete: Bool? = nil,
         adminView: Bool = false,
-        ownerName: String? = nil
+        ownerName: String? = nil,
+        follows: Bool? = nil
     ) {
+        self.follows = follows
         self.shared = shared
         self.mine = mine
         self.canWrite = canWrite
@@ -151,6 +158,7 @@ public struct ChatThread: Equatable, Sendable, Decodable {
         case canDelete = "can_delete"
         case adminView = "admin_view"
         case ownerName = "owner_name"
+        case follows
     }
 
     public init(from decoder: any Decoder) throws {
@@ -175,6 +183,7 @@ public struct ChatThread: Equatable, Sendable, Decodable {
         canDelete = try values.decodeIfPresent(Bool.self, forKey: .canDelete)
         adminView = try values.decodeIfPresent(Bool.self, forKey: .adminView) ?? false
         ownerName = try values.decodeIfPresent(String.self, forKey: .ownerName)
+        follows = (try? values.decodeIfPresent(Bool.self, forKey: .follows)) ?? nil
     }
 }
 
@@ -246,8 +255,9 @@ public struct ChatImageRef: Equatable, Sendable, Decodable {
 /// here and changes nothing else.
 ///
 /// ``modelRole`` is the third: why that model answered, which the details
-/// sheet words next to its name (``ChatMessageDetails``). The rest of the keys
-/// still arrive and are still ignored.
+/// sheet words next to its name (``ChatMessageDetails``). ``visionModel`` is
+/// the fourth: a letter photo's reader. The rest of the keys still arrive and
+/// are still ignored.
 public struct ChatStats: Equatable, Sendable, Decodable {
 
     /// Why a reply has an error, for this app's own wording
@@ -259,9 +269,15 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     public let windowFromId: Int64?
 
     /// Why the model that answered was used: `chat`, `vision` (images were
-    /// attached) or `override` (chosen for this message); other roles
-    /// (`voice`, `lookup`, `video` …) say nothing in the details.
+    /// attached), `override` (chosen for this message), `documents`, `lookup`,
+    /// `draft`, `video` or `letter` (a letter photo, see ``visionModel``); other
+    /// roles (`voice`, `media` …) say nothing in the details.
     public let modelRole: String?
+
+    /// A letter photo's reader: the vision model that read the picture. The
+    /// reply's own `model` is then the one that explained it
+    /// (``ChatMessageDetails``). Nil on every other reply.
+    public let visionModel: String?
 
     /// The reply asks a yes/no question and the house waits for the answer
     /// (core-0104/0106: `stats.yes_no` AND `stats.expect_followup`, both
@@ -281,7 +297,9 @@ public struct ChatStats: Equatable, Sendable, Decodable {
     public let aiOffNotice: Bool
 
     public init(errorCode: String? = nil, windowFromId: Int64? = nil, modelRole: String? = nil, yesNo: Bool = false,
-                hasLookupCard: Bool = false, aiOffNotice: Bool = false, lookupCard: ChatMoreLookupCard? = nil) {
+                hasLookupCard: Bool = false, aiOffNotice: Bool = false, lookupCard: ChatMoreLookupCard? = nil,
+                visionModel: String? = nil) {
+        self.visionModel = visionModel
         self.errorCode = errorCode
         self.windowFromId = windowFromId
         self.modelRole = modelRole
@@ -295,6 +313,7 @@ public struct ChatStats: Equatable, Sendable, Decodable {
         case errorCode = "error_code"
         case windowFromId = "window_from_id"
         case modelRole = "model_role"
+        case visionModel = "vision_model"
         case yesNo = "yes_no"
         case expectFollowup = "expect_followup"
         case lookupCard = "lookup_card"
@@ -306,6 +325,7 @@ public struct ChatStats: Equatable, Sendable, Decodable {
         errorCode = try values.decodeIfPresent(String.self, forKey: .errorCode)
         windowFromId = try values.decodeIfPresent(Int64.self, forKey: .windowFromId)
         modelRole = try? values.decodeIfPresent(String.self, forKey: .modelRole)
+        visionModel = (try? values.decodeIfPresent(String.self, forKey: .visionModel)) ?? nil
         yesNo = (try? values.decodeIfPresent(Bool.self, forKey: .yesNo)) == true
             && (try? values.decodeIfPresent(Bool.self, forKey: .expectFollowup)) == true
         hasLookupCard = values.contains(.lookupCard) && (try? values.decodeNil(forKey: .lookupCard)) == false
@@ -364,6 +384,11 @@ public struct ChatMessage: Equatable, Sendable, Decodable {
     public let hasDocReply: Bool
     public let hasDraft: Bool
 
+    /// A letter photo whose picture gave no words: `doc.sources` has entries
+    /// and every one is blank. Nothing was explained then, so the details name
+    /// only the model that read it (the dashboard's `nothing`).
+    public let docReadNothing: Bool
+
     /// Set on a retry's `done` row when the retry **failed** and the old reply
     /// was kept (`chat.py:1641`). The map does not mention it; the server
     /// sends it, and it is the difference between "here is your new reply" and
@@ -395,8 +420,10 @@ public struct ChatMessage: Equatable, Sendable, Decodable {
         hasDocReply: Bool = false,
         hasDraft: Bool = false,
         kept: Bool = false,
-        replaces: Int64? = nil
+        replaces: Int64? = nil,
+        docReadNothing: Bool = false
     ) {
+        self.docReadNothing = docReadNothing
         self.id = id
         self.role = role
         self.content = content
@@ -457,8 +484,31 @@ public struct ChatMessage: Equatable, Sendable, Decodable {
         hasDocuments = try Self.carries(ChatImageRef.self, values, .documents)
         hasDocReply = try Self.present(values, .doc)
         hasDraft = try Self.present(values, .draft)
+        docReadNothing = (try? values.decodeIfPresent(DocSources.self, forKey: .doc))?.readNothing ?? false
         kept = try values.decodeIfPresent(Bool.self, forKey: .kept) ?? false
         replaces = try values.decodeIfPresent(Int64.self, forKey: .replaces)
+    }
+
+    /// `doc.sources`, read for the one fact the details need.
+    private struct DocSources: Decodable {
+        struct Source: Decodable {
+            let text: String?
+            init(from decoder: any Decoder) throws {
+                let c = try decoder.container(keyedBy: Keys.self)
+                text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? nil
+            }
+            enum Keys: String, CodingKey { case text }
+        }
+        let sources: [Source]?
+        enum Keys: String, CodingKey { case sources }
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: Keys.self)
+            sources = (try? c.decodeIfPresent([Source].self, forKey: .sources)) ?? nil
+        }
+        var readNothing: Bool {
+            guard let sources, !sources.isEmpty else { return false }
+            return sources.allSatisfy { ($0.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
     }
 
     /// Whether `key` holds a non-empty **array**, whatever its elements are.

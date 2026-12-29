@@ -47,6 +47,40 @@ public enum ChatPrivacyStrings {
     public static let sharedToast = "shared with the household"
     public static let unsharedToast = "private to this device again"
 
+    // Chats follow the person (V133, owner decision 2026-12-28). The dashboard's
+    // words (`chat.jsx`), used only for a chat whose thread says `follows`.
+
+    /// A followed chat's line for the person it follows.
+    public static let followsLine = "Private · only you and the house's admins can see it"
+    /// The same chat read by an admin who isn't its person.
+    public static let followsAdminLine = "Private · only its owner and the house's admins can see it"
+    /// Stopping the sharing of a followed chat.
+    public static let unshareFollowsAsk =
+        "Stop sharing? Other people's phones and browsers won't see this chat any more, including anything they wrote in it."
+    /// The toast after it.
+    public static let unsharedFollowsToast = "private again"
+
+    /// Under the chat list, signed in and confirmed.
+    public static func followOn(_ name: String) -> String {
+        "New chats you type while signed in as \(name) also show on \(name)'s other confirmed phones "
+            + "and browsers. Older chats, chats made by voice and chats made without signing in stay where "
+            + "they are."
+    }
+
+    /// Under the chat list, signed in and not confirmed: the way back, with
+    /// this app's own button names (``ListeningStrings``: "not me", "this is me").
+    public static func followOff(_ name: String) -> String {
+        let notMe = "\u{201C}\(ListeningStrings.notMe)\u{201D}"
+        let thisIsMe = "\u{201C}\(ListeningStrings.thisIsMe)\u{201D}"
+        var text = "This phone doesn't show \(name)'s chats from other devices. To change that, "
+        text += "ask \(name)'s devices again. On \(name)'s page under People that is \(notMe) "
+        text += "(press \(thisIsMe) first if it is the only button), then \(thisIsMe), "
+        text += "and a yes from a phone or browser that shows these chats. "
+        text += "If none does, an admin can set this phone to nobody, then to \(name), "
+        text += "in Settings → Phones & browsers."
+        return text
+    }
+
     /// An admin reading another device's private chat.
     public static func adminBanner(_ deviceName: String?) -> String {
         let name = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,9 +121,49 @@ public enum ChatPrivacyRules {
     }
 
     /// The chip for an open chat whose server sent the access fields.
-    public static func line(shared: Bool, sharedScreen: Bool) -> String {
+    /// `follows`: the chat is listed wherever its person is signed in
+    /// (``ChatThread/follows``, only where ``follows(_:houseHas:)`` said so);
+    /// `mine` then tells its person from an admin reading it.
+    public static func line(shared: Bool, sharedScreen: Bool, follows: Bool = false, mine: Bool = false) -> String {
         if sharedScreen { return ChatPrivacyStrings.sharedScreenLine }
-        return shared ? ChatPrivacyStrings.sharedLine : ChatPrivacyStrings.privateLine
+        if shared { return ChatPrivacyStrings.sharedLine }
+        guard follows else { return ChatPrivacyStrings.privateLine }
+        return mine ? ChatPrivacyStrings.followsLine : ChatPrivacyStrings.followsAdminLine
+    }
+
+    /// Whether the new "follows" wording applies to `thread`: the server's
+    /// own field says it follows. That field is the authority, so the house
+    /// flag plays no part here (it gates only the list note,
+    /// ``followNote(houseHas:owner:sharedScreen:keyPending:hasDeviceKey:setupComplete:)``).
+    public static func follows(_ thread: ChatThread?) -> Bool {
+        thread?.follows == true
+    }
+
+    /// The note under the chat list: whether the signed-in person's chats
+    /// follow them here. Nil when there is nothing to say, or nothing the
+    /// phone could do about it: the house doesn't do this, nobody is signed
+    /// in, this is a shared screen, the house isn't set up yet
+    /// (`setup_complete == false`, as the dashboard hides it), this phone holds
+    /// no device key (it can't be confirmed without one), or the key is still
+    /// waiting for a yes (that has its own card).
+    public static func followNote(
+        houseHas: Bool?, owner: DeviceOwner?, sharedScreen: Bool, keyPending: Bool,
+        hasDeviceKey: Bool = true, setupComplete: Bool? = nil
+    ) -> String? {
+        guard hasDeviceKey, setupComplete != false else { return nil }
+        guard let owner, !sharedScreen, !owner.name.isEmpty else { return nil }
+        guard let confirmed = owner.chatsFollow, houseHas != false else { return nil }
+        if confirmed { return ChatPrivacyStrings.followOn(owner.name) }
+        return keyPending ? nil : ChatPrivacyStrings.followOff(owner.name)
+    }
+
+    /// The stop-sharing question and its toast, for a followed chat or not.
+    public static func unshareAsk(follows: Bool) -> String {
+        follows ? ChatPrivacyStrings.unshareFollowsAsk : ChatPrivacyStrings.unshareAsk
+    }
+
+    public static func unsharedToast(follows: Bool) -> String {
+        follows ? ChatPrivacyStrings.unsharedFollowsToast : ChatPrivacyStrings.unsharedToast
     }
 
     /// A new chat's chip before it exists on the server: private by default

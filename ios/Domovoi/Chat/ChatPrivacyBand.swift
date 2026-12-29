@@ -99,7 +99,7 @@ struct ChatPrivacyBand: View {
             Button(ChatPrivacyStrings.unshareConfirm, role: .destructive) { chat.confirmUnshare() }
             Button(ChatStrings.renameCancel, role: .cancel) { chat.cancelUnshare() }
         } message: {
-            Text(ChatPrivacyStrings.unshareAsk)
+            Text(chat.unshareAsk)
         }
     }
 }

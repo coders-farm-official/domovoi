@@ -209,6 +209,7 @@ struct ChatView: View {
             model.showToast(said)
             chat?.setToast(nil)
         }
+        .onChange(of: model.admin.state) { _, _ in chat?.adminMoved() }
         .onChange(of: model.capabilities) { _, now in
             chat?.capabilitiesChanged(now)
         }
@@ -306,6 +307,7 @@ struct ChatView: View {
                 scopeFilter(chat)
                 newChat(chat)
                 archivedEntry(chat)
+                followNote(chat)
             }
             // The head of the screen is not a list of things, so it carries
             // no separators.
@@ -317,6 +319,25 @@ struct ChatView: View {
         }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// Chats follow the person (V133): whether the signed-in person's chats
+    /// follow them onto this phone, said under the list. Nothing on a house
+    /// that doesn't do this, or when nobody is signed in.
+    @ViewBuilder
+    private func followNote(_ chat: ChatModel) -> some View {
+        // Read for who this phone is now (the owner book isn't observable).
+        let _ = model.ownerRevision
+        let owner = model.owners.deviceOwner(for: model.container.store.serverURL)
+        if let note = chat.followNote(
+            owner: owner, keyPending: model.claims.keyPending != nil, setupComplete: model.unclaimed.setupComplete
+        ) {
+            Text(note)
+                .font(.footnote)
+                .foregroundStyle(Color.fgMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("chat-follow-note")
+        }
     }
 
     /// One line per chat with messages written away that never reached the

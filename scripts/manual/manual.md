@@ -1089,6 +1089,12 @@ by voice (a chat you start with the mic stays on that device).
   signing in as admin shows all chats, with a link to sign in.
 - **Save to Documents** from a private chat saves a copy to Documents,
   where the household can see it.
+- **On an iPhone**, once your house has chats that follow you, a line under
+  the chat list says whether the new chats you type while signed in also
+  show on this phone. If it says this phone doesn't show them, it says what to
+  press: **not me**, then **this is me** on your name under People, and a
+  yes from a phone or browser that shows them. In a chat that follows you,
+  the privacy line says only you and the house's admins can see it.
 - **Pictures:** the paperclip adds up to 4 to a message (PNG, JPEG, GIF,
   WebP or BMP, 20 MB each). You can paste a screenshot too. The vision
   model reads them on your server.

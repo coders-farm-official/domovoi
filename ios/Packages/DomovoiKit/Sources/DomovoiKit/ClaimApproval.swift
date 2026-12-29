@@ -261,13 +261,18 @@ public struct PersonDeviceRow: Equatable, Sendable, Decodable, Identifiable {
     public let approvedByAdmin: Bool
     public let approvedAt: String?
     public let thisDevice: Bool
+    /// This device's sign-in is confirmed, so the person's chats follow onto
+    /// it (`chats_follow`, V133). Nil from a house that doesn't say.
+    public let chatsFollow: Bool?
 
     public var id: String { deviceID }
 
     public init(
         deviceID: String, name: String = "", kind: String = "", linkedAt: String? = nil, linkedBy: String = "admin",
-        approvedByName: String? = nil, approvedByAdmin: Bool = false, approvedAt: String? = nil, thisDevice: Bool = false
+        approvedByName: String? = nil, approvedByAdmin: Bool = false, approvedAt: String? = nil, thisDevice: Bool = false,
+        chatsFollow: Bool? = nil
     ) {
+        self.chatsFollow = chatsFollow
         self.deviceID = deviceID
         self.name = name
         self.kind = kind
@@ -288,6 +293,7 @@ public struct PersonDeviceRow: Equatable, Sendable, Decodable, Identifiable {
         case approvedByAdmin = "approved_by_admin"
         case approvedAt = "approved_at"
         case thisDevice = "this_device"
+        case chatsFollow = "chats_follow"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -301,6 +307,7 @@ public struct PersonDeviceRow: Equatable, Sendable, Decodable, Identifiable {
         approvedByAdmin = ((try? c.decodeIfPresent(Bool.self, forKey: .approvedByAdmin)) ?? nil) ?? false
         approvedAt = (try? c.decodeIfPresent(String.self, forKey: .approvedAt)) ?? nil
         thisDevice = ((try? c.decodeIfPresent(Bool.self, forKey: .thisDevice)) ?? nil) ?? false
+        chatsFollow = (try? c.decodeIfPresent(Bool.self, forKey: .chatsFollow)) ?? nil
     }
 
     /// How it was linked, as the web's People → Devices says it.
@@ -458,6 +465,40 @@ public enum ClaimStrings {
         return "\(browser ? "A browser" : "A phone") wants to be \(who)'s too: \(row.askerName) (\(row.askerKind)). Is it yours?"
     }
     public static func shouldShowCode(_ code: String) -> String { "It should show the code \(code)." }
+    /// On a claim card, when this phone is confirmed for that person (the
+    /// dashboard's card): a yes also shows the asker the new chats typed
+    /// while signed in (V133).
+    public static let yesShowsChats = "Saying yes lets it see and write in the new chats you type while signed in."
+
+    /// Whether the claim card carries ``yesShowsChats``: only a claim, for the
+    /// person this phone is, and only while this phone's own sign-in is
+    /// confirmed (`chats_follow`); an unconfirmed phone's yes shows nothing.
+    public static func yesShowsChats(_ row: ClaimApproverRow, owner: DeviceOwner?) -> Bool {
+        guard row.kind == "claim", let owner, owner.chatsFollow == true, let person = row.personID else { return false }
+        return person == owner.id
+    }
+
+    /// On a claim card, for an admin signed in on this phone while this phone
+    /// isn't confirmed for that person (the dashboard's words): the house
+    /// confirms the asker through the admin's yes only when none of the
+    /// person's own devices shows their chats yet.
+    public static let adminYesShowsChats =
+        "If none of their phones or browsers shows their chats yet, saying yes lets this one see and write "
+        + "in the new chats they type while signed in."
+
+    /// A claim card's detail line: the chats sentence (this phone's own, or the
+    /// live admin's), then the code, joined as the dashboard joins them. Nil
+    /// when none is there.
+    public static func claimDetail(_ row: ClaimApproverRow, owner: DeviceOwner?, adminLive: Bool = false) -> String? {
+        var parts: [String] = []
+        if yesShowsChats(row, owner: owner) {
+            parts.append(yesShowsChats)
+        } else if row.kind == "claim", adminLive {
+            parts.append(adminYesShowsChats)
+        }
+        if let code = row.matchCode { parts.append(shouldShowCode(code)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
     public static let typeTheCodeToSayYes = "To say yes, type the 4-digit code the asking device shows."
     /// A replacement of a lost key: only an admin may say yes (core-0196).
     public static let replaceAdminOnly =
@@ -1167,6 +1208,10 @@ public final class ClaimModel {
 
     /// The person the cards are for (their name).
     public var approverName: String? { approverPerson?.name }
+
+    /// The person this phone is, as the house last said, when it can say yes
+    /// (``ClaimStrings/claimDetail(_:owner:)`` reads whether it is confirmed).
+    public var approverOwner: DeviceOwner? { approverPerson }
 
     /// Whether an admin is signed in on this phone now (a live session, not
     /// only kept today): what an `admin_only` yes needs.

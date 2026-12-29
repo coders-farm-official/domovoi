@@ -37,7 +37,11 @@ final class ChatMessageDetailsTests: XCTestCase {
             ("chat", " (chat model)"),
             ("vision", " (vision model: images attached)"),
             ("override", " (chosen for this message)"),
-            ("lookup", ""),
+            ("documents", " (chat model: answered from the attached documents)"),
+            ("lookup", " (chat model: answered from what was looked up)"),
+            ("draft", " (chat model: wrote the draft)"),
+            ("video", " (chat model: about the video)"),
+            ("voice", ""),
             (nil, ""),
         ]
         for (role, why) in cases {
@@ -128,5 +132,53 @@ final class ChatMessageDetailsTests: XCTestCase {
         XCTAssertEqual(KeyboardRules.dockedHeight(frame: CGRect(x: 100, y: 400, width: 300, height: 260), window: window), 0)
         // A hardware keyboard's shortcut bar.
         XCTAssertEqual(KeyboardRules.dockedHeight(frame: CGRect(x: 0, y: 802, width: 393, height: 50), window: window), 0)
+    }
+}
+
+/// A letter photo names two models, and every other role says why (the
+/// dashboard's `chat_details.js`, 2026-12-28).
+final class ChatMessageDetailsLetterTests: XCTestCase {
+
+    private func letter(model: String = "qwen2.5:7b", stats: ChatStats, nothing: Bool = false) -> ChatLiveMessage {
+        var m = ChatLiveMessage(role: "assistant", content: "It says rent is due.", id: 9, model: model, stats: stats)
+        m.docReadNothing = nothing
+        return m
+    }
+
+    private func value(_ m: ChatLiveMessage) -> String? {
+        ChatMessageDetails.rows(for: m, threadID: 3).first { $0.label == "model" }?.value
+    }
+
+    func testALetterPhotoNamesTheReaderAndTheExplainer() {
+        let m = letter(stats: ChatStats(modelRole: "letter", visionModel: "llava:7b"))
+        XCTAssertEqual(value(m), "llava:7b (vision model: read the picture) · qwen2.5:7b (chat model: explained it)")
+    }
+
+    func testALetterThatGaveNoWordsNamesOnlyTheReader() {
+        let m = letter(stats: ChatStats(modelRole: "letter", visionModel: "llava:7b"), nothing: true)
+        XCTAssertEqual(value(m), "llava:7b (vision model: read the picture)")
+    }
+
+    func testAFailedLetterStoresTheReaderAloneAndSaysNotFinished() {
+        let m = letter(model: "llava:7b", stats: ChatStats(modelRole: "letter"))
+        XCTAssertEqual(value(m), "llava:7b (vision model: letter photo, not finished)")
+    }
+
+    func testVisionModelAndTheBlankSourcesAreReadFromTheServersRows() throws {
+        let stats = try JSONDecoder().decode(
+            ChatStats.self, from: Data(#"{"model_role":"letter","vision_model":"llava:7b","wall_ms":900}"#.utf8))
+        XCTAssertEqual(stats.visionModel, "llava:7b")
+        XCTAssertNil(try JSONDecoder().decode(ChatStats.self, from: Data(#"{"model_role":"chat"}"#.utf8)).visionModel)
+
+        func row(_ doc: String) throws -> ChatMessage {
+            try JSONDecoder().decode(ChatMessage.self, from: Data(#"{"id":1,"role":"assistant","content":"x","doc":\#(doc)}"#.utf8))
+        }
+        XCTAssertTrue(try row(#"{"mode":"letter","sources":[{"text":"  "},{"text":""}]}"#).docReadNothing)
+        XCTAssertFalse(try row(#"{"mode":"letter","sources":[{"text":"Rent is due"},{"text":""}]}"#).docReadNothing)
+        XCTAssertFalse(try row(#"{"mode":"letter","sources":[]}"#).docReadNothing, "no sources is not 'nothing read'")
+        XCTAssertFalse(try row(#"{"mode":"documents"}"#).docReadNothing)
+        XCTAssertFalse(try row("null").docReadNothing)
+        // The flag follows the row into the transcript.
+        XCTAssertTrue(try row(#"{"sources":[{"text":""}]}"#).live(ordinal: 1, thisDeviceID: nil).docReadNothing)
     }
 }

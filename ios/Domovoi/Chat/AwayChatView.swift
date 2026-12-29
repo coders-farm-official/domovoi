@@ -103,6 +103,7 @@ struct AwayChatView: View {
                 followLink()
             }
         }
+        .onChange(of: model.admin.state) { _, _ in chat?.adminMoved() }
         .onAppear {
             if let atHomeOpening {
                 opening = atHomeOpening
