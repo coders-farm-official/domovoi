@@ -26,7 +26,10 @@ CREATE INDEX IF NOT EXISTS idx_chat_threads_follow
 --     it is the ONLY device linked to the person (nothing else to show to;
 --       only in a house with an admin);
 --     its sign-in was approved, not by an admin, by another of that
---       person's devices which is the oldest sign-in among theirs, was never
+--       person's devices which is the oldest sign-in among theirs, signed in
+--       after the house's current admin password was set (so never during
+--       first-run or a --reset-admin window, when anyone on the LAN could
+--       make a link; after a reset this also refuses older ones), was never
 --       linked to them by an admin's yes, and has had no key placed by an
 --       admin since;
 --     it is the device that asked to add the person ("Someone new": there
@@ -64,6 +67,7 @@ BEGIN
                   AND a.device_id <> d.device_id AND a.owner_person_id = d.owner_person_id
                   AND a.claim_key_hash IS NOT NULL AND a.device_key_hash IS NOT NULL
                   AND NOT a.shared_screen AND a.owner_claimed_at < d.owner_claimed_at
+                  AND a.owner_claimed_at > (SELECT created_at FROM admin_auth WHERE id = 1)
                   AND NOT EXISTS (
                       SELECT 1 FROM devices o
                        WHERE o.owner_person_id = a.owner_person_id
