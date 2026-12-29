@@ -178,6 +178,10 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
   const waits = dbDown || coreDown;
   const wait = (c) => ({ ...c, tone: 'idle', text: 'waiting for the Domovoi server' });
   const unread = (c) => ({ ...c, tone: 'idle', text: 'not checked yet' });
+  // Rooms and media requests aren't read for a browser that is neither
+  // paired nor signed in: nothing is on its way, so don't say "yet".
+  const guest = v.known && !v.unclaimed && !v.paired && !v.isAdmin;
+  const locked = (c) => (guest ? { ...c, tone: 'idle', text: 'sign in to check' } : unread(c));
 
   // ── server ──
   {
@@ -378,7 +382,7 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
   const roomItems = (xs) => xs.map((s) => ({ name: nm(s), href: satDrawerHref(s.room_id) }));
   const roomCheck = (c, pick, problem, okText) => {
     if (waits) return add(wait(c));
-    if (!list) return add(unread(c));
+    if (!list) return add(locked(c));
     const hits = pick(list);
     if (!hits.length) return add({ ...c, tone: 'ok', text: okText });
     return add({ ...c, ...problem(hits), items: roomItems(hits) });
@@ -387,7 +391,7 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
     const c = { key: 'rooms', part: 'rooms', label: 'rooms online', scope: 'open', order: 91,
                 fix: '#settings/rooms', fixLabel: 'rooms' };
     if (waits) add(wait(c));
-    else if (!list) add(unread(c));
+    else if (!list) add(locked(c));
     else if (!list.length) add({ ...c, tone: 'idle', text: 'no rooms yet' });
     else {
       const on = list.filter((s) => s.status === 'online').length;
@@ -534,7 +538,7 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
     const c = { key: 'acq', part: 'plugins', label: 'media requests', scope: 'open', order: 9,
                 fix: '#music', fixLabel: 'music' };
     if (waits) add(wait(c));
-    else if (!acq) add(unread(c));
+    else if (!acq) add(locked(c));
     else if (!acq.core_reachable) add({ ...c, tone: 'idle', text: 'not checked · the Domovoi server is away' });
     else {
       const stuck = (acq.acquisitions || []).filter((a) => a.status === 'pending'
@@ -1202,17 +1206,33 @@ const HealthRecentProblems = () => {
  * sentence (the one Home's card and the voice lead with), then the checks
  * only the server can make that the parts below don't already show:
  * recent freezes, an update waiting, Friend Houses and the last backup.
+ * A problem the sentence counts but no part below lists (the disk for
+ * someone not signed in, the voice models) gets its row here too.
  * The server follows "Who sees problems" itself; this card only shows on
  * the page's full view (an admin, or "everyone"). */
 const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup', 'docker_names',
   'memory_limit', 'unsaved_settings', 'lost_settings', 'held_copy'];
-const healthHouseRows = (doc) => {
+/* The page's own rows that say the same thing as a server check. */
+const HEALTH_HOUSE_SAME_AS = {
+  speech: ['stt'], disk: ['disk'], rooms: ['offline', 'waiting'],
+  containers: ['containers'], voice_models: [],
+};
+/* `problems`: the problem rows the page lists below. `admin`: the disk's
+ * link goes to a page only the admin can free space from. */
+const healthHouseRows = (doc, { problems = [], admin = false } = {}) => {
   const checks = doc && Array.isArray(doc.checks) ? doc.checks : [];
-  return checks.filter((c) => c && HEALTH_HOUSE_ONLY.includes(c.key)).map((c) => ({
-    key: `house-${c.key}`, label: c.label, text: c.text, at: c.at || null,
-    tone: c.tone === 'info' ? 'brand' : c.tone, fix: c.fix || null, fixLabel: c.fix_label || null,
-    dismiss: c.key === 'lost_settings',
-  }));
+  const listed = new Set(problems.map((p) => p.key));
+  const unlisted = (c) => (c.tone === 'err' || c.tone === 'warn')
+    && !!HEALTH_HOUSE_SAME_AS[c.key] && !HEALTH_HOUSE_SAME_AS[c.key].some((k) => listed.has(k));
+  return checks.filter((c) => c && (HEALTH_HOUSE_ONLY.includes(c.key) || unlisted(c))).map((c) => {
+    const link = admin || c.key !== 'disk';
+    return {
+      key: `house-${c.key}`, label: c.label, text: c.text, at: c.at || null,
+      tone: c.tone === 'info' ? 'brand' : c.tone,
+      fix: (link && c.fix) || null, fixLabel: (link && c.fix_label) || null,
+      dismiss: c.key === 'lost_settings',
+    };
+  });
 };
 /* The one row an admin puts away: settings that are on again after a restart
  * that couldn't keep them off. */
@@ -1237,14 +1257,14 @@ const HealthDismissLost = () => {
  * the header never says "fine" above an orange line. */
 const healthAttentionCount = (problems, doc) => {
   const dbSaid = problems.some((c) => c.key === 'db' || c.key === 'core');
-  const extra = healthHouseRows(doc).filter((c) => (c.tone === 'err' || c.tone === 'warn')
+  const extra = healthHouseRows(doc, { problems }).filter((c) => (c.tone === 'err' || c.tone === 'warn')
     && !(c.key === 'house-server' && dbSaid)).length;
   const total = problems.length + extra;
   return total || (doc && Number(doc.attention)) || 0;
 };
-const HealthHouseCheck = ({ doc }) => {
+const HealthHouseCheck = ({ doc, problems, admin }) => {
   if (!doc || typeof doc.summary !== 'string' || doc.ok == null) return null;
-  const rows = healthHouseRows(doc);
+  const rows = healthHouseRows(doc, { problems, admin });
   const tone = doc.ok ? 'ok' : ((doc.checks || []).some((c) => c && c.tone === 'err') ? 'err' : 'warn');
   return (
     <div data-health-part="house" data-settings-mark="house">
@@ -1468,7 +1488,7 @@ const HealthPanel = ({ marks = [] }) => {
 
   // Reads that failed: say so, so a green row never hides a check that
   // couldn't run.
-  const sources = [['server', health], ['rooms', guest ? null : sats], ['plugins', plugins], ['media requests', acq],
+  const sources = [['server', health], ['rooms', guest ? null : sats], ['plugins', plugins], ['media requests', guest ? null : acq],
     ...(admin ? [['approvals', approvals], ['adoption', pending], ['updates', version], ['disk', hardware],
                  ['internet', internet], ['memory', memory]] : [])];
   const failed = sources.filter(([, r]) => r && !r.loading && r.data == null && r.error != null).map(([n]) => n);
@@ -1503,12 +1523,13 @@ const HealthPanel = ({ marks = [] }) => {
       <ModelWaitingCard admin={admin}/>
       {!admin && viewer.known && (
         <div className="ctr-hint">
-          sign in as the admin to see updates, disk space, memory and rooms waiting for approval ·{' '}
+          sign in as the admin for every check, including updates, disk space, memory, and whether
+          any rooms are waiting for approval ·{' '}
           <button type="button" className="home-link"
                   onClick={() => { try { Auth.requestLogin(); } catch { /* no auth module */ } }}>sign in</button>
         </div>
       )}
-      {(viewer.paired || admin) && <HealthHouseCheck doc={house}/>}
+      {(viewer.paired || admin) && <HealthHouseCheck doc={house} problems={problems} admin={admin}/>}
       {HEALTH_PARTS.map((part) => {
         const rows = own.filter((c) => c.part === part.id);
         if (!rows.length && part.id !== 'containers') return null;

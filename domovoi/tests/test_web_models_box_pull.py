@@ -142,6 +142,15 @@ await h.click(button('Try again'));
 return { missing, other, pulls: posts('/api/models/pull').map((c) => c.body.model) };
 """ % {"name": NAME}
 
+NEEDS_NEWER = ("This model needs a newer Ollama than this Domovoi uses. Please choose a "
+               "different model for now.")
+
+TOO_OLD = HELPERS + JOB + r"""
+await start();
+await jobsAre([job('failed', { error: '%s' })]);
+return row();
+""" % NEEDS_NEWER
+
 UNSEEN_END = HELPERS + JOB + r"""
 await start();
 await jobsAre([job('running', { pct: 10, status_text: 'downloading' })]);
@@ -183,6 +192,7 @@ def results() -> dict:
     scenarios = {
         "progress": (_api(), PROGRESS_THEN_DONE),
         "fails": (_api(), FAILS),
+        "too_old": (_api(), TOO_OLD),
         "unseen": (_api(), UNSEEN_END),
         "came_back": (_api(jobs=[running]), ON_LOAD),
         "catalog_job": (_api(jobs=[running], catalog=[NAME]), ON_LOAD),
@@ -260,6 +270,12 @@ def test_a_failure_is_said_in_plain_words_with_the_rest_behind_details(results) 
     assert "dial tcp: connection refused" in _said(r["other"])
     assert "Try again" in r["other"]["buttons"]
     assert r["pulls"] == [NAME, NAME, NAME]
+
+
+def test_a_model_for_a_newer_ollama_says_the_servers_words_once(results) -> None:
+    r = results["too_old"]
+    assert _said(r).count(NEEDS_NEWER) == 1
+    assert "Try again" not in r["buttons"]
 
 
 def test_an_end_the_page_missed_is_read_from_the_installed_list(results) -> None:

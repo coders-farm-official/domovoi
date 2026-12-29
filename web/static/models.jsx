@@ -566,6 +566,11 @@ const _pullPhase = (text) => {
   return { words: 'Downloading…', full: false };
 };
 
+/* The server's own plain words for a model made for a later Ollama
+ * (web/backend/api/models.py _pull_error_words): said as they are, and
+ * pressing again wouldn't help. */
+const _PULL_NEEDS_NEWER = /^This model needs a newer Ollama/;
+
 /* Why a download didn't finish, in one sentence. The raw words go behind
  * "details". */
 const _pullWhy = (job) => {
@@ -578,7 +583,7 @@ const _pullWhy = (job) => {
     return '';
   }
   if (_PULL_NAME_MISSING.test(err)) return "There's no model by that name. Check the spelling.";
-  if (/newer version of ollama/i.test(err)) return 'This model needs a newer version of Ollama than this server has.';
+  if (_PULL_NEEDS_NEWER.test(err)) return err;
   return "The download didn't finish.";
 };
 
@@ -631,10 +636,11 @@ const BoxPullRow = ({ e, installed, roles, onCancel, onDismiss, onShowActive, on
           {(j.unreachable ? [_pullWhy(j)]
             : [status === 'cancelled' && 'Stopped.', have ? 'Not updated.' : 'Not installed.',
               _pullWhy(j), have && 'The copy you had is still installed.']).filter(Boolean).join(' ')}
-          {onRetry && (j.refused || !_PULL_NAME_MISSING.test(String(j.error || ''))) && (
+          {onRetry && (j.refused || !_PULL_NAME_MISSING.test(String(j.error || '')))
+            && !_PULL_NEEDS_NEWER.test(String(j.error || '')) && (
             <div style={{ marginTop: 6 }}><Button onClick={() => onRetry(e.model)}>Try again</Button></div>
           )}
-          {j.error && (
+          {j.error && !_PULL_NEEDS_NEWER.test(String(j.error)) && (
             <details style={{ ...muted, marginTop: 4 }}>
               <summary>details</summary>
               <div style={{ overflowWrap: 'anywhere' }}>{j.error}</div>
