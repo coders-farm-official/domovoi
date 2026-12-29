@@ -3704,8 +3704,8 @@ admin placed since), and one of:
   their oldest signed-in device, signed in after the current admin password was
   set, was never added as that person by an admin's yes, and had no key placed
   by an admin since;
-* it is the device that asked to add them ("Someone new", in a house with an
-  admin password).
+* it is the device that asked to add them ("Someone new", after the current
+  admin password was set).
 
 Everything else starts unconfirmed (for example the first phone of someone with
 two or more devices): it reads and writes as before, and new chats do not
@@ -3715,8 +3715,11 @@ Two accepted limits. An admin's own browser that used "Someone new" to add a
 person counts as that device (there was nothing to show when it was added), and
 so do its approvals. And an admin who linked their own browser as a person
 before that person's own devices signed in, after the admin password was set,
-looks like the person's oldest device: its approvals are trusted. The history
-cannot tell them apart. To close either, say "this is not me" on that browser.
+looks like the person's oldest device: its approvals are trusted. So does such
+a browser linked later, if the person's own first device has since said "this
+is me" again or was removed. The history cannot tell these apart. To close any
+of them, say "this is not me" on that browser. Likewise, a device whose first
+key an admin created by registering it left no record, and counts as before.
 
 **A lost or stolen device** that is signed in and confirmed keeps receiving
 that person's new chats until it is unlinked. If you no longer have it, an
