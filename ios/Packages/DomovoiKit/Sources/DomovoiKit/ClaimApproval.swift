@@ -460,8 +460,8 @@ public enum ClaimStrings {
     }
     public static func shouldShowCode(_ code: String) -> String { "It should show the code \(code)." }
     /// On a claim card, when this phone is confirmed for that person (the
-    /// dashboard's card): a yes also shows the asker the chats made while
-    /// signed in (V133).
+    /// dashboard's card): a yes also shows the asker the new chats typed
+    /// while signed in (V133).
     public static let yesShowsChats = "Saying yes lets it see and write in the new chats you type while signed in."
 
     /// Whether the claim card carries ``yesShowsChats``: only a claim, for the
