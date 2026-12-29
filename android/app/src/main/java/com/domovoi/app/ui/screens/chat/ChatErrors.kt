@@ -63,16 +63,19 @@ internal const val CHAT_ACCEPTS =
         "or BMP, and phone photos in HEIC or AVIF, which this phone turns into a JPEG first. Documents: " +
         com.domovoi.app.assistant.docs.DocExtract.ACCEPTS + "."
 
-internal fun visionMissingText(model: String?): String {
-    val name = model?.trim().orEmpty()
-    return if (name.isEmpty()) {
-        "Pictures need a vision model, and none is set on this Domovoi. " +
-            "An admin can pick one in Settings → Models."
-    } else {
-        "Pictures need the vision model $name, which isn't installed on this Domovoi. " +
-            "An admin can install it in Settings → Models, or pick another vision model there."
-    }
-}
+/** Why a picture can't be answered here. No model is named: which model
+ *  was used is shown only in a reply's details (owner's rule 2026-12-28). */
+internal const val VISION_MISSING_TEXT =
+    "Pictures aren't set up on this Domovoi yet. An admin can turn them on in Settings → Models."
+
+/** The plain sentence for each error code whose server text names a model. */
+internal val MODEL_ERROR_TEXT: Map<String, String> = mapOf(
+    "vision_model_missing" to VISION_MISSING_TEXT,
+    "model_missing" to "Chat isn't set up on this Domovoi yet. An admin can fix it in Settings → Models.",
+    "vision_unsupported" to "Pictures can't be read with the current setup. An admin can change it in Settings → Models.",
+    "model_memory" to "This needs more memory than this Domovoi has free right now. " +
+        "Try again in a few minutes; if it keeps happening, an admin can change it in Settings → Models.",
+)
 
 /**
  * Is a picture sure to be refused? The server's `vision_installed` when it
@@ -112,13 +115,13 @@ internal data class ChatErrorView(val text: String, val code: String?, val model
 
 /**
  * The error under a reply, or null. [code] is the row's `stats.error_code`
- * (or the live stream's `error` event); the vision refusal is worded here,
+ * (or the live stream's `error` event); the refusals that would name a model are worded here,
  * the rest is the server's own plain sentence. An error with no code is one
  * the server never made (this phone's own "send failed (offline?)").
  */
-internal fun chatErrorView(error: String?, code: String?, model: String?): ChatErrorView? {
+internal fun chatErrorView(error: String?, code: String?): ChatErrorView? {
     if (error.isNullOrBlank()) return null
-    val text = if (code == "vision_model_missing") visionMissingText(model) else error
+    val text = MODEL_ERROR_TEXT[code] ?: error
     return ChatErrorView(text, code, code in MODEL_CODES)
 }
 
@@ -194,7 +197,7 @@ internal fun UploadNote(text: String, onClose: () -> Unit) {
 
 /** The composer's note when a picture can't be read here. */
 @Composable
-internal fun PictureNote(model: String?, onClose: () -> Unit) {
+internal fun PictureNote(onClose: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp)
             .clip(RoundedCornerShape(8.dp))
@@ -208,7 +211,7 @@ internal fun PictureNote(model: String?, onClose: () -> Unit) {
             tint = Domovoi.colors.fgMuted, modifier = Modifier.padding(top = 2.dp).size(16.dp),
         )
         Column(Modifier.weight(1f)) {
-            Text(visionMissingText(model), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fg)
+            Text(VISION_MISSING_TEXT, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fg)
             Text(
                 CHAT_ACCEPTS, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted,
                 modifier = Modifier.padding(top = 4.dp),

@@ -853,7 +853,7 @@ internal fun ConversationPane(
         snapshotFlow { Triple(tail.content.length, tail.error, tail.pending) }
             .takeWhile { (_, _, pending) -> pending }
             .collect { if (following) listState.scrollBy(FOLLOW_STEP_PX) }
-        // Done. The stamp line (time and model) appears under the reply only
+        // Done. The stamp line (the time) appears under the reply only
         // now, a layout after `pending` drops, and nothing above followed it:
         // a reply taller than the list ended with that line under the fold
         // until the reader scrolled (2026-10-12, emulator, a streamed
@@ -1446,7 +1446,7 @@ internal fun ConversationPane(
 
         val visionMissing = visionMissing(models.data)
         if (visionMissing && (pictureNote || attachments.isNotEmpty())) {
-            PictureNote(models.data?.vision_model, onClose = { pictureNote = false })
+            PictureNote(onClose = { pictureNote = false })
         }
         uploadNote?.let { UploadNote(it, onClose = { uploadNote = null }) }
         docUploading?.let { ReadingLine(it) }
@@ -1505,7 +1505,7 @@ internal fun ConversationPane(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                if (visionMissing) "a picture (the vision model isn't installed)" else "a picture",
+                                if (visionMissing) "a picture (pictures aren't set up)" else "a picture",
                                 color = if (action == AttachAction.Pick) Domovoi.colors.fg else Domovoi.colors.fgMuted,
                             )
                         },
@@ -1865,7 +1865,7 @@ internal fun MessageBubble(
                             carryOnLeft?.let { left -> CarryOnButton(left, onCarryOn) }
                         }
                     }
-                    chatErrorView(m.error, m.errorCode, m.model)?.let { err ->
+                    chatErrorView(m.error, m.errorCode)?.let { err ->
                         if (err.code != null) {
                             ChatErrorNote(err)
                         } else {
@@ -1925,11 +1925,8 @@ internal fun MessageBubble(
         speakerMark(m.source, m.role, m.speakerPersonId, m.speakerName, m.speakerConfident, owner)
             ?.takeIf { !m.pending }
             ?.let { SpeakerMarker(it, Modifier.padding(end = 2.dp)) }
-        // Stamp line: when, and (for a reply) which model answered.
-        val stamp = chatStamp(m.createdAt)
-        val model = m.model.takeIf { !isUser && !m.pending }
-        val line = listOfNotNull(stamp, model).joinToString(" · ")
-        if (line.isNotEmpty()) {
+        // Stamp line: the time only. A reply's model is in "details" (owner's rule, 2026-12-28).
+        messageStampLine(m)?.let { line ->
             Text(
                 line,
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFamily),

@@ -82,6 +82,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   playing, and following it to the next song. It shows only for a song in the
   library, and only when the house gives your phone lyrics.
 
+* **Android: a reply's model name is in its details, not under it** <!-- manual: chat -->
+  (next Android app release). Under a Domovoi reply you now see only the time.
+  Press and hold a message, then tap "details" to see which model wrote it,
+  and why it was used. Chat's notes and errors about pictures no longer name
+  a model either, and asking a phone chat "which model are you?" now says
+  only that it runs on this phone.
 * **A yes given while the model server didn't answer is checked again.** <!-- manual: thinks -->
   If you agreed to a model while Domovoi couldn't reach its server, nothing is
   sent on that yes until the server answers. If it then says the model runs on
