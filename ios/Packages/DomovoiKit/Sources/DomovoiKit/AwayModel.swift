@@ -818,8 +818,15 @@ public final class AwayModel {
             } else if !busy {
                 busy = true
                 line = nil
+                let ordersBefore = offOrders
                 let done = await enrol(at: at)
                 busy = false
+                // Off was asked while this call was on its way: off wins. The
+                // enrolment it just made is taken down, and nothing is said on.
+                if offOrders != ordersBefore {
+                    if enrolled { await performTurnOff() }
+                    return
+                }
                 if done { say(AwayStrings.offerOn); return }
                 last = line
                 if let why = lastRefusal {
@@ -952,6 +959,18 @@ public final class AwayModel {
         // about three minutes): it must never turn chat back on afterwards.
         // Before the busy check, so it holds even while a try is in flight.
         offerTask?.cancel()
+        // Counted even when the model is busy: an enrolment already in flight
+        // for a Yes sees it when its call returns and takes itself down
+        // (``carryOutOffer()``), so the person's off is never dropped.
+        offOrders += 1
+        await performTurnOff()
+    }
+
+    /// How many times the person has turned chat off; a Yes compares it
+    /// before and after its enrol call.
+    private var offOrders = 0
+
+    private func performTurnOff() async {
         guard !busy else { return }
         busy = true
         line = nil
