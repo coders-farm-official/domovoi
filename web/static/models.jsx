@@ -17,6 +17,8 @@
  *   4. Browse & install — curated catalog cards (fit badge + install) and a
  *                         pull-by-name box; installs run as background jobs
  *                         with a live progress bar over the model_jobs bus.
+ *                         The box shows its own downloads right under it,
+ *                         and how each ended, until dismissed.
  *   5. STT catalog      — the Whisper size/compute set; select → whisper_model.
  *                         Headed by the recent speech timings line.
  *   6. TTS + wake       — folded-in summaries reusing the existing pages,
@@ -535,6 +537,120 @@ const PullJob = ({ j, onCancel }) => {
       <div style={{ fontSize: 11, color: j.status === 'failed' ? 'var(--err-ink)' : 'var(--fg-faint)' }}>
         {j.error || j.status_text || (active ? 'starting…' : '')}
       </div>
+    </div>
+  );
+};
+
+/* ---- the Install-by-name box's own downloads ------------------ */
+
+/* Owner report 2026-12-30: after Install by name the only sign of the
+ * download was a toast (the job list sits above the Installed list, off
+ * screen from the box, and forgets a finished job 30 s later). So the box
+ * keeps its own rows: progress while it runs, then how it ended, until
+ * dismissed or the page is left. */
+const _pullActive = (j) => j.status === 'pending' || j.status === 'running';
+const _samePull = (a, b) => a.status === b.status && a.pct === b.pct
+  && a.status_text === b.status_text && a.error === b.error;
+/* One model however it was typed ("library/x:y" is "x:y"). */
+const _boxKey = (name) => { const p = _pullParts(name); return `${p.repo}:${p.tag}`; };
+
+/* Ollama's progress lines in household words. A line that comes after the
+ * download has a full bar. */
+const _pullPhase = (text) => {
+  const t = String(text || '').toLowerCase();
+  if (t.startsWith('verifying')) return { words: 'Checking the download…', full: true };
+  if (t.startsWith('writing') || t.startsWith('success') || t.startsWith('removing')) {
+    return { words: 'Finishing…', full: true };
+  }
+  if (t === 'pulling manifest' || !t) return { words: 'Starting…', full: false };
+  return { words: 'Downloading…', full: false };
+};
+
+/* The server's own plain words for a model made for a later Ollama
+ * (web/backend/api/models.py _pull_error_words): said as they are, and
+ * pressing again wouldn't help. */
+const _PULL_NEEDS_NEWER = /^This model needs a newer Ollama/;
+
+/* Why a download didn't finish, in one sentence. The raw words go behind
+ * "details". */
+const _pullWhy = (job) => {
+  if (job.unreachable) return "Couldn't reach the server, so the download may not have started.";
+  if (job.refused) return "The server didn't start the download.";
+  const err = String(job.error || '');
+  if (job.status === 'cancelled') {
+    if (/internet access/i.test(err)) return 'Internet access was turned off.';
+    if (/AI was turned off/i.test(err)) return 'AI was turned off.';
+    return '';
+  }
+  if (_PULL_NAME_MISSING.test(err)) return "There's no model by that name. Check the spelling.";
+  if (_PULL_NEEDS_NEWER.test(err)) return err;
+  return "The download didn't finish.";
+};
+
+const BoxPullRow = ({ e, installed, roles, onCancel, onDismiss, onShowActive, onRetry }) => {
+  const j = e.job;
+  const have = installed.find((m) => _boxKey(m.name) === _boxKey(e.model));
+  // Off the job list before this page saw how it ended: the installed list
+  // says whether it got there.
+  const status = e.lost ? (have ? 'done' : 'unknown') : j.status;
+  const active = !e.lost && _pullActive(j);
+  const phase = active ? _pullPhase(j.status_text) : null;
+  const pct = active ? (phase.full ? 100 : j.pct) : null;
+  const usedBy = roles.filter((r) => r.role !== 'stt' && r.model && _boxKey(r.model) === _boxKey(e.model))
+    .map((r) => ROLE_LABEL[r.role]);
+  // No job above uses a model that only embeds text.
+  const pickable = !/embed|bge-|all-minilm/i.test(e.model);
+  const gb = have ? _gb(have.size_bytes) : null;
+  const muted = { fontSize: 12, color: 'var(--fg-muted)' };
+  return (
+    <div className="models-box-pull" role="status"
+         style={{ padding: '10px 14px', borderBottom: '1px solid var(--border-soft)',
+                  display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span className="mono" style={{ fontSize: 13, fontWeight: 600, flex: 1, minWidth: 0,
+                                        overflowWrap: 'anywhere' }}>{e.model}</span>
+        {active && <Button className="btn btn-secondary models-box-cancel" onClick={() => onCancel(j)}>Cancel</Button>}
+        {!active && <IconButton name="x" aria-label={`dismiss ${e.model}`} title="dismiss"
+                                onClick={() => onDismiss(e.id)}/>}
+      </div>
+      {active && (
+        <React.Fragment>
+          {_bar(pct, 'brand')}
+          <div style={muted}>{`${phase.words}${!phase.full && pct != null ? ` ${pct}%` : ''}`}</div>
+          <div style={{ fontSize: 11, color: 'var(--fg-faint)' }}>It carries on if you leave this page.</div>
+        </React.Fragment>
+      )}
+      {status === 'done' && (
+        <div className="models-box-done" style={{ fontSize: 13, display: 'flex', gap: 8,
+                                                  alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>{`Installed${gb != null ? ` (${_fmtGb(gb)})` : ''}. ${usedBy.length
+            ? `Domovoi already uses it for ${usedBy.join(' and ')}.`
+            : pickable ? 'Pick it under Active models to use it.' : ''}`.trim()}</span>
+          {(usedBy.length > 0 || pickable) && <Button onClick={onShowActive}>Show Active models</Button>}
+        </div>
+      )}
+      {(status === 'failed' || status === 'cancelled') && (
+        <div style={{ fontSize: 13, color: status === 'failed' ? 'var(--err-ink)' : 'var(--fg-muted)' }}>
+          {/* A failed update leaves the copy that was there. */}
+          {/* With no answer at all, neither is claimed. */}
+          {(j.unreachable ? [_pullWhy(j)]
+            : [status === 'cancelled' && 'Stopped.', have ? 'Not updated.' : 'Not installed.',
+              _pullWhy(j), have && 'The copy you had is still installed.']).filter(Boolean).join(' ')}
+          {onRetry && (j.refused || !_PULL_NAME_MISSING.test(String(j.error || '')))
+            && !_PULL_NEEDS_NEWER.test(String(j.error || '')) && (
+            <div style={{ marginTop: 6 }}><Button onClick={() => onRetry(e.model)}>Try again</Button></div>
+          )}
+          {j.error && !_PULL_NEEDS_NEWER.test(String(j.error)) && (
+            <details style={{ ...muted, marginTop: 4 }}>
+              <summary>details</summary>
+              <div style={{ overflowWrap: 'anywhere' }}>{j.error}</div>
+            </details>
+          )}
+        </div>
+      )}
+      {status === 'unknown' && (
+        <div style={muted}>This page missed how that ended. Check the Installed list below.</div>
+      )}
     </div>
   );
 };
@@ -1217,7 +1333,7 @@ const ModelsPanel = () => {
   // admin sign-in (CORE-6). Re-read on every sign-in and sign-out.
   const { data: activeData, error: activeError, refresh: refreshActive } =
     useApiObject('/api/models/active', { refetchOnAuth: true });
-  const { items: jobs, refresh: refreshJobs } = useApiList('/api/models/jobs',
+  const { items: jobs, refresh: refreshJobs, reread: rereadJobs } = useApiList('/api/models/jobs',
     { eventTypes: ['model_jobs.changed'], pickItems: (d) => (d && d.jobs) || [] });
   // Open, numbers only. Fetched once per visit — a turn's timings don't
   // move while you look at the page.
@@ -1290,9 +1406,88 @@ const ModelsPanel = () => {
   // row's own progress.
   const jobFor = (model) => (model
     ? jobs.find((j) => _ollamaKey(j.model) === _ollamaKey(model)) || null : null);
-  // A finished pull changes a row's `installed`: read the roles again.
+  // A finished pull changes a row's `installed` and the installed list the
+  // role pickers offer: read both again.
   const doneJobs = jobs.filter((j) => j.status === 'done').map((j) => j.id).join(',');
-  React.useEffect(() => { if (doneJobs) refreshActive(); }, [doneJobs, refreshActive]);
+  React.useEffect(() => {
+    if (!doneJobs) return;
+    refreshActive();
+    refreshInstalled();
+  }, [doneJobs, refreshActive, refreshInstalled]);
+
+  // The downloads the Install-by-name box shows under itself, by job id
+  // (BoxPullRow). Those started there, plus a running one that has nowhere
+  // else on the page to show (not a catalog card, not a role's model), so
+  // coming back to the page finds it at the box again.
+  const [boxPulls, setBoxPulls] = React.useState({});
+  React.useEffect(() => {
+    setBoxPulls((cur) => {
+      let next = null;
+      const put = (id, e) => { if (!next) next = { ...cur }; next[id] = e; };
+      for (const [id, e] of Object.entries(cur)) {
+        if (!_pullActive(e.job)) continue;
+        const j = jobs.find((x) => String(x.id) === id);
+        if (j) {
+          // Back after being given up on (an older answer of the list
+          // arrived late): it is followed again.
+          if (e.lost || !e.seen || !_samePull(j, e.job)) put(id, { ...e, job: j, seen: true, lost: false });
+        } else if (!e.lost && (e.seen || Date.now() - e.since > 60000)) {
+          put(id, { ...e, lost: true });
+        }
+      }
+      if (catalog && activeData) {
+        const elsewhere = new Set([...catOllama.map((m) => _boxKey(m.name)),
+          ...roles.filter((r) => r.model).map((r) => _boxKey(r.model))]);
+        for (const j of jobs) {
+          if (_pullActive(j) && !cur[j.id] && !elsewhere.has(_boxKey(j.model))) {
+            put(j.id, { id: j.id, model: j.model, job: j, seen: true, since: Date.now() });
+            // It did start after all: the "couldn't reach" row goes.
+            delete next[`refused:${_boxKey(j.model)}`];
+          }
+        }
+      }
+      return next || cur;
+    });
+  }, [jobs, catalog, activeData]);
+  const boxList = Object.values(boxPulls).sort((a, b) => b.since - a.since);
+  const boxEnded = boxList.filter((e) => e.lost || !_pullActive(e.job)).map((e) => e.id).join(',');
+  React.useEffect(() => {
+    if (!boxEnded) return;
+    refreshInstalled();
+    refreshActive();
+  }, [boxEnded, refreshActive, refreshInstalled]);
+  const trackBoxPull = (job, name) => setBoxPulls((cur) => {
+    const model = job.model || name;
+    // A new try replaces how the last one ended. A second press that was
+    // refused leaves a download that is still running on screen.
+    if (job.refused && Object.values(cur).some((e) => !e.lost && _pullActive(e.job)
+        && _boxKey(e.model) === _boxKey(model))) return cur;
+    const next = {};
+    for (const [id, e] of Object.entries(cur)) {
+      if (_boxKey(e.model) !== _boxKey(model)) next[id] = e;
+    }
+    next[job.id] = { id: job.id, model, job, seen: false, since: Date.now() };
+    return next;
+  });
+  // The server answered with no job: said at the box too, not only in the
+  // toast. Behind a sign-in prompt the prompt is the message, so the name
+  // goes back in the box to press again.
+  const boxRefused = (name, e) => {
+    if (e && (e.authCancelled || e.loginPrompted)) { setPullName((cur) => cur || name); return; }
+    const error = isInternetOffError(e) ? INTERNET_OFF_MESSAGE : apiErrorText(e);
+    trackBoxPull({ id: `refused:${_boxKey(name)}`, model: name, status: 'failed', pct: null,
+                   status_text: null, error, refused: true, unreachable: !(e && e.status) }, name);
+  };
+  const dismissBoxPull = (id) => setBoxPulls((cur) => {
+    const next = { ...cur };
+    delete next[id];
+    return next;
+  });
+  const activeCardRef = React.useRef(null);
+  const showActiveModels = () => {
+    const el = activeCardRef.current;
+    if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   // One page action: `verb` names it in an error ("Delete llama3.2:3b
   // failed: …"), `key` ties its error to it, so trying it again clears
@@ -1354,7 +1549,7 @@ const ModelsPanel = () => {
       actions: pullable.map((s) => ({
         label: `install ${s.name}`,
         title: `download ${s.name} to this server`,
-        onClick: () => install(s.name),
+        onClick: () => install(s.name, { fromBox: true }),
       })),
     });
   };
@@ -1390,14 +1585,17 @@ const ModelsPanel = () => {
     }
     if (changed) setWatching(next);
   }, [jobs, watching]);
-  // The job list follows model_jobs events; while a pull started here is
-  // open it is also re-read every few seconds, so a dropped event socket
-  // (a phone waking up) can't hide how it ended.
+  // The job list follows model_jobs events; while a pull started here or
+  // shown here is open it is also re-read every few seconds, so a dropped
+  // event socket (a phone waking up) can't hide its progress or how it
+  // ended. A background read: it never opens a sign-in prompt.
+  const polling = watchingAny || jobs.some(_pullActive)
+    || boxList.some((e) => !e.lost && _pullActive(e.job));
   React.useEffect(() => {
-    if (!watchingAny) return undefined;
-    const t = setInterval(() => { refreshJobs(); }, 3000);
+    if (!polling) return undefined;
+    const t = setInterval(() => { (rereadJobs || refreshJobs)(); }, 3000);
     return () => clearInterval(t);
-  }, [watchingAny, refreshJobs]);
+  }, [polling, rereadJobs, refreshJobs]);
 
   // `compute` (STT catalog rows only) goes with the model, so a row that
   // says int8 really runs int8. The core refuses a pair the device can't
@@ -1437,17 +1635,28 @@ const ModelsPanel = () => {
     }, { verb: `Switch to ${model}`, key: `switch:${r.role}` });
 
   // The job the server answers with is watched until it ends (above).
-  const install = (name) =>
+  const install = (name, { fromBox = false } = {}) =>
     guard(async () => {
-      const res = await apiPost('/api/models/pull', { model: name });
+      let res;
+      try {
+        res = await apiPost('/api/models/pull', { model: name });
+      } catch (e) {
+        if (fromBox) boxRefused(name, e);
+        throw e;
+      }
       const job = res && res.job;
       if (job && job.id != null) {
         setWatching((w) => ({ ...w, [job.id]: { model: job.model || name, since: Date.now(), seen: false } }));
+        if (fromBox) trackBoxPull(job, name);
+        refreshJobs();
       }
     }, `pulling ${name}…`, { verb: `Install ${name}`, key: `pull:${_ollamaKey(name)}` });
 
   const cancel = (j) =>
-    guard(async () => { await apiPost(`/api/models/pull/${j.id}/cancel`, {}); }, 'pull cancelled',
+    guard(async () => {
+      await apiPost(`/api/models/pull/${j.id}/cancel`, {});
+      refreshJobs();
+    }, 'pull cancelled',
           { verb: `Cancel ${j.model}`, key: `cancel:${j.id}` });
 
   // The shared delete confirm (F-009) instead of window.confirm, so every
@@ -1516,7 +1725,7 @@ const ModelsPanel = () => {
     e?.preventDefault?.();
     const n = pullName.trim();
     if (!n) return;
-    install(n);
+    install(n, { fromBox: true });
     setPullName('');
   };
 
@@ -1550,6 +1759,7 @@ const ModelsPanel = () => {
         <RestartAfterSave key={restartAsk.n} fire={fire}
                           words={[`the ${restartAsk.role === 'stt' ? 'speech-to-text' : restartAsk.role} model (${restartAsk.model})`]}/>
       )}
+      <div ref={activeCardRef} className="models-active">
       <Card title="Active models" sub={aiOn
               ? 'One model for each job. A change that only works after Domovoi restarts is marked on its row.'
               : 'Speech recognition: rooms need it to understand you, so it stays on with AI off. A change works after Domovoi restarts.'}>
@@ -1565,6 +1775,7 @@ const ModelsPanel = () => {
                          sttLoaded={hwData && hwData.stt && hwData.stt.loaded ? hwData.stt.loaded.model : null}/>
             ))}
       </Card>
+      </div>
 
       {jobs.length > 0 && (
         <Card title="Installs in progress" sub="Downloads carry on in the background, so you can leave this page.">
@@ -1611,6 +1822,12 @@ const ModelsPanel = () => {
                   title={internetOff && !_modelsLanRegistryRef(pullName) ? NEEDS_INTERNET_TEXT : undefined}>Install</Button>
           {internetOff && !_modelsLanRegistryRef(pullName) && <NeedsInternetNote compact/>}
         </form>
+        {boxList.map((e) => (
+          <BoxPullRow key={e.id} e={e} installed={installed} roles={roles}
+                      onCancel={cancel} onDismiss={dismissBoxPull} onShowActive={showActiveModels}
+                      onRetry={internetOff && !_modelsLanRegistryRef(e.model)
+                        ? null : (name) => install(name, { fromBox: true })}/>
+        ))}
         <div style={{ padding: 14, display: 'grid',
                       gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: 10 }}>
           {catOllama.map((m) => (
