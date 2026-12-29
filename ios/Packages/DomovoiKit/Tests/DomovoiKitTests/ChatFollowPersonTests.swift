@@ -79,8 +79,8 @@ final class ChatFollowPersonTests: XCTestCase {
         XCTAssertEqual(ChatPrivacyStrings.unsharedFollowsToast, "private again")
         XCTAssertEqual(
             ChatPrivacyStrings.followOn("Alex"),
-            "Chats you make while signed in as Alex show up wherever you're signed in as Alex. "
-                + "Chats made without signing in stay on that device.")
+            "New chats you type while signed in as Alex also show on Alex's other confirmed phones and browsers. "
+                + "Older chats, chats made by voice and chats made without signing in stay where they are.")
         // Today's words are untouched.
         XCTAssertEqual(ChatPrivacyStrings.privateLine, "Private · only this device and the house's admins can see it")
         XCTAssertEqual(ChatPrivacyStrings.unsharedToast, "private to this device again")
@@ -365,7 +365,7 @@ final class ChatFollowPersonTests: XCTestCase {
         let confirmed = DeviceOwner(id: 4, name: "Alex", chatsFollow: true)
         XCTAssertEqual(
             ClaimStrings.claimDetail(claim, owner: confirmed),
-            "Saying yes lets it see and write in the chats you make while signed in. It should show the code 4821.")
+            "Saying yes lets it see and write in the new chats you type while signed in. It should show the code 4821.")
         let code = "It should show the code 4821."
         XCTAssertEqual(ClaimStrings.claimDetail(claim, owner: DeviceOwner(id: 4, name: "Alex", chatsFollow: false)), code)
         XCTAssertEqual(ClaimStrings.claimDetail(claim, owner: DeviceOwner(id: 4, name: "Alex")), code, "an older house")
@@ -378,7 +378,7 @@ final class ChatFollowPersonTests: XCTestCase {
         XCTAssertNil(ClaimStrings.claimDetail(key, owner: confirmed))
         // A live admin on a phone that isn't confirmed for that person: the web's sentence.
         let adminLine = "If none of their phones or browsers shows their chats yet, saying yes lets this one see "
-            + "and write in the chats they make while signed in."
+            + "and write in the new chats they type while signed in."
         XCTAssertEqual(ClaimStrings.adminYesShowsChats, adminLine)
         XCTAssertEqual(ClaimStrings.claimDetail(claim, owner: nil, adminLive: true), adminLine + " " + code)
         XCTAssertEqual(ClaimStrings.claimDetail(claim, owner: DeviceOwner(id: 4, name: "Alex", chatsFollow: false),

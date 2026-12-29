@@ -19,7 +19,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   from other devices; when it doesn't, it says to press **not me**, then
   **this is me**, and ask your other devices. On an approval card for
   someone else's phone, a yes from a confirmed phone of yours says it lets
-  that phone see and write in the chats you make while signed in. A chat you
+  that phone see and write in the new chats you type while signed in. A chat you
   start with the mic stops following at its first spoken turn, so the list is
   read again after one. A reply's **details** now name both models for a
   letter photo (the one that read the picture and the one that explained it)

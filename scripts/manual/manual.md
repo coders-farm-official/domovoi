@@ -1049,8 +1049,8 @@ see [Chat on the phone](#node:phone-chat).
 - **Save to Documents** from a private chat saves a copy to Documents,
   where the household can see it.
 - **On an iPhone**, once your house has chats that follow you, a line under
-  the chat list says whether the chats you make while signed in show up on
-  this phone too. If it says this phone doesn't show them, it says what to
+  the chat list says whether the new chats you type while signed in also
+  show on this phone. If it says this phone doesn't show them, it says what to
   press: **not me**, then **this is me** on your name under People, and a
   yes from a phone or browser that shows them. In a chat that follows you,
   the privacy line says only you and the house's admins can see it.

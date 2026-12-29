@@ -62,8 +62,9 @@ public enum ChatPrivacyStrings {
 
     /// Under the chat list, signed in and confirmed.
     public static func followOn(_ name: String) -> String {
-        "Chats you make while signed in as \(name) show up wherever you're signed in as \(name). "
-            + "Chats made without signing in stay on that device."
+        "New chats you type while signed in as \(name) also show on \(name)'s other confirmed phones "
+            + "and browsers. Older chats, chats made by voice and chats made without signing in stay where "
+            + "they are."
     }
 
     /// Under the chat list, signed in and not confirmed: the way back, with

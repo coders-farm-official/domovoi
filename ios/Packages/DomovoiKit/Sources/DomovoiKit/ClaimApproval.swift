@@ -462,7 +462,7 @@ public enum ClaimStrings {
     /// On a claim card, when this phone is confirmed for that person (the
     /// dashboard's card): a yes also shows the asker the chats made while
     /// signed in (V133).
-    public static let yesShowsChats = "Saying yes lets it see and write in the chats you make while signed in."
+    public static let yesShowsChats = "Saying yes lets it see and write in the new chats you type while signed in."
 
     /// Whether the claim card carries ``yesShowsChats``: only a claim, for the
     /// person this phone is, and only while this phone's own sign-in is
@@ -478,7 +478,7 @@ public enum ClaimStrings {
     /// person's own devices shows their chats yet.
     public static let adminYesShowsChats =
         "If none of their phones or browsers shows their chats yet, saying yes lets this one see and write "
-        + "in the chats they make while signed in."
+        + "in the new chats they type while signed in."
 
     /// A claim card's detail line: the chats sentence (this phone's own, or the
     /// live admin's), then the code, joined as the dashboard joins them. Nil
