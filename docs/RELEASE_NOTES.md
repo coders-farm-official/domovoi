@@ -9,7 +9,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
-* **Health no longer sounds as if rooms are waiting when you're signed out.** <!-- manual: none (wording) -->
+* **Health no longer sounds as if rooms are waiting when you're signed out.** <!-- manual: none (wording only, the manual already lists these checks) -->
   The line now says signing in as the admin also checks that. Each thing the
   page counts as needing attention has its own row, and rows a signed-out
   browser can't read say "sign in to check".
