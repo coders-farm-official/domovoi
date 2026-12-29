@@ -163,10 +163,28 @@ def _body_routes():
     return sorted(set(found))
 
 
+@pytest.mark.parametrize(
+    "path",
+    ["/api/plugins/install", "/api/plugins/{slug}/upgrade", "/v1/plugins/install",
+     "/v1/plugins/{slug}/upgrade", "/api/chat/doc-jobs"],
+)
+def test_these_uploads_are_read_only_after_the_sign_in(path) -> None:
+    """A File()/Form() parameter has FastAPI read the body before any
+    dependency runs: under a big limit, that is anyone's body."""
+    found = [
+        rc for app in (core_app, web_app) for rc in iter_route_contexts(app.routes)
+        if getattr(rc, "path", None) == path and "POST" in (getattr(rc, "methods", None) or ())
+    ]
+    assert len(found) == 1
+    assert not found[0].dependant.body_params
+
+
 def test_every_upload_route_has_a_limit_of_its_own() -> None:
     """A new route that takes a file needs an entry in
     ``transport_guard.UPLOAD_LIMITS`` (or ``POST_UPLOAD_LIMITS`` when its
-    path has a name in the middle), or a reason in ``SMALL_ON_PURPOSE``."""
+    path has a name in the middle), or a reason in ``SMALL_ON_PURPOSE``.
+    Before raising a limit, see that the route reads its body after its
+    sign-in check (the test above)."""
     routes = _body_routes()
     # The walk found the routes it is about (route_walk.py: never vacuous).
     assert ("POST", "/api/plugins/{slug}/upgrade") in routes

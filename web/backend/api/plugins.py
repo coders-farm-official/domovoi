@@ -71,7 +71,10 @@ async def _read_upload(request: Request, declared: str | None) -> bytes:
     for an admin. Anyone else's is read and thrown away, and the core gets
     the request without it: it refuses on the credentials alone, in its own
     words (401 / 403 / 501), which the dashboard already understands."""
-    small = declared is not None and declared.isdigit() and int(declared) <= default_body_limit()
+    small = (
+        "transfer-encoding" not in request.headers
+        and declared is not None and declared.isdigit() and int(declared) <= default_body_limit()
+    )
     if small or await _is_admin(request):
         return await request.body()
     async for _ in request.stream():
@@ -80,11 +83,9 @@ async def _read_upload(request: Request, declared: str | None) -> bytes:
 
 
 async def _is_admin(request: Request) -> bool:
-    try:
-        return await check_admin_request(request) == "ok"
-    except Exception as e:  # noqa: BLE001 - no answer is not a yes
-        log.warning("could not check an upload's sign-in: %s", e)
-        return False
+    # A check that can't run (the database is out) says so itself (503 "try
+    # again"): not caught here, so an admin isn't told their zip is missing.
+    return await check_admin_request(request) == "ok"
 
 
 async def _proxy_post(request: Request, core_path: str) -> JSONResponse:
