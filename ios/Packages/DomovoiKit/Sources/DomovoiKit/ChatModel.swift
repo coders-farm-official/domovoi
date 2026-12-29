@@ -784,7 +784,7 @@ public final class ChatModel {
     private func watchTheCopyBeingWiped() {
         guard !watchingWipes else { return }
         watchingWipes = true
-        container.awayCopy.onWipe { [weak self] in
+        container.awayCopy.onWipe(owner: self) { [weak self] in
             Task { @MainActor [weak self] in self?.savedCopyWiped() }
         }
     }

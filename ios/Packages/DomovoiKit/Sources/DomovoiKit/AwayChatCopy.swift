@@ -315,11 +315,19 @@ public final class AwayChatCopy: @unchecked Sendable {
         return job
     }
 
-    private let wipeWatchers = Mutex<[@Sendable () -> Void]>([])
+    private struct Watcher: @unchecked Sendable {
+        weak var owner: AnyObject?
+        let tell: @Sendable () -> Void
+    }
+    private let wipeWatchers = Mutex<[Watcher]>([])
     /// `tell` runs (on whatever thread wiped) after every wipe, for views
-    /// that are already showing what was saved. Keep it light and weak.
-    public func onWipe(_ tell: @escaping @Sendable () -> Void) {
-        wipeWatchers.withLock { $0.append(tell) }
+    /// that are already showing what was saved, for as long as `owner` lives
+    /// (a watcher whose owner has gone is dropped at the next wipe).
+    public func onWipe(owner: AnyObject, _ tell: @escaping @Sendable () -> Void) {
+        wipeWatchers.withLock { all in
+            all.removeAll { $0.owner == nil }
+            all.append(Watcher(owner: owner, tell: tell))
+        }
     }
 
     /// How often the copy was wiped in this process. A fetch notes it before
@@ -387,21 +395,26 @@ public final class AwayChatCopy: @unchecked Sendable {
 
     // MARK: keeping
 
+    /// The house names whose read this is, and it is not the person the copy
+    /// is bound to (or the pages disagreed): the copy goes, and this read saves
+    /// nothing (it would sit under the old person's binding). The next read
+    /// fills it. A house that doesn't say changes nothing.
+    private func personAllows(_ house: String, _ person: AwayListPerson) -> Bool {
+        let find = personBox.withLock { $0 }
+        let bound = find(ServerCredentials.normalize(house))
+        switch person {
+        case .absent: return true
+        case .nobody: if bound != nil { forget(); return false }
+        case .id(let id): if bound != String(id) { forget(); return false }
+        case .mixed: forget(); return false
+        }
+        return true
+    }
+
     /// Replace the open or archived list. `wipesSeen` is ``wipes`` from before the fetch.
     @discardableResult
     public func saveList(_ house: String, archived: Bool, _ list: ChatThreadList, wipesSeen: Int) -> Bool {
-        // The house names whose list this is, and it is not the person the copy
-        // is bound to: the copy goes, and this read saves nothing (it would sit
-        // under the old person's binding). The next read fills it. A house
-        // that doesn't say changes nothing.
-        let bound = personBox.withLock { $0 }(ServerCredentials.normalize(house))
-        switch list.person {
-        case .absent: break
-        case .nobody:
-            if bound != nil { forget(); return false }
-        case .id(let id):
-            if bound != String(id) { forget(); return false }
-        }
+        guard personAllows(house, list.person) else { return false }
         var rows: [AwayCopyThread] = []
         for t in list.threads.prefix(Self.maxThreadsPerList) { rows.append(AwayCopyThread(t)) }
         let stamp: Int64 = clock()
@@ -478,6 +491,10 @@ public final class AwayChatCopy: @unchecked Sendable {
     /// Replace one chat's messages with the newest of `list`.
     @discardableResult
     public func saveChat(_ house: String, id: Int64, _ list: ChatMessageList, wipesSeen: Int) -> Bool {
+        // A history that names its person is checked as a list is. One that
+        // doesn't say is not checked against anything else: the lists' own
+        // check and the binding cover it.
+        guard personAllows(house, list.person) else { return false }
         let chat = AwayCopyChat(
             id: id, savedAt: clock(), thread: list.thread.map(AwayCopyThread.init),
             messages: list.messages.suffix(Self.maxMessagesPerChat).map(AwayCopyMessage.init),
@@ -543,7 +560,11 @@ public final class AwayChatCopy: @unchecked Sendable {
     public func forget() {
         wipeBox.withLock { $0 += 1 }
         // Whatever is showing the copy is told at once (any thread).
-        for tell in wipeWatchers.withLock({ $0 }) { tell() }
+        let tells: [@Sendable () -> Void] = wipeWatchers.withLock { all in
+            all.removeAll { $0.owner == nil }   // watchers whose owner has gone
+            return all.map(\.tell)
+        }
+        for tell in tells { tell() }
         let after: Int = lock.withLock {
             removeFile(fileURL)
             removeFile(tempURL)

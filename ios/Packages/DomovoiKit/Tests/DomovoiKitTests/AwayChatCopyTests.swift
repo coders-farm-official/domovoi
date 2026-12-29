@@ -938,6 +938,68 @@ final class AwayChatCopyTests: XCTestCase {
         r.model.stop()
     }
 
+    // MARK: every page's person, history person, watchers
+
+    private func people(_ pages: [[String: Any]]) throws -> AwayListPerson {
+        var p = AwayChatClient.PagePeople()
+        for page in pages { p.note(page) }
+        var body: [String: Any] = ["threads": []]
+        p.put(in: &body)
+        let data = try JSONSerialization.data(withJSONObject: body)
+        return try DomovoiClient.decode(data, as: ChatThreadList.self).person
+    }
+
+    func testPagesThatDisagreeOnThePersonAreMixed() throws {
+        XCTAssertEqual(try people([["person_id": 3], ["person_id": 3]]), .id(3))
+        XCTAssertEqual(try people([["person_id": NSNull()], ["person_id": NSNull()]]), .nobody)
+        XCTAssertEqual(try people([["threads": []], ["threads": []]]), .absent)
+        XCTAssertEqual(try people([["person_id": 3], ["person_id": 4]]), .mixed)
+        XCTAssertEqual(try people([["person_id": 3], ["threads": []]]), .mixed, "only some pages say")
+        XCTAssertEqual(try people([["threads": []], ["person_id": 3]]), .mixed)
+        XCTAssertEqual(try people([["person_id": 3], ["person_id": NSNull()]]), .mixed)
+    }
+
+    func testAMixedListWipesTheCopyAndSavesNothing() throws {
+        let phone = Phone()
+        let c = copyBound(to: "3", phone)
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")], person: .id(3)), wipesSeen: c.wipes))
+        XCTAssertFalse(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")], person: .mixed), wipesSeen: c.wipes))
+        XCTAssertNil(c.load(Self.server))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
+    }
+
+    func testAHistoryForAnotherPersonWipesTheCopyAndSavesNothing() throws {
+        let phone = Phone()
+        let c = copyBound(to: "3", phone)
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")], person: .id(3)), wipesSeen: c.wipes))
+        let said = [Self.said(1, "user", "private words")]
+        XCTAssertTrue(c.saveChat(Self.server, id: 5, ChatMessageList(messages: said, person: .id(3)), wipesSeen: c.wipes), "the same person")
+        XCTAssertNotNil(c.load(Self.server)?.chat(5))
+        XCTAssertTrue(c.saveChat(Self.server, id: 5, ChatMessageList(messages: said), wipesSeen: c.wipes), "a history that doesn't say is not checked")
+        XCTAssertFalse(c.saveChat(Self.server, id: 5, ChatMessageList(messages: said, person: .id(4)), wipesSeen: c.wipes))
+        XCTAssertNil(c.load(Self.server), "wiped")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
+        let again = copyBound(to: "3", Phone())
+        XCTAssertFalse(again.saveChat(Self.server, id: 5, ChatMessageList(messages: said, person: .nobody), wipesSeen: again.wipes), "null while bound")
+        XCTAssertFalse(again.saveChat(Self.server, id: 5, ChatMessageList(messages: said, person: .mixed), wipesSeen: again.wipes))
+    }
+
+    func testAWatcherWhoseOwnerHasGoneIsDroppedAndALiveOneIsTold() {
+        final class Owner {}
+        let told = Locked(0)
+        let c = seededCopy(Phone())
+        var gone: Owner? = Owner()
+        c.onWipe(owner: gone!) { told.withLock { $0 += 100 } }
+        let live = Owner()
+        c.onWipe(owner: live) { told.withLock { $0 += 1 } }
+        gone = nil
+        c.forget()
+        XCTAssertEqual(told.withLock { $0 }, 1, "only the live owner is told")
+        c.forget()
+        XCTAssertEqual(told.withLock { $0 }, 2)
+        withExtendedLifetime(live) {}
+    }
+
     // MARK: 6. back online
 
     func testBackOnlineTheHousesListReplacesTheCopyAndTheLineGoes() async throws {
