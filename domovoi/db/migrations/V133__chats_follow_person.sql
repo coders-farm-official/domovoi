@@ -17,18 +17,20 @@ CREATE INDEX IF NOT EXISTS idx_chat_threads_follow
 -- nothing (a second backfill would confirm sign-ins made since the update
 -- that were deliberately left unconfirmed).
 --
--- Which sign-ins that exist now count as confirmed. Only ones the runtime
--- rule would not refuse, and only where that can be SHOWN:
+-- Which sign-ins that exist now count as confirmed. Only ones that can be
+-- SHOWN to pass the runtime rule:
 --   the device claimed the person itself or was approved (a claim time AND
 --   a claim key: a link an admin made on another device has its key wiped),
 --   no admin placed or replaced its device key since (a new key ends a
 --   confirmation), and one of:
---     it is the ONLY device linked to the person (nothing else to show to);
---     its sign-in was approved by another of that person's devices, not by
---       an admin (and that device was not itself linked to them by an
---       admin's yes);
+--     it is the ONLY device linked to the person (nothing else to show to;
+--       only in a house with an admin);
+--     its sign-in was approved, not by an admin, by another of that
+--       person's devices which is the oldest sign-in among theirs, was never
+--       linked to them by an admin's yes, and has had no key placed by an
+--       admin since;
 --     it is the device that asked to add the person ("Someone new": there
---       was nobody to show anything of).
+--       was nobody to show anything of; only in a house with an admin).
 -- Everything else stays unconfirmed, even a device that in fact said "this
 -- is me" itself: with other devices linked, the history does not tell it
 -- from an admin's own browser saying the same. It shows the "doesn't show
@@ -51,26 +53,36 @@ BEGIN
               AND k.status = 'collected' AND (k.answered_by_admin OR k.prior_key_hash IS NOT NULL)
               AND k.collected_at > d.owner_claimed_at)
        AND (
-           NOT EXISTS (
+           (EXISTS (SELECT 1 FROM admin_auth WHERE id = 1) AND NOT EXISTS (
                SELECT 1 FROM devices o
-                WHERE o.owner_person_id = d.owner_person_id AND o.device_id <> d.device_id)
+                WHERE o.owner_person_id = d.owner_person_id AND o.device_id <> d.device_id))
            OR EXISTS (
                SELECT 1 FROM claim_requests c JOIN devices a ON a.device_id = c.answered_by_device_id
                 WHERE c.asker_device_id = d.device_id AND c.person_id = d.owner_person_id
                   AND c.kind = 'claim' AND c.status = 'collected' AND c.collected_at = d.owner_claimed_at
                   AND NOT c.answered_by_admin
                   AND a.device_id <> d.device_id AND a.owner_person_id = d.owner_person_id
-                  AND a.claim_key_hash IS NOT NULL AND a.owner_claimed_at IS NOT NULL
+                  AND a.claim_key_hash IS NOT NULL AND a.device_key_hash IS NOT NULL
+                  AND NOT a.shared_screen AND a.owner_claimed_at < d.owner_claimed_at
+                  AND NOT EXISTS (
+                      SELECT 1 FROM devices o
+                       WHERE o.owner_person_id = a.owner_person_id
+                         AND o.device_id NOT IN (a.device_id, d.device_id)
+                         AND (o.owner_claimed_at IS NULL OR o.owner_claimed_at < a.owner_claimed_at))
                   AND NOT EXISTS (
                       SELECT 1 FROM claim_requests b
-                       WHERE b.asker_device_id = a.device_id AND b.kind = 'claim'
-                         AND b.status = 'collected' AND b.answered_by_admin
-                         AND b.collected_at = a.owner_claimed_at))
-           OR EXISTS (
+                       WHERE b.asker_device_id = a.device_id AND b.person_id = a.owner_person_id
+                         AND b.kind = 'claim' AND b.status = 'collected' AND b.answered_by_admin)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM claim_requests k
+                       WHERE k.asker_device_id = a.device_id AND k.kind = 'device_key'
+                         AND k.status = 'collected' AND (k.answered_by_admin OR k.prior_key_hash IS NOT NULL)
+                         AND k.collected_at > a.owner_claimed_at))
+           OR (EXISTS (SELECT 1 FROM admin_auth WHERE id = 1) AND EXISTS (
                SELECT 1 FROM claim_requests n
                 WHERE n.asker_device_id = d.device_id AND n.person_id = d.owner_person_id
                   AND n.kind = 'new_person' AND n.status = 'collected'
-                  AND n.collected_at = d.owner_claimed_at));
+                  AND COALESCE(n.collected_at, n.answered_at) = d.owner_claimed_at)));
   END IF;
 END
 $$;

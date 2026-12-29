@@ -3694,14 +3694,16 @@ on **any new or replaced device key** (so approving a "lost key" request never
 hands over followed chats). To confirm a device that is linked but not
 confirmed: sign out there, sign in again and ask the person's devices, or an
 admin sets the person again once no other device of theirs is confirmed.
-**Sign-ins that existed at the update** count as confirmed only where the rule
-above can be shown to hold: the device claimed the person itself or was
-approved (not set by an admin, and no device key an admin placed since), and it
-is the person's only linked device, or one of their devices approved it, or it
-is the device that asked to add them. So where a person has two or more linked
-devices, the ones with no such record (typically the first phone that said
-"this is me") start unconfirmed: they read and write as before, and new chats
-do not follow to or from them until they are confirmed again.
+**Sign-ins that existed at the update** count as confirmed only where the
+history shows the rule holds: the device claimed the person itself or was
+approved (not set by an admin from another device, and no device key an admin
+placed since), and it is the person's only linked device, or their oldest
+signed-in device approved it, or it is the device that asked to add them.
+Everything else starts unconfirmed (for example the first phone of someone with
+two or more devices): it reads and writes as before, and new chats do not
+follow to or from it until it is confirmed again. One case the history cannot
+settle: an admin who had linked their own browser as a person before that
+person's own devices signed in again can still count as the oldest.
 
 **A lost or stolen device** that is signed in and confirmed keeps receiving
 that person's new chats until it is unlinked. If you no longer have it, an

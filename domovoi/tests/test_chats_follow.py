@@ -24,6 +24,7 @@ from domovoi.tests.auth_testkit import (
     HEADER,
     _db,  # noqa: F401 — fixture
     bearer,
+    claim_admin,
     db_device_token,
     web_client,
 )
@@ -347,67 +348,127 @@ async def test_what_never_follows(_db, clean) -> None:
         await h.close()
 
 
-async def _old_link(dev: str, person: int, at: int, *, claim_key: bool = True, shared: bool = False) -> None:
-    """A device linked before the update: keyed, claimed at minute ``at``."""
+async def _old_link(dev: str, person: int, at: int | None, *, claim_key: bool = True, device_key: bool = True,
+                    shared: bool = False) -> None:
+    """A device linked before the update, claimed at minute ``at`` (None: a
+    link with no claim time, as an admin's)."""
     await _run(
         "INSERT INTO devices (device_id, name, platform, owner_person_id, owner_claimed_at, claim_key_hash, "
         "device_key_hash, shared_screen) VALUES (:d, :d, 'browser', :p, "
-        "TIMESTAMPTZ '2026-01-01' + make_interval(mins => :at), :c, :k, :s)",
-        d=dev, p=person, at=at, c=f"claim-{dev}" if claim_key else None, k=f"key-{dev}", s=shared)
+        "TIMESTAMPTZ '2026-01-01' + make_interval(mins => CAST(:at AS INT)), :c, :k, :s)",
+        d=dev, p=person, at=at, c=f"claim-{dev}" if claim_key else None,
+        k=f"key-{dev}" if device_key else None, s=shared)
 
 
 async def _old_ask(asker: str, person: int, at: int, *, kind: str = "claim", by: str | None = None,
-                   admin: bool = False) -> None:
-    """A collected request as V090 kept it: the claim's own time."""
+                   admin: bool = False, collected: bool = True, replaces: bool = False) -> None:
+    """A collected request as the released versions kept it: the claim's own
+    time (``collected`` False: a self-added "Someone new", whose time is the
+    answer's)."""
     await _run(
         "INSERT INTO claim_requests (id, kind, person_id, asker_device_id, asker_name, asker_kind, "
-        "match_code, key_hash, proposed_name, expires_at, status, answered_at, answered_by_device_id, "
-        "answered_by_admin, collected_at) VALUES (:id, :k, :p, :a, 'x', 'browser', '1234', :h, :n, now(), "
-        "'collected', now(), :by, :adm, TIMESTAMPTZ '2026-01-01' + make_interval(mins => :at))",
+        "match_code, key_hash, prior_key_hash, proposed_name, expires_at, status, answered_at, "
+        "answered_by_device_id, answered_by_admin, collected_at) VALUES (:id, :k, :p, :a, 'x', 'browser', "
+        "'1234', :h, :prior, :n, now(), 'collected', "
+        "TIMESTAMPTZ '2026-01-01' + make_interval(mins => CAST(:at AS INT)), :by, :adm, "
+        "CASE WHEN :col THEN TIMESTAMPTZ '2026-01-01' + make_interval(mins => CAST(:at AS INT)) END)",
         id=f"cr_{asker}_{kind}", k=kind, p=person, a=asker, h="h" if kind == "device_key" else None,
-        n="Kid" if kind == "new_person" else None, by=by, adm=admin, at=at)
+        prior="old" if replaces else None, n="Kid" if kind == "new_person" else None, by=by, adm=admin,
+        col=collected, at=at)
+
+
+#: Every old sign-in below, and whether the update confirms it.
+_BACKFILL = {
+    "sole-ok": True, "sole-no-claim-key": False, "sole-no-device-key": False, "sole-shared": False,
+    "sole-rekeyed-by-admin": False, "sole-key-replaced": False,
+    # Sam: the phone said "this is me" (no history); it approved the laptop.
+    "sam-phone": False, "sam-laptop": True, "parents-browser": False, "approved-by-parent": False,
+    "admins-yes": False, "claimed-later": False,
+    "rk-phone": False, "rk-second": False,
+    "gone-d": False, "gone-other": False,
+    "adm-first": False, "adm-d": False,
+    "late-first": False, "late-browser": False, "late-d": False,
+    "nok-first": False, "nok-d": False,
+    "kid-first": True, "kid-second": True,
+    "self-added": True, "self-added-sibling": False,
+}
 
 
 @requires_db
 @pytest.mark.asyncio
-async def test_the_update_confirms_only_what_the_rule_would_not_refuse(_db, clean) -> None:
-    ids = await _people("Sam", "Alex", "Kid", "Zed", "Wall")
-    sam, alex, kid, zed, wall = (ids[n] for n in ("Sam", "Alex", "Kid", "Zed", "Wall"))
-    # Alex: one device, "this is me".
-    await _old_link("alex-only", alex, 1)
-    # Sam: a phone that said "this is me" (no history), a browser the phone
-    # approved, a browser an admin linked as Sam on their own card, a device
-    # that browser then approved, and one an admin set from elsewhere.
-    await _old_link("sam-phone", sam, 2)
-    await _old_link("sam-laptop", sam, 3)
-    await _old_ask("sam-laptop", sam, 3, by="sam-phone")
-    await _old_link("parents-browser", sam, 4)
-    await _old_ask("parents-browser", sam, 4, admin=True)
-    await _old_link("approved-by-parent", sam, 5)
-    await _old_ask("approved-by-parent", sam, 5, by="parents-browser")
-    await _old_link("sam-admin-set", sam, 6, claim_key=False)
-    # Kid: added as "someone new" with an admin's yes, then a second device.
-    await _old_link("kid-first", kid, 7)
-    await _old_ask("kid-first", kid, 7, kind="new_person", admin=True)
-    await _old_link("kid-second", kid, 8)
-    await _old_ask("kid-second", kid, 8, by="kid-first")
-    # Zed: one device whose key an admin replaced after the claim.
-    await _old_link("zed-rekeyed", zed, 9)
-    await _old_ask("zed-rekeyed", zed, 10, kind="device_key", admin=True)
-    await _old_link("wall", wall, 11, shared=True)
+async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
+    async with web_client() as c:
+        await claim_admin(c)
+    names = ("Ok", "NoClaim", "NoKey", "Wall", "Zed", "Rep", "Sam", "Rk", "Gone", "Away", "Adm", "Late",
+             "NoK", "Kid", "Self")
+    p = await _people(*names)
+    for n, dev, extra in (("Ok", "sole-ok", {}), ("NoClaim", "sole-no-claim-key", {"claim_key": False}),
+                          ("NoKey", "sole-no-device-key", {"device_key": False}),
+                          ("Wall", "sole-shared", {"shared": True}), ("Zed", "sole-rekeyed-by-admin", {}),
+                          ("Rep", "sole-key-replaced", {})):
+        await _old_link(dev, p[n], 1, **extra)
+    await _old_ask("sole-rekeyed-by-admin", p["Zed"], 2, kind="device_key", admin=True)
+    await _old_ask("sole-key-replaced", p["Rep"], 2, kind="device_key", replaces=True)
+
+    async def pair(person: str, first: str, second: str, at: int = 1, **ask) -> None:
+        await _old_link(first, p[person], at)
+        await _old_link(second, p[person], at + 1)
+        await _old_ask(second, p[person], at + 1, **({"by": first} | ask))
+
+    await pair("Sam", "sam-phone", "sam-laptop")
+    await _old_link("parents-browser", p["Sam"], 3)
+    await _old_ask("parents-browser", p["Sam"], 3, admin=True)
+    await _old_link("approved-by-parent", p["Sam"], 4)
+    await _old_ask("approved-by-parent", p["Sam"], 4, by="parents-browser")
+    await _old_link("admins-yes", p["Sam"], 5)
+    await _old_ask("admins-yes", p["Sam"], 5, by="sam-phone", admin=True)
+    await _old_link("claimed-later", p["Sam"], 6)          # claimed again since its approval
+    await _old_ask("claimed-later", p["Sam"], 9, by="sam-phone")
+    # The approver's key was replaced by an admin after its claim.
+    await pair("Rk", "rk-phone", "rk-second")
+    await _old_ask("rk-phone", p["Rk"], 5, kind="device_key", admin=True)
+    # The approver is someone else's now.
+    await _old_link("gone-mover", p["Away"], 1)
+    await _old_link("gone-other", p["Gone"], 1)
+    await _old_link("gone-d", p["Gone"], 2)
+    await _old_ask("gone-d", p["Gone"], 2, by="gone-mover")
+    # The approver was once linked by an admin's yes, at another time.
+    await pair("Adm", "adm-first", "adm-d", at=2)
+    await _old_ask("adm-first", p["Adm"], 1, admin=True)
+    # The approver is not their oldest sign-in (an admin's own browser saying "this is me").
+    await _old_link("late-first", p["Late"], 1)
+    await _old_link("late-browser", p["Late"], 2)
+    await _old_link("late-d", p["Late"], 3)
+    await _old_ask("late-d", p["Late"], 3, by="late-browser")
+    await _old_link("nok-first", p["NoK"], 1, claim_key=False)
+    await _old_link("nok-d", p["NoK"], 2)
+    await _old_ask("nok-d", p["NoK"], 2, by="nok-first")
+    await pair("Kid", "kid-first", "kid-second")
+    await _old_ask("kid-first", p["Kid"], 1, kind="new_person", admin=True)
+    await _old_link("self-added", p["Self"], 1)
+    await _old_ask("self-added", p["Self"], 1, kind="new_person", collected=False)
+    await _old_link("self-added-sibling", p["Self"], 2)
 
     sql = MIGRATION.read_text(encoding="utf-8")
     update = sql[sql.index("UPDATE devices d"):sql.index("  END IF;")].rstrip().rstrip(";")
+
+    async def confirmed() -> dict[str, bool]:
+        return {d: await _value("SELECT chats_person_id FROM devices WHERE device_id = :d", d=d) is not None
+                for d in _BACKFILL}
+
     await _run(update)
-    confirmed = {d for d in ("alex-only", "sam-phone", "sam-laptop", "parents-browser", "approved-by-parent",
-                             "sam-admin-set", "kid-first", "kid-second", "zed-rekeyed", "wall")
-                 if await _value("SELECT chats_person_id FROM devices WHERE device_id = :d", d=d) is not None}
-    assert confirmed == {"alex-only", "sam-laptop", "kid-first", "kid-second"}
+    assert await confirmed() == _BACKFILL
 
     # Run again (by hand): nothing is confirmed a second time.
-    await _run("UPDATE devices SET chats_person_id = NULL WHERE device_id = 'alex-only'")
+    await _run("UPDATE devices SET chats_person_id = NULL WHERE device_id = 'sole-ok'")
     await _run(sql[sql.index("DO $$"):].rstrip().rstrip(";"))
-    assert await _value("SELECT chats_person_id FROM devices WHERE device_id = 'alex-only'") is None
+    assert await _value("SELECT chats_person_id FROM devices WHERE device_id = 'sole-ok'") is None
+
+    # A house with no admin: only a yes from the person's device confirms.
+    await _run("UPDATE devices SET chats_person_id = NULL")
+    await _run("DELETE FROM admin_auth")
+    await _run(update)
+    assert {d for d, yes in (await confirmed()).items() if yes} == {"sam-laptop", "kid-second"}
 
 
 @requires_db
