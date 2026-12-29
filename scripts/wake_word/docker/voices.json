@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "num_speakers": 904,
+  "source": "LibriTTS-R doc.tar.gz speakers.tsv (https://www.openslr.org/141/), LibriTTS speaker ids",
+  "licence": "CC BY 4.0. LibriTTS-R: Y. Koizumi, H. Zen, S. Karita, Y. Ding, K. Yatabe, N. Morioka, M. Bacchiani, Y. Zhang, W. Han, A. Bapna; from LibriTTS: H. Zen, V. Dang, R. Clark, Y. Zhang, R. J. Weiss, Y. Jia, Z. Chen, Y. Wu",
+  "changes": "reduced to one letter (f or m) per voice-generator speaker index; no names or reader ids",
+  "types": "ffmmfmmmmfffffffmffmmfmfmffmmffmmfmmfffffmmmfffmmmmfmfmffmffffffffmfffmmmfffffmffmmmffmfmmmfmffffmffffmfmmmfffmffmmfmmffmfmfmmffffffmfmmmmfmffmfffmmffffmffmmmfmffffffffmffffmmmmffffmmmffmmfmmmffffffmmmmfmmfffmmffmfffmmfmfmmmfmmmffmmmmffffffmffmffmfmffffmffmmfmfmffmffffmmmmffmffmfffffmfmmmmfmfmfmmmfffffmmfffmffffffffmmfmfffffmmmmmfmfmmfmmmfmmfffmfffmffmfffmmfmmmmmffmmmfmffmmffffmffffmmmmfmmmmmmfmmmmmmfmmmmfmmffmmmmmmffffmmfmmmmmfmmffmmmffmmffmfffffmfmfmffmmffmfmffffffmmmfmmmmmmmmmfmffmmmmffmmmmmmmmffmfmfmmfmmfmfffmmmmmmffmmmfmmfmffffmfmmmmmmfmmfmmffmffffffmfffmmfffmmmmmfmfmffffmmfmffmmmmffmfmmfmfmfmmmmmmmffmfmmfmfmfmffffmfmfmmmmfmmffmmmmfmmfmffffmmmfffmmfmmffmfmmmmfmmffmmfmffmmmmmmmmfffffmmffmffmmfmffmfffmfmmfmfmmmfmmmffmmfffmmmfmmmfmmmffmfmmmmmffmfmfmfmmfffmfmmfmfmfmfmmfmmfmffmmmfmmmfmfmfmmmmmmmmfmmfmmmmfmfmffmmfmmmmmmfmffmfmfmmfmmmmfmmmffmmfmmmmmmfmfmffmmmfmfffffmfmmffmmmmffmmmmmmfmmfmmmmmf",
+  "test_voices": [200, 202, 213, 216, 227, 228, 238, 248, 249, 258, 267, 270, 279, 288, 292, 302, 303, 311, 319, 328, 333, 339, 347, 355, 360, 371, 372, 382, 390, 398, 407, 408, 418, 422, 432, 440, 450, 451, 461, 469, 471, 480, 491, 492, 501, 513, 518, 528, 529, 539, 542, 554, 557, 564, 574, 579, 588, 591, 605, 611, 615, 623, 632, 635, 643, 650, 660, 664, 673, 679, 686, 694, 700, 705, 717, 718, 730, 732, 743, 748, 756, 764, 770, 777, 784, 794, 797, 806, 817, 818, 829, 833, 842, 853, 854, 866, 871, 880, 883, 893]
+}

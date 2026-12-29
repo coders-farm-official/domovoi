@@ -634,6 +634,7 @@ EXPECTED_MEDIA_ROUTES = {
     ("web", "GET", "/api/videos/poster"),
     ("web", "GET", "/api/videos/stream"),
     ("web", "GET", "/api/wake-words/preview/{job}/{name}/audio"),
+    ("web", "GET", "/api/wake-words/{wake_word_id}/test/samples/{name}/audio"),
     ("web", "GET", "/api/wake-words/{wake_word_id}/clips/{name}/audio"),
 }
 _MEDIA_GATE = f"{admin_auth.__name__}.require_device_media"

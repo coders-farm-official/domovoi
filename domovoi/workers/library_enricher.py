@@ -1632,7 +1632,7 @@ async def _sweep() -> dict[str, Any]:
 
         for row in rows:
             file_path = Path(row.file_path)
-            if not file_path.exists():
+            if not await asyncio.to_thread(file_path.exists):
                 # Stale row pointing at a deleted/moved file. Stamp it so
                 # we don't re-evaluate next pass; a cleanup worker can
                 # harvest these later.
@@ -1885,7 +1885,7 @@ async def _repair(counts: dict[str, Any]) -> None:
         for row in rows:
             counts["checked"] += 1
             path = Path(row.file_path)
-            if not path.exists():
+            if not await asyncio.to_thread(path.exists):
                 counts["missing_file"] += 1
                 continue
             try:

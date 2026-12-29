@@ -107,7 +107,6 @@ NEVER_CONTACTED = frozenset({
     "sigsep.github.io",
     "mcdermottlab.mit.edu",
     "zenodo.org",
-    "www.openslr.org",
     "www.nayuki.io",
     "brycebeattie.com",
     "docs.python.org",         # str.splitlines' separators, in a comment (config_env_writer.py)

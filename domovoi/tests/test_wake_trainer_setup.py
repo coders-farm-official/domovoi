@@ -173,6 +173,23 @@ async def test_a_refused_job_never_starts_while_a_word_trains(box, monkeypatch):
         await wts.start(cpu_ok=True)
 
 
+@pytest.mark.asyncio
+async def test_a_refused_job_never_starts_while_a_word_is_tested(box, monkeypatch):
+    monkeypatch.setattr(wwt, "testing_active", lambda: True)
+    with egress.override_policy("always"), pytest.raises(wts.Refused, match="being tested"):
+        await wts.start(cpu_ok=True)
+    assert not wts.busy()
+    assert (await wts.status())["testing_active"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_test_stays_queued_while_training_is_set_up(box, monkeypatch):
+    monkeypatch.setattr(wts, "_STARTING", True)
+    monkeypatch.setattr(wwt, "_TEST_QUEUE", [3])
+    assert await wwt.WakeWordTrainer()._test_requested() == 0
+    assert wwt._TEST_QUEUE == [3]
+
+
 # ─── the CPU-only server ──────────────────────────────────────────────────
 
 @pytest.mark.asyncio

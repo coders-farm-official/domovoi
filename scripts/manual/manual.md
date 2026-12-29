@@ -1015,18 +1015,53 @@ on the [Plugins](#plugins) page; **Import FCC FM** asks for it.
 ## Chat and help
 
 **Intro:** Type to Domovoi on the dashboard or in the app. A chat on your
-home server is private to the phone or browser that started it, unless
-you share it with the household; a chat on the phone stays on the phone.
-Domovoi asks before anything goes online, and it answers questions about
-itself.
+home server is private to you unless you share it with the household; a
+chat on the phone stays on the phone. Domovoi asks before anything goes
+online, and it answers questions about itself.
 
 ### Chat
 
 Type to Domovoi in [Chat](#chat). A chat on the dashboard runs on your
-home server, with its models. It is private to the phone or browser that
-started it: only that device and the house's admins can see it. The app
+home server, with its models. It is private: the phone or browser that
+started it shows it, the house's admins can see it, and a new chat you type
+while signed in also shows on your other confirmed sign-ins (see below). The app
 also has chats that run on the phone itself, which never leave the phone:
 see [Chat on the phone](#node:phone-chat).
+
+**Chats follow you.** New chats you type while signed in as Sam show up
+wherever Sam's sign-in is confirmed. Chats made without signing in stay on
+that device. Signing in here doesn't move older chats. They stay on the
+device where you made them. Only chats you type follow you, not ones made
+by voice (a chat you start with the mic stays on that device).
+
+- A phone or browser shows your chats from elsewhere only once its sign-in
+  is confirmed: there was nothing of yours anywhere else to show (no other
+  phone or browser of yours, no followed chats), one of your confirmed phones
+  or browsers said yes to it, or an admin set it and you had no other
+  confirmed one. The house needs its admin password set first.
+- If a browser says it doesn't show your chats, open your name under People
+  and press **not me** (if the only button is **this is me**, press it
+  first), then **this is me** again, and get a yes from a phone or browser
+  that does show them. If none does, an admin sets it to nobody and then to
+  you again in
+  [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
+- Saying **yes** on the card lets that phone or browser see and write in
+  the new chats you type while signed in.
+- Signing out (**this is not me**) hides them at once. On a shared screen
+  they never show. Anyone using a phone or browser you stay signed in on can
+  read them.
+- **Lost or stolen?** It keeps getting your new chats until it is unlinked.
+  An admin sets it to nobody under
+  [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
+  If you still have it, press **not me** on it.
+- **Just after updating**, some of your sign-ins may need confirming once, as
+  above. The ones that usually carry over by themselves are your only
+  signed-in phone or browser, or your first one and the ones it said yes to.
+  Ones an admin set up for you, or gave a new key, may not. A house with no
+  admin password confirms none. All your chats are still there.
+- If someone else's phone or browser was signed in as you before any of yours
+  (an admin's, say), it counts as your first one. Unlink it under
+  [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
 
 **How to**
 
@@ -1035,6 +1070,9 @@ see [Chat on the phone](#node:phone-chat).
   give it stays.
 - Beside each chat: **rename**, **archive** and **delete** (the bin).
   **search chats** is above the list, and **archived** is at its end.
+- **Which model answered:** press the **…** under a reply (or right-click
+  it), then **details**. It is named only there, with why it was used (for
+  a picture, the vision model).
 - **Share with household** (the chat's header) lets every phone and
   browser in the house read it and add to it. Turn it off and the other
   devices don't see it any more, including anything they wrote in it. Only
@@ -1119,7 +1157,8 @@ see [Chat on the phone](#node:phone-chat).
   your house may not appear after you switch to another house; send it
   again once you're connected.
 
-- "Pictures need the vision model": an admin can install it in [Settings
+- "Pictures can't be read here yet" (an admin, or the app, may say
+  "Pictures need the vision model"): an admin can install it in [Settings
   → Chat & AI → Models](#settings/models).
 - Chat says "AI is off on this house" (an older app may still say "chat
   is off"): AI chat and questions are off for your home, and typed house
@@ -2706,7 +2745,7 @@ listens.
 
 - Where: [Settings → Voice → Wake words](#settings/wake-words). The admin
   turns training on once, with **Turn on wake-word training**.
-- What it needs: a server with 24 GB of memory, about 22 GB of downloads
+- What it needs: a server with 24 GB of memory, about 23 GB of downloads
   and about 32 GB of disk. A word takes about 20 minutes to train with an
   NVIDIA graphics card, and over an hour on the processor.
 - The steps: **Create** the word, **Record** 15 or more clips on the
@@ -2724,6 +2763,22 @@ listens.
   starts over.
 - A trained word can record more: its row counts the new clips, and
   **Train again** uses them. The rooms keep the current model until then.
+- **Test results** (on a ready word): after training, computer voices that
+  were kept out of training say the word, and the word's row shows how many
+  woke it, women's and men's voices apart, with noise, music and other talk
+  under **Show details**, and **All test voices** lists every test clip;
+  a few that were kept can be played. It takes a few extra minutes (the first
+  test on a server also gets the speech recordings ready, which can take an
+  hour or more over a few goes); you can use the word
+  meanwhile. **Test this word** tests a word you trained here before (some of its
+  test voices were partly heard in training, and the row says so). These are
+  computer voices of adults, not people in your rooms: no children or accents.
+  The test also counts false wakes over about 11 hours of people reading
+  aloud; TV and music aren't covered. If the figure is missing the row says
+  why, and **Test again** appears when it can add it.
+- A downloaded word takes its test results with it, at the end of
+  `MODEL_CARD.md`. A word added from a file shows them as **reported by the
+  house that made it, not checked here**: anyone can write those figures.
 - **Download** (on a ready word) gives a zip with the model, `SHA256SUMS`, `MODEL_CARD.md` and `LICENSE-NOTICE.md`. You may share it non-commercially, under CC BY-NC-SA 4.0 with that notice ([why](docs/LICENSES.md#the-wake-word-trainer)). A word trained on your household's voices is your call to share: the model card says whether they went in.
 - **Add a wake word from a file** takes that zip (leave it zipped), from this house or another. It shows the model card and licence notice first, then you name it and push it to a room. Only add files from people you trust: Domovoi can't check what really wakes a model.
 
@@ -2812,12 +2867,16 @@ are personal.
   On a browser where you're signed in as admin it just happens, "add me"
   included, which is how you make your own profile on a new house). What you
   play on it then counts as your listening, your private
-  chats are yours there, and the player's "listening as" starts at you.
+  chats are yours there, and the player's "listening as" starts at you. New
+  chats you type also show on your other confirmed sign-ins; a yes on the card
+  from your own confirmed phone or browser shows them on the new one.
   Someone who already has a phone or browser presses **ask Sam's
   devices** on the second one: a card asks on Sam's other phones and
   browsers ("A phone wants to be Sam's too … Is it yours?", with a code
   to check) and the first **yes** adds it; an admin can say yes too, or
-  sign in as admin on the new one and pick the name there. A **no** makes it wait an hour. **Someone new?
+  sign in as admin on the new one and pick the name there (if Sam already
+  has a confirmed phone or browser, an admin adding this one doesn't show
+  Sam's chats on it). A **no** makes it wait an hour. **Someone new?
   Welcome!** on Home asks an admin to add a new person by name (signed in as
   admin, it adds them at once); with
   several waiting, an admin can say **no to all** of them at once on
@@ -3195,8 +3254,10 @@ Some settings apply only after a restart: [Settings → System → About &
 updates](#settings/about) → **Restart Domovoi** *(admin)*.
 
 **If every satellite is offline but the dashboard opens**, the server's core
-has stopped answering. It restarts itself within about a minute. If it
-doesn't, an admin presses **Restart the core**. It's on [Home](#home), on
+has stopped answering. It restarts itself within about a minute. While the
+server's disk is stalled (too busy to answer) it waits for the disk first,
+usually up to about three minutes, because a restart would only freeze again. If it
+doesn't come back, an admin presses **Restart the core**. It's on [Home](#home), on
 [Settings → Household → Rooms](#settings/rooms), on [Settings →
 System → About & updates](#settings/about), and on the Domovoi server row
 of [Settings → System → Health](#settings/health). The app says the core
@@ -3335,7 +3396,7 @@ off](#node:ai-off).
   command words Domovoi gives speech recognition as a hint came back on
   their own. That is dropped when the room was quiet; if it still happens, an admin can set
   `STT_NAME_HINTS_ENABLED=false` (see `.env.example`) and restart.
-- **Chat says pictures need the vision model**: [Models](#node:models).
+- **Chat says pictures can't be read here**, or need the vision model: [Models](#node:models).
 - **App, from away: "getting ready", "isn't answering" or "May have been
   sent"**: see [Chat](#node:chat), under "If something's wrong".
 - **Something is greyed with "needs internet"**, or Chat can't look

@@ -311,6 +311,9 @@ async def _list(viewer: Viewer, request: wire.Request) -> str:
     more = len(threads) > len(page)
     # The AI-off notice, as the home route says it (chat_api.ai_off_fields).
     off = {"ai_off": bool(out.get("ai_off")), "ai_off_notice": out.get("ai_off_notice")}
+    # Whose chats these are (V133; null: nobody's): the phone drops its
+    # offline copy of the list when this differs from the copy's.
+    off["person_id"] = viewer.person_id
     while page and _size({"threads": page, "next": None, **off}) > MAX_RESP:
         page = page[:-1]
         more = True

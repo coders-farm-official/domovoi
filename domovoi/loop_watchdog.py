@@ -32,6 +32,20 @@ A daemon thread, outside the event loop, checks two things:
   episode, not counted. The heartbeat is checked first and never waits on
   either probe, so a frozen loop still ends in a restart.
 
+**A stalled disk is waited out** (a disk stall measured at 90%+ I/O
+pressure caused repeated restarts: each restart went into the same disk). When a
+restart is due (a frozen loop, unanswered probes, stuck speech) and the
+machine's I/O pressure (PSI ``full avg10``) is
+:data:`DISK_HOLD_PRESSURE` or more, the thread holds it and keeps looking.
+It restarts when the pressure has stayed below that for
+:data:`DISK_SETTLE_SEC` and the trouble is still there, or once a frozen
+loop has not run for :data:`DISK_HOLD_FROZEN_MAX_SEC`, or
+:data:`DISK_HOLD_MAX_SEC` after the hold began, whichever comes first. One
+such spell ends only after :data:`DISK_HOLD_FORGET_SEC` without trouble,
+so a loop that stirs now and then doesn't get a fresh allowance each time.
+Where PSI can't be read, nothing is held. A startup is not held (it has
+``loop_watchdog_startup_sec``). Memory pressure alone holds nothing.
+
 On a stall it writes the reason and every thread's stack (thread names
 included, then the event loop's tasks) straight to the journal (stderr,
 by file descriptor: no logging lock can hold it up) and to the retained
@@ -49,9 +63,13 @@ interpreter lock, say):
 * every heartbeat re-arms ``faulthandler.dump_traceback_later``, which
   runs in C without the interpreter lock: if the loop hasn't beaten for
   the stall time plus :data:`BACKSTOP_EXTRA_SEC`, it dumps every thread's
-  stack and exits (status 1);
+  stack and exits (status 1). When this thread holds a restart for a
+  stalled disk it re-arms that timer past the end of the hold, and when it
+  restarts it arms it again, so writing the report can't keep a frozen
+  core alive;
 * under the shipped unit (``Type=notify``, ``WatchdogSec=``) this thread
-  sends systemd ``WATCHDOG=1`` only while all is well; if the keep-alives
+  sends systemd ``WATCHDOG=1`` only while all is well or a restart is held
+  for a stalled disk; if the keep-alives
   stop, systemd kills the core with SIGABRT (faulthandler, enabled in
   ``main()``, prints the stacks) and starts it again.
 
@@ -74,7 +92,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import faulthandler
-import inspect
 import json
 import os
 import signal
@@ -108,6 +125,20 @@ REPORT_MAX_TASKS = 80
 # Keep-alive cadence under systemd's WatchdogSec: a quarter of it, and at
 # least this often.
 KEEPALIVE_MAX_SEC = 5.0
+# Waiting out a stalled disk (see the module docstring). The share of the
+# last 10 s, in percent, that every task with work to do sat waiting for
+# the disk (PSI "full avg10") at or above which a restart is held: a stall
+# bad enough to freeze the loop reads 90 or more.
+DISK_HOLD_PRESSURE = 80.0
+# The most a frozen loop is left before the restart happens anyway.
+DISK_HOLD_FROZEN_MAX_SEC = 180.0
+# The most one spell is held, counted from when a restart was first due.
+DISK_HOLD_MAX_SEC = 150.0
+# How long the pressure must stay below the threshold before a held restart
+# happens: the loop needs a moment to get going once the disk answers.
+DISK_SETTLE_SEC = 15.0
+# This long without trouble ends a spell; the next one may be held afresh.
+DISK_HOLD_FORGET_SEC = 60.0
 
 
 def logs_dir() -> Path:
@@ -357,6 +388,26 @@ def pressure() -> list[str]:
     return out
 
 
+def io_pressure_full() -> float | None:
+    """PSI I/O ``full avg10`` in percent, or None where it can't be read
+    (not Linux, no PSI, or a file that doesn't say it)."""
+    try:
+        text = (PROC_DIR / "pressure/io").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        parts = line.split()
+        if parts and parts[0] == "full":
+            for part in parts[1:]:
+                name, _, value = part.partition("=")
+                if name == "avg10":
+                    try:
+                        return float(value)
+                    except ValueError:
+                        return None
+    return None
+
+
 async def db_probe() -> None:
     """``SELECT 1`` the way every request reaches the database."""
     from sqlalchemy import text
@@ -384,12 +435,52 @@ def _faulthandler_backstop(seconds: float | None) -> None:
         pass
 
 
-def _close_if_unstarted(coro: Any) -> None:
-    if inspect.getcoroutinestate(coro) == inspect.CORO_CREATED:
+def _submit_probe(probe: Callable[[], Awaitable[None]],
+                  loop: asyncio.AbstractEventLoop) -> Future:
+    """Run ``probe()`` as a task on ``loop``, from any thread. Like
+    ``asyncio.run_coroutine_threadsafe``, but the coroutine is made on the
+    loop, by the callback that makes its task: cancelling the returned
+    future before the loop gets there means no coroutine at all, and there
+    is never an unstarted one for this thread to close. (Closing one whose
+    task had not yet run its first step raised "cannot reuse already
+    awaited coroutine" on a loop that had been stalled.)"""
+    fut: Future = Future()
+
+    def start() -> None:
+        if fut.cancelled():
+            return
         try:
-            coro.close()
-        except (RuntimeError, ValueError):
-            pass
+            task = loop.create_task(probe())
+        except Exception as e:  # noqa: BLE001 - the probe's answer
+            if fut.set_running_or_notify_cancel():
+                fut.set_exception(e)
+            return
+
+        def stop_task(done: Future) -> None:
+            if done.cancelled():
+                try:
+                    loop.call_soon_threadsafe(task.cancel)
+                except RuntimeError:  # the loop closed
+                    pass
+
+        def settle(done: "asyncio.Task[None]") -> None:
+            # Read the error even when nobody waits, so asyncio never
+            # calls it unretrieved.
+            exc = None if done.cancelled() else done.exception()
+            if done.cancelled():
+                fut.cancel()
+            if not fut.set_running_or_notify_cancel():
+                return
+            if exc is None:
+                fut.set_result(None)
+            else:
+                fut.set_exception(exc)
+
+        fut.add_done_callback(stop_task)
+        task.add_done_callback(settle)
+
+    loop.call_soon_threadsafe(start)
+    return fut
 
 
 def _stderr_fd() -> int:
@@ -458,13 +549,25 @@ class LoopWatchdog:
         self._beat_at: float | None = None
         self._beat_handle: asyncio.TimerHandle | None = None
         self._probe_fut: Future | None = None
-        self._probe_coro: Any = None
         self._probe_started: float | None = None
         self._probe_last: float | None = None
         self._hung = 0
         self._db_error_said = False
         self._keepalive_at: float | None = None
         self._fired = False
+        # The thread is ending the core: the heartbeat leaves the backstop be.
+        self._ending = False
+        # A spell of restarts held for a stalled disk: when its first hold
+        # began (None: no spell) and when one was last held; when the hold
+        # under way began (None: none); whether this look held; since when
+        # the pressure has been low; and the heartbeat the backstop was
+        # lengthened for.
+        self._spell_since: float | None = None
+        self._spell_last = 0.0
+        self._hold_from: float | None = None
+        self._held_look = False
+        self._hold_low_since: float | None = None
+        self._hold_armed_beat: float | None = None
 
     # ── lifecycle ────────────────────────────────────────────────────
 
@@ -479,32 +582,14 @@ class LoopWatchdog:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(5)
-        self._drop_probe(close_unstarted=True)
+        self._drop_probe()
 
-    def _drop_probe(self, *, close_unstarted: bool = False) -> None:
-        """Cancel the probe in flight (the loop cancels its task). With
-        ``close_unstarted``, a probe the loop never got round to starting
-        is also closed, so no "never awaited" warning follows it: only
-        where the loop can't start it meanwhile (on the loop's own thread,
-        or once it has stopped), since closing a coroutine runs its
-        cleanup on the caller's thread."""
-        fut, coro = self._probe_fut, self._probe_coro
-        self._probe_fut = self._probe_coro = None
+    def _drop_probe(self) -> None:
+        """Cancel the probe in flight (the loop cancels its task, or never
+        makes one; :func:`_submit_probe`)."""
+        fut, self._probe_fut = self._probe_fut, None
         if fut is not None:
             fut.cancel()
-        if coro is None:
-            return
-        if close_unstarted:
-            _close_if_unstarted(coro)
-            return
-        # From this thread: let the loop close it when it gets there (after
-        # the callback that now won't start it, so the order is safe).
-        loop = self._loop
-        if loop is not None:
-            try:
-                loop.call_soon_threadsafe(_close_if_unstarted, coro)
-            except RuntimeError:  # the loop closed
-                pass
 
     def attach(self, loop: asyncio.AbstractEventLoop) -> None:
         """Start watching ``loop``. Call ON the loop, when startup is done."""
@@ -514,6 +599,7 @@ class LoopWatchdog:
         self._hung = 0
         self._probe_fut = None
         self._control = None
+        self._spell_since = self._hold_from = None
         self._probe_last = self._clock()
         self._beat()
         self._notifier.notify("READY=1\nSTATUS=serving")
@@ -537,7 +623,7 @@ class LoopWatchdog:
         handle, self._beat_handle = self._beat_handle, None
         if handle is not None:
             handle.cancel()
-        self._drop_probe(close_unstarted=True)
+        self._drop_probe()
         self._backstop(None)
         self._notifier.notify("STOPPING=1")
 
@@ -546,7 +632,7 @@ class LoopWatchdog:
         if loop is None:
             return
         self._beat_at = self._clock()
-        if self.limits.detect:
+        if self.limits.detect and not self._ending:
             self._backstop(self.limits.stall_sec + self.limits.backstop_extra_sec)
         self._beat_handle = loop.call_later(self.limits.heartbeat_sec, self._beat)
 
@@ -560,6 +646,11 @@ class LoopWatchdog:
                 self._say("WARNING", f"loop watchdog: a check raised {type(e).__name__}: {e}")
                 continue
             if reason is not None:
+                if self.limits.detect:
+                    # Writing the report may block on the very disk that is
+                    # stalled: the C-level timer ends the core if it does.
+                    self._ending = True
+                    self._backstop(self.limits.backstop_extra_sec)
                 self.fire(reason)
                 return
 
@@ -579,6 +670,7 @@ class LoopWatchdog:
             if self._loop is not None or starting:
                 self._keepalive(now)
             return None
+        self._held_look = False
         loop = self._loop
         if loop is None:
             if not starting:
@@ -591,22 +683,113 @@ class LoopWatchdog:
             return None
         age = now - (self._beat_at if self._beat_at is not None else now)
         if age >= self.limits.stall_sec:
-            return f"the event loop has not run for {age:.0f} s"
+            reason = self._disk_gate(f"the event loop has not run for {age:.0f} s", now, age=age)
+            if reason is None:
+                # Held. A probe sent before the freeze says nothing about
+                # the loop that comes back.
+                self._drop_probe()
+                self._control = None
+                self._hung = 0
+                self._keepalive(now)
+            return reason
         reason = self._check_probe(loop, now)
+        if reason is None and self._hung >= self.limits.probe_failures:
+            # Held on an earlier look, and no probe has answered since.
+            reason = self._no_answer_reason()
         if reason is not None:
+            reason = self._disk_gate(reason, now)
+            if reason is None:
+                self._keepalive(now)
             return reason
         if self._speech_check is not None:
             reason = self._check_speech(loop, now)
             if reason is not None:
                 return reason
+        self._spell_over(now)
         self._keepalive(now)
         return None
+
+    def _disk_gate(self, reason: str, now: float, *, age: float | None = None) -> str | None:
+        """A restart is due for ``reason`` (``age``: a frozen loop's, since
+        its last heartbeat). The reason to restart with now, or None: hold
+        it, the disk is stalled (see the module docstring). Never raises: a
+        fault here restarts."""
+        try:
+            full = io_pressure_full()
+            busy = full is not None and full >= DISK_HOLD_PRESSURE
+            began = self._hold_from is None
+            if began:
+                if not busy:
+                    return reason
+                self._hold_from = now
+                self._hold_low_since = self._hold_armed_beat = None
+                if self._spell_since is None:
+                    self._spell_since = now
+            held = now - self._hold_from
+            if (full is None or now - self._spell_since >= DISK_HOLD_MAX_SEC
+                    or (age is not None and age >= DISK_HOLD_FROZEN_MAX_SEC)):
+                return self._waited(reason, held)
+            if busy:
+                self._hold_low_since = None
+            elif self._hold_low_since is None:
+                self._hold_low_since = now
+            elif now - self._hold_low_since >= DISK_SETTLE_SEC:
+                return self._waited(reason, held)
+            self._held_look = True
+            self._spell_last = now
+            if age is not None and self._hold_armed_beat != self._beat_at:
+                # The loop can't re-arm the C-level timer now: move it past
+                # the end of this hold, so it still ends the core if this
+                # thread stops.
+                self._hold_armed_beat = self._beat_at
+                left = min(DISK_HOLD_MAX_SEC - (now - self._spell_since),
+                           DISK_HOLD_FROZEN_MAX_SEC - age)
+                self._backstop(left + self.limits.backstop_extra_sec)
+            if began:
+                # Fed before the line is written, which could block.
+                self._keepalive(now)
+                self._say(
+                    "WARNING",
+                    f"loop watchdog: {reason}, but the disk is stalled (I/O pressure "
+                    f"{full:.0f}%), and restarting would read from that disk: holding the restart",
+                )
+            return None
+        except Exception as e:  # noqa: BLE001 - when in doubt, restart
+            self._say("WARNING", f"loop watchdog: the disk check raised {type(e).__name__}: {e}")
+            return reason
+
+    def _waited(self, reason: str, held: float) -> str:
+        """The hold is over and the restart goes ahead: ``reason``, saying
+        how long it was held."""
+        self._hold_from = None
+        if held < 1:
+            return reason
+        return f"{reason} (waited {held:.0f} s for a stalled disk before restarting)"
+
+    def _spell_over(self, now: float) -> None:
+        """A look that held nothing: say a hold ended without a restart, and
+        after a while of this forget the spell. Not while the database is
+        still slow or probes are unanswered: a "slow" verdict ends a hold,
+        but the same trouble must not get a fresh allowance after it."""
+        if self._held_look:
+            return
+        if self._hold_from is not None:
+            self._say("INFO", "loop watchdog: no restart is due any more, after waiting "
+                      f"{now - self._hold_from:.0f} s for a stalled disk")
+            self._hold_from = None
+        if (self._spell_since is not None and not self._hung and not self._db_slow_said
+                and now - self._spell_last >= DISK_HOLD_FORGET_SEC):
+            self._spell_since = None
+
+    def _no_answer_reason(self) -> str:
+        return (f"{self._hung} database probes in a row got no answer within "
+                f"{self.limits.probe_timeout_sec:.0f} s")
 
     def _check_probe(self, loop: asyncio.AbstractEventLoop, now: float) -> str | None:
         fut = self._probe_fut
         if fut is not None:
             if fut.done():
-                self._probe_fut = self._probe_coro = None
+                self._probe_fut = None
                 exc = None if fut.cancelled() else fut.exception()
                 if exc is None:
                     self._hung = 0
@@ -641,11 +824,10 @@ class LoopWatchdog:
         ):
             self._probe_last = now
             self._probe_started = now
-            self._probe_coro = self._probe()
             try:
-                self._probe_fut = asyncio.run_coroutine_threadsafe(self._probe_coro, loop)
+                self._probe_fut = _submit_probe(self._probe, loop)
             except RuntimeError:  # the loop closed under us
-                self._drop_probe()
+                pass
         return None
 
     def _count_no_answer(self, why: str) -> str | None:
@@ -654,11 +836,10 @@ class LoopWatchdog:
             "WARNING",
             f"loop watchdog: database probe got no answer within "
             f"{self.limits.probe_timeout_sec:.0f} s ({self._hung} of "
-            f"{self.limits.probe_failures} in a row){why}",
+            f"{max(self._hung, self.limits.probe_failures)} in a row){why}",
         )
         if self._hung >= self.limits.probe_failures:
-            return (f"{self._hung} database probes in a row got no answer within "
-                    f"{self.limits.probe_timeout_sec:.0f} s")
+            return self._no_answer_reason()
         return None
 
     def _start_control(self, now: float) -> None:
@@ -745,12 +926,24 @@ class LoopWatchdog:
             if (self._speech_restarted_at is not None
                     and now - self._speech_restarted_at < SPEECH_RESTART_EVERY_SEC):
                 return None
+            # While a hold for a stalled disk is under way, what else would
+            # hold the restart is asked only once the disk lets it through:
+            # asking reads that disk, every second.
+            holding = self._hold_from is not None
+            if holding:
+                reason = self._disk_gate(reason, now)
+                if reason is None:
+                    return None
             held = self._speech_hold()
             if held is not None:
                 if held != self._speech_hold_said:
                     self._speech_hold_said = held
                     self._say("WARNING", f"loop watchdog: {reason}; not restarting: {held}")
                 return None
+            if not holding:
+                reason = self._disk_gate(reason, now)
+                if reason is None:
+                    return None
             self._speech_restarted_at = now
             report = self.report(reason)
             self._retain(report)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import gc
 import json
 import os
 import socket
@@ -45,6 +46,13 @@ class FakeNotifier(Notifier):
 
 class Exited(Exception):
     pass
+
+
+@pytest.fixture(autouse=True)
+def _no_real_pressure(tmp_path, monkeypatch) -> None:
+    """The box running the tests has its own /proc: a busy one must not
+    hold a test's restart. Tests of the hold write their own readings."""
+    monkeypatch.setattr(loop_watchdog, "PROC_DIR", tmp_path / "proc")
 
 
 class Harness:
@@ -800,6 +808,18 @@ _CHILD = textwrap.dedent("""
     from domovoi import loop_watchdog
     from domovoi.loop_watchdog import Limits, LoopWatchdog
     mode, tmp = sys.argv[2], Path(sys.argv[3])
+    loop_watchdog.PROC_DIR = tmp / "proc"
+    if mode.startswith("held"):
+        # A stalled disk, and a hold short enough for a test.
+        (tmp / "proc" / "pressure").mkdir(parents=True)
+        (tmp / "proc" / "pressure" / "io").write_text("full avg10=99.00 avg60=1 avg300=0 total=1\\n")
+        loop_watchdog.DISK_HOLD_MAX_SEC = 3.0
+        loop_watchdog.DISK_HOLD_FROZEN_MAX_SEC = 5.0 if mode == "held-to-cap" else 20.0
+
+    def hold_once_and_die(wd):
+        while wd._hold_from is None:
+            wd.check()
+            time.sleep(0.1)
 
     async def ok_probe():
         return None
@@ -830,13 +850,17 @@ _CHILD = textwrap.dedent("""
                                             backstop_extra_sec=1.0)
             wd._probe = ok_probe
         else:
-            extra = 2.0 if mode == "gil" else 30.0
+            extra = {"gil": 2.0, "held-thread-dies": 5.0}.get(mode, 30.0)
             wd = LoopWatchdog(
                 Limits(stall_sec=2.0, heartbeat_sec=0.2, check_sec=0.1, probe_interval_sec=60,
                        backstop_extra_sec=extra, startup_sec=0),
                 probe=ok_probe, report_file=tmp / "core-watchdog.log",
                 last_file=tmp / "core-watchdog-last.json")
-            wd.start()
+            if mode == "held-thread-dies":
+                # A "watchdog thread" that holds the restart once and is gone.
+                threading.Thread(target=hold_once_and_die, args=(wd,), daemon=True).start()
+            else:
+                wd.start()
         wd.attach(loop)
         await asyncio.sleep(0.5)
         print("frozen now", flush=True)
@@ -970,3 +994,264 @@ async def test_the_version_answer_names_the_freeze_log_without_its_folder(folder
 
     answer = (await core_main.admin_version())["last_watchdog_restart"]
     assert answer == {**stored, "log": "core-watchdog.log"}
+
+
+# ─── waiting out a stalled disk ──────────────────────────────────────────
+
+
+def _psi(tmp_path: Path, full: str, *, memory: str = "0.00") -> None:
+    proc = tmp_path / "proc" / "pressure"
+    proc.mkdir(parents=True, exist_ok=True)
+    (proc / "io").write_text(f"some avg10=99.00 avg60=1 avg300=0 total=5\n"
+                             f"full avg10={full} avg60=1 avg300=0 total=5\n")
+    (proc / "memory").write_text(f"some avg10={memory} avg60=1 avg300=0 total=5\n"
+                                 f"full avg10={memory} avg60=1 avg300=0 total=5\n")
+
+
+class Gated:
+    """A watchdog on a fake clock whose loop last beat at 0 and never runs."""
+
+    def __init__(self, tmp_path: Path, **kw) -> None:
+        self.t = 0.0
+        self.backstops: list[float | None] = []
+        self.notifier = FakeNotifier(watchdog_usec=1_000_000)
+        self.out_path = tmp_path / "journal.txt"
+        self.fd = os.open(self.out_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+        self.wd = LoopWatchdog(
+            Limits(stall_sec=30.0, probe_interval_sec=100_000.0, backstop_extra_sec=30.0),
+            notifier=self.notifier, clock=lambda: self.t, backstop=self.backstops.append,
+            exit_fn=lambda c: None, report_file=tmp_path / "w.log", last_file=tmp_path / "l.json",
+            out_fd=self.fd, **kw)
+        self.loop = asyncio.new_event_loop()
+        self.wd._loop, self.wd._beat_at, self.wd._probe_last = self.loop, 0.0, 0.0
+        lifecycle.reset()
+
+    def look(self, t: float) -> str | None:
+        self.t = t
+        return self.wd.check()
+
+    def out(self) -> str:
+        return self.out_path.read_text(encoding="utf-8", errors="replace")
+
+    def __enter__(self) -> "Gated":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.loop.close()
+        os.close(self.fd)
+
+
+FROZEN = "the event loop has not run for"
+WAITED = "s for a stalled disk before restarting"
+
+
+def test_a_stalled_disk_holds_the_restart_and_the_cap_ends_the_hold(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        assert g.look(31.0) is None
+        assert g.notifier.sent == ["WATCHDOG=1"]      # systemd must not end it mid-hold
+        assert g.backstops == [(180.0 - 31.0) + 30.0]  # past the cap, armed once
+        for t in (40.0, 100.0, 179.0):
+            assert g.look(t) is None
+        assert len(g.backstops) == 1
+        assert g.notifier.sent.count("WATCHDOG=1") == 4
+        assert g.look(180.0) == f"{FROZEN} 180 s (waited 149 {WAITED})"
+        assert g.out().count("holding the restart") == 1
+
+
+def test_the_cap_counts_from_when_the_restart_was_due(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        g.wd._beat_at = 1000.0
+        g.wd._hung = 3                      # due, with the loop beating
+        assert g.look(1000.0) is None
+        g.wd._beat_at = 1150.0 - 1
+        assert g.look(1150.0 - 1) is None
+        g.wd._beat_at = 1150.0
+        assert g.look(1150.0) == ("3 database probes in a row got no answer within 10 s "
+                                  f"(waited 150 {WAITED})")
+
+
+def test_pressure_dropping_restarts_after_a_moment_if_still_frozen(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        assert g.look(30.0) is None
+        _psi(tmp_path, "20.00")
+        assert g.look(40.0) is None         # the loop gets a moment
+        _psi(tmp_path, "90.00")
+        assert g.look(50.0) is None         # stalled again: the moment starts over
+        _psi(tmp_path, "20.00")
+        assert g.look(60.0) is None
+        assert g.look(74.0) is None
+        assert g.look(75.0) == f"{FROZEN} 75 s (waited 45 {WAITED})"
+
+
+@pytest.mark.parametrize("content", [None, "", "garbage", "some avg10=99.00 total=1\n",
+                                     "full avg10=lots total=1\n", "full avg60=99.00\n",
+                                     "full avg10=79.99 total=1\n", "full avg10=nan total=1\n"],
+                         ids=["no-file", "empty", "garbage", "no-full-line", "not-a-number",
+                              "no-avg10", "below", "nan"])
+def test_without_a_stalled_disk_it_restarts_at_once(tmp_path, content) -> None:
+    if content is not None:
+        (tmp_path / "proc" / "pressure").mkdir(parents=True)
+        (tmp_path / "proc" / "pressure" / "io").write_text(content)
+    with Gated(tmp_path) as g:
+        assert g.look(31.0) == f"{FROZEN} 31 s"
+        assert g.backstops == [] and g.notifier.sent == []
+
+
+def test_memory_pressure_alone_holds_nothing(tmp_path) -> None:
+    _psi(tmp_path, "5.00", memory="99.00")
+    with Gated(tmp_path) as g:
+        assert g.look(31.0) == f"{FROZEN} 31 s"
+
+
+def test_readings_lost_mid_hold_restart(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        assert g.look(30.0) is None
+        (tmp_path / "proc" / "pressure" / "io").unlink()
+        assert g.look(40.0) == f"{FROZEN} 40 s (waited 10 {WAITED})"
+
+
+def test_a_loop_that_recovers_is_not_restarted_and_a_spell_is_not_renewed(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        assert g.look(30.0) is None
+        g.wd._beat_at = 70.0                # it came back
+        assert g.look(70.0) is None
+        assert "no restart is due any more, after waiting 40 s" in g.out()
+        # Frozen again soon, the disk still stalled: the same spell, whose
+        # 150 s run from t=30.
+        assert g.look(101.0) is None
+        assert g.look(180.0) == f"{FROZEN} 110 s (waited 79 {WAITED})"
+
+
+def test_after_a_recovery_a_quiet_disk_holds_nothing(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        assert g.look(30.0) is None
+        g.wd._beat_at = 50.0
+        assert g.look(50.0) is None
+        _psi(tmp_path, "2.00")
+        assert g.look(81.0) == f"{FROZEN} 31 s"
+
+
+def test_a_minute_without_trouble_ends_the_spell(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        assert g.look(30.0) is None
+        for t in (40.0, 101.0):
+            g.wd._beat_at = t
+            assert g.look(t) is None
+        g.wd._beat_at = 500.0
+        assert g.look(500.0) is None
+        assert g.look(531.0) is None        # a new allowance
+        assert g.look(531.0 + 100.0) is None
+
+
+def test_unanswered_probes_are_held_until_one_answers(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        g.wd._hung = 3
+        for t in (1.0, 2.0):
+            g.wd._beat_at = t
+            assert g.look(t) is None
+        g.wd._hung = 0                      # a probe answered
+        assert g.look(3.0) is None
+        assert "no restart is due any more" in g.out() and g.backstops == []
+
+
+def test_a_slow_database_verdict_does_not_renew_the_allowance(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    with Gated(tmp_path) as g:
+        g.wd._hung = 3
+        g.wd._beat_at = 1.0
+        assert g.look(1.0) is None
+        g.wd._hung, g.wd._db_slow_said = 0, True    # the control probe: "slow"
+        for t in (2.0, 100.0):
+            g.wd._beat_at = t
+            assert g.look(t) is None
+        g.wd._hung, g.wd._db_slow_said = 3, False
+        g.wd._beat_at = 151.0
+        assert g.look(151.0) == "3 database probes in a row got no answer within 10 s"
+
+
+def test_a_stuck_speech_restart_is_held_too(tmp_path) -> None:
+    _psi(tmp_path, "95.00")
+    asked: list[int] = []
+    with Gated(tmp_path, speech_check=lambda: STUCK,
+               speech_hold=lambda: asked.append(1)) as g:
+        for t in (1.0, 100.0, 150.0):
+            g.wd._beat_at = t
+            assert g.look(t) is None
+        assert not (tmp_path / "l.json").exists()     # nothing noted while held
+        g.wd._beat_at = 151.0
+        assert g.look(151.0) == f"{STUCK} (waited 150 {WAITED})"
+        assert len(asked) == 2      # as the hold began and as it ended
+        assert "no restart is due" not in g.out()
+
+
+def test_a_frozen_loop_on_a_stalled_disk_is_restarted_at_the_cap(tmp_path, monkeypatch) -> None:
+    _psi(tmp_path, "95.00")
+    monkeypatch.setattr(loop_watchdog, "DISK_HOLD_MAX_SEC", 1.5)
+    release = threading.Event()
+    with Harness(tmp_path, watchdog_usec=400_000) as h:
+        h.loop.call_soon_threadsafe(blocking_worker, release)
+        frozen_at = time.monotonic()
+        assert h.exited.wait(15), "a hung loop must still restart, disk or no disk"
+        took = time.monotonic() - frozen_at
+        release.set()
+        out = h.output()
+    assert h.code == EXIT_CODE
+    assert took >= FAST.stall_sec + 1.0, took
+    assert "holding the restart" in out and "for a stalled disk before restarting" in out
+    last = json.loads((tmp_path / "core-watchdog-last.json").read_text(encoding="utf-8"))
+    assert "stalled disk" in last["reason"]
+    assert [t for t, m in zip(h.notifier.at, h.notifier.sent)
+            if m == "WATCHDOG=1" and t > frozen_at + FAST.stall_sec + 0.3]
+
+
+@pytest.mark.parametrize("behind", [False, True], ids=["not-started", "task-made"])
+def test_a_probe_dropped_on_a_stalled_loop_is_never_awaited_twice(tmp_path, behind) -> None:
+    """Guards against "Task exception was never retrieved ... db_probe() ...
+    cannot reuse already awaited coroutine". A loop stalled past the
+    probe's timeout, so the drop was queued right behind the callback that
+    makes the probe's task, and closed the coroutine before its first step."""
+    errors: list[dict] = []
+    ran: list[int] = []
+
+    async def probe() -> None:
+        ran.append(1)
+        await asyncio.sleep(30)
+
+    with Gated(tmp_path, probe=probe) as g:
+        g.loop.set_exception_handler(lambda _loop, ctx: errors.append(ctx))
+        g.wd._probe_last = None
+        g.wd._check_probe(g.loop, 1.0)              # sent to a loop not running yet
+        assert g.wd._probe_fut is not None
+        g.wd._probe_last = 1000.0
+        if behind:
+            g.loop.call_soon(g.wd._drop_probe)      # after the task is made
+        else:
+            g.wd._check_probe(g.loop, 12.0)         # no answer in time: dropped
+            assert g.wd._probe_fut is None
+        g.loop.run_until_complete(asyncio.sleep(0.05))
+        gc.collect()
+        assert not [t for t in asyncio.all_tasks(g.loop) if not t.done()]
+    assert errors == [], errors
+    assert len(ran) == (1 if behind else 0)
+
+
+@pytest.mark.parametrize("mode,code", [("held-to-cap", EXIT_CODE), ("held-thread-dies", 1)])
+def test_a_real_process_held_for_a_stalled_disk_still_ends(tmp_path, mode, code) -> None:
+    """To the cap by the watchdog; and by faulthandler's re-armed timer when
+    the thread that was holding is gone."""
+    proc = _run_child(tmp_path, mode)
+    assert proc.returncode == code, proc.stderr[-2000:]
+    assert "holding the restart" in proc.stderr
+    if mode == "held-to-cap":
+        assert "for a stalled disk before restarting" in proc.stderr
+    else:
+        # The hold's timer (3 s of hold + 5), not the heartbeat's (2 + 5).
+        assert "Timeout (0:00:08)!" in proc.stderr and "blocking_worker" in proc.stderr

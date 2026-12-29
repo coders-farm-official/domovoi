@@ -221,6 +221,28 @@ COPY entrypoint.py /opt/entrypoint.py
 COPY train_runner.py /opt/train_runner.py
 COPY train_config.template.yaml /opt/train_config.template.yaml
 
+# The wake-word test (entrypoint.py --test): its clip plan, what training
+# holds back for it, and the voice table (F/M per speaker, CC BY 4.0).
+COPY wake_testset.py /opt/wake_testset.py
+COPY wake_speech.py /opt/wake_speech.py
+COPY wake_holdout.py voices.json /opt/piper-sample-generator/
+
+# Training walks every pair of the generator's voices; ask wake_holdout.py
+# which voices the walk may use, so the test's 100 are never heard. Without
+# WAKE_HOLDOUT=1 (or with a table that doesn't fit) it is every voice, as
+# upstream. A patch that didn't apply fails the build.
+RUN cd /opt/piper-sample-generator && \
+    sed -i -e 's/^import itertools as it\r\?$/&\nfrom wake_holdout import allowed_ids as _wake_allowed/' \
+           -e 's/it\.product(range(num_speakers), range(num_speakers))/it.product(_wake_allowed(num_speakers), repeat=2)/' \
+           generate_samples.py && \
+    grep -q "^from wake_holdout import allowed_ids as _wake_allowed" generate_samples.py && \
+    grep -q "it.product(_wake_allowed(num_speakers), repeat=2)" generate_samples.py && \
+    python -c "import wake_holdout as h; assert h.allowed_ids(904, {}) == list(range(904)); assert len(h.allowed_ids(904, {'WAKE_HOLDOUT': '1'})) == 804"
+
+# The wrapper runs --test only on an image that says it has it: an older
+# entrypoint would read the same command as a training.
+LABEL org.domovoi.wake-trainer.test="1"
+
 # The cache (negative/feature dataset + downloaded extras) lives on a NAMED
 # volume mounted at /data/cache at run time — declared so an un-mounted run
 # still works (just re-downloads each time).

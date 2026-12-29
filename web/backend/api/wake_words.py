@@ -59,7 +59,7 @@ from domovoi.admin_auth import (
     require_device_media,
 )
 from domovoi import wake_clip_quality as wq
-from domovoi import wake_default, wake_model_card
+from domovoi import wake_default, wake_model_card, wake_test
 from web.backend.api.files_security import os_error_detail
 from domovoi.config import settings
 from domovoi.db.repositories import WakeWordsRepository
@@ -962,6 +962,10 @@ async def patch_wake_word(wake_word_id: int, payload: WakeWordPatch) -> WakeWord
                         detail=f"“{current['name']}” is training; change how it's said "
                                "after it finishes, or stop the training first",
                     )
+                if current["phrase"] != phrase:
+                    # A test of the model there now says what it learned.
+                    await asyncio.to_thread(wake_model_card.note_respelled,
+                                            current["slug"], current["phrase"])
             if payload.name is not None or payload.threshold is not None or phrase is not None:
                 updated = await repo.update(
                     wake_word_id,
@@ -1013,6 +1017,80 @@ async def score_wake_word(wake_word_id: int, request: Request):
         headers=auth_forward_headers(request),
     )
     return bridge_response(status, payload)
+
+
+# ── the wake-word test ──────────────────────────────────────────────────
+# The core runs it and owns what it found (domovoi/wake_test.py); these
+# proxy /v1/admin/wake/test/*, at the trainer's own tiers.
+
+@router.get("/{wake_word_id}/test", dependencies=[Depends(require_admin_read)])
+async def wake_word_test(
+    wake_word_id: int, request: Request,
+    sensitivity: float | None = Query(None, ge=0.0, le=1.0),
+    all_voices: bool = Query(False),
+):
+    """A word's test: its state and words, the buttons that can work, and
+    the figures at its wake sensitivity (``at``: at ``sensitivity`` too).
+    ``all_voices``: every test clip as well, with the ones kept to hear."""
+    asked = [] if sensitivity is None else [f"sensitivity={sensitivity:.2f}"]
+    if all_voices:
+        asked.append("all_voices=true")
+    query = f"?{'&'.join(asked)}" if asked else ""
+    status, payload = await get_admin(
+        f"/v1/admin/wake/test/{wake_word_id}{query}", timeout=60.0,
+        headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
+@router.post("/{wake_word_id}/test", dependencies=[Depends(require_admin_mutation)])
+async def wake_word_test_start(wake_word_id: int, request: Request):
+    """"Test this word". 409 with the reason when it can't."""
+    status, payload = await post_admin(
+        f"/v1/admin/wake/test/{wake_word_id}", {}, timeout=60.0,
+        headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
+@router.post("/{wake_word_id}/test/stop", dependencies=[Depends(require_admin_mutation)])
+async def wake_word_test_stop(wake_word_id: int, request: Request):
+    """Stop a word's test."""
+    status, payload = await post_admin(
+        f"/v1/admin/wake/test/{wake_word_id}/stop", {}, timeout=60.0,
+        headers=auth_forward_headers(request),
+    )
+    return bridge_response(status, payload)
+
+
+@router.get(
+    "/{wake_word_id}/test/samples/{name}/audio",
+    # Device READ, like a preview clip: the <audio> element can't set a
+    # header. These are the test's synthetic voices, nobody's recording.
+    # Loaded by URL: the media gate (R7F-WEB-2).
+    dependencies=[Depends(require_device_media)],
+)
+async def wake_word_test_sample(
+    wake_word_id: int,
+    name: str = PathParam(..., pattern=wake_test.SAMPLE_NAME),
+) -> FileResponse:
+    row = await _row_or_404(wake_word_id)
+    root = (_models_dir().parent / "wake_trainer" / "test").resolve()
+
+    def find() -> Path | None:
+        if not any(s["name"] == name for s in wake_model_card.read_test_samples(row["slug"])):
+            return None
+        path = root / row["slug"] / name
+        if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.is_file():
+            return None
+        return path if path.stat().st_size <= wake_test.SAMPLE_MAX_BYTES else None
+
+    target = await asyncio.to_thread(find)
+    if target is None:
+        raise HTTPException(status_code=404, detail="no such clip (a newer test replaced it)")
+    # The names are used again by the next test: never from a cache.
+    return FileResponse(target, media_type="audio/wav", filename=name,
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get(
@@ -1150,7 +1228,7 @@ async def delete_wake_word(wake_word_id: int, request: Request) -> None:
     # to the wake dirs so a crafted slug can't delete arbitrary files.
     slug = removed["slug"]
     mdir = _models_dir().resolve()
-    for suffix in (".onnx", ".onnx.json", ".import"):
+    for suffix in (".onnx", ".onnx.json", ".import", ".split"):
         f = (mdir / f"{slug}{suffix}").resolve()
         try:
             f.relative_to(mdir)

@@ -112,7 +112,7 @@ def test_main_records_the_clip_set_only_after_augmentation(monkeypatch, tmp_path
     monkeypatch.setattr(ep, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(ep, "CLIPS_IN", tmp_path / "no-clips")
     monkeypatch.setattr(ep, "detect_device", lambda: "cpu")
-    for name in ("ensure_dataset", "ensure_rirs", "ensure_background"):
+    for name in ("ensure_dataset", "ensure_rirs", "ensure_background", "ensure_speech"):
         monkeypatch.setattr(ep, name, lambda: None)
     monkeypatch.setattr(ep, "render_config", lambda *a: tmp_path / "cfg.yaml")
     monkeypatch.setattr(ep, "export_model", lambda *a: calls.append("export"))
@@ -134,7 +134,7 @@ def test_no_copy_of_the_recordings_stays_in_the_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(ep, "CLIPS_IN", tmp_path / "no-clips")
     monkeypatch.setattr(ep, "detect_device", lambda: "cpu")
     monkeypatch.setattr(ep, "lower_priority", lambda: None)
-    for name in ("ensure_dataset", "ensure_rirs", "ensure_background"):
+    for name in ("ensure_dataset", "ensure_rirs", "ensure_background", "ensure_speech"):
         monkeypatch.setattr(ep, name, lambda: None)
     monkeypatch.setattr(ep, "render_config", lambda *a: tmp_path / "cfg.yaml")
     pos = tmp_path / "cache" / "runs" / "hey_domovoi" / "hey_domovoi" / "positive_train"
