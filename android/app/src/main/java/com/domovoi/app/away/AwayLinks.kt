@@ -27,8 +27,31 @@ object AwayLinks {
         goneListeners += listener
     }
 
+    /** Takes [listener] off again (tests). */
+    fun offHouseGone(listener: (String) -> Unit) {
+        goneListeners -= listener
+    }
+
     fun houseGone(server: String) {
         for (l in goneListeners) runCatching { l(server) }
+    }
+
+    private val endedListeners = CopyOnWriteArrayList<(String) -> Unit>()
+
+    /** [listener] is told [server]'s away enrolment ended or the house turned
+     *  chat from away off: what only makes sense under that enrolment (the
+     *  saved copy of the chat list, AwayChatCopy) goes. Unsent messages stay:
+     *  they are [onHouseGone]'s. */
+    fun onEnrolmentEnded(listener: (String) -> Unit) {
+        endedListeners += listener
+    }
+
+    fun offEnrolmentEnded(listener: (String) -> Unit) {
+        endedListeners -= listener
+    }
+
+    fun enrolmentEnded(server: String) {
+        for (l in endedListeners) runCatching { l(server) }
     }
 
     fun stopAll() {

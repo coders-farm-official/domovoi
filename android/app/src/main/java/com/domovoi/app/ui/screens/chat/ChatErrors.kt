@@ -63,16 +63,47 @@ internal const val CHAT_ACCEPTS =
         "or BMP, and phone photos in HEIC or AVIF, which this phone turns into a JPEG first. Documents: " +
         com.domovoi.app.assistant.docs.DocExtract.ACCEPTS + "."
 
-internal fun visionMissingText(model: String?): String {
-    val name = model?.trim().orEmpty()
-    return if (name.isEmpty()) {
-        "Pictures need a vision model, and none is set on this Domovoi. " +
-            "An admin can pick one in Settings → Models."
-    } else {
-        "Pictures need the vision model $name, which isn't installed on this Domovoi. " +
-            "An admin can install it in Settings → Models, or pick another vision model there."
+/** Pictures can't be read, as the dashboard words it for anyone who isn't an
+ *  admin (web/static/chat_details.js PICTURES_OFF_TEXT). No model is named:
+ *  only a signed-in admin is told which one (they install it); which model
+ *  answered is in a reply's details. */
+internal const val PICTURES_OFF_TEXT =
+    "Pictures can't be read here yet. An admin can turn this on in Settings → Chat & AI → Models."
+internal const val PICTURE_MEMORY_TEXT =
+    "This picture couldn't be read: there isn't enough memory free right now. Try again in a few minutes."
+internal const val CHAT_OFF_TEXT = "Chat can't answer here yet. An admin can fix this in Settings → Chat & AI → Models."
+internal const val CHAT_MEMORY_TEXT = "There isn't enough memory free to answer right now. Try again in a few minutes."
+
+/** What someone who isn't an admin reads for a model problem, else null
+ *  (chat_details.js memberErrorText). [modelRole]: the reply's `stats.model_role`. */
+internal fun memberErrorText(code: String?, modelRole: String?): String? {
+    val picture = modelRole == "vision" || modelRole == "letter"
+    return when (code) {
+        "vision_model_missing", "vision_unsupported" -> PICTURES_OFF_TEXT
+        "model_missing" -> if (picture) PICTURES_OFF_TEXT else CHAT_OFF_TEXT
+        "model_memory" -> if (picture) PICTURE_MEMORY_TEXT else CHAT_MEMORY_TEXT
+        else -> null
     }
 }
+
+/** Why a picture can't be read: plain for everyone but a live admin, who is
+ *  told the model to install or pick (chat_details.js visionMissingText). */
+internal fun visionMissingText(model: String?, admin: Boolean): String {
+    if (!admin) return PICTURES_OFF_TEXT
+    val name = model?.trim().orEmpty()
+    return if (name.isNotEmpty()) {
+        "Pictures need the vision model $name, which isn't installed on this Domovoi. " +
+            "An admin can install it in Settings → Chat & AI → Models, or pick another vision model there."
+    } else {
+        "Pictures need a vision model, and none is set on this Domovoi. " +
+            "An admin can pick one in Settings → Chat & AI → Models."
+    }
+}
+
+/** The empty chat list's hint and the paperclip's menu line, by whether
+ *  pictures can be read (the dashboard leaves out "or a picture" when not). */
+internal fun attachHint(picturesOff: Boolean): String =
+    "attach a document${if (picturesOff) "" else " or a picture"} to ask about it"
 
 /**
  * Is a picture sure to be refused? The server's `vision_installed` when it
@@ -107,19 +138,31 @@ internal fun attachAction(info: ChatModelsInfo?, attached: Int, cap: Int = MAX_C
 /** Codes whose fix is a model to install or pick, in Settings → Models. */
 private val MODEL_CODES = setOf("vision_model_missing", "model_missing", "vision_unsupported", "model_memory")
 
-/** How a reply's error reads. [models]: Settings → Models is where it is fixed. */
+/** An admin is signed in on this phone for THIS house: a session for another
+ *  server (normalized) reveals no model name and no Models button here. */
+internal fun adminHere(state: com.domovoi.app.net.AdminSession.State, activeServer: String): Boolean =
+    (state as? com.domovoi.app.net.AdminSession.State.SignedIn)?.server
+        ?.let { com.domovoi.app.data.ServerCredentials.normalize(it) == com.domovoi.app.data.ServerCredentials.normalize(activeServer) } == true
+
+/** How a reply's error reads. [models]: Settings → Chat & AI → Models is where it is fixed. */
 internal data class ChatErrorView(val text: String, val code: String?, val models: Boolean)
 
 /**
- * The error under a reply, or null. [code] is the row's `stats.error_code`
- * (or the live stream's `error` event); the vision refusal is worded here,
- * the rest is the server's own plain sentence. An error with no code is one
- * the server never made (this phone's own "send failed (offline?)").
+ * The error under a reply, or null, as the dashboard words it
+ * (chat_details.js errorView). [code] is the row's `stats.error_code` (or the
+ * live stream's `error` event); [admin]: an admin is signed in on this phone.
+ * An admin reads the server's own sentence (it names the model, which they
+ * install); everyone else reads plain words. An error with no code is one the
+ * server never made (this phone's own "send failed (offline?)").
  */
-internal fun chatErrorView(error: String?, code: String?, model: String?): ChatErrorView? {
+internal fun chatErrorView(
+    error: String?, code: String?, admin: Boolean = false, model: String? = null, modelRole: String? = null,
+): ChatErrorView? {
     if (error.isNullOrBlank()) return null
-    val text = if (code == "vision_model_missing") visionMissingText(model) else error
-    return ChatErrorView(text, code, code in MODEL_CODES)
+    var text = if (code == "vision_model_missing") visionMissingText(model, admin) else error
+    if (!admin) text = memberErrorText(code, modelRole) ?: text
+    // The Models link is an admin's: never true for a member.
+    return ChatErrorView(text, code, admin && code in MODEL_CODES)
 }
 
 // ---------------------------------------------------------------------------
@@ -128,9 +171,8 @@ internal fun chatErrorView(error: String?, code: String?, model: String?): ChatE
 
 /**
  * The dashboard's Settings → Models on the connected server, in a browser
- * (it opened plain Settings until 22 Nov 2026, under a label naming Models). The
- * app has no admin session, so it can't tell an admin from anyone else: the
- * button shows for everyone, and the dashboard asks for the sign-in.
+ * (it opened plain Settings until 22 Nov 2026, under a label naming Models).
+ * Shown only to an admin signed in on this phone, as the dashboard's link is.
  */
 @Composable
 internal fun OpenModelsButton() {
@@ -154,15 +196,15 @@ private fun openUrl(context: Context, url: String): Boolean =
 /** A reply's coded error: the plain sentence, and the dashboard hand-off
  *  when a model is the fix. */
 @Composable
-internal fun ChatErrorNote(err: ChatErrorView) {
+internal fun ChatErrorNote(err: ChatErrorView, admin: Boolean = false) {
     Column(
         Modifier.padding(top = 4.dp).widthIn(max = 480.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(Domovoi.colors.errSoft)
-            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = if (err.models) 0.dp else 8.dp),
+            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = if (err.models && admin) 0.dp else 8.dp),
     ) {
         Text(err.text, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fg)
-        if (err.models) OpenModelsButton()
+        if (err.models && admin) OpenModelsButton()
     }
 }
 
@@ -194,7 +236,7 @@ internal fun UploadNote(text: String, onClose: () -> Unit) {
 
 /** The composer's note when a picture can't be read here. */
 @Composable
-internal fun PictureNote(model: String?, onClose: () -> Unit) {
+internal fun PictureNote(text: String, admin: Boolean, onClose: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp)
             .clip(RoundedCornerShape(8.dp))
@@ -208,12 +250,12 @@ internal fun PictureNote(model: String?, onClose: () -> Unit) {
             tint = Domovoi.colors.fgMuted, modifier = Modifier.padding(top = 2.dp).size(16.dp),
         )
         Column(Modifier.weight(1f)) {
-            Text(visionMissingText(model), style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fg)
+            Text(text, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fg)
             Text(
                 CHAT_ACCEPTS, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted,
                 modifier = Modifier.padding(top = 4.dp),
             )
-            OpenModelsButton()
+            if (admin) OpenModelsButton()
         }
         IconButton(onClick = onClose) {
             Icon(Icons.Outlined.Close, contentDescription = "close", tint = Domovoi.colors.fgMuted)

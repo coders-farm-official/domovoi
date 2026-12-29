@@ -10,41 +10,109 @@ final class ChatErrorsTests: XCTestCase {
     // MARK: - a reply's own error
 
     func testNoErrorIsNoNote() {
-        XCTAssertNil(chatErrorView(error: nil, code: nil, model: nil))
-        XCTAssertNil(chatErrorView(error: "", code: "model_missing", model: nil))
-        XCTAssertNil(chatErrorView(error: "   ", code: "model_missing", model: nil))
+        XCTAssertNil(chatErrorView(error: nil, code: nil))
+        XCTAssertNil(chatErrorView(error: "", code: "model_missing"))
+        XCTAssertNil(chatErrorView(error: "   ", code: "model_missing"))
     }
 
     /// Everything but the vision refusal is the **server's own sentence**,
     /// passed through untouched.
     func testTheServersSentenceIsPassedThroughUntouched() {
-        let view = chatErrorView(error: "the model is not installed", code: "model_missing", model: "llama3.2")
-        XCTAssertEqual("the model is not installed", view?.text)
-        XCTAssertEqual("model_missing", view?.code)
-        XCTAssertTrue(view?.models ?? false, "a model to install is fixed in Settings → Models")
+        let view = chatErrorView(error: "the engine is busy", code: "busy")
+        XCTAssertEqual("the engine is busy", view?.text)
     }
 
-    /// The vision refusal is worded here, and it names the model when the
-    /// server named one.
-    func testTheVisionRefusalIsWordedByTheApp() {
-        let named = chatErrorView(
-            error: "whatever the server said",
-            code: "vision_model_missing",
-            model: "llava:7b"
-        )
-        XCTAssertEqual(visionMissingText("llava:7b"), named?.text)
-        XCTAssertTrue(named?.text.contains("llava:7b") ?? false)
-        let unnamed = chatErrorView(error: "x", code: "vision_model_missing", model: nil)
-        XCTAssertEqual(visionMissingText(nil), unnamed?.text)
-        XCTAssertTrue(unnamed?.text.contains("none is set") ?? false)
-        // A blank name is treated as none.
-        XCTAssertEqual(visionMissingText(nil), visionMissingText("   "))
+    private let said = [
+        "vision_model_missing": "Pictures need the vision model llava:7b, which isn't installed on this Domovoi.",
+        "model_missing": "The model llama3.2:3b isn't installed on this Domovoi.",
+        "vision_unsupported": "The vision model llama3.2:3b can't read pictures.",
+        "model_memory": "The model llama3.2:3b needs more memory than this Domovoi has free right now.",
+    ]
+
+    /// A member of the household reads plain words, with no model name in
+    /// them, for each of the four codes (the dashboard's `memberErrorText`).
+    func testAMemberReadsNoModelName() {
+        XCTAssertEqual(Set(said.keys), ChatErrors.modelCodes)
+        for (code, server) in said {
+            let view = chatErrorView(error: server, code: code, model: "llava:7b")
+            XCTAssertNotNil(view)
+            XCTAssertNotEqual(server, view?.text, "\(code): a member reads the app's own plain words")
+            for name in ["llava", "llama", ":7b", ":3b", "vision model", "chat model"] {
+                XCTAssertFalse(view?.text.contains(name) ?? true, "\(code) must not say \(name) to a member")
+            }
+            XCTAssertTrue(view?.models ?? false, "\(code): fixed in Settings → Chat & AI → Models")
+        }
+    }
+
+    /// The words, exactly as the dashboard's, by code and by what the reply
+    /// was about (a picture or a letter photo, or chat).
+    func testTheMemberWordsAreTheDashboards() {
+        let off = "Pictures can't be read here yet. An admin can turn this on in Settings → Chat & AI → Models."
+        XCTAssertEqual(ChatErrors.picturesOff, off)
+        func text(_ code: String, _ role: String?) -> String? {
+            chatErrorView(error: said[code] ?? "x", code: code, modelRole: role)?.text
+        }
+        XCTAssertEqual(text("vision_model_missing", nil), off)
+        XCTAssertEqual(text("vision_unsupported", "chat"), off)
+        XCTAssertEqual(text("model_missing", "vision"), off)
+        XCTAssertEqual(text("model_missing", "letter"), off)
+        XCTAssertEqual(text("model_missing", "chat"),
+                       "Chat can't answer here yet. An admin can fix this in Settings → Chat & AI → Models.")
+        XCTAssertEqual(text("model_missing", nil),
+                       "Chat can't answer here yet. An admin can fix this in Settings → Chat & AI → Models.")
+        XCTAssertEqual(text("model_memory", "letter"),
+                       "This picture couldn't be read: there isn't enough memory free right now. Try again in a few minutes.")
+        XCTAssertEqual(text("model_memory", "vision"), ChatErrors.pictureMemory)
+        XCTAssertEqual(text("model_memory", "chat"),
+                       "There isn't enough memory free to answer right now. Try again in a few minutes.")
+    }
+
+    /// A signed-in admin, who has to install the model, is told its name: the
+    /// server's own sentence, and for a missing vision model the dashboard's.
+    func testAnAdminIsToldTheModel() {
+        for code in ["model_missing", "vision_unsupported", "model_memory"] {
+            XCTAssertEqual(chatErrorView(error: said[code], code: code, modelRole: "chat", admin: true)?.text, said[code],
+                           "\(code): the server's own sentence")
+        }
+        XCTAssertEqual(
+            chatErrorView(error: "x", code: "vision_model_missing", model: "llava:7b", admin: true)?.text,
+            "Pictures need the vision model llava:7b, which isn't installed on this Domovoi. "
+                + "An admin can install it in Settings → Chat & AI → Models, or pick another vision model there.")
+        XCTAssertEqual(
+            chatErrorView(error: "x", code: "vision_model_missing", model: "  ", admin: true)?.text,
+            "Pictures need a vision model, and none is set on this Domovoi. "
+                + "An admin can pick one in Settings → Chat & AI → Models.")
+        // The same reply, read by a member: plain.
+        XCTAssertEqual(chatErrorView(error: "x", code: "vision_model_missing", model: "llava:7b")?.text,
+                       ChatErrors.picturesOff)
+    }
+
+    /// Where the phone words a picture refusal itself (a reply that arrives
+    /// refused), it follows the same split.
+    func testTheVisionRefusalFollowsTheSameSplit() {
+        XCTAssertEqual(ChatErrors.visionMissingText(model: "llava:7b", admin: false), ChatErrors.picturesOff)
+        XCTAssertTrue(ChatErrors.visionMissingText(model: "llava:7b", admin: true).contains("llava:7b"))
+    }
+
+    /// No hint, picture note or label a member reads says "vision model"
+    /// (the dashboard's 2026-12-28 wording); the one place the phrase may
+    /// appear is the admin's own text.
+    func testNoMemberFacingWordsSayVisionModel() {
+        let memberWords = [
+            ChatStrings.emptyHint, ChatErrors.picturesOff, ChatErrors.pictureMemory, ChatErrors.chatOff,
+            ChatErrors.chatMemory, ChatErrors.visionMissingText(model: "llava:7b", admin: false),
+            AssistantStrings.emptyHintPhone, ChatVideoStrings.guesses,
+        ]
+        for words in memberWords {
+            XCTAssertFalse(words.lowercased().contains("vision model"), words)
+            XCTAssertFalse(words.lowercased().contains("chat model"), words)
+        }
     }
 
     /// An error with **no code** is one the server never made — this phone's
     /// own "send failed (offline?)" — and it points at no setting.
     func testAnErrorWithNoCodePointsAtNoSetting() {
-        let view = chatErrorView(error: "send failed (offline?)", code: nil, model: nil)
+        let view = chatErrorView(error: "send failed (offline?)", code: nil)
         XCTAssertEqual("send failed (offline?)", view?.text)
         XCTAssertNil(view?.code)
         XCTAssertFalse(view?.models ?? true)
@@ -59,7 +127,7 @@ final class ChatErrorsTests: XCTestCase {
             ChatErrors.modelCodes
         )
         XCTAssertFalse(
-            chatErrorView(error: "still answering the last one", code: "busy", model: nil)?.models ?? true
+            chatErrorView(error: "still answering the last one", code: "busy")?.models ?? true
         )
     }
 

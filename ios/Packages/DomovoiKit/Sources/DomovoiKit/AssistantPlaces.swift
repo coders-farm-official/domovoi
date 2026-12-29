@@ -147,7 +147,7 @@ public func assistantChatSubtitle(startable: [ChatPlace]) -> String {
     }
 }
 
-/// The empty list's hint: how to start (`emptyHint`, `ChatHome.kt:180`).
+/// The empty list's hint: how to start (`emptyHint` in `ChatHome.kt`).
 ///
 /// The server branch is ``ChatStrings/emptyHint``, which is iOS-only already
 /// and says why (Android's offers a paperclip this app has not). Nil when

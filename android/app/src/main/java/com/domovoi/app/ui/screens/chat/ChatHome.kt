@@ -84,7 +84,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -93,6 +95,8 @@ import com.domovoi.app.LocalToast
 import com.domovoi.app.assistant.AssistantSupport
 import com.domovoi.app.assistant.DeviceTier
 import com.domovoi.app.net.LocalCapabilities
+import com.domovoi.app.net.decode
+import com.domovoi.app.net.rememberApi
 import com.domovoi.app.net.LocalSharedScreen
 import com.domovoi.app.ui.components.ConfirmDialog
 import com.domovoi.app.ui.components.DomovoiCard
@@ -185,6 +189,25 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
     var unsentOpen by remember { mutableStateOf(false) }
     val unsentPlace = if (!away && (unsent.isNotEmpty() || unsentOpen)) rememberAwayUnsentPlace() else null
     val request by app.pendingChat.collectAsState()
+    // Whether the house can read a picture: the empty list's hint leaves out
+    // "or a picture" when it can't. Not asked away from home.
+    val hintModels = rememberApi("chat-models-hint", away) { a ->
+        if (away) null else a.api.get("/api/chat/models").decode<ChatModelsInfo>()
+    }
+    // Under the list, signed in: whether this person's chats follow them
+    // onto this phone (ChatPrivacy.kt chatFollowNote). Home only.
+    val followOwners by app.prefs.deviceOwners.collectAsState()
+    val followKeyPending by app.prefs.keyPending.collectAsState()
+    val reconnectSet by app.prefs.reconnectNeeded.collectAsState()
+    val reconnectNote = remember(reconnectSet, serverUrl) { app.prefs.reconnectNeededAt(serverUrl) }
+    val followNote = if (away || server == null) null else chatFollowNote(
+        followsOn = com.domovoi.app.net.LocalCapabilities.current.chatsFollowPerson,
+        sharedScreen = shared,
+        owner = followOwners[ServerCredentials.normalize(serverUrl)],
+        keyPending = followKeyPending[ServerCredentials.normalize(serverUrl)] != null,
+        hasKey = serverKeyed,
+        reconnectNeeded = reconnectNote,
+    )
     // Away: how the connection to the house stands, for the list (ui/stage/).
     var listStatus: ChatStatus? = null
     var listStage: (@Composable (StageSize) -> Unit)? = null
@@ -250,7 +273,7 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
                 awayLine = if (away && server != null) listStatus?.line else awayLine?.takeIf { away },
                 awayStage = listStage,
                 subtitle = chatSubtitle(startable),
-                emptyHint = emptyHint(startable, unsupported),
+                emptyHint = emptyHint(startable, unsupported, visionMissing(hintModels.data)),
                 onUsed = { kind ->
                     app.prefs.setChatPlace(kind.key)
                     if (kind == ChatPlaceKind.Server) app.prefs.setChatServerShareSeen()
@@ -266,6 +289,7 @@ fun ChatScreen(away: Boolean = false, awayLine: String? = null, awayChat: Boolea
                 onUnsentOpen = { unsentOpen = it },
             )
         }
+        followNote?.let { Box(Modifier.padding(horizontal = 16.dp)) { ChatNote(it) } }
     }
     if (askAwayOff) {
         val toast = LocalToast.current
@@ -306,8 +330,8 @@ internal fun chatSubtitle(startable: List<ChatPlaceKind>): String = when {
 }
 
 /** The empty list's hint: how to start, or why nothing can start here. */
-internal fun emptyHint(startable: List<ChatPlaceKind>, unsupported: String?): String? = when {
-    ChatPlaceKind.Server in startable -> "start one — attach an image and the vision model reads it"
+internal fun emptyHint(startable: List<ChatPlaceKind>, unsupported: String?, picturesOff: Boolean = false): String? = when {
+    ChatPlaceKind.Server in startable -> "start one — ${attachHint(picturesOff)}"
     ChatPlaceKind.Phone in startable -> "start one — it runs on this phone, with no internet"
     else -> unsupported
 }
@@ -564,6 +588,13 @@ internal fun ChatHome(
         }
         awayLine?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted)
+            Spacer(Modifier.height(8.dp))
+        }
+        places.firstNotNullOfOrNull { it.savedLine }?.let {
+            Text(
+                it, style = MaterialTheme.typography.bodySmall, color = Domovoi.colors.fgMuted,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
             Spacer(Modifier.height(8.dp))
         }
         onAwayOff?.let { off ->

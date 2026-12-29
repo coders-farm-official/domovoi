@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -56,6 +57,9 @@ data class DeviceRow(
     @SerialName("owner_person_id") val ownerPersonId: Long? = null,
     @SerialName("owner_person_name") val ownerPersonName: String? = null,
     @SerialName("owner_claimed_at") val ownerClaimedAt: String? = null,
+    /** This sign-in is confirmed, so the person's chats follow onto it
+     *  (V133). Null: the house doesn't say (an older one). */
+    @SerialName("chats_follow") val chatsFollow: Boolean? = null,
 )
 
 /** The person a server says this phone is: [id] on THAT server, the name
@@ -66,6 +70,9 @@ data class DeviceOwner(
     val id: Long,
     val name: String = "",
     val claimedAt: String? = null,
+    /** Whether this sign-in is confirmed (`chats_follow`): the person's chats
+     *  follow onto this phone. Null: the house doesn't say. */
+    val chatsFollow: Boolean? = null,
 )
 
 /** Where whose-phone-this-is and the claim key are kept, per server
@@ -118,6 +125,7 @@ fun ownerAnswer(answer: JsonObject, before: DeviceOwner?, heldKey: String?): Own
             id = it,
             name = (answer["owner_person_name"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
             claimedAt = (answer["owner_claimed_at"] as? JsonPrimitive)?.takeIf { p -> p !is JsonNull }?.contentOrNull,
+            chatsFollow = (answer["chats_follow"] as? JsonPrimitive)?.booleanOrNull,
         )
     }
     val minted = headerSafeClaimKey((answer["claim_key"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull)

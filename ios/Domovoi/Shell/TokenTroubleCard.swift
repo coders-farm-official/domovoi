@@ -42,7 +42,8 @@ struct TokenTroubleCard: View {
                 }
                 CheckedPairingFieldView(field: PairingFieldModel(
                     container: model.container,
-                    label: ShellStrings.pairAgain
+                    label: ShellStrings.pairAgain,
+                    onChecking: { model.pairingCheckChanged($0) }
                 ) { _ in
                     model.showToast(ShellStrings.pairedAgainToast)
                     model.pairingDone()

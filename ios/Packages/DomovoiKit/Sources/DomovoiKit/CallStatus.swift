@@ -50,8 +50,8 @@ public enum CallStatusMap {
 }
 
 /// Why the Call button can't call, one sentence per reason (Android's
-/// `CallWhy`, `CallsLogic.kt`). The button is always there when calls are on
-/// at the house; a tap says one of these.
+/// `CallWhy`, `CallsLogic.kt`). The button is there when calls are on at
+/// the house and this phone has internet; a tap says one of these.
 public enum CallWhy {
     public static let phoneCant = "This phone can't make calls from away."
     public static let setUpAtHome = "Open Domovoi at home once, with chat from away turned on, so this phone can call."

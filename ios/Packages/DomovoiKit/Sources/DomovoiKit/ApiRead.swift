@@ -76,6 +76,12 @@ public final class ApiRead<Value: Sendable> {
     /// say "and nothing else was asked".
     public private(set) var fetches = 0
 
+    /// Which request (its number in ``fetches``) produced ``data``, or 0 with
+    /// none. A caller that marked "after this point" compares against it: a
+    /// value from a request started before the mark is older than the mark
+    /// whenever it lands.
+    public private(set) var landedFetch = 0
+
     /// When ``data`` last arrived, on ``clock``'s scale, or nil while it
     /// never has.
     ///
@@ -230,6 +236,7 @@ public final class ApiRead<Value: Sendable> {
         inFlight?.cancel()
         inFlight = nil
         data = nil
+        landedFetch = 0
         error = nil
         dataAt = nil
         dataBase = nil
@@ -301,8 +308,9 @@ public final class ApiRead<Value: Sendable> {
         fetches += 1
         if firstAttemptAt == nil { firstAttemptAt = clock() }
         let asked = generation
+        let number = fetches
         inFlight = Task { @MainActor [weak self] in
-            await self?.run(asked, from: address)
+            await self?.run(asked, from: address, number: number)
         }
     }
 
@@ -343,7 +351,7 @@ public final class ApiRead<Value: Sendable> {
         }
     }
 
-    private func run(_ asked: Int, from address: String) async {
+    private func run(_ asked: Int, from address: String, number: Int) async {
         // A read cancelled **before its task ever ran** asks for nothing.
         // `refresh()` then `stop()` in one turn of the main actor (a write's
         // re-read as its screen goes away) used to start the request anyway:
@@ -360,6 +368,7 @@ public final class ApiRead<Value: Sendable> {
             // (`ApiHooks.kt:46`) — so the explicit check is the same rule.
             guard !Task.isCancelled, asked == generation else { return }
             data = value
+            landedFetch = number
             dataBase = address
             dataAt = clock()
             error = nil

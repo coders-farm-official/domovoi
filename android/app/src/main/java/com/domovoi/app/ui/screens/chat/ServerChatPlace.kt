@@ -82,7 +82,8 @@ internal fun rememberServerChatPlace(): ChatPlace {
     // admin session while it holds one (ChatAsAdmin.kt, CH-08); signing in
     // or out reads the list again.
     val adminState by app.admin.state.collectAsState()
-    val asAdmin = adminState is AdminSession.State.SignedIn
+    val adminServer by app.prefs.serverUrl.collectAsState()
+    val asAdmin = adminHere(adminState, adminServer)
     var wantAll by rememberSaveable { mutableStateOf(false) }
     val all = chatListAll(asAdmin, wantAll)
     // Who the list is read as (R7-APP-1): whose phone the server says this
@@ -108,8 +109,9 @@ internal fun rememberServerChatPlace(): ChatPlace {
 
 /** Who the active server's chat list is read as, as one value that
  *  changes with any of: the owner it last named, the household token (as a
- *  digest), its shared-screen answer. */
-internal data class ChatReader(val owner: Long?, val token: String, val shared: Boolean?)
+ *  digest), its shared-screen answer, and whether this phone's sign-in is
+ *  confirmed (`chats_follow`: the list then holds the person's followed chats). */
+internal data class ChatReader(val owner: Long?, val token: String, val shared: Boolean?, val chatsFollow: Boolean? = null)
 
 @Composable
 private fun rememberChatReader(): ChatReader {
@@ -128,6 +130,7 @@ internal fun chatReader(
     shared: Map<String, Boolean>,
 ): ChatReader = ChatReader(
     owner = owners[com.domovoi.app.data.ServerCredentials.normalize(server)]?.id,
+    chatsFollow = owners[com.domovoi.app.data.ServerCredentials.normalize(server)]?.chatsFollow,
     token = com.domovoi.app.net.PersonScope.Key.digest(token),
     shared = com.domovoi.app.data.ServerCredentials.sharedAnswerFor(shared, server),
 )
@@ -219,6 +222,7 @@ private class ServerChatPlace(
             rowOf = { id -> id?.let { i -> rows.firstOrNull { it.id == i } } },
             onCreated = { threads.refresh() },
             onDropped = { threads.refresh() },
+            onVoiceTurn = { threads.refresh() },
         )
     }
 }

@@ -441,17 +441,6 @@ public enum ChatMoreStrings {
         + "or BMP, and phone photos in HEIC or AVIF, which this phone turns into a JPEG first. Documents: "
         + "PDF, Word (.docx), OpenDocument (.odt), Excel (.xlsx), CSV, text or markdown."
 
-    /// `ChatErrors.kt:65`.
-    public static func visionMissing(_ model: String?) -> String {
-        let name = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if name.isEmpty {
-            return "Pictures need a vision model, and none is set on this Domovoi. "
-                + "An admin can pick one in Settings → Models."
-        }
-        return "Pictures need the vision model \(name), which isn't installed on this Domovoi. "
-            + "An admin can install it in Settings → Models, or pick another vision model there."
-    }
-
     /// `ChatPhotoPlan.kt:189-191`.
     public static let notAPicture =
         "That file isn't a picture this phone can open, so it can't be sent. "

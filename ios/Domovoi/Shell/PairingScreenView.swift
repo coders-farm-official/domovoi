@@ -70,7 +70,8 @@ struct PairingScreenView: View {
                     } else {
                         CheckedPairingFieldView(field: PairingFieldModel(
                             container: model.container,
-                            label: ShellStrings.pair
+                            label: ShellStrings.pair,
+                            onChecking: { model.pairingCheckChanged($0) }
                         ) { _ in
                             model.showToast(ShellStrings.pairedToast)
                             model.pairingDone()

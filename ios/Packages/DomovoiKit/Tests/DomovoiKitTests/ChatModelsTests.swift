@@ -212,4 +212,61 @@ final class ChatModelsTests: XCTestCase {
         )
         XCTAssertEqual(["content"], Array(blank.keys))
     }
+
+    /// `heads_up` is `{off, skip}` with `skip` sorted (`headsUpBody`,
+    /// `ChatDocsApi.kt:105`), sent with the switch on and with it off; left
+    /// out only when the caller passes none (a chat from away, which Android
+    /// does not send it in either).
+    func testTheSendBodyCarriesTheHeadsUpAnswerWhenGiven() throws {
+        func body(_ prefs: ChatMoreHeadsUpPrefs?) throws -> [String: Any] {
+            try XCTUnwrap(
+                try JSONSerialization.jsonObject(
+                    with: ChatPath.sendBody(content: "hi", deviceID: "ios-1", headsUp: prefs)
+                ) as? [String: Any]
+            )
+        }
+        let on = try XCTUnwrap(try body(ChatMoreHeadsUpPrefs())["heads_up"] as? [String: Any])
+        XCTAssertEqual(false, on["off"] as? Bool)
+        XCTAssertEqual([String](), on["skip"] as? [String])
+        let off = try XCTUnwrap(
+            try body(ChatMoreHeadsUpPrefs(off: true, skip: ["scanned", "calc", "long"]))["heads_up"] as? [String: Any]
+        )
+        XCTAssertEqual(true, off["off"] as? Bool)
+        XCTAssertEqual(["calc", "long", "scanned"], off["skip"] as? [String])
+        XCTAssertNil(try body(nil)["heads_up"])
+    }
+
+    /// Settings' switch and the chat's store are one answer, not two
+    /// (`AppContainer.kt:912`): what Settings writes is what the next send
+    /// and pick read.
+    func testSettingsAndTheChatShareOneHeadsUpAnswer() {
+        let book = AiSettingsHeadsUpBook(place: SavedStateBox())
+        let store = ChatMoreHeadsUpStore(book: book, legacy: nil)
+        book.setOff(true)
+        book.neverWarn("rewrite")
+        XCTAssertEqual(true, store.prefs.off)
+        XCTAssertEqual(["rewrite"], store.prefs.skip)
+        store.silence("calc")
+        XCTAssertEqual(["calc", "rewrite"], book.prefs.skip.sorted(), "a card's never-again shows in Settings")
+        book.warnAgain("calc")
+        XCTAssertEqual(["rewrite"], store.prefs.skip)
+    }
+
+    /// A kind silenced on a card before the two stores became one is kept:
+    /// merged into the book (known kinds only), and the old key is gone.
+    func testTheOldChatKeyIsMergedIntoTheBookAndDeleted() throws {
+        let old = try JSONEncoder().encode(ChatMoreHeadsUpPrefs(off: true, skip: ["scanned", "no-such-kind"]))
+        let legacy = SavedStateBox(old)
+        let book = AiSettingsHeadsUpBook(place: SavedStateBox())
+        book.neverWarn("calc")
+        let store = ChatMoreHeadsUpStore(book: book, legacy: legacy)
+        XCTAssertEqual(["calc", "scanned"], book.prefs.skip.sorted(), "known kinds merge, unknown ones drop")
+        XCTAssertFalse(book.prefs.off, "the old off was never drawn anywhere")
+        XCTAssertEqual(["calc", "scanned"], store.prefs.skip.sorted())
+        XCTAssertNil(legacy.read(), "the old key is deleted")
+        // A second store finds nothing left to merge.
+        book.warnAgain("scanned")
+        _ = ChatMoreHeadsUpStore(book: book, legacy: legacy)
+        XCTAssertEqual(["calc"], book.prefs.skip.sorted())
+    }
 }

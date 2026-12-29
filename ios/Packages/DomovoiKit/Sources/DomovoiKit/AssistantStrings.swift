@@ -58,7 +58,7 @@ public enum AssistantStrings {
     /// (`ChatHome.kt:173`). The dash is an em dash, U+2014.
     public static let subtitlePhoneOnly = "text chat with Domovoi on this phone — no server needed"
 
-    /// `emptyHint`'s phone branch (`ChatHome.kt:181`). The dash is an em dash.
+    /// `emptyHint`'s phone branch (`ChatHome.kt`). The dash is an em dash.
     public static let emptyHintPhone = "start one — it runs on this phone, with no internet"
 
     // MARK: - an empty phone conversation (`AssistantChat.kt:226`, `:650`)

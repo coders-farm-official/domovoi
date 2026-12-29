@@ -31,6 +31,10 @@ public enum ChatPrivacyStrings {
     /// The admin's list filter.
     public static let scopeMine = "My chats"
     public static let scopeAll = "All chats in the house"
+    /// Where the filter is when this phone is not signed in as admin: say why
+    /// it isn't there, and where to get it.
+    public static let scopeSignedOutLine = "Signing in as admin shows all chats in the house."
+    public static let scopeSignIn = "Sign in as admin"
     /// Phones only, once: the fully private place, where this build has one.
     public static let trulyPrivateNote = "Want it truly private? Chat with Domovoi on this phone: it never leaves the phone."
     /// Save to Documents from a private chat asks first.
@@ -42,6 +46,40 @@ public enum ChatPrivacyStrings {
     /// The switch's toasts (the dashboard's).
     public static let sharedToast = "shared with the household"
     public static let unsharedToast = "private to this device again"
+
+    // Chats follow the person (V133, owner decision 2026-12-28). The dashboard's
+    // words (`chat.jsx`), used only for a chat whose thread says `follows`.
+
+    /// A followed chat's line for the person it follows.
+    public static let followsLine = "Private · only you and the house's admins can see it"
+    /// The same chat read by an admin who isn't its person.
+    public static let followsAdminLine = "Private · only its owner and the house's admins can see it"
+    /// Stopping the sharing of a followed chat.
+    public static let unshareFollowsAsk =
+        "Stop sharing? Other people's phones and browsers won't see this chat any more, including anything they wrote in it."
+    /// The toast after it.
+    public static let unsharedFollowsToast = "private again"
+
+    /// Under the chat list, signed in and confirmed.
+    public static func followOn(_ name: String) -> String {
+        "New chats you type while signed in as \(name) also show on \(name)'s other confirmed phones "
+            + "and browsers. Older chats, chats made by voice and chats made without signing in stay where "
+            + "they are."
+    }
+
+    /// Under the chat list, signed in and not confirmed: the way back, with
+    /// this app's own button names (``ListeningStrings``: "not me", "this is me").
+    public static func followOff(_ name: String) -> String {
+        let notMe = "\u{201C}\(ListeningStrings.notMe)\u{201D}"
+        let thisIsMe = "\u{201C}\(ListeningStrings.thisIsMe)\u{201D}"
+        var text = "This phone doesn't show \(name)'s chats from other devices. To change that, "
+        text += "ask \(name)'s devices again. On \(name)'s page under People that is \(notMe) "
+        text += "(press \(thisIsMe) first if it is the only button), then \(thisIsMe), "
+        text += "and a yes from a phone or browser that shows these chats. "
+        text += "If none does, an admin can set this phone to nobody, then to \(name), "
+        text += "in Settings → Phones & browsers."
+        return text
+    }
 
     /// An admin reading another device's private chat.
     public static func adminBanner(_ deviceName: String?) -> String {
@@ -83,9 +121,49 @@ public enum ChatPrivacyRules {
     }
 
     /// The chip for an open chat whose server sent the access fields.
-    public static func line(shared: Bool, sharedScreen: Bool) -> String {
+    /// `follows`: the chat is listed wherever its person is signed in
+    /// (``ChatThread/follows``, only where ``follows(_:houseHas:)`` said so);
+    /// `mine` then tells its person from an admin reading it.
+    public static func line(shared: Bool, sharedScreen: Bool, follows: Bool = false, mine: Bool = false) -> String {
         if sharedScreen { return ChatPrivacyStrings.sharedScreenLine }
-        return shared ? ChatPrivacyStrings.sharedLine : ChatPrivacyStrings.privateLine
+        if shared { return ChatPrivacyStrings.sharedLine }
+        guard follows else { return ChatPrivacyStrings.privateLine }
+        return mine ? ChatPrivacyStrings.followsLine : ChatPrivacyStrings.followsAdminLine
+    }
+
+    /// Whether the new "follows" wording applies to `thread`: the server's
+    /// own field says it follows. That field is the authority, so the house
+    /// flag plays no part here (it gates only the list note,
+    /// ``followNote(houseHas:owner:sharedScreen:keyPending:hasDeviceKey:setupComplete:)``).
+    public static func follows(_ thread: ChatThread?) -> Bool {
+        thread?.follows == true
+    }
+
+    /// The note under the chat list: whether the signed-in person's chats
+    /// follow them here. Nil when there is nothing to say, or nothing the
+    /// phone could do about it: the house doesn't do this, nobody is signed
+    /// in, this is a shared screen, the house isn't set up yet
+    /// (`setup_complete == false`, as the dashboard hides it), this phone holds
+    /// no device key (it can't be confirmed without one), or the key is still
+    /// waiting for a yes (that has its own card).
+    public static func followNote(
+        houseHas: Bool?, owner: DeviceOwner?, sharedScreen: Bool, keyPending: Bool,
+        hasDeviceKey: Bool = true, setupComplete: Bool? = nil
+    ) -> String? {
+        guard hasDeviceKey, setupComplete != false else { return nil }
+        guard let owner, !sharedScreen, !owner.name.isEmpty else { return nil }
+        guard let confirmed = owner.chatsFollow, houseHas != false else { return nil }
+        if confirmed { return ChatPrivacyStrings.followOn(owner.name) }
+        return keyPending ? nil : ChatPrivacyStrings.followOff(owner.name)
+    }
+
+    /// The stop-sharing question and its toast, for a followed chat or not.
+    public static func unshareAsk(follows: Bool) -> String {
+        follows ? ChatPrivacyStrings.unshareFollowsAsk : ChatPrivacyStrings.unshareAsk
+    }
+
+    public static func unsharedToast(follows: Bool) -> String {
+        follows ? ChatPrivacyStrings.unsharedFollowsToast : ChatPrivacyStrings.unsharedToast
     }
 
     /// A new chat's chip before it exists on the server: private by default
@@ -150,6 +228,43 @@ public enum ChatPrivacyRules {
     /// never sent its admin session and the server sends `owner_name` to
     /// admins only (``ChatCaller``).
     public static func offersScope(adminSignedIn: Bool) -> Bool { adminSignedIn }
+
+    /// The room (points of height the conversation is given, measured from
+    /// the layout, so the keyboard and the safe areas are already out of it)
+    /// below which the privacy band steps aside, and the room it needs to
+    /// come back. The gap is the hysteresis: a keyboard opening and closing
+    /// on a small phone (a 13 mini sits near the line) must not flip the band
+    /// back and forth.
+    public static let bandHideBelow: Double = 360
+    public static let bandShowFrom: Double = 420
+
+    /// Whether the privacy band is drawn, given the conversation's measured
+    /// room and whether it was drawn a moment ago. 0 is "not measured yet":
+    /// drawn.
+    public static func showsBand(room: Double, wasShown: Bool) -> Bool {
+        if room <= 0 { return true }
+        return wasShown ? room >= bandHideBelow : room >= bandShowFrom
+    }
+
+    /// Below this much room the pinned header goes into the scroll instead,
+    /// so the composer always stays on screen (a short phone in landscape,
+    /// keyboard up). It is pinned again only from ``headerPinsFrom``, so a
+    /// rotation or a keyboard animation near the line doesn't flip it.
+    public static let headerScrollsBelow: Double = 300
+    public static let headerPinsFrom: Double = 340
+
+    public static func headerScrolls(room: Double, wasScrolling: Bool = false) -> Bool {
+        if room <= 0 { return false }
+        return wasScrolling ? room < headerPinsFrom : room < headerScrollsBelow
+    }
+
+    /// Whether the list says that signing in as admin shows every chat in
+    /// the house, in the place the filter is: at home, with no admin session.
+    /// (Android draws nothing there; the iPhone said nothing too, and the
+    /// switch simply vanished after a restart: 2026-12-28, finding 8.)
+    public static func offersScopeSignIn(adminSignedIn: Bool, onAway: Bool) -> Bool {
+        !adminSignedIn && !onAway
+    }
 
     /// Whether the list asks for every chat in the house: only an admin may
     /// (the server answers 403 `admin_required` otherwise), so a filter left

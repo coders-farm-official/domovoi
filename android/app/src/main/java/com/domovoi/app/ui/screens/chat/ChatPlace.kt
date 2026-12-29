@@ -280,6 +280,10 @@ interface ChatPlace {
      *  when it knows there are none). */
     val loaded: Boolean get() = true
 
+    /** One plain line over the list while it shows a saved copy instead of
+     *  the live list (away, no connection); null otherwise. */
+    val savedLine: String? get() = null
+
     /** Reads the list again (a conversation closed, or a delete). */
     fun refresh()
 

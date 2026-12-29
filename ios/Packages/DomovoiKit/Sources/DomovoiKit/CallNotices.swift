@@ -170,9 +170,10 @@ public enum CallNotices {
 
 /// Why calling a room from away is not on offer, or nil when it is.
 ///
-/// The Call buttons are never just absent: where they can't work they are
-/// drawn disabled with this line beside them (``AwayCallRoomsCard``). Words
-/// follow ``CallNotices``: plain, and no relay.
+/// Where the house can't take a call the buttons stay and a tap says why
+/// (``AwayCallRoomsCard``). Only a phone with no internet hides them
+/// (``AwayCallsModel/callsNeedInternet``). Words follow ``CallNotices``:
+/// plain, and no relay.
 public enum AwayCallUnavailable: Equatable, Sendable {
     /// This build has no call audio.
     case notInThisBuild
