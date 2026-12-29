@@ -37522,6 +37522,11 @@
           "owner_claimed_at": {
             "title": "Owner Claimed At"
           },
+          "chats_follow": {
+            "type": "boolean",
+            "title": "Chats Follow",
+            "default": false
+          },
           "claim_key": {
             "anyOf": [
               {

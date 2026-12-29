@@ -231,10 +231,12 @@ mode the phone also sends the room's health to the server: battery level,
 whether it is charging, Wi-Fi signal and speed, memory, temperature and
 whether the microphone is working.
 
-**Your chats on the server are private to your phone.** A chat you start
-with your home server (not "Domovoi on this phone") is kept on that server
-and is private to the phone or browser that started it: other phones and
-browsers in the house can't see it. The house's admins can read and delete
+**Your chats on the server are private to you.** A chat you start
+with your home server (not "Domovoi on this phone") is kept on that server.
+The phone or browser that started it shows it, and, if you were signed in
+there when you made it, so do your other signed-in phones and browsers
+(a sign-in has to be confirmed first; signing out stops it). Other people's
+phones and browsers can't see it. The house's admins can read and delete
 every chat on the server (so a parent can see a child's), and can share
 one with the household; they can't write in yours. "Share with household"
 on a chat shares it with every phone and browser in the house, and you can

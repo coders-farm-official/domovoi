@@ -1,9 +1,9 @@
 """The chat's header row on a phone (owner report, 1.5.0 house testing).
 
 At ~412 px the row held the chats toggle, the title, the privacy chip,
-the "Share with household" switch, the internet chip and the model name on
-one line. The privacy group was allowed to shrink below its own text
-(flex-shrink with min-width: 0) while the switch's label refused to wrap,
+the "Share with household" switch, the internet chip and the model name
+(since removed: it is in a reply's details) on one line. The privacy group
+was allowed to shrink below its own text (flex-shrink with min-width: 0) while the switch's label refused to wrap,
 so the label was drawn underneath the internet chip and both were
 unreadable, and the title shrank to nothing.
 
@@ -11,13 +11,12 @@ Now (styles.css .chat-head, chat.jsx ChatPrivacy):
 
 * the row wraps onto more lines instead of squeezing;
 * the privacy group and the internet chip never shrink under their text;
-* the title keeps a real share of its line; the model name is what gives
-  way (flex-basis 0, a small minimum, truncating);
+* the title keeps a real share of its line;
 * on a narrow page the switch reads "Share" (the checkbox still carries
   "Share with household" for screen readers).
 
 Checked by hand in a browser from 320 to 768 px, light and dark, with
-every internet-chip label and a long model name; these pins keep the
+every internet-chip label; these pins keep the
 rules that made it work. CSS and JSX read as text. No DB.
 """
 
@@ -48,13 +47,9 @@ def test_privacy_group_and_internet_chip_never_shrink_under_their_text():
     assert "flex: 0 0 auto" in _rule(".chat-internet-chip")
 
 
-def test_title_keeps_its_line_and_the_model_gives_way():
+def test_title_keeps_its_line():
     title = _rule(".chat-head-title")
     assert re.search(r"flex: 1 1 \d+(\.\d+)?em", title), title
-    model = _rule(".chat-head-model")
-    assert "flex: 1 1 0" in model, model
-    assert re.search(r"min-width: \d+(\.\d+)?em", model), model
-    assert "text-overflow: ellipsis" in model and "white-space: nowrap" in model
 
 
 def test_narrow_page_shortens_the_share_label():

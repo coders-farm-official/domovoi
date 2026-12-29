@@ -836,6 +836,13 @@ async def end_admin_on_person_devices(session: AsyncSession, person_id: int) -> 
                      "WHERE owner_person_id = :p"),
                 {"p": person_id},
             )
+            from domovoi import chat_access
+
+            if await chat_access.has_follow_columns(session):
+                await session.execute(
+                    text("UPDATE devices SET chats_person_id = NULL WHERE chats_person_id = :p"),
+                    {"p": person_id},
+                )
             return ids
     except Exception as e:  # noqa: BLE001 — a database before V051/V074
         log.info("person %s: devices' admin not ended (%s)", person_id, type(e).__name__)
