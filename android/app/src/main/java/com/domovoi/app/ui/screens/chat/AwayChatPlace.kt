@@ -598,13 +598,15 @@ private fun AwayConversation(
     }
 
     // A saved chat shows its saved messages at once, read-only, until the
-    // house's own answer replaces them.
+    // house's own answer replaces them. The shared-screen check reads the
+    // screen as it is when the saved read returns, not when the read began.
+    val sharedNow by rememberUpdatedState(sharedScreen)
     LaunchedEffect(thread?.id) {
         val id = thread?.id ?: return@LaunchedEffect
         val saved = withContext(Dispatchers.IO) {
             runCatching { awaySavedEntries(app.awayChats.read(house), id, app.prefs.deviceId) }.getOrNull()
         } ?: return@LaunchedEffect
-        if (!awayMaySeedSaved(liveHistory, stale(), app.prefs.holdsAway(house), copyWipesAtOpen, app.awayChats.wipes(house), sharedScreen)) return@LaunchedEffect
+        if (!awayMaySeedSaved(liveHistory, stale(), app.prefs.holdsAway(house), copyWipesAtOpen, app.awayChats.wipes(house), sharedNow)) return@LaunchedEffect
         entries.addAll(0, saved.second)
         savedAt = saved.first
     }
