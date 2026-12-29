@@ -177,7 +177,9 @@ def _unit_for(tmp_path: Path, *, mem_mib: int | str, tier: str, journal: str = "
         f"journalctl() {{ cat '{(tmp_path / 'journal').as_posix()}'; }}\n"
         f"dotenv_get() {{ case $1 in\n{env_lines}  *) ;;\n  esac; }}\n"
         + script[start:end]
-        + "\n" + after + "\nollama_unit_text\n"
+        # No card seen by nvidia-smi (the machine running the test may have one).
+        + "\nollama_smi_usable_mib() { :; }\ntool_tier() { echo \"$TIER_EFF\"; }\n"
+        + after + "\nollama_unit_text\n"
     )
     (tmp_path / "prog.sh").write_text(prog, encoding="utf-8", newline="\n")
     proc = subprocess.run([BASH, str(tmp_path / "prog.sh")], capture_output=True, text=True)
@@ -268,9 +270,10 @@ def test_ollama_answers_four_at_once_with_room_on_the_gpus(tmp_path):
     # Only Ollama's last start counts.
     assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard",
                                journal=_START + _CPU + _gpu(16.0) + _START + _CPU)) == 2
-    # A card listed twice counts once (2 x 8704 would pass the line).
+    # A card listed twice counts once (2 x 8704 would pass the line), and
+    # one 10 GB card can't hold both voice models with two windows each.
     assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard",
-                               journal=_START + _CPU + _gpu(10.0) + _gpu(10.0))) == 2
+                               journal=_START + _CPU + _gpu(10.0) + _gpu(10.0))) == 1
 
 
 @requires_bash
@@ -317,6 +320,66 @@ def test_the_cores_number_is_kept_once_the_helper_has_applied_one(tmp_path):
     # took): the tier's number still.
     state.write_text('{\n "applied": null,\n "error": "no request"\n}\n', encoding="utf-8", newline="\n")
     assert _parallel(_unit_for_4k(tmp_path, mem_mib=23800, tier="standard", had=1, after=point)) == 2
+
+
+@requires_bash
+def test_a_card_that_cant_hold_both_voice_models_answers_one_at_a_time(tmp_path):
+    """A 12 GB card with the default 8192 windows: the standard pair fits
+    with one window each, not two, whatever the box's own memory."""
+    card = _START + _CPU + _gpu(12.0)
+    assert _parallel(_unit_for(tmp_path, mem_mib=128000, tier="standard", journal=card)) == 1
+    assert _parallel(_unit_for(tmp_path, mem_mib=128000, tier="standard",
+                               journal=_START + _CPU + _gpu(16.0))) == 3
+    # Before Ollama has ever started, nvidia-smi's figure does the same.
+    assert _parallel(_unit_for(tmp_path, mem_mib=128000, tier="standard",
+                               after="ollama_smi_usable_mib() { echo 10752; }")) == 1
+    # A card too small to matter (the models run on the processor): memory's number.
+    assert _parallel(_unit_for(tmp_path, mem_mib=128000, tier="standard",
+                               journal=_START + _CPU + _gpu(4.0))) == 3
+
+
+@requires_bash
+@pytest.mark.parametrize("usable, env_file, current, creating, mark, small", [
+    (8704, False, "", False, False, True),     # a new install, 10 GB card
+    (10752, False, "", False, False, False),   # a new install, 12 GB card: both fit
+    ("", False, "", False, False, False),      # no card
+    (2000, False, "", False, False, False),    # a card too small to matter
+    (8704, True, "std", False, False, False),  # an existing house keeps its model
+    (8704, True, "floor", False, False, False),  # one it chose itself isn't ours
+    (8704, True, "std", True, True, True),     # the .env this run is writing
+    (8704, True, "std", True, False, False),   # ... for a card that didn't ask
+    (8704, True, "floor", False, True, True),  # our choice stays on a re-run
+    ("", True, "floor", False, True, True),    # ... with nvidia-smi silent
+    (20000, True, "floor", False, True, True),  # ... or a bigger card
+    (8704, True, "std", False, True, False),   # the household picked the standard one
+    (8704, True, "other", False, True, False),  # ... or another
+])
+def test_only_a_new_install_takes_the_smaller_router(tmp_path, usable, env_file, current, creating, mark, small):
+    script = SCRIPT.read_text(encoding="utf-8")
+    fns = script[script.index("router_small() {"):script.index("tier_tool_digest() {")]
+    if env_file:
+        (tmp_path / "domovoi").mkdir()
+        (tmp_path / "domovoi" / ".env").write_text("", encoding="utf-8")
+    if creating:
+        (tmp_path / "creating").write_text("", encoding="utf-8")
+    if mark:
+        (tmp_path / "mark").write_text("", encoding="utf-8")
+    prog = (
+        "set -euo pipefail\n"
+        "declare -A M=([tier_floor_tool_model]=floor [tier_standard_tool_model]=std)\n"
+        f"TIER=auto; TIER_EFF=standard; CHECKOUT='{tmp_path.as_posix()}'\n"
+        f"ENV_CREATING='{(tmp_path / 'creating').as_posix()}'; ROUTER_SMALL_MARK='{(tmp_path / 'mark').as_posix()}'\n"
+        "OLLAMA_GPU_USED_MIN_MIB=4096; OLLAMA_GPU_VOICE_WEIGHTS_MIB=7400\n"
+        "kit() { return 1; }\n"
+        f"ollama_smi_usable_mib() {{ printf '%s' '{usable}'; }}\n"
+        "ollama_slot_mib() { echo 2304; }\n"
+        f"dotenv_get() {{ printf '%s' '{current}'; }}\n"
+        + fns + "tier_tool\n"
+    )
+    (tmp_path / "prog.sh").write_text(prog, encoding="utf-8", newline="\n")
+    proc = subprocess.run([BASH, str(tmp_path / "prog.sh")], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == ("floor" if small else "std")
 
 
 def test_units_come_from_the_shipped_files():
