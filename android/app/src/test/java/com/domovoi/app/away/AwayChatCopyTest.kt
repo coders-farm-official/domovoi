@@ -434,4 +434,29 @@ class AwayChatCopyTest {
         try { s.open(bound, ByteArray(0)) } catch (e: javax.crypto.AEADBadTagException) { failed = true }
         assertTrue(failed)
     }
+
+    @Test fun aWipeLandingWhileTheCopyIsBeingWrittenLeavesNothingBehind() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        var seen = c.wipes(house)
+        // The wipe lands after the last check, before the new file is renamed into place.
+        sealer.onSeal = { c.forget(house); sealer.onSeal = null }
+        assertFalse(c.saveHistory(house, 7, listOf(message(1, "late")), seen))
+        assertNull(c.read(house))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+        seen = c.wipes(house)
+        sealer.onSeal = { c.forget(house); sealer.onSeal = null }
+        assertFalse(c.saveList(house, listOf(thread(8)), seen))
+        assertNull(c.read(house))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun aSavedTimeAheadOfTheClockReadsAsNowNotAsInTheFuture() {
+        val c = copy()
+        c.saveList(house, listOf(thread(7)))
+        val saved = clock
+        clock -= 4 * 60 * 1000L     // within the skew
+        assertEquals(clock, c.read(house)!!.savedAt)
+        assertTrue(c.read(house)!!.savedAt < saved)
+    }
 }

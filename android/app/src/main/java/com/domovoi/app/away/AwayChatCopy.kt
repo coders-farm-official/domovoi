@@ -132,7 +132,7 @@ class AwayChatCopy(
         }
         // A wipe that landed while the copy was being opened: nothing is written after it.
         if (wipesSeen != null && wipes(clean) != wipesSeen) return false
-        return write(clean, tag, CopyDoc(clean, tag, now, kept, fit(kept, old)))
+        return write(clean, tag, CopyDoc(clean, tag, now, kept, fit(kept, old)), wipesSeen)
     }
 
     /** The newest messages of [chatId], read over the away link: replace that
@@ -149,7 +149,7 @@ class AwayChatCopy(
         val mine = SavedChat(chatId, now, messages.takeLast(MAX_MESSAGES_PER_CHAT).map(::clip))
         val chats = doc.chats.filter { it.id != chatId && fresh(it.savedAt, now) } + mine
         if (wipesSeen != null && wipes(clean) != wipesSeen) return false
-        return write(clean, tag, CopyDoc(clean, tag, doc.savedAt, doc.threads, fit(doc.threads, chats)))
+        return write(clean, tag, CopyDoc(clean, tag, doc.savedAt, doc.threads, fit(doc.threads, chats)), wipesSeen)
     }
 
     /** The copy for [house], or null: none, expired, another enrolment's or
@@ -160,7 +160,7 @@ class AwayChatCopy(
         if (clean.isBlank()) return null
         val now = clock()
         val doc = (load(clean, enrolment(clean), now) as? Got.Doc)?.doc ?: return null
-        return AwayChatSnapshot(doc.savedAt, doc.threads, doc.chats.filter { fresh(it.savedAt, now) })
+        return AwayChatSnapshot(doc.savedAt.coerceAtMost(now), doc.threads, doc.chats.filter { fresh(it.savedAt, now) })
     }
 
     /** Everything kept for [house] goes. It counts at once (no lock, no file
@@ -261,7 +261,18 @@ class AwayChatCopy(
         return Got.Doc(doc)
     }
 
-    private fun write(house: String, tag: String, doc: CopyDoc): Boolean = try {
+    /** Writes [doc]. With [wipesSeen], a wipe that landed during the write (a window the checks
+     *  before it can't close) deletes what was just written, and the save is refused. */
+    private fun write(house: String, tag: String, doc: CopyDoc, wipesSeen: Int? = null): Boolean {
+        if (!writeFile(house, tag, doc)) return false
+        if (wipesSeen != null && wipes(house) != wipesSeen) {
+            delete(house)
+            return false
+        }
+        return true
+    }
+
+    private fun writeFile(house: String, tag: String, doc: CopyDoc): Boolean = try {
         dir.mkdirs()
         val target = fileOf(house)
         val tmp = File(dir, target.name + ".tmp")

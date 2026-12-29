@@ -16,11 +16,15 @@ class SoftwareBoundSealer(val aad: ByteArray = KeystoreSealer.AAD) : TokenVault.
     /** Runs each time a blob is opened (a wipe landing in the middle of a read). */
     var onOpen: (() -> Unit)? = null
 
+    /** Runs each time a blob is sealed (a wipe landing in the middle of a write). */
+    var onSeal: (() -> Unit)? = null
+
     override fun seal(plain: ByteArray) = seal(plain, ByteArray(0))
     override fun open(sealed: ByteArray) = open(sealed, ByteArray(0))
 
     override fun seal(plain: ByteArray, bind: ByteArray): ByteArray {
         if (broken) throw ProviderException("keystore")
+        onSeal?.invoke()
         return KeystoreSealer.sealWith(key, aad, bind, plain)
     }
 
