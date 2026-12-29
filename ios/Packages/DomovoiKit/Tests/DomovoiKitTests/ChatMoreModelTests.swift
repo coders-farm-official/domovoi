@@ -795,6 +795,20 @@ final class ChatMoreModelTests: XCTestCase {
         XCTAssertTrue(again.headsUpSilenced(kind: "scanned"))
     }
 
+    /// "warn again" in Settings (the book) shows on a model that is already
+    /// open, with no reopen and no tap on a card.
+    func testAWarnAgainInSettingsShowsOnAnOpenModel() async {
+        let book = AiSettingsHeadsUpBook(place: SavedStateBox())
+        book.neverWarn("scanned")
+        let (model, _, _) = rig(headsUp: ChatMoreHeadsUpStore(book: book, legacy: nil))
+        await open(model, 7)
+        XCTAssertTrue(model.headsUpSilenced(kind: "scanned"))
+        book.warnAgain("scanned")
+        XCTAssertFalse(model.headsUpSilenced(kind: "scanned"), "the model kept a stale copy")
+        book.neverWarn("calc")
+        XCTAssertTrue(model.headsUpSilenced(kind: "calc"))
+    }
+
     /// The thread's own internet flag is served **only** on the list row, so a
     /// conversation opened before the list landed knows nothing — and a chip
     /// that read "internet: ask first" there would state the one fact it exists for,

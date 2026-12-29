@@ -320,6 +320,10 @@ public final class ChatModel {
     /// what it is about to write.
     private func stillHome(_ epoch: Int) -> Bool { epoch == houseEpoch }
 
+    /// This phone's heads-up answer, sent with every home-server message
+    /// (`headsUpBody`, `ChatDocsApi.kt:105`); Settings → Chat writes it.
+    private let headsUp: ChatMoreHeadsUpStore
+
     public init(
         in container: AppContainer,
         deviceID: String?,
@@ -332,8 +336,10 @@ public final class ChatModel {
         sharedScreen: @MainActor @escaping () -> Bool = { false },
         onSharedScreen: @MainActor @escaping () -> Void = {},
         reregister: @MainActor @escaping () -> Void = {},
-        privateNote: ChatPrivateNoteBook = ChatPrivateNoteBook()
+        privateNote: ChatPrivateNoteBook = ChatPrivateNoteBook(),
+        headsUp: ChatMoreHeadsUpStore = ChatMoreHeadsUpStore()
     ) {
+        self.headsUp = headsUp
         self.sharedScreenNow = sharedScreen
         self.onSharedScreen = onSharedScreen
         self.reregister = reregister
@@ -999,7 +1005,8 @@ public final class ChatModel {
                 guard let id = try await self.ensureThread(epoch) else { return }
                 await self.run(
                     path: ChatPath.messages(id),
-                    body: ChatPath.sendBody(content: content, deviceID: who, videoToken: video),
+                    body: ChatPath.sendBody(content: content, deviceID: who, videoToken: video,
+                                            headsUp: self.headsUp.prefs),
                     verb: ChatStrings.verbSend,
                     on: epoch,
                     madeThread: made ? id : nil

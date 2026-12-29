@@ -638,10 +638,18 @@ public enum ChatPath {
         return body
     }
 
-    /// The send body. Android also puts `heads_up` and `images` in it
-    /// (`ChatScreen.kt:334`); both belong to features this port does not have,
-    /// and the server defaults them (`SendBody`, `chat.py:638`), so they are
-    /// left out rather than sent empty.
+    /// The send body (`messageSendBody`, `ChatScreen.kt:355-377`).
+    ///
+    /// `heads_up` is `{off, skip}` and rides on **every** message to the home
+    /// server, switch on or off (Android puts it in first, `ChatScreen.kt:364`,
+    /// from `headsUpBody`, `ChatDocsApi.kt:105`); the server's own rules decide
+    /// whether a card shows, the phone only says what it silenced. `skip` is
+    /// sorted, as the Kotlin sorts it. It is left out (`nil`) only where
+    /// Android leaves it out: a chat from away (`AwayChatPlace.kt`), a retry,
+    /// a lookup answer and a voice turn.
+    ///
+    /// `images` is left out: this app has no photo send, and the server
+    /// defaults it (`SendBody`, `chat.py:638`).
     ///
     /// `device_id` **is** sent, because it is what the message's own row
     /// records about which install typed it, and a message with no device is a
@@ -651,8 +659,14 @@ public enum ChatPath {
     /// `POST /api/chat/videos` answered with — and only when there is one:
     /// `content` may then be empty, and whatever words go with the clip are
     /// its question, answered once it has been watched.
-    public static func sendBody(content: String, deviceID: String?, videoToken: String? = nil) -> Data {
+    public static func sendBody(
+        content: String,
+        deviceID: String?,
+        videoToken: String? = nil,
+        headsUp: ChatMoreHeadsUpPrefs? = nil
+    ) -> Data {
         var object: [String: Any] = ["content": content]
+        if let headsUp { object["heads_up"] = ["off": headsUp.off, "skip": headsUp.skip.sorted()] as [String: Any] }
         if let deviceID, !deviceID.isEmpty { object["device_id"] = deviceID }
         if let videoToken, !videoToken.isEmpty { object["videos"] = [["token": videoToken]] }
         return json(object)
