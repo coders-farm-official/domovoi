@@ -188,6 +188,8 @@ def results() -> dict:
         "stopped": (_api(installed=[NAME]), STOPPED),
         "refused": (_api(**{"POST /api/models/pull": {"__error": {
             "status": 400, "message": "that registry address isn't allowed"}}}), REFUSED),
+        "unreachable": (_api(**{"POST /api/models/pull": {"__error": {
+            "message": "Failed to fetch"}}}), REFUSED),
     }
     payload = {name: {"files": FILES, "component": "ModelsPanel", "api": api, "setup": SPY,
                       "script": script} for name, (api, script) in scenarios.items()}
@@ -240,6 +242,12 @@ def test_a_refused_install_is_said_at_the_box(results) -> None:
     said = _said(results["refused"])
     assert "Not installed. The server didn't start the download." in said
     assert "that registry address isn't allowed" in said
+
+
+def test_no_answer_at_all_claims_neither_way(results) -> None:
+    said = _said(results["unreachable"])
+    assert "Couldn't reach the server, so the download may not have started." in said
+    assert "Not installed" not in said
 
 
 def test_a_failure_is_said_in_plain_words_with_the_rest_behind_details(results) -> None:

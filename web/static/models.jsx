@@ -569,6 +569,7 @@ const _pullPhase = (text) => {
 /* Why a download didn't finish, in one sentence. The raw words go behind
  * "details". */
 const _pullWhy = (job) => {
+  if (job.unreachable) return "Couldn't reach the server, so the download may not have started.";
   if (job.refused) return "The server didn't start the download.";
   const err = String(job.error || '');
   if (job.status === 'cancelled') {
@@ -593,7 +594,7 @@ const BoxPullRow = ({ e, installed, roles, onCancel, onDismiss, onShowActive, on
   const usedBy = roles.filter((r) => r.role !== 'stt' && r.model && _boxKey(r.model) === _boxKey(e.model))
     .map((r) => ROLE_LABEL[r.role]);
   // No job above uses a model that only embeds text.
-  const pickable = !/embed/i.test(e.model);
+  const pickable = !/embed|bge-|all-minilm/i.test(e.model);
   const gb = have ? _gb(have.size_bytes) : null;
   const muted = { fontSize: 12, color: 'var(--fg-muted)' };
   return (
@@ -626,8 +627,10 @@ const BoxPullRow = ({ e, installed, roles, onCancel, onDismiss, onShowActive, on
       {(status === 'failed' || status === 'cancelled') && (
         <div style={{ fontSize: 13, color: status === 'failed' ? 'var(--err-ink)' : 'var(--fg-muted)' }}>
           {/* A failed update leaves the copy that was there. */}
-          {[status === 'cancelled' && 'Stopped.', have ? 'Not updated.' : 'Not installed.',
-            _pullWhy(j), have && 'The copy you had is still installed.'].filter(Boolean).join(' ')}
+          {/* With no answer at all, neither is claimed. */}
+          {(j.unreachable ? [_pullWhy(j)]
+            : [status === 'cancelled' && 'Stopped.', have ? 'Not updated.' : 'Not installed.',
+              _pullWhy(j), have && 'The copy you had is still installed.']).filter(Boolean).join(' ')}
           {onRetry && (j.refused || !_PULL_NAME_MISSING.test(String(j.error || ''))) && (
             <div style={{ marginTop: 6 }}><Button onClick={() => onRetry(e.model)}>Try again</Button></div>
           )}
@@ -1432,6 +1435,8 @@ const ModelsPanel = () => {
         for (const j of jobs) {
           if (_pullActive(j) && !cur[j.id] && !elsewhere.has(_boxKey(j.model))) {
             put(j.id, { id: j.id, model: j.model, job: j, seen: true, since: Date.now() });
+            // It did start after all: the "couldn't reach" row goes.
+            delete next[`refused:${_boxKey(j.model)}`];
           }
         }
       }
@@ -1447,7 +1452,10 @@ const ModelsPanel = () => {
   }, [boxEnded, refreshActive, refreshInstalled]);
   const trackBoxPull = (job, name) => setBoxPulls((cur) => {
     const model = job.model || name;
-    // A new try replaces how the last one ended.
+    // A new try replaces how the last one ended. A second press that was
+    // refused leaves a download that is still running on screen.
+    if (job.refused && Object.values(cur).some((e) => !e.lost && _pullActive(e.job)
+        && _boxKey(e.model) === _boxKey(model))) return cur;
     const next = {};
     for (const [id, e] of Object.entries(cur)) {
       if (_boxKey(e.model) !== _boxKey(model)) next[id] = e;
@@ -1462,7 +1470,7 @@ const ModelsPanel = () => {
     if (e && (e.authCancelled || e.loginPrompted)) { setPullName((cur) => cur || name); return; }
     const error = isInternetOffError(e) ? INTERNET_OFF_MESSAGE : apiErrorText(e);
     trackBoxPull({ id: `refused:${_boxKey(name)}`, model: name, status: 'failed', pct: null,
-                   status_text: null, error, refused: true }, name);
+                   status_text: null, error, refused: true, unreachable: !(e && e.status) }, name);
   };
   const dismissBoxPull = (id) => setBoxPulls((cur) => {
     const next = { ...cur };
