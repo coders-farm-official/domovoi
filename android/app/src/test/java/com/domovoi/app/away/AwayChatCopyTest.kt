@@ -595,4 +595,67 @@ class AwayChatCopyTest {
         c.saveListRead(house, fetched(AwayListPerson.Person(6), 7))   // not again
         assertEquals(listOf(house, other), asked)
     }
+
+    // ---- whose chat the history says it is (person_id) ----
+
+    private fun historyPage(person: String?, id: Long, more: Boolean = false) = Json.parseToJsonElement(
+        """{"thread":{"id":7},"messages":[${message(id, "m$id")}],"more":$more""" +
+            (if (person == null) "" else ""","person_id":$person""") + "}",
+    ) as JsonObject
+
+    @Test fun theHistoryPersonIsReadFromThePageAndMergedAcrossPages() {
+        assertEquals(AwayListPerson.Absent, AwayListPerson.of(historyPage(null, 1)))
+        assertEquals(AwayListPerson.Nobody, AwayListPerson.of(historyPage("null", 1)))
+        assertEquals(AwayListPerson.Person(9), AwayListPerson.of(historyPage("9", 1)))
+        fun joined(vararg p: String?) = AwayHistoryPages().apply { p.forEachIndexed { i, x -> add(historyPage(x, 10L - i, more = i < p.size - 1)) } }
+        assertEquals(AwayListPerson.Person(5), joined("5", "5").person())
+        assertEquals(listOf(9L, 10L), joined("5", "5").messages().map { (it["id"] as kotlinx.serialization.json.JsonPrimitive).content.toLong() })
+        assertEquals(AwayListPerson.Mixed, joined("5", null).person())
+        assertEquals(AwayListPerson.Mixed, joined(null, "5").person())
+        assertEquals(AwayListPerson.Mixed, joined("5", "6").person())
+        assertEquals(AwayListPerson.Mixed, joined("null", "5").person())
+        assertEquals(AwayListPerson.Nobody, joined("null", "null").person())
+        assertEquals(AwayListPerson.Absent, joined(null, null).person())
+    }
+
+    @Test fun aHistoryForAnotherPersonWipesAndSavesNothing() {
+        val c = personCopy(5)
+        c.saveList(house, listOf(thread(7)))
+        assertTrue(c.saveHistoryRead(house, 7, listOf(message(1, "mine")), AwayListPerson.Person(5)))
+        assertFalse(c.saveHistoryRead(house, 7, listOf(message(2, "theirs")), AwayListPerson.Person(6)))
+        assertNull(c.read(house))
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+        assertEquals(1, c.wipeTicks.value)
+    }
+
+    @Test fun aNullHistoryPersonWhileOneIsBoundWipes() {
+        val c = personCopy(5)
+        c.saveList(house, listOf(thread(7)))
+        assertFalse(c.saveHistoryRead(house, 7, listOf(message(1, "x")), AwayListPerson.Nobody))
+        assertNull(c.read(house))
+    }
+
+    @Test fun pagesOfAHistoryThatDisagreeWipeAndSaveNothing() {
+        val c = personCopy(5)
+        c.saveList(house, listOf(thread(7)))
+        assertFalse(c.saveHistoryRead(house, 7, listOf(message(1, "x")), AwayListPerson.Mixed))
+        assertNull(c.read(house))
+    }
+
+    @Test fun anOlderHousesHistoryChangesNothing() {
+        val c = personCopy(5)
+        c.saveList(house, listOf(thread(7)))
+        assertTrue(c.saveHistoryRead(house, 7, listOf(message(1, "kept")), AwayListPerson.Absent))
+        assertEquals(1, c.read(house)!!.messagesOf(7)!!.second.size)
+        assertEquals(0, c.wipeTicks.value)
+        assertTrue(c.checkHistoryPerson(house, AwayListPerson.Absent))
+    }
+
+    @Test fun anOlderPageNamingAnotherPersonWipesTheCopy() {
+        val c = personCopy(5)
+        c.saveList(house, listOf(thread(7)))
+        assertFalse(c.checkHistoryPerson(house, AwayListPerson.Person(6)))
+        assertNull(c.read(house))
+        assertEquals(1, c.wipeTicks.value)
+    }
 }

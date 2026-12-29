@@ -157,29 +157,48 @@ class AwayChatCopy(
      * kept: nothing of the old copy may show after this answer. A house that
      * doesn't say ([AwayListPerson.Absent]) changes nothing: this is [saveList].
      */
-    fun saveListRead(house: String, list: AwayChatList, wipesSeen: Int? = null): Boolean {
-        val clean = ServerCredentials.normalize(house)
-        val said = when (val p = list.person) {
-            AwayListPerson.Absent -> return saveList(house, list.threads, wipesSeen)
+    fun saveListRead(house: String, list: AwayChatList, wipesSeen: Int? = null): Boolean =
+        personAllows(ServerCredentials.normalize(house), list.person) && saveList(house, list.threads, wipesSeen)
+
+    /**
+     * Whether a read that says it is [said]'s may be kept: the one check the
+     * list and a chat's history share. A different person (or nobody while one
+     * is bound, or the reverse) or pages that disagree wipe the copy at once
+     * and answer false; a house that doesn't say ([AwayListPerson.Absent])
+     * changes nothing.
+     */
+    private fun personAllows(clean: String, said: AwayListPerson): Boolean {
+        val id = when (said) {
+            AwayListPerson.Absent -> return true
             AwayListPerson.Nobody -> null
-            is AwayListPerson.Person -> p.id
+            is AwayListPerson.Person -> said.id
             AwayListPerson.Mixed -> {
                 forget(clean)
                 return false
             }
         }
         val bound = person(clean)
-        if (said != bound) {
+        if (id != bound) {
             forget(clean)
-            if (askedFor[clean] != said to bound) {
-                askedFor[clean] = said to bound
+            if (askedFor[clean] != id to bound) {
+                askedFor[clean] = id to bound
                 runCatching { onPersonMismatch(clean) }
             }
             return false
         }
         askedFor.remove(clean)
-        return saveList(house, list.threads, wipesSeen)
+        return true
     }
+
+    /** A page of a chat's history that is not saved (an older page): only the
+     *  person check, so the copy is wiped when the house names another one. */
+    fun checkHistoryPerson(house: String, person: AwayListPerson): Boolean =
+        personAllows(ServerCredentials.normalize(house), person)
+
+    /** [saveHistory] for a `chat.history` read, with whose chat the house says it
+     *  is: the same check as [saveListRead], wipe and keep nothing on a change. */
+    fun saveHistoryRead(house: String, chatId: Long, messages: List<JsonObject>, person: AwayListPerson, wipesSeen: Int? = null): Boolean =
+        personAllows(ServerCredentials.normalize(house), person) && saveHistory(house, chatId, messages, wipesSeen)
 
     /** The newest messages of [chatId], read over the away link: replace that
      *  chat's saved ones. Only for a chat in the saved list. */

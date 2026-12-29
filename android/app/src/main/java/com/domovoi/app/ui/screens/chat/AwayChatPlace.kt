@@ -77,6 +77,7 @@ import com.domovoi.app.LocalApp
 import com.domovoi.app.LocalToast
 import com.domovoi.app.away.AwayCarrier
 import com.domovoi.app.away.AwayChatList
+import com.domovoi.app.away.AwayHistoryReads
 import com.domovoi.app.away.AwayListPerson
 import com.domovoi.app.away.AwayDropped
 import com.domovoi.app.away.AwayLink
@@ -519,8 +520,16 @@ private fun AwayConversation(
         toast(AWAY_CHAT_MOVED)
     }
 
+    // Whose chat the pages read on this screen say it is (`person_id`; they must agree).
+    val historyReads = remember(thread?.id) { AwayHistoryReads() }
+
     suspend fun loadHistory(id: Long, before: Long? = null): Boolean = try {
         val h = session.client.history(id, before)
+        val said = historyReads.onPage(before, h)
+        // An older page naming another person (or none, after one did) wipes the copy and is not
+        // shown; what is on screen follows the wipe through wipeTicks. A check that fails
+        // to answer counts as no (fail closed).
+        if (before != null && !withContext(Dispatchers.IO) { runCatching { app.awayChats.checkHistoryPerson(house, said) }.getOrDefault(false) }) return false
         (h["thread"] as? JsonObject)?.let { t ->
             runCatching { DomovoiJson.decodeFromJsonElement(ThreadRow.serializer(), t) }.getOrNull()?.let {
                 title = it.title ?: title
@@ -541,7 +550,7 @@ private fun AwayConversation(
             savedAt = null
             // The newest of it is the saved copy now (never after a wipe).
             val raw = (h["messages"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-            app.scope.launch(Dispatchers.IO) { runCatching { app.awayChats.saveHistory(house, id, raw, copyWipesAtOpen) } }
+            app.scope.launch(Dispatchers.IO) { runCatching { app.awayChats.saveHistoryRead(house, id, raw, said, copyWipesAtOpen) } }
         } else {
             entries.addAll(0, page)
         }
