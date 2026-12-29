@@ -3695,15 +3695,28 @@ hands over followed chats). To confirm a device that is linked but not
 confirmed: sign out there, sign in again and ask the person's devices, or an
 admin sets the person again once no other device of theirs is confirmed.
 **Sign-ins that existed at the update** count as confirmed only where the
-history shows the rule holds: the device claimed the person itself or was
-approved (not set by an admin from another device, and no device key an admin
-placed since), and it is the person's only linked device, or their oldest
-signed-in device approved it, or it is the device that asked to add them.
+history shows the rule holds. The device claimed the person itself or was
+approved (not set by an admin from another device, and with no device key an
+admin placed since), and one of:
+
+* it is the person's only linked device (in a house with an admin password);
+* one of their devices approved it, not through an admin, and that approver is
+  their oldest signed-in device, signed in after the current admin password was
+  set, was never added as that person by an admin's yes, and had no key placed
+  by an admin since;
+* it is the device that asked to add them ("Someone new", in a house with an
+  admin password).
+
 Everything else starts unconfirmed (for example the first phone of someone with
 two or more devices): it reads and writes as before, and new chats do not
-follow to or from it until it is confirmed again. One case the history cannot
-settle: an admin who had linked their own browser as a person before that
-person's own devices signed in again can still count as the oldest.
+follow to or from it until it is confirmed again.
+
+Two accepted limits. An admin's own browser that used "Someone new" to add a
+person counts as that device (there was nothing to show when it was added), and
+so do its approvals. And an admin who linked their own browser as a person
+before that person's own devices signed in, after the admin password was set,
+looks like the person's oldest device: its approvals are trusted. The history
+cannot tell them apart. To close either, say "this is not me" on that browser.
 
 **A lost or stolen device** that is signed in and confirmed keeps receiving
 that person's new chats until it is unlinked. If you no longer have it, an

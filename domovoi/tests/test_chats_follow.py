@@ -391,6 +391,8 @@ _BACKFILL = {
     "nok-first": False, "nok-d": False,
     "kid-first": True, "kid-second": True,
     "self-added": True, "self-added-sibling": False,
+    "dk-d": False, "scr-d": False, "after-d": False, "timeless-d": False,
+    "other-d": True, "early-d": False,
 }
 
 
@@ -399,8 +401,10 @@ _BACKFILL = {
 async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     async with web_client() as c:
         await claim_admin(c)
+    # The admin password is older than every sign-in below (minute 0 is 2026).
+    await _run("UPDATE admin_auth SET created_at = TIMESTAMPTZ '2025-01-01'")
     names = ("Ok", "NoClaim", "NoKey", "Wall", "Zed", "Rep", "Sam", "Rk", "Gone", "Away", "Adm", "Late",
-             "NoK", "Kid", "Self")
+             "NoK", "Kid", "Self", "Dk", "Scr", "After", "Timeless", "Other", "Early")
     p = await _people(*names)
     for n, dev, extra in (("Ok", "sole-ok", {}), ("NoClaim", "sole-no-claim-key", {"claim_key": False}),
                           ("NoKey", "sole-no-device-key", {"device_key": False}),
@@ -449,6 +453,25 @@ async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     await _old_ask("self-added", p["Self"], 1, kind="new_person", collected=False)
     await _old_link("self-added-sibling", p["Self"], 2)
 
+    # The approver has no device key; is a shared screen; signed in after the
+    # one it approved; has a sibling with no claim time (an admin's link).
+    for person, first, second, extra in (("Dk", "dk-first", "dk-d", {"device_key": False}),
+                                         ("Scr", "scr-first", "scr-d", {"shared": True})):
+        await _old_link(first, p[person], 1, **extra)
+        await _old_link(second, p[person], 2)
+        await _old_ask(second, p[person], 2, by=first)
+    await _old_link("after-first", p["After"], 5)
+    await _old_link("after-d", p["After"], 3)
+    await _old_ask("after-d", p["After"], 3, by="after-first")
+    await pair("Timeless", "timeless-first", "timeless-d", at=2)
+    await _old_link("timeless-admin-set", p["Timeless"], None, claim_key=False)
+    # An admin's yes for the approver as SOMEONE ELSE doesn't matter.
+    await pair("Other", "other-first", "other-d", at=2)
+    await _old_ask("other-first", p["Kid"], 1, admin=True)
+    # The approver signed in before the admin password was set (first run or a
+    # --reset-admin window).
+    await pair("Early", "early-first", "early-d", at=-600_000)
+
     sql = MIGRATION.read_text(encoding="utf-8")
     update = sql[sql.index("UPDATE devices d"):sql.index("  END IF;")].rstrip().rstrip(";")
 
@@ -464,11 +487,11 @@ async def test_the_update_confirms_only_what_can_be_shown(_db, clean) -> None:
     await _run(sql[sql.index("DO $$"):].rstrip().rstrip(";"))
     assert await _value("SELECT chats_person_id FROM devices WHERE device_id = 'sole-ok'") is None
 
-    # A house with no admin: only a yes from the person's device confirms.
+    # A house with no admin confirms nothing at the update.
     await _run("UPDATE devices SET chats_person_id = NULL")
     await _run("DELETE FROM admin_auth")
     await _run(update)
-    assert {d for d, yes in (await confirmed()).items() if yes} == {"sam-laptop", "kid-second"}
+    assert not any((await confirmed()).values())
 
 
 @requires_db
