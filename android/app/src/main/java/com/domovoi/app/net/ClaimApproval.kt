@@ -746,12 +746,12 @@ fun approvalDetail(q: ApprovalRequest, liveAdmin: Boolean = false, showsChats: B
 
 /** Added to a claim card when this phone is confirmed for that person (web
  *  claim_approval.jsx). */
-const val APPROVAL_SHOWS_CHATS = "Saying yes lets it see and write in the chats you make while signed in."
+const val APPROVAL_SHOWS_CHATS = "Saying yes lets it see and write in the new chats you type while signed in."
 
 /** Added to a claim card when an admin is live on this phone and this phone
  *  isn't confirmed for that person (web claim_approval.jsx, `claimIsAdmin()`). */
 const val APPROVAL_ADMIN_CHATS =
-    "If none of their phones or browsers shows their chats yet, saying yes lets this one see and write in the chats they make while signed in."
+    "If none of their phones or browsers shows their chats yet, saying yes lets this one see and write in the new chats they type while signed in."
 
 /** The claim card says [APPROVAL_ADMIN_CHATS]: the house follows chats, an
  *  admin is live ([liveAdmin]), and this phone isn't confirmed for that

@@ -9,15 +9,15 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
-* **Android: chats you make signed in follow you onto your other phones** <!-- manual: chat -->
-  (next Android app release; needs the matching server update). A chat you type
+* **Android: new chats you type signed in follow you onto your other phones** <!-- manual: chat -->
+  (next Android app release; needs the matching server update). A new chat you type
   while signed in shows on your other confirmed phones and browsers, and the
   chat's header says it is private to you and the house's admins. Stopping
   sharing asks about other people's phones and browsers, and says "private
   again" afterwards. Under Chat's list a note says whether this phone shows your
   chats from other devices, and if it doesn't, how to change that
   (**not me**, then **this is me**). A card asking to link another phone to you
-  says that yes lets it see and write in the chats you make while signed in.
+  says that yes lets it see and write in the new chats you type while signed in.
   A chat you start with the mic stays on this phone, so Chat reads its list
   again after a spoken turn. The reply details now word their reasons as the
   dashboard does.

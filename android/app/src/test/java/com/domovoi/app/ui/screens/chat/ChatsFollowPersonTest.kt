@@ -183,8 +183,8 @@ class ChatsFollowPersonTest {
         val on = DeviceOwner(4, "Sam", chatsFollow = true)
         val off = DeviceOwner(4, "Sam", chatsFollow = false)
         assertEquals(
-            "Chats you make while signed in as Sam show up wherever you're signed in as Sam. " +
-                "Chats made without signing in stay on that device.",
+            "New chats you type while signed in as Sam also show on Sam's other confirmed phones and browsers. " +
+                "Older chats, chats made by voice and chats made without signing in stay where they are.",
             chatFollowNote(true, false, on, keyPending = false),
         )
         val notConfirmed = chatFollowNote(true, false, off, keyPending = false)!!
@@ -226,7 +226,7 @@ class ChatsFollowPersonTest {
             approvalDetail(claim, showsChats = true),
         )
         assertEquals(
-            "Saying yes lets it see and write in the chats you make while signed in.",
+            "Saying yes lets it see and write in the new chats you type while signed in.",
             APPROVAL_SHOWS_CHATS,
         )
         // Not confirmed, another person's, no flag, or not a claim: the old card.
@@ -246,7 +246,7 @@ class ChatsFollowPersonTest {
         val claim = request("claim")
         assertEquals(
             "If none of their phones or browsers shows their chats yet, saying yes lets this one see and write " +
-                "in the chats they make while signed in.",
+                "in the new chats they type while signed in.",
             APPROVAL_ADMIN_CHATS,
         )
         // A claim, not confirmed for that person, an admin live: the admin sentence.

@@ -115,8 +115,8 @@ internal const val CHAT_UNSHARED_FOLLOWS_TOAST = "private again"
 /** Under the chat list, signed in (the dashboard's ChatFollowNote): whether
  *  this person's chats follow them onto this phone. */
 internal fun chatFollowOn(name: String): String =
-    "Chats you make while signed in as $name show up wherever you're signed in as $name. " +
-        "Chats made without signing in stay on that device."
+    "New chats you type while signed in as $name also show on $name's other confirmed phones and browsers. " +
+        "Older chats, chats made by voice and chats made without signing in stay where they are."
 
 internal fun chatFollowOff(name: String): String =
     "This phone doesn't show $name's chats from other devices. To change that, open $name's page under People, " +
