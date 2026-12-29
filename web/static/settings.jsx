@@ -3479,6 +3479,7 @@ const InternetPanel = () => {
  *   PATCH  /api/wake-words/{id} {phrase}           · respell how the training voices say it
  *   POST   /api/wake-words/{id}/synthetic-copy     · a synthetic-voices-only twin, queued to train
  *   GET/POST /api/wake-words/preview               · "Hear the training voices" (the trainer's own voices)
+ *   GET/POST /api/wake-words/{id}/test, .../test/stop · the wake-word test: results, run it, stop it
  *   GET    /api/wake-words/preview/{job}/{clip}/audio · a preview clip
  *
  * Synthetic voices only (V047): such a word takes no recordings and has no
@@ -3749,10 +3750,148 @@ const wakePushLabel = (w) => {
   return sens ? `Push to room (wake sensitivity ${sens})` : 'Push to room';
 };
 
+/* ---- The wake-word test (GET/POST /api/wake-words/{id}/test) ----------
+ * The server decides the state and writes its words (domovoi/wake_test.py);
+ * this draws them. A button shows only where it can work. */
+const WakeTestFigures = ({ result }) => {
+  const h = result.headline;
+  const fw = result.false_wakes;
+  return (
+    <React.Fragment>
+      <div style={{ fontSize: 13 }}>
+        Woke for <strong>{h.all.woke} of {h.all.total}</strong> computer voices in a quiet room
+        {' '}(women {h.women.woke} of {h.women.total}, men {h.men.woke} of {h.men.total}).
+      </div>
+      <div style={{ fontSize: 13 }}>
+        {fw ? (
+          <React.Fragment><strong>{fw.count}</strong> false wakes in <strong>{fw.hours} hours</strong> of
+            people reading aloud (at sensitivity {fw.sensitivity.toFixed(2)}).</React.Fragment>
+        ) : 'False wakes: not tested.'}
+      </div>
+    </React.Fragment>
+  );
+};
+
+const WAKE_TEST_SENSITIVITIES = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+const _wakeCellStyle = { padding: '3px 10px 3px 0', fontSize: 12, textAlign: 'left',
+                         borderBottom: '1px solid var(--border-soft)' };
+
+const WakeTest = ({ w, fire, trainerState }) => {
+  const [asked, setAsked] = React.useState('');
+  const [open, setOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const { data, refresh } = useApiObject(
+    `/api/wake-words/${w.id}/test${asked ? `?sensitivity=${asked}` : ''}`,
+    // A satellite coming or going changes what can be advised (recording).
+    { quiet: true, refetchOnAuth: true,
+      eventTypes: ['wake_words.changed', 'satellites.presence.changed'] });
+  const st = data;
+  const polling = !!(st && st.poll);
+  React.useEffect(() => {
+    if (!polling) return undefined;
+    const t = setInterval(refresh, 5000);
+    return () => clearInterval(t);
+  }, [polling, refresh]);
+  // A new sensitivity, or training turned on, set up or off: ask again.
+  React.useEffect(() => { refresh(); }, [w.threshold, trainerState, refresh]);
+  if (!st || !st.shown) return null;
+  const run = async (path, label) => {
+    setBusy(true);
+    try { await apiPost(path, {}); }
+    catch (e) { reportMutationFailure(fire, label, e); }
+    finally { setBusy(false); await refresh(); }
+  };
+  const r = st.result;
+  return (
+    <div data-wake-test=""
+         style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px',
+                  border: '1px solid var(--border-soft)', borderRadius: 'var(--r-sm)' }}>
+      {r && (
+        <React.Fragment>
+          <WakeTestFigures result={r}/>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 600 }}>
+            <StatusDot tone={r.verdict === 'works' ? 'ok' : 'warn'}/>
+            <span>{r.verdict_text}{r.next_step ? ` ${r.next_step}` : ''}</span>
+          </div>
+          {r.notes.map((n) => (
+            <div key={n} style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{n}</div>
+          ))}
+        </React.Fragment>
+      )}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        {st.message && (
+          <span role="status" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{st.message}</span>
+        )}
+        {st.can_test && (
+          <Button variant="secondary" icon="audio-lines" disabled={busy}
+                  onClick={() => run(`/api/wake-words/${w.id}/test`, 'Test the word')}>
+            {st.test_again ? 'Test again' : 'Test this word'}</Button>
+        )}
+        {st.can_stop && (
+          <Button variant="secondary" icon="square" disabled={busy}
+                  onClick={() => run(`/api/wake-words/${w.id}/test/stop`, 'Stop the test')}>
+            Stop test</Button>
+        )}
+        {r && (
+          <Button variant="ghost" icon={open ? 'chevron-down' : 'chevron-right'}
+                  onClick={() => setOpen((o) => !o)}>{open ? 'Hide details' : 'Show details'}</Button>
+        )}
+      </div>
+      {r && open && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowX: 'auto' }}>
+          <table style={{ borderCollapse: 'collapse' }}>
+            <thead>
+              <tr>
+                <th style={_wakeCellStyle}>Test clips that woke it</th>
+                <th style={_wakeCellStyle}>Women</th>
+                <th style={_wakeCellStyle}>Men</th>
+                <th style={_wakeCellStyle}>All</th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.rows.map((row) => (
+                <tr key={row.key}>
+                  <td style={_wakeCellStyle}>{row.label}</td>
+                  {[row.women, row.men, row.all].map((c, i) => (
+                    <td key={i} style={_wakeCellStyle}>{c.woke} of {c.total}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {r.sound_alikes.total > 0 && (
+            <div style={{ fontSize: 12 }}>
+              Sound-alike words: woke on {r.sound_alikes.woke} of {r.sound_alikes.total}.
+              Training teaches words to ignore phrases like these.
+            </div>
+          )}
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 }}>
+            At another wake sensitivity
+            <select value={asked} onChange={(e) => setAsked(e.target.value)} style={_wakeFieldStyle}>
+              <option value="">choose…</option>
+              {/* Today's is the figures above already. */}
+              {WAKE_TEST_SENSITIVITIES.filter((v) => Math.abs(v - r.sensitivity) > 0.004).map((v) => (
+                <option key={v} value={v.toFixed(2)}>{v.toFixed(2)}</option>
+              ))}
+            </select>
+            <span style={{ color: 'var(--fg-muted)' }}>(changes nothing)</span>
+          </label>
+          {asked && r.at && (
+            <div style={{ fontSize: 12 }}>
+              <div>At {r.at.sensitivity.toFixed(2)} it would be:</div>
+              <WakeTestFigures result={r.at}/>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onRecordStop, onTrain,
                    onRename, onThreshold, onSetDefault, onPush, onDelete, internetOff = false,
                    trainerOn = true, trainable = true, onTrainStop, preview, onPhrase, onSyntheticCopy,
-                   syntheticCopy = null, onDownload }) => {
+                   syntheticCopy = null, onDownload, trainerState = '' }) => {
   const [editing, setEditing] = React.useState(false);
   const [name, setName] = React.useState(w.name);
   // "How the voices say it": the phrase the trainer's synthetic voices
@@ -3901,6 +4040,9 @@ const WakeRow = ({ w, rooms, minClips = WAKE_MIN_CLIPS, fire, onRecordStart, onR
       {madeFrom && (
         <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{madeFrom}</div>
       )}
+
+      {(w.status === 'ready' || w.status === 'training')
+        && <WakeTest w={w} fire={fire} trainerState={trainerState}/>}
 
       {sayEditing && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px',
@@ -5038,7 +5180,8 @@ const WakeWordsPanel = () => {
                      onPush={push} onDelete={remove} internetOff={internetOff}
                      trainerOn={trainerOn || !trainer} trainable={trainable} onTrainStop={trainStop}
                      preview={preview} onPhrase={sayAs} onSyntheticCopy={syntheticCopy}
-                     syntheticCopy={copyOf(w)} onDownload={download}/>
+                     syntheticCopy={copyOf(w)} onDownload={download}
+                     trainerState={`${trainerOn}:${(trainer && trainer.job && trainer.job.state) || ''}`}/>
           ))}
         </Card>
       )}

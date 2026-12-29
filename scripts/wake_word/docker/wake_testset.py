@@ -26,6 +26,8 @@ TAIL_SEC = 1.0
 MAX_SPEECH_SEC = 6.0
 LEVEL_DBFS = {"normal": -23.0, "quiet": -38.0}
 FLOOR_DBFS = -65.0                # a quiet room is not digital silence
+#: The generator's length scales: how long a word takes, so 0.75 is FAST
+#: speech and 1.25 is slow.
 SPEEDS = (0.75, 1.0, 1.25)
 SOUND_ALIKE_PHRASES = 20
 SOUND_ALIKE_VOICES = 10
