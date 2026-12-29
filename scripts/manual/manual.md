@@ -3345,6 +3345,11 @@ an admin.
 *(admin)* **Install** or **Switch** one. With an NVIDIA card, Qwen2.5-VL
 7B reads pictures faster.
 
+*(admin)* Under **Browse & install** you can also install a model by
+typing its name. A progress bar under the box shows the download, with
+**Cancel**, and it carries on if you leave the page. When it ends the box
+says so: pick the new model under **Active models** to use it.
+
 *(admin)* **AI chat and questions** at the top turns the AI models off or
 on for the whole home. Off keeps speech-to-text and hides the rest of the
 model rows. On says how much it will download (about 6.4 GB, or 9.1 GB on

@@ -6834,6 +6834,10 @@
     },
     {
      "type": "p",
+     "text": "{admin} Under **Browse & install** you can also install a model by typing its name. A progress bar under the box shows the download, with **Cancel**, and it carries on if you leave the page. When it ends the box says so: pick the new model under **Active models** to use it."
+    },
+    {
+     "type": "p",
      "text": "{admin} **AI chat and questions** at the top turns the AI models off or on for the whole home. Off keeps speech-to-text and hides the rest of the model rows. On says how much it will download (about 6.4 GB, or 9.1 GB on a server with 24 GB of memory or more) before it starts. See [When AI is off](node:ai-off)."
     }
    ],

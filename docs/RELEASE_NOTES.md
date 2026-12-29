@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Installing a model by name now shows how it's going.** <!-- manual: models -->
+  Under the box you now see the download's progress, a Cancel button, and
+  then whether it installed, until you dismiss it. Before, the only sign
+  was a message that faded.
 * **A model that needs a newer Ollama now says so in plain words.** <!-- manual: none (wording only, installing a model works as before) -->
   Install showed Ollama's own error, which told you to download Ollama by
   hand. It now says what applies to your house instead.
