@@ -650,10 +650,14 @@ public final class AdminSession: Sendable {
     /// A live session's hard end passes without anything else happening:
     /// ``state`` would stay signed in and nothing would fire. One task waits
     /// for it and recomputes (``refresh()``), which tells the app.
-    private func armEndTimer(at end: Int64) {
+    private func armEndTimer(at end: Int64, floorMs: Int64 = 0) {
         let wait = max(0, end - now())
         let sleep = sleep
         let task = Task { [weak self] in
+            // A re-arm after an early wake waits a real second first, whatever
+            // the injected wait does: a wake that keeps coming early can't spin.
+            if floorMs > 0 { try? await Task.sleep(for: .milliseconds(floorMs)) }
+            guard !Task.isCancelled else { return }
             try? await sleep(wait + 1)
             guard !Task.isCancelled else { return }
             self?.endReached(end)
@@ -673,9 +677,12 @@ public final class AdminSession: Sendable {
     /// The timer woke. Before the end (an early wake, or the clock stepped
     /// back) it waits again for the time left; at or past it the state is
     /// recomputed.
+    /// The least a re-armed timer waits, in real time.
+    static let rearmFloorMs: Int64 = 1000
+
     private func endReached(_ end: Int64) {
         guard now() >= end else {
-            armEndTimer(at: end)
+            armEndTimer(at: end, floorMs: Self.rearmFloorMs)
             return
         }
         refresh()

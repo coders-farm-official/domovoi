@@ -841,16 +841,24 @@ final class AdminSessionTests: XCTestCase {
     func testAForgottenSessionsTimerTellsTheSinkNothing() async {
         let gate = Shared(false)
         let asked = Shared(0)
+        let cancelled = Shared(false)
         let s = keeping(sleep: { _ in
             asked.mutate { $0 += 1 }
-            while !gate.current { try await Task.sleep(for: .milliseconds(1)) }
+            do {
+                while !gate.current { try await Task.sleep(for: .milliseconds(1)) }
+            } catch {
+                cancelled.set(true)
+                throw error
+            }
         })
         _ = await signIn(s)
         _ = await s.keepToday(label: "phone")
         s.forget()
         _ = await s.resume()
         await settleOnWall({ asked.current >= 1 }, "the timer is set")
+        XCTAssertFalse(cancelled.current, "still waiting before the forget")
         s.forget()
+        await settleOnWall({ cancelled.current }, "forgetting cancelled the waiting timer")
         let heard = Shared(0)
         s.onChange { _ in heard.mutate { $0 += 1 } }
         clock.set(Self.ms("2026-11-25T10:00:01Z"))
@@ -883,6 +891,7 @@ final class AdminSessionTests: XCTestCase {
         gate.set(true)
         try? await Task.sleep(for: .milliseconds(150))
         guard case .signedIn = s.state else { return XCTFail("signed out by the old timer: \(s.state)") }
+        XCTAssertLessThanOrEqual(asked.current.count, 3, "the second timer re-arms slowly, it does not spin")
         XCTAssertTrue(s.signedIn)
     }
 
