@@ -491,12 +491,6 @@ def begin(raw: bytes) -> dict[str, Any]:
                       and (files_dir() / fmt.KIT_JSON).is_file()
                       and (files_dir() / fmt.KIT_JSON).read_bytes() == raw)
         need = plan_need(doc, target)
-        # The kit's Ollama is optional: without room for its upgrade it is
-        # left out, and the rest of the update goes on.
-        without = [n for n in need if n["why"] != "ollama"]
-        ollama_left_out = len(without) != len(need) and _disk_needed(need) > _free_bytes(root())
-        if ollama_left_out:
-            need = without
         if not resume:
             _remove_files()
         else:
@@ -506,6 +500,17 @@ def begin(raw: bytes) -> dict[str, Any]:
                 if n["path"] not in keep:
                     for p in (files_dir() / n["path"], files_dir() / (n["path"] + ".partial")):
                         p.unlink(missing_ok=True)
+        # The kit's Ollama is optional: without room for its upgrade it is
+        # left out, and the rest of the update goes on. Decided after an
+        # earlier upload's files are cleared.
+        without = [n for n in need if n["why"] != "ollama"]
+        ollama_left_out = len(without) != len(need) and _disk_needed(need) > _free_bytes(root())
+        if ollama_left_out:
+            for n in need:
+                if n["why"] == "ollama":
+                    for p in (files_dir() / n["path"], files_dir() / (n["path"] + ".partial")):
+                        p.unlink(missing_ok=True)
+            need = without
         needed, free = _disk_needed(need), _free_bytes(root())
         if needed > free:
             raise Refusal("disk", f"This update needs {_gb(needed)} free on the server. It has {_gb(free)}. "
