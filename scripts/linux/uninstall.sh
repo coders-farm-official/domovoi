@@ -62,7 +62,7 @@ OTHER_HOUSE=0
 # vm guard), the order they are stopped in.
 UNITS=(domovoi-web.service domovoi-core.service domovoi-db.service domovoi-update.service
   domovoi-cache-trim-now.path domovoi-cache-trim.timer domovoi-cache-trim.service domovoi-fh-firewall.service domovoi-docworker.socket domovoi-docworker-check.socket domovoi-vm-guard.service
-  domovoi-ollama-parallel.path domovoi-ollama-parallel.service)
+  domovoi-ollama-parallel.path domovoi-ollama-parallel.service domovoi-ollama-restore.service)
 # Files that only wire Domovoi into the system: removed either way. The
 # answers-at-once helper's request and state (/var/lib/domovoi-ollama-parallel)
 # go too: a new install decides the number afresh.
@@ -76,6 +76,7 @@ INTEGRATION_FILES=(/etc/sudoers.d/domovoi-restart /etc/sudoers.d/domovoi-update
   '/etc/systemd/system/domovoi-docworker@.service.d/60-domovoi-memory.conf')
 INTEGRATION_DIRS=(/usr/local/lib/domovoi-cache-trim /usr/local/lib/domovoi-fh-firewall /usr/local/lib/domovoi-update
   /usr/local/lib/domovoi-ollama-parallel /var/lib/domovoi-ollama-parallel
+  /usr/local/lib/domovoi-ollama-upgrade /var/lib/domovoi-ollama-upgrade /usr/local/lib/.domovoi-ollama-upgrade
   /var/lib/domovoi-memory-limits /var/lib/domovoi-cache-trim)
 # Domovoi's records and settings outside the home: kept with the data,
 # removed with everything.

@@ -1,0 +1,11 @@
+[Unit]
+Description=Put Domovoi's previous Ollama back after a switch a power cut interrupted
+ConditionPathExists=/usr/local/lib/.domovoi-ollama-upgrade/swapping
+Before=ollama.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/lib/domovoi-ollama-upgrade/ollama-upgrade.sh --restore-boot
+
+[Install]
+WantedBy=multi-user.target

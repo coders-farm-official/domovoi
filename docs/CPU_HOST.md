@@ -813,7 +813,7 @@ Settings → System → Health → **This PC** sets):
 when a voice model used moments ago is gone and the other one sits on the
 card instead, three times over, the two don't fit together. Where
 Automatic restarts Ollama it then goes to 1 at once, and stays there until
-a voice model or a window changes. If that isn't enough (or can't be
+a voice model or a window changes, for a day, or until Domovoi restarts. If that isn't enough (or can't be
 done), the house check and the Models page offer the smaller routing
 model; nothing switches or downloads it by itself. A new install on a card
 too small for the standard router starts with the smaller one, and one

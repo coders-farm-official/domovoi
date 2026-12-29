@@ -56,6 +56,12 @@
 #            nothing that ships.
 #   harness  scripts/linux/ changed: the bash harnesses in their pinned
 #            Linux containers (scripts/dev/run-linux-harness.sh all).
+#   ollama-upgrade  the Ollama upgrade script, apply-update.sh's or the pin's
+#            Ollama lines changed: the real upgrade on the runner
+#            (scripts/dev/ollama-upgrade-real.sh): the last release's Ollama
+#            installed as a house has it, then upgraded to the pinned one
+#            (both downloaded, MIT), with a tiny Apache-2.0 model. CPU only:
+#            it says nothing about a graphics card, WSL or a Mac.
 #   android  the app or a file its build reads changed: unit tests and a
 #            debug APK (artifact `domovoi-debug-apk`; debug-signed, a test
 #            build, not a release: android/README.md "Release-signed builds").
@@ -137,6 +143,8 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
       harness: ${{ steps.filter.outputs.harness }}
+      # For the ollama-upgrade job: the upgrade, its test or the pin changed.
+      ollama: ${{ steps.filter.outputs.ollama }}
       android: ${{ steps.filter.outputs.android }}
       # For the reproducibility jobs: what goes into the release APK changed.
       android_apk: ${{ steps.filter.outputs.android_apk }}
@@ -169,7 +177,7 @@ jobs:
           BEFORE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           AFTER: ${{ github.sha }}
         run: |
-          all() { for k in code harness android android_apk windows ios mac native natlab native_libs; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
+          all() { for k in code harness ollama android android_apk windows ios mac native natlab native_libs; do echo "$k=true"; done >>"$GITHUB_OUTPUT"; echo "running every job: $1"; }
           if [ "$EVENT" != push ] && [ "$EVENT" != pull_request ]; then all "started by $EVENT"; exit 0; fi
           # The merge's first parent is exactly the base this pull request is
           # tested against. The event's base.sha can be older (a stacked PR,
@@ -205,11 +213,19 @@ jobs:
             old=$(block "$BEFORE" "$1"); new=$(block "$AFTER" "$1")
             if [ -n "$old" ] && [ "$old" = "$new" ]; then echo false; else echo true; fi
           }
+          # The real Ollama upgrade: its own files, an Ollama line of the
+          # update script or of the pin's document, or its job here.
+          ollama() {
+            if [ "$(has '^(scripts/linux/(ollama-upgrade\.sh|units/domovoi-ollama-restore\.service)|scripts/dev/ollama(-upgrade-real\.sh|_upgrade_probe\.py))$')" = true ]; then echo true; return; fi
+            if git diff -U0 "$BEFORE" "$AFTER" -- scripts/linux/apply-update.sh docs/LINUX_HOST.md | grep -iE '^[+-].*ollama' >/dev/null; then echo true; return; fi
+            if [ "$(block "$BEFORE" ollama-upgrade)" = "$(block "$AFTER" ollama-upgrade)" ]; then echo false; else echo true; fi
+          }
           # Docs-only: Markdown anywhere, pictures under docs/. Everything
           # else (docs/uml's JSON fixtures, say) is code to some test.
           code=$(grep -qvE '(\.md$|^LICENSE$|^docs/.*\.(png|jpe?g|gif|svg|webp)$)' "$RUNNER_TEMP/changed.txt" && echo true || echo false)
           {
             echo "code=$code"
+            echo "ollama=$(ollama)"
             echo "harness=$(has '^(scripts/linux/|scripts/dev/(run-linux-harness\.sh|.*harness\.Dockerfile)$|\.github/workflows/)')"
             # The app's build and tests read beyond android/
             # (android/app/build.gradle.kts: the phonemizer, voice clips,
@@ -844,6 +860,25 @@ jobs:
               assert ek.hex() == v["ek"] and pq.decapsulate(priv, bytes.fromhex(v["ct"])).hex() == v["ss"]
           print("vectors ok")'
 
+  ollama-upgrade:
+    name: ollama upgrade (real)
+    needs: changes
+    if: needs.changes.outputs.ollama == 'true'
+    # A virtual machine with systemd and no graphics card.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Room for two Ollama releases
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          command -v zstd >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq zstd; }
+          df -h /
+      - name: scripts/dev/ollama-upgrade-real.sh
+        run: sudo DOMOVOI_OLLAMA_REAL_OK=1 bash scripts/dev/ollama-upgrade-real.sh
+
   harness:
     name: bash harnesses
     needs: changes
@@ -1432,7 +1467,7 @@ jobs:
   ci-ok:
     name: ci passed
     if: always()
-    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, native-libs, harness, android, android-repro-build, android-repro-source, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
+    needs: [changes, docs, ruff, gradle-wrapper, python, web, fh-direct, fh-natlab, fh-listener, native-tor, native-libs, harness, ollama-upgrade, android, android-repro-build, android-repro-source, android-repro-compare, android-release-rehearsal, windows, ios, mac, sbom]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

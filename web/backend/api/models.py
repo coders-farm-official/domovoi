@@ -224,8 +224,9 @@ async def get_installed() -> dict[str, Any]:
     server's: names only, nothing loaded, no version.
 
     ``ai_engine`` (null with another model server): ``{ships, remote,
-    installs}``, the Ollama release this Domovoi pins, whether the configured
-    one is on another computer, and what becomes of one that differs
+    installs, reason, retry_at}``, the Ollama release this Domovoi pins,
+    whether the configured one is on another computer, and what becomes of one
+    that differs
     (``domovoi.ollama_engine``)."""
     if llm_endpoint.active():
         rows = await ollama_client.tags_or_none()
@@ -1000,10 +1001,19 @@ def _pull_error_words(raw: str) -> str:
         if ai_memory.models_elsewhere(url):
             return (head + "the model server Domovoi uses has. Whoever runs that server needs to "
                     "update it.")
-        # Only an Ollama Domovoi's own updates move (apply-update.sh).
+        # Only an Ollama Domovoi's own updates move (apply-update.sh), and
+        # what is true of that move now.
         if ollama_engine.managed():
-            return (head + "this Domovoi uses. Please choose a different model for now: a later "
-                    "Domovoi update can bring a newer Ollama, so don't install it by hand.")
+            state = ollama_engine.pending_upgrade()
+            then = {
+                None: "a later Domovoi update can bring a newer Ollama",
+                "installing": "Domovoi is installing a newer one now, so try again in a few minutes",
+                "next-update": "press Restart Domovoi (Settings → System → About & updates) to install "
+                               "the newer one",
+                "needs-internet": "the newer one needs internet access or a later offline kit",
+            }.get(state and state["installs"], "the newer one didn't install last time (the Models "
+                                               "page says why)")
+            return f"{head}this Domovoi uses: {then}, and don't install it by hand."
     return head + "the one this Domovoi uses. Please choose a different model for now."
 
 

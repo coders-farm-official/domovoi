@@ -468,6 +468,10 @@ OLLAMA_UPGRADE_WORK=$TEST_ROOT/var/lib/domovoi-ollama-upgrade
 OLLAMA_UPGRADE_UNIT=domovoi-ollama-upgrade
 OLLAMA_UPGRADE_DETACH=${DOMOVOI_UPDATE_OLLAMA_DETACH:-auto}
 OLLAMA_UPGRADE_TIMEOUT=${DOMOVOI_UPDATE_OLLAMA_TIMEOUT:-900}
+# Puts the old Ollama back at boot after a switch a power cut interrupted.
+OLLAMA_RESTORE_UNIT=domovoi-ollama-restore.service
+# How long a pin that failed once it was downloaded is left alone.
+OLLAMA_UPGRADE_RETRY_SEC=86400
 # Docker after the media folders (reconcile_docker_media_order): read from
 # the box's /etc/fstab, the drop-in beside docker.service; the harness's
 # root in the tests.
@@ -3785,6 +3789,29 @@ restore_cut_short_ollama() {
   fi
 }
 
+# Did this exact pin fail after its download within the last day
+# (ollama-upgrade.sh's `failed` file, in root's work folder)? Sets
+# OLLAMA_RETRY_AT, when it is tried again.
+ollama_upgrade_held() {
+  local v s at
+  [ -f "$OLLAMA_UPGRADE_WORK/failed" ] || return 1
+  read -r v s at <"$OLLAMA_UPGRADE_WORK/failed" || return 1
+  [ "$v" = "$PIN_VERSION" ] && [ "$s" = "$PIN_SHA" ] && [[ $at =~ ^[0-9]{1,12}$ ]] || return 1
+  [ "$(date +%s)" -lt $(( at + OLLAMA_UPGRADE_RETRY_SEC )) ] || return 1
+  OLLAMA_RETRY_AT=$(( at + OLLAMA_UPGRADE_RETRY_SEC ))
+}
+
+# The boot-time restore, beside the helper it runs.
+install_ollama_restore_unit() {
+  local rc=0
+  [ -f "$SCRIPT_DIR/units/$OLLAMA_RESTORE_UNIT" ] || return 0
+  install_if_changed "$SCRIPT_DIR/units/$OLLAMA_RESTORE_UNIT" "$OLLAMA_PARALLEL_UNIT_DIR/$OLLAMA_RESTORE_UNIT" 0644 || rc=$?
+  if [ "$rc" = 0 ] && command -v systemctl >/dev/null 2>&1; then
+    { systemctl daemon-reload && systemctl enable --quiet "$OLLAMA_RESTORE_UNIT"; } \
+      || log "$OLLAMA_RESTORE_UNIT could not be enabled: a cut-short switch is undone at the next update or Restart"
+  fi
+}
+
 # See the header. A step only when an upgrade is due.
 reconcile_ollama_release() {
   local t0 policy kit="" last="" rc=0 tmp
@@ -3795,6 +3822,11 @@ reconcile_ollama_release() {
   [ -f "$OLLAMA_UPGRADE_SRC" ] || { log "no $OLLAMA_UPGRADE_SRC: Ollama left as it is"; return 0; }
   t0=$(now_ms)
   log "step ollama-upgrade"
+  if ollama_upgrade_held; then
+    last=$(head -n 1 "$OLLAMA_UPGRADE_WORK/status" 2>/dev/null | cut -c1-200) || last=""
+    add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not work.} It is not tried again before $(date -d "@$OLLAMA_RETRY_AT" '+%d %b %H:%M' 2>/dev/null || echo tomorrow); a Domovoi update with a different Ollama tries at once."
+    return 0
+  fi
   [ ! -f "$OLLAMA_UPGRADE_WORK/status" ] \
     || last=$(head -n 1 "$OLLAMA_UPGRADE_WORK/status" 2>/dev/null | cut -c1-200) || last=""
   if [ -n "$OFFLINE_STAGE" ] && [ -f "$OFFLINE_STAGE/ollama/$PIN_ASSET" ]; then
@@ -3819,6 +3851,7 @@ reconcile_ollama_release() {
     add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: $OLLAMA_UPGRADE_LIB could not be written"
     return 0
   fi
+  install_ollama_restore_unit
   # The kit's staged copy goes at the end of this run: used in the
   # foreground. A download is handed to a unit of its own.
   if [ -z "$kit" ] && ollama_upgrade_detach; then
@@ -3848,7 +3881,11 @@ reconcile_ollama_release() {
     add_step ollama-upgrade ok "$t0" "Ollama is now $PIN_VERSION (was $OLLAMA_INSTALLED)"
   else
     last=$(head -n 1 "$OLLAMA_UPGRADE_WORK/status" 2>/dev/null | cut -c1-200) || last=""
-    add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not finish; the next update or Restart tries again}"
+    if ollama_upgrade_held; then
+      add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not work.} It is not tried again for a day; a Domovoi update with a different Ollama tries at once."
+    else
+      add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not finish.} The next update or Restart tries again."
+    fi
   fi
   return 0
 }

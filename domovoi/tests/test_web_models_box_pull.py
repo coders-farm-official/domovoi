@@ -1,6 +1,5 @@
 """Settings → Chat & AI → Models: the Install-by-name box shows its own
-download (owner report 2026-12-30: "no indication of its progress or
-anything that it was successful other than the toast message").
+download.
 
 The job list card sits above the Installed list, far from the box at the
 bottom of the page, and forgets a finished job after 30 s; a model typed by
