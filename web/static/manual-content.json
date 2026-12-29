@@ -5740,7 +5740,7 @@
        "text": "Where: [Settings → Voice → Wake words](route:settings/wake-words). The admin turns training on once, with **Turn on wake-word training**."
       },
       {
-       "text": "What it needs: a server with 24 GB of memory, about 22 GB of downloads and about 32 GB of disk. A word takes about 20 minutes to train with an NVIDIA graphics card, and over an hour on the processor."
+       "text": "What it needs: a server with 24 GB of memory, about 23 GB of downloads and about 32 GB of disk. A word takes about 20 minutes to train with an NVIDIA graphics card, and over an hour on the processor."
       },
       {
        "text": "The steps: **Create** the word, **Record** 15 or more clips on the room's satellite itself (or create it with **synthetic voices only**, which needs no recordings; you can hear those voices first), press **Train**, then **Push to room**. The button shows the wake sensitivity the room gets with the word; the room's Settings tab shows it after the push, and you can change it there."
@@ -5755,7 +5755,7 @@
        "text": "A trained word can record more: its row counts the new clips, and **Train again** uses them. The rooms keep the current model until then."
       },
       {
-       "text": "**Test results** (on a ready word): after training, computer voices that were kept out of training say the word, and the word's row shows how many woke it, women's and men's voices apart, with noise, music and other talk under **Show details**, and **All test voices** lists every test clip; a few that were kept can be played. It takes a few extra minutes; you can use the word meanwhile. **Test this word** tests a word you trained here before (some of its test voices were partly heard in training, and the row says so). These are computer voices of adults, not people in your rooms: no children or accents, and false wakes are not tested yet."
+       "text": "**Test results** (on a ready word): after training, computer voices that were kept out of training say the word, and the word's row shows how many woke it, women's and men's voices apart, with noise, music and other talk under **Show details**, and **All test voices** lists every test clip; a few that were kept can be played. It takes a few extra minutes (the first test on a server also gets the speech recordings ready, which can take an hour or more over a few goes); you can use the word meanwhile. **Test this word** tests a word you trained here before (some of its test voices were partly heard in training, and the row says so). These are computer voices of adults, not people in your rooms: no children or accents. The test also counts false wakes over about 11 hours of people reading aloud; TV and music aren't covered. If the figure is missing the row says why, and **Test again** appears when it can add it."
       },
       {
        "text": "**Download** (on a ready word) gives a zip with the model, `SHA256SUMS`, `MODEL_CARD.md` and `LICENSE-NOTICE.md`. You may share it non-commercially, under CC BY-NC-SA 4.0 with that notice ([why](doc:docs/LICENSES.md#the-wake-word-trainer)). A word trained on your household's voices is your call to share: the model card says whether they went in."

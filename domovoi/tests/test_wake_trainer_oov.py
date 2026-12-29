@@ -143,14 +143,14 @@ def test_warm_downloads_and_trains_nothing(monkeypatch, tmp_path, capsys):
     entrypoint = _load("entrypoint")
     done = []
     monkeypatch.setattr(entrypoint, "CACHE", tmp_path)
-    for name in ("ensure_dataset", "ensure_rirs", "ensure_background"):
+    for name in ("ensure_dataset", "ensure_rirs", "ensure_background", "ensure_speech"):
         monkeypatch.setattr(entrypoint, name, lambda n=name: done.append(n))
     monkeypatch.setattr(entrypoint, "run_stage", lambda *a, **k: done.append("TRAINED"))
     monkeypatch.setattr(entrypoint, "lower_priority", lambda: None)
     monkeypatch.setattr(sys, "argv", ["entrypoint.py", "--warm"])
     monkeypatch.delenv("WAKE_SLUG", raising=False)
     assert entrypoint.main() == 0
-    assert done == ["ensure_dataset", "ensure_rirs", "ensure_background"]
+    assert done == ["ensure_dataset", "ensure_rirs", "ensure_background", "ensure_speech"]
     assert "warm: 0 bytes in the cache" in capsys.readouterr().out
 
 

@@ -178,6 +178,7 @@ those voices shaped it; **Synthetic voices only** avoids that.
 | The validation features | Include MUSDB18, which is for educational use only |
 | MIT's room impulse responses (`davidscripka/MIT_environmental_impulse_responses`) | No licence stated at all |
 | The background clips (FMA and FSD50K samples) | Include clips under non-commercial licences |
+| LibriSpeech test-clean and test-other (0.68 GB, from [openslr.org/12](https://www.openslr.org/12/)), for the false-wake test only; nothing is trained on it | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): V. Panayotov, G. Chen, D. Povey and S. Khudanpur, "LibriSpeech: an ASR corpus based on public domain audio books", ICASSP 2015. The audio is deleted once it has been turned into openWakeWord features |
 | espeak-ng | GPL-3.0. It runs only inside the trainer's image, as a separate program; Domovoi doesn't include or ship it |
 | ffmpeg (the Linux distribution's own package), the mutagen library, libsndfile | ffmpeg as the distribution builds it, with its GPL parts turned on; mutagen GPL-2.0-or-later; libsndfile LGPL-2.1-or-later. Like espeak-ng, only inside the trainer's image |
 | The image's base, `pytorch/pytorch` with CUDA | PyTorch is BSD-3-Clause; NVIDIA's CUDA and cuDNN libraries are under NVIDIA's own licence |

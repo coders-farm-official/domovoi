@@ -2001,7 +2001,7 @@ Training a wake word of your own runs on the server, in a container on its
 Docker Engine, once an admin turns it on: **Settings → Voice → Wake words → Turn on
 wake-word training**. That builds the trainer image (12.4 GB), downloads its
 training data (17.9 GB, into the Docker volume `domovoi_oww_cache`) and
-switches training on, with no shell and no restart: about 22 GB downloaded,
+switches training on, with no shell and no restart: about 23 GB downloaded,
 once, and about 13 minutes on a fast line. Plan for about 32 GB of
 disk the first time, then about 0.5 GB per wake word, where Docker keeps its
 data (`/var/lib/docker`). The card refuses, saying why, on a box with less

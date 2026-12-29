@@ -601,7 +601,8 @@ def _record_for_card(slug: str, *, synthetic_only: bool, recordings: int,
     )
 
 
-def _read_report(trace_file: Path, digest: str, threshold: float) -> dict:
+def _read_report(trace_file: Path, digest: str,
+                 threshold: float) -> tuple[dict, str | None]:
     """Blocking. The container's trace through the room's gate. Raises
     OSError or ValueError."""
     from domovoi import wake_test
@@ -615,7 +616,7 @@ def _read_report(trace_file: Path, digest: str, threshold: float) -> dict:
     trace = wake_test.parse_trace(json.loads(raw))
     if trace["model_sha256"] != digest:
         raise ValueError("the trace is of another model")
-    return wake_test.build_report(trace, threshold)
+    return wake_test.build_report(trace, threshold), trace.get("speech_state")
 
 
 def _keep_samples(out_dir: Path, report: dict) -> list[dict]:
@@ -1115,10 +1116,11 @@ class WakeWordTrainer(Worker):
                         return None
                     await asyncio.sleep(0.1)
             if result.returncode == 0:
-                report = await asyncio.to_thread(
+                report, speech_state = await asyncio.to_thread(
                     _read_report, trace_file, digest, float(row["threshold"]))
                 samples = await asyncio.to_thread(_keep_samples, out_dir, report)
-                if await asyncio.to_thread(wake_model_card.record_test, slug, report, samples):
+                if await asyncio.to_thread(wake_model_card.record_test, slug, report, samples,
+                                           speech_state):
                     return "done"
                 return "failed"
             log.warning("wake-word test: slug=%s: %s", slug, error_tail(result.output, 300))
