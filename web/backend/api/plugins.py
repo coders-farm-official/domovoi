@@ -29,6 +29,11 @@ from fastapi.responses import JSONResponse
 from domovoi.admin_auth import check_admin_request, require_admin_read
 from domovoi.plugins_runtime.manifest import uninstall_notes
 from domovoi.plugins_runtime.update_check import PLUGIN_ERROR_OPEN, plugin_details_visible
+from domovoi.transport_guard import (
+    PLUGIN_UPLOAD_BODY_BYTES,
+    PLUGIN_ZIP_MAX_BYTES,
+    default_body_limit,
+)
 from web.backend.domovoi_client import auth_forward_headers
 from web.backend.plugin_host import HOST, WEB_LOAD_ERROR_OPEN
 
@@ -39,17 +44,47 @@ router = APIRouter(prefix="/api/plugins", tags=["plugins"])
 # Generous timeout: confirm runs pip + migrations + hot load.
 _PROXY_TIMEOUT = float(os.environ.get("WEB_PLUGIN_PROXY_TIMEOUT_SEC", "600"))
 
-# A plugin zip this process will hold in memory before handing it to the
-# core. 64 MB is far above any real plugin (the bundled radio plugin is
-# tens of KB) and far below "fill the box's RAM by POSTing to a route the
-# core has not authorized yet".
+# A plugin upload (the zip and its form) this process will hold in memory
+# before handing it to the core: the house's one plugin limit
+# (domovoi/transport_guard.py). Lowering it here works; raising it does not,
+# the guards in front hold the same number. A body past the ordinary request
+# size is held for an admin only (_read_upload).
 _MAX_PROXY_BODY_BYTES = int(
-    os.environ.get("WEB_PLUGIN_MAX_UPLOAD_BYTES", str(64 * 1024 * 1024))
+    os.environ.get("WEB_PLUGIN_MAX_UPLOAD_BYTES", str(PLUGIN_UPLOAD_BODY_BYTES))
 )
 
 
 def _core_url() -> str:
     return os.environ.get("DOMOVOI_URL", "http://localhost:6370")
+
+
+def _upload_too_large() -> HTTPException:
+    mb = min(_MAX_PROXY_BODY_BYTES, PLUGIN_ZIP_MAX_BYTES) // (1024 * 1024)
+    return HTTPException(
+        status_code=413,
+        detail=f"That plugin file is too large: plugin zips can be up to {mb} MB.",
+    )
+
+
+async def _read_upload(request: Request, declared: str | None) -> bytes:
+    """The body to forward. A big one (or one of unstated size) is held only
+    for an admin. Anyone else's is read and thrown away, and the core gets
+    the request without it: it refuses on the credentials alone, in its own
+    words (401 / 403 / 501), which the dashboard already understands."""
+    small = declared is not None and declared.isdigit() and int(declared) <= default_body_limit()
+    if small or await _is_admin(request):
+        return await request.body()
+    async for _ in request.stream():
+        pass
+    return b""
+
+
+async def _is_admin(request: Request) -> bool:
+    try:
+        return await check_admin_request(request) == "ok"
+    except Exception as e:  # noqa: BLE001 - no answer is not a yes
+        log.warning("could not check an upload's sign-in: %s", e)
+        return False
 
 
 async def _proxy_post(request: Request, core_path: str) -> JSONResponse:
@@ -65,16 +100,10 @@ async def _proxy_post(request: Request, core_path: str) -> JSONResponse:
     # buffering an arbitrary upload here (WEB-8).
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > _MAX_PROXY_BODY_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"plugin upload too large (limit {_MAX_PROXY_BODY_BYTES} bytes)",
-        )
-    body = await request.body()
+        raise _upload_too_large()
+    body = await _read_upload(request, declared)
     if len(body) > _MAX_PROXY_BODY_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail=f"plugin upload too large (limit {_MAX_PROXY_BODY_BYTES} bytes)",
-        )
+        raise _upload_too_large()
     url = f"{_core_url().rstrip('/')}{core_path}"
     try:
         async with httpx.AsyncClient(timeout=_PROXY_TIMEOUT) as client:

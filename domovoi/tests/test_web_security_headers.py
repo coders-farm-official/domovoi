@@ -199,8 +199,8 @@ async def test_a_plugin_upload_over_the_cap_is_refused_before_the_hop(monkeypatc
 def test_the_install_route_has_an_asgi_budget_too() -> None:
     """Belt and braces: a body that never declares its length is metered as
     it arrives, before the handler sees any of it."""
-    assert mw.body_limit_for("/api/plugins/install") == 66 * mw.MB
-    assert mw.body_limit_for("/api/plugins/install/abc123/confirm") == 66 * mw.MB
+    assert mw.body_limit_for("/api/plugins/install") == 101 * mw.MB
+    assert mw.body_limit_for("/api/plugins/install/abc123/confirm") == 101 * mw.MB
     assert mw.body_limit_for("/api/plugins") is None
 
 
