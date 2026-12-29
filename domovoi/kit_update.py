@@ -15,8 +15,9 @@ kit), chooses the stick's folder. The browser then:
    source bundle, the Python packages this server doesn't have at the
    kit's versions, the container images Docker doesn't hold by their
    pinned digests (and the music player image), Ubuntu's packages when
-   one the update installs is missing, and the phone app when the kit's
-   is newer. Models, voices and the rest are not sent: an update with
+   one the update installs is missing, the phone app when the kit's is
+   newer, and the kit's Ollama when it is newer than the one Domovoi
+   installed here. Models, voices and the rest are not sent: an update with
    internet doesn't download them either.
 2. sends each file in chunks (:func:`receive`), each at the offset the
    server already holds, so a reload, a dropped Wi-Fi or a restart picks
@@ -64,6 +65,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from domovoi.kit_builder import host
+from domovoi import ollama_engine
 from domovoi.offline_kit import format as fmt
 from domovoi.offline_kit.sshsig import RELEASE_KEY
 
@@ -77,6 +79,8 @@ release_key = RELEASE_KEY
 CHUNK_MAX = 16 * 1024 * 1024
 #: What the disk check keeps free beyond what the update needs.
 HEADROOM = 512 * 1024 * 1024
+#: What ollama-upgrade.sh asks for free (its NEED_WORK_KB + NEED_PREFIX_KB).
+OLLAMA_UPGRADE_ROOM = 10 * 1024 ** 3
 #: Ubuntu packages apply-update.sh installs when a box lacks them
 #: (ADDED_PACKAGES there; a test holds the two together): when one is
 #: missing, the kit's Ubuntu packages are sent too.
@@ -348,6 +352,9 @@ def plan_need(doc: dict[str, Any], target: tuple[str, str, str]) -> list[dict[st
             why = "phone"
         elif _rooms_file(kind, path) and not kit_rooms.held(path, entry["sha256"], entry["size"]):
             why = "rooms"
+        elif (kind == "ollama-runtime" and path.endswith(f"-linux-{deb_arch}.tar.zst")
+              and ollama_engine.kit_is_newer(comp.get("version") or "")):
+            why = "ollama"
         if why:
             picked.append((first.get(path, 3), path, {"entry": entry, "why": why}))
     # The Windows room Setup is held to the release's signed manifest
@@ -377,11 +384,13 @@ def _received(path: str, size: int, joined: str | None = None) -> int:
 def _disk_needed(need: list[dict[str, Any]]) -> int:
     """What the update takes on this disk: the files still to come, the
     copy the update unit makes of the packages and images it installs, and
-    a copy of the venv when the Python packages change."""
+    a copy of the venv when the Python packages change, and the room an
+    Ollama upgrade asks for (ollama-upgrade.sh, about 10 GB)."""
     to_come = sum(n["size"] - _received(n["path"], n["size"], n.get("file")) for n in need)
-    staged = sum(n["size"] for n in need if n["why"] in ("python", "images", "packages", "rooms"))
+    staged = sum(n["size"] for n in need if n["why"] in ("python", "images", "packages", "rooms", "ollama"))
     venv = _venv_bytes() if any(n["why"] == "python" for n in need) else 0
-    return to_come + staged + venv + HEADROOM
+    ollama = OLLAMA_UPGRADE_ROOM if any(n["why"] == "ollama" for n in need) else 0
+    return to_come + staged + venv + ollama + HEADROOM
 
 
 # ─── The view ────────────────────────────────────────────────────────────
@@ -393,13 +402,13 @@ def _public(state: dict[str, Any] | None) -> dict[str, Any]:
     files = [{"path": n["path"], "size": n["size"], "received": _received(n["path"], n["size"], n.get("file"))}
              for n in need]
     view = {k: state.get(k) for k in ("id", "version", "tag", "commit", "target", "state", "error",
-                                      "created_at", "applied_at", "finished_at", "apps")}
+                                      "created_at", "applied_at", "finished_at", "apps", "ollama_left_out")}
     view.update(files=files, bytes_total=sum(f["size"] for f in files),
                 bytes_received=sum(f["received"] for f in files),
                 files_left=sum(1 for f in files if f["received"] < f["size"]),
                 chunk_max=CHUNK_MAX,
                 sends={w: sum(n["size"] for n in need if n["why"] == w)
-                       for w in ("release", "source", "python", "images", "packages", "phone", "rooms")})
+                       for w in ("release", "source", "python", "images", "packages", "phone", "rooms", "ollama")})
     return {"session": view, "running_version": running_version()}
 
 
@@ -491,6 +500,17 @@ def begin(raw: bytes) -> dict[str, Any]:
                 if n["path"] not in keep:
                     for p in (files_dir() / n["path"], files_dir() / (n["path"] + ".partial")):
                         p.unlink(missing_ok=True)
+        # The kit's Ollama is optional: without room for its upgrade it is
+        # left out, and the rest of the update goes on. Decided after an
+        # earlier upload's files are cleared.
+        without = [n for n in need if n["why"] != "ollama"]
+        ollama_left_out = len(without) != len(need) and _disk_needed(need) > _free_bytes(root())
+        if ollama_left_out:
+            for n in need:
+                if n["why"] == "ollama":
+                    for p in (files_dir() / n["path"], files_dir() / (n["path"] + ".partial")):
+                        p.unlink(missing_ok=True)
+            need = without
         needed, free = _disk_needed(need), _free_bytes(root())
         if needed > free:
             raise Refusal("disk", f"This update needs {_gb(needed)} free on the server. It has {_gb(free)}. "
@@ -504,6 +524,7 @@ def begin(raw: bytes) -> dict[str, Any]:
             "target": target[0], "state": "uploading", "error": None,
             "created_at": (state or {}).get("created_at") if resume else int(time.time()),
             "need": need, "release_ok": bool(resume and state and state.get("release_ok")),
+            "ollama_left_out": ollama_left_out,
         }
         _save(state)
         log.info("offline kit update: Domovoi %s (%s), %d files, %s to send", doc["domovoi_version"],

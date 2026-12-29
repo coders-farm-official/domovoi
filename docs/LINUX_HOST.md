@@ -847,11 +847,11 @@ and checks no hash; the steps below are what that script does on a
 CPU-only x86_64 box, with the check added.)
 
 ```bash
-OLLAMA_VERSION=0.34.4
+OLLAMA_VERSION=0.40.26
 # ollama-linux-amd64.tar.zst of that release (x86_64)
-OLLAMA_SHA256=c238986e61d40c0cc5f4a9b9e40b9eea104350b77efa34741fc134e105cb9533
+OLLAMA_SHA256=af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d
 # ollama-linux-arm64.tar.zst of the same release (aarch64: see "ARM and VMs")
-OLLAMA_SHA256_ARM64=96f50a1192133028cf4e010d8c333f8af14b1505db6be7b2034c11487e7fd7e6
+OLLAMA_SHA256_ARM64=9be76f2e6c315b9d60b4a4bdcf6620e91bb742ab238f0daffb71a4c8e110aaaa
 ARCH=amd64   # on aarch64: ARCH=arm64; OLLAMA_SHA256=$OLLAMA_SHA256_ARM64
 sudo apt install -y zstd
 curl -fL -o /tmp/ollama.tar.zst   "https://github.com/ollama/ollama/releases/download/v$OLLAMA_VERSION/ollama-linux-$ARCH.tar.zst"
@@ -897,6 +897,24 @@ unit has.
 ```bash
 sudo systemctl daemon-reload && sudo systemctl enable --now ollama
 ```
+
+**An installed server follows the pin.** After a healthy update or Restart,
+the update unit compares the release `provision.sh` installed (its stamp,
+`/usr/local/lib/ollama/.domovoi-provision`) with the pin above. When the pin
+is newer, `scripts/linux/ollama-upgrade.sh` (copied to
+`/usr/local/lib/domovoi-ollama-upgrade/`, root's) downloads the release in
+the background (`journalctl -u domovoi-ollama-upgrade`), checks its SHA-256,
+unpacks it beside the old one, then stops `ollama.service`, swaps the two and
+starts it; if the new one does not answer with its version, the old one is
+put back. A failed try says why on the Version card at the next update or
+Restart, which tries again. From an offline kit the kit's copy is used, in
+the update itself (a server still on a release from before this sends no
+Ollama from a kit, so its first move needs internet). Under `INTERNET_ACCESS=never` without a kit nothing is
+downloaded, and the card says so. It never goes back to an older release,
+and an Ollama installed by hand (no stamp), by another unit, or elsewhere
+(`--ollama-url`) is left alone, as is every one with
+`DOMOVOI_MANAGE_OLLAMA_RELEASE=0` in `/etc/default/domovoi-update`. The
+upgrade needs about 10 GB of free disk while it runs.
 
 To move to another release, take its digest from that release's
 `sha256sum.txt` (or `gh release view v<version> -R ollama/ollama --json

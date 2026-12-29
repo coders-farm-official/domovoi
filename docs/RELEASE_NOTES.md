@@ -9,6 +9,17 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A newer AI engine, so newer models can be installed.** <!-- manual: models, updates -->
+  Domovoi now uses a newer Ollama (0.40.26), which some newer models need. A
+  house that already runs Domovoi gets it with this update: about 2 GB comes
+  down in the background while everything keeps working, then the AI service
+  restarts once (voice answers pause for a minute or so). If the download or
+  its check fails, the old one keeps running and the next update or Restart
+  tries again. This first time it needs internet access: with "No" under
+  Internet, a later update from an offline kit installs it. An
+  Ollama you installed yourself is left alone, and a Mac gets it with the Mac
+  part of the update. Settings → About & updates and → Models show which version the house
+  uses.
 * **Installing a model by name now shows how it's going.** <!-- manual: models -->
   Under the box you now see the download's progress, a Cancel button, and
   then whether it installed, until you dismiss it. Before, the only sign

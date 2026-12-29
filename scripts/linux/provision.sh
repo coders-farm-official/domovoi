@@ -5067,6 +5067,8 @@ do_ollama() {
     tar --zstd -xf "$tarball" -C "$OLLAMA_PREFIX" || die "unpacking $tarball failed"
     [ -x "$OLLAMA_BIN" ] || die "$tarball did not contain bin/ollama"
     printf '%s %s\n' "$OLLAMA_VERSION" "$OLLAMA_SHA256" >"$OLLAMA_STAMP"
+    # A half-done switch the update left is past: this install replaces it.
+    rm -rf -- "${OLLAMA_PREFIX:?}/lib/.domovoi-ollama-upgrade"
     [ "$KEEP_DOWNLOADS" = 1 ] || rm -f "$tarball"
     changed=1
   fi
@@ -5337,6 +5339,10 @@ kit_install_model() {
   done
   as_ollama cp "$man" "$dir/manifests/$name.part" && as_ollama mv -f "$dir/manifests/$name.part" "$dir/manifests/$name" \
     || die "can't write $tag's manifest into $dir as the ollama user"
+  # An Ollama that pulled this tag itself keeps its own copy under
+  # manifests-v2/ollama.com, which it reads before the one just written.
+  as_ollama rm -f -- "$dir/manifests-v2/ollama.com/${name#registry.ollama.ai/}" \
+    || die "can't replace Ollama's own record of $tag in $dir"
   kit_stage_clear
   log "$tag copied from the offline kit (manifest ${want:0:12}, $nblobs blobs, each checked)"
 }

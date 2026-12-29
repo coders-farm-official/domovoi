@@ -153,6 +153,9 @@ FLAGS: tuple[Flag, ...] = (
     Flag("model_agreement_keys", "An agreement names the model and server its card showed.",
          code=(("domovoi/main.py", "model_agreement_give_keys"),
                (_WEB + "models.py", "model_agreement_keys"))),
+    Flag("ai_engine_version", "GET /api/models/installed carries `ai_engine`: the Ollama release this "
+         "Domovoi ships, whether the configured one is remote, and what becomes of one that differs.",
+         code=((_WEB + "models.py", '"ai_engine"'),)),
     # ── Room socket (ready.features) ────────────────────────────────
     Flag("hang_up_while_opening",
          "A wake while a call is still opening is heard, and only \"hang up\" is acted on.",

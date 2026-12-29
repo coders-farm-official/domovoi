@@ -243,6 +243,21 @@
 # through it; provision.sh installs the same files.
 # DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 leaves all of it alone. Never fatal.
 #
+# After a healthy run, last: Domovoi's own Ollama follows the pin
+# (reconcile_ollama_release). Where ollama.service is Domovoi's and the
+# release installed by provision.sh (its stamp) is older than the one
+# docs/LINUX_HOST.md of the verified copy pins, scripts/linux/ollama-upgrade.sh
+# (copied to /usr/local/lib/domovoi-ollama-upgrade, root's) downloads it,
+# holds it to the pinned SHA-256, unpacks it beside the old one and only
+# then swaps them, restarting Ollama once; the old one comes back if the new
+# one does not answer. Under systemd in a transient unit
+# (domovoi-ollama-upgrade) the update does not wait for; without it, in the
+# foreground bounded by DOMOVOI_UPDATE_OLLAMA_TIMEOUT. From an offline kit
+# that carries the release, it is installed from the kit. Under never,
+# otherwise, a `warn` step says so. A newer Ollama than the pin, one Domovoi
+# did not install, or an outside one is left alone.
+# DOMOVOI_MANAGE_OLLAMA_RELEASE=0 leaves it alone. Never fatal.
+#
 # Then Friend Houses' firewall (reconcile_fh_firewall; docs/LINUX_HOST.md,
 # "Friend Houses' firewall"): the checkout's scripts/linux/fh-firewall.sh
 # becomes /usr/local/lib/domovoi-fh-firewall/fh-firewall.sh (root's, in a
@@ -440,6 +455,19 @@ MANAGE_CACHE_TRIM=${DOMOVOI_MANAGE_CACHE_TRIM:-1}
 # The core reads Ollama's models folder (reconcile_ollama_access, 1.5.0).
 MANAGE_OLLAMA_ACCESS=${DOMOVOI_MANAGE_OLLAMA_ACCESS:-1}
 CACHE_TRIM_SRC=$SCRIPT_DIR/cache-trim.py
+# Domovoi's own Ollama follows the pin (reconcile_ollama_release): the pin's
+# document of this copy, the script's root-owned copy and its work folder,
+# under the harness's root in the tests.
+MANAGE_OLLAMA_RELEASE=${DOMOVOI_MANAGE_OLLAMA_RELEASE:-1}
+OLLAMA_PIN_DOC=$SCRIPT_DIR/../../docs/LINUX_HOST.md
+if [ -n "$TEST_ROOT" ] && [ -n "${DOMOVOI_TEST_OLLAMA_PIN_DOC:-}" ]; then OLLAMA_PIN_DOC=$DOMOVOI_TEST_OLLAMA_PIN_DOC; fi
+OLLAMA_UPGRADE_SRC=$SCRIPT_DIR/ollama-upgrade.sh
+OLLAMA_UPGRADE_LIB_DIR=$TEST_ROOT/usr/local/lib/domovoi-ollama-upgrade
+OLLAMA_UPGRADE_LIB=$OLLAMA_UPGRADE_LIB_DIR/ollama-upgrade.sh
+OLLAMA_UPGRADE_WORK=$TEST_ROOT/var/lib/domovoi-ollama-upgrade
+OLLAMA_UPGRADE_UNIT=domovoi-ollama-upgrade
+OLLAMA_UPGRADE_DETACH=${DOMOVOI_UPDATE_OLLAMA_DETACH:-auto}
+OLLAMA_UPGRADE_TIMEOUT=${DOMOVOI_UPDATE_OLLAMA_TIMEOUT:-900}
 # Docker after the media folders (reconcile_docker_media_order): read from
 # the box's /etc/fstab, the drop-in beside docker.service; the harness's
 # root in the tests.
@@ -3698,6 +3726,133 @@ reconcile_ollama_parallel() {
   return 0
 }
 
+# ollama_pin: sets PIN_VERSION, PIN_SHA and PIN_ASSET from the verified
+# copy's docs/LINUX_HOST.md, read the way provision.sh's load_ollama_pin
+# reads it. Status 1 when it doesn't say exactly one of each.
+ollama_pin() {
+  local v s key=OLLAMA_SHA256
+  PIN_VERSION="" PIN_SHA="" PIN_ASSET=ollama-linux-amd64.tar.zst
+  [ -f "$OLLAMA_PIN_DOC" ] || return 1
+  case $(uname -m) in
+    aarch64|arm64) key=OLLAMA_SHA256_ARM64 PIN_ASSET=ollama-linux-arm64.tar.zst ;;
+  esac
+  v=$(tr -d '\r' <"$OLLAMA_PIN_DOC" | sed -n 's/^OLLAMA_VERSION=\([0-9][0-9.]*\)$/\1/p')
+  s=$(tr -d '\r' <"$OLLAMA_PIN_DOC" | sed -n "s/^$key=\([0-9a-f]\{64\}\)\$/\1/p")
+  [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ $s =~ ^[0-9a-f]{64}$ ]] || return 1
+  PIN_VERSION=$v PIN_SHA=$s
+}
+
+# Is Domovoi's own Ollama older than the pin? Sets PIN_* and
+# OLLAMA_INSTALLED (the version provision.sh's stamp names).
+ollama_upgrade_due() {
+  local stamp=$TEST_ROOT/usr/local/lib/ollama/.domovoi-provision
+  OLLAMA_INSTALLED=""
+  case "$(printf '%s' "$MANAGE_OLLAMA_RELEASE" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) return 1 ;;
+  esac
+  grep -qx 'ExecStart=/usr/local/bin/ollama serve' "$OLLAMA_PARALLEL_UNIT_DIR/ollama.service" 2>/dev/null || return 1
+  ollama_pin || return 1
+  [ -f "$stamp" ] && [ ! -L "$stamp" ] || return 1
+  [ "$(cat "$stamp" 2>/dev/null)" != "$PIN_VERSION $PIN_SHA" ] || return 1
+  OLLAMA_INSTALLED=$(cut -d' ' -f1 "$stamp")
+  [[ $OLLAMA_INSTALLED =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  # Never backwards: a newer one the household installed stays.
+  [ "$OLLAMA_INSTALLED" = "$PIN_VERSION" ] \
+    || [ "$(printf '%s\n%s\n' "$OLLAMA_INSTALLED" "$PIN_VERSION" | sort -V | tail -n 1)" = "$PIN_VERSION" ]
+}
+
+ollama_upgrade_detach() {
+  case "$(printf '%s' "$OLLAMA_UPGRADE_DETACH" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) return 1 ;;
+    1|true|yes|on) command -v systemd-run >/dev/null 2>&1 ;;
+    *) [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1 ;;
+  esac
+}
+
+# A swap cut short (a power cut) is undone whatever else holds: no download
+# is needed, and Ollama may have no binary until it is.
+restore_cut_short_ollama() {
+  local t0 rc=0 side=$TEST_ROOT/usr/local/lib/.domovoi-ollama-upgrade
+  [ -e "$side/swapping" ] && [ -f "$OLLAMA_UPGRADE_SRC" ] || return 0
+  t0=$(now_ms)
+  bash "$OLLAMA_UPGRADE_SRC" --restore || rc=$?
+  # 75: the upgrade is running right now, so nothing was cut short.
+  [ "$rc" != 75 ] || return 0
+  if [ "$rc" = 0 ]; then
+    add_step ollama-restore ok "$t0" "a switch of Ollama that was cut short was undone: the previous one is back"
+  else
+    add_step ollama-restore warn "$t0" "a switch of Ollama was cut short and could not be undone (journalctl -u domovoi-update)"
+  fi
+}
+
+# See the header. A step only when an upgrade is due.
+reconcile_ollama_release() {
+  local t0 policy kit="" last="" rc=0 tmp
+  local -a run=()
+  if [ "$(id -u)" != 0 ] && [ -z "$TEST_ROOT" ]; then return 0; fi
+  restore_cut_short_ollama
+  ollama_upgrade_due || return 0
+  [ -f "$OLLAMA_UPGRADE_SRC" ] || { log "no $OLLAMA_UPGRADE_SRC: Ollama left as it is"; return 0; }
+  t0=$(now_ms)
+  log "step ollama-upgrade"
+  [ ! -f "$OLLAMA_UPGRADE_WORK/status" ] \
+    || last=$(head -n 1 "$OLLAMA_UPGRADE_WORK/status" 2>/dev/null | cut -c1-200) || last=""
+  if [ -n "$OFFLINE_STAGE" ] && [ -f "$OFFLINE_STAGE/ollama/$PIN_ASSET" ]; then
+    kit=$OFFLINE_STAGE/ollama/$PIN_ASSET
+  else
+    if ! policy=$(internet_policy); then
+      log "this checkout can't say the internet answer: Ollama not upgraded"
+      return 0
+    fi
+    if [ "$policy" = never ]; then
+      add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: this Domovoi ships $PIN_VERSION, which is a download, and internet access is turned off (a later update from an offline kit installs it)"
+      return 0
+    fi
+  fi
+  if [ ! -d "$OLLAMA_UPGRADE_LIB_DIR" ]; then mkdir -p "$OLLAMA_UPGRADE_LIB_DIR" && chmod 0755 "$OLLAMA_UPGRADE_LIB_DIR" || true; fi
+  if ! root_dir "$OLLAMA_UPGRADE_LIB_DIR"; then
+    add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: $OLLAMA_UPGRADE_LIB_DIR is not a folder only root can write"
+    return 0
+  fi
+  rc=0; install_if_changed "$OLLAMA_UPGRADE_SRC" "$OLLAMA_UPGRADE_LIB" 0755 || rc=$?
+  if [ "$rc" = 2 ]; then
+    add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: $OLLAMA_UPGRADE_LIB could not be written"
+    return 0
+  fi
+  # The kit's staged copy goes at the end of this run: used in the
+  # foreground. A download is handed to a unit of its own.
+  if [ -z "$kit" ] && ollama_upgrade_detach; then
+    if systemd-run --no-block --collect --quiet --unit="$OLLAMA_UPGRADE_UNIT" \
+        /bin/bash "$OLLAMA_UPGRADE_LIB" "$PIN_VERSION" "$PIN_SHA" "$PIN_ASSET"; then
+      if [ -n "$last" ]; then
+        add_step ollama-upgrade warn "$t0" "the last try did not work: $last Trying again in the background."
+      else
+        add_step ollama-upgrade ok "$t0" "downloading Ollama $PIN_VERSION (now $OLLAMA_INSTALLED) in the background, about 2 GB; voice answers pause for a minute when it switches"
+      fi
+    elif systemctl is-active --quiet "$OLLAMA_UPGRADE_UNIT" 2>/dev/null; then
+      add_step ollama-upgrade ok "$t0" "Ollama $PIN_VERSION is already being installed in the background ($OLLAMA_UPGRADE_UNIT)"
+    else
+      add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: the background job $OLLAMA_UPGRADE_UNIT could not be started; the next update or Restart tries again"
+    fi
+    return 0
+  fi
+  if command -v timeout >/dev/null 2>&1; then run=(timeout "$OLLAMA_UPGRADE_TIMEOUT"); fi
+  tmp=$(mktemp) || return 0
+  rc=0
+  ${run[@]+"${run[@]}"} bash "$OLLAMA_UPGRADE_LIB" "$PIN_VERSION" "$PIN_SHA" "$PIN_ASSET" ${kit:+"$kit"} >"$tmp" 2>&1 || rc=$?
+  sed 's/^/    /' "$tmp"
+  rm -f "$tmp"
+  if [ "$rc" = 75 ]; then
+    add_step ollama-upgrade warn "$t0" "another upgrade of Ollama is already running; see the next update or Restart"
+  elif [ "$rc" = 0 ]; then
+    add_step ollama-upgrade ok "$t0" "Ollama is now $PIN_VERSION (was $OLLAMA_INSTALLED)"
+  else
+    last=$(head -n 1 "$OLLAMA_UPGRADE_WORK/status" 2>/dev/null | cut -c1-200) || last=""
+    add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not finish; the next update or Restart tries again}"
+  fi
+  return 0
+}
+
 migrations_grew() {
   [[ $MIGRATIONS_BEFORE =~ ^[0-9]+$ ]] && [[ $MIGRATIONS_AFTER =~ ^[0-9]+$ ]] \
     && [ "$MIGRATIONS_AFTER" -gt "$MIGRATIONS_BEFORE" ]
@@ -3899,6 +4054,18 @@ offline_stage() {
     if ! { as_src tar -C "$OFFLINE_SOURCE" -cf - -- "${sub[@]}" \
            | tar -C "$OFFLINE_STAGE" -xf - --no-same-owner --no-same-permissions; }; then
       echo "copying ${sub[*]} out of the offline kit failed"; return 1
+    fi
+  fi
+  # The kit's Ollama, only when this run will install it. Without it (no
+  # room for the copy, say) the update goes on and Ollama is left as it is.
+  if ollama_upgrade_due && as_src test -f "$OFFLINE_SOURCE/ollama/$PIN_ASSET"; then
+    if ! { as_src tar -C "$OFFLINE_SOURCE" -cf - -- "ollama/$PIN_ASSET" \
+           | tar -C "$OFFLINE_STAGE" -xf - --no-same-owner --no-same-permissions; } \
+        || [ -L "$OFFLINE_STAGE/ollama/$PIN_ASSET" ] || [ ! -f "$OFFLINE_STAGE/ollama/$PIN_ASSET" ]; then
+      rm -rf -- "${OFFLINE_STAGE:?}/ollama"
+      echo "the kit's Ollama could not be copied; it is left for the next update"
+    else
+      sub+=("ollama/$PIN_ASSET")
     fi
   fi
   if [ -n "$(find "$OFFLINE_STAGE" ! -type d ! -type f -print -quit)" ]; then
@@ -4296,6 +4463,7 @@ plain_restart() {
     reconcile_os_jobs
     reconcile_added_packages
     reconcile_wake_trainer || true
+    reconcile_ollama_release || true
     finish ok
   else
     # Nothing to roll back to: the services, without the limits this run added.
@@ -4471,6 +4639,7 @@ full_update() {
     reconcile_os_jobs
     reconcile_added_packages
     if [ -n "$OFFLINE_STAGE" ]; then run_soft_step rooms offline_rooms; fi
+    reconcile_ollama_release || true
     reconcile_wake_trainer || true
     prune_python
     finish ok

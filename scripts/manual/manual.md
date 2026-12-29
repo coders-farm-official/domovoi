@@ -129,6 +129,15 @@ An NVIDIA graphics card makes them faster: Ollama uses it by itself, on
 Linux and on Windows. An admin can change models in [Settings → Chat & AI
 → Models](#settings/models). [More detail](docs/CPU_HOST.md)
 
+**The AI engine's version.** [Settings → Chat & AI →
+Models](#settings/models) and [Settings → System → About &
+updates](#settings/about) say which Ollama the house uses. Where Domovoi
+installed it, an update moves it to the one Domovoi ships: about 2 GB in the
+background, then the AI service restarts once. If that fails, the old one
+keeps answering and the next update or Restart Domovoi tries again. It is a
+download, so with "No" under Internet it waits for a later offline kit; on a
+Mac it comes with the Mac part of an update.
+
 **Your own model server.** Domovoi normally runs its models with Ollama.
 An admin can point it at another server instead, one that speaks the
 OpenAI API, under **Where the AI runs** on the same page: type its

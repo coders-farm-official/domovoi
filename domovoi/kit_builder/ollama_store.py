@@ -85,9 +85,22 @@ def parse_manifest(raw: bytes) -> list[Blob]:
         raise ModelProblem(f"not an Ollama manifest: {e}") from None
 
 
+#: Where Ollama 0.40 and newer keeps what it pulls (the registry's own
+#: bytes, under ollama.com); ``manifests/`` holds older pulls, and for newer
+#: ones a rewritten copy whose SHA-256 is not the registry's.
+V2_LIBRARY = ("manifests-v2", "ollama.com", "library")
+
+
 def _manifest_file(folder: Path, model: str) -> Path:
     name, tag = split_tag(model)
     return folder / "manifests" / REGISTRY / "library" / name / tag
+
+
+def _local_manifest_file(folder: Path, model: str) -> Path:
+    """The manifest Ollama itself would read for ``model``."""
+    name, tag = split_tag(model)
+    new = folder.joinpath(*V2_LIBRARY, name, tag)
+    return new if new.is_file() else _manifest_file(folder, model)
 
 
 def local_model(model: str, digest: str | None = None,
@@ -98,8 +111,8 @@ def local_model(model: str, digest: str | None = None,
     (parts._model_sources), and the kit writer refuses a blob whose bytes
     don't hash to it as it copies them."""
     for folder in folders if folders is not None else host.ollama_models_dirs():
-        mf = _manifest_file(folder, model)
         try:
+            mf = _local_manifest_file(folder, model)
             raw = mf.read_bytes()
         except OSError:
             continue
@@ -120,20 +133,25 @@ def list_local(folders: list[Path] | None = None) -> list[Model]:
     only: a model pulled from another registry is not offered)."""
     out: dict[str, Model] = {}
     for folder in folders if folders is not None else host.ollama_models_dirs():
-        lib = folder / "manifests" / REGISTRY / "library"
+        for tag_file in _tag_files(folder):
+            tag = f"{tag_file.parent.name}:{tag_file.name}"
+            if tag in out or not tag_file.is_file():
+                continue
+            m = local_model(tag, None, [folder])
+            if m is not None:
+                out[tag] = m
+    return list(out.values())
+
+
+def _tag_files(folder: Path) -> list[Path]:
+    files: list[Path] = []
+    for lib in (folder.joinpath(*V2_LIBRARY), folder / "manifests" / REGISTRY / "library"):
         if not lib.is_dir():
             continue
         for name_dir in sorted(lib.iterdir()):
-            if not name_dir.is_dir():
-                continue
-            for tag_file in sorted(name_dir.iterdir()):
-                tag = f"{name_dir.name}:{tag_file.name}"
-                if tag in out or not tag_file.is_file():
-                    continue
-                m = local_model(tag, None, [folder])
-                if m is not None:
-                    out[tag] = m
-    return list(out.values())
+            if name_dir.is_dir():
+                files.extend(sorted(name_dir.iterdir()))
+    return files
 
 
 def cache_folder() -> Path:

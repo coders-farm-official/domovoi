@@ -68,10 +68,10 @@ NEVER_IMAGES = ("searxng/",)
 #: Sizes of pinned upstream files whose pins carry no size (Content-Length
 #: from the upstream server on 2026-11-22). Keyed by SHA-256.
 KNOWN_SIZES = {
-    # ollama-linux-amd64.tar.zst v0.34.4
-    "c238986e61d40c0cc5f4a9b9e40b9eea104350b77efa34741fc134e105cb9533": 1_427_703_051,
-    # ollama-darwin.tgz v0.34.4
-    "e9c8fddaab5f48f47f2c4ae3d23d0732f5182417125353faeed2188e34a22799": 160_042_307,
+    # ollama-linux-amd64.tar.zst v0.40.26
+    "af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d": 1_757_318_934,
+    # ollama-darwin.tgz v0.40.26
+    "9398294c675959cbe0e01aa87682dc01efd36a38d307eaa7ce1ba4bae040ab3c": 199_141_603,
     # ubuntu-26.04.1-wsl-amd64.wsl
     "48d56724b5c8e60f24893e83e73bbb58c60b3ca22fba3da977075420acd54104": 418_495_746,
     # wsl.2.7.14.0.x64.msi

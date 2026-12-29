@@ -855,6 +855,10 @@ run_update() {
   gpu_env+=(DOMOVOI_MANAGE_MEMORY_LIMITS="${MANAGE_MEMORY_LIMITS:-0}")
   # Off unless a case asks (the ollama_parallel_* cases), the same way.
   gpu_env+=(DOMOVOI_MANAGE_OLLAMA_PARALLEL="${MANAGE_OLLAMA_PARALLEL:-0}")
+  # reconcile_ollama_release: the ollama_release_* cases' own pin document;
+  # without a Domovoi ollama.service in the case's root it does nothing.
+  gpu_env+=(DOMOVOI_TEST_OLLAMA_PIN_DOC="${OLLAMA_PIN_DOC:-}" DOMOVOI_UPDATE_OLLAMA_DETACH="${OLLAMA_DETACH:-0}" \
+    DOMOVOI_OLLAMA_UPGRADE_START_WAIT=2 DOMOVOI_OLLAMA_UPGRADE_WORK_KB="${OLLAMA_NEED_KB:-0}" DOMOVOI_OLLAMA_UPGRADE_PREFIX_KB=0)
   # Unset, EPOCHREALTIME is an ordinary (empty) variable in that shell.
   if [ "${NO_BASH_CLOCK:-0}" = 1 ]; then run=(bash -c 'unset EPOCHREALTIME; . "$0"' "$SCRIPT"); fi
   # The script as the update verifier runs it (scripts/linux/update-verifier.sh):
@@ -892,7 +896,7 @@ run_update() {
     -u DOMOVOI_UPSTREAM_URL -u DOMOVOI_UPSTREAM_BRANCH -u DOMOVOI_USE_LOCK -u DOMOVOI_MANAGE_OS_JOBS \
     -u DOMOVOI_MANAGE_GPU_RUNTIME -u DOMOVOI_MANAGE_WAKE_TRAINER -u DOMOVOI_WAKE_TRAINER_IMAGE \
     -u DOMOVOI_MANAGE_JOURNAL -u DOMOVOI_MANAGE_PACKAGES -u DOMOVOI_MANAGE_CACHE_TRIM \
-    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_MANAGE_MEMORY_LIMITS -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
+    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_MANAGE_OLLAMA_RELEASE -u DOMOVOI_MANAGE_MEMORY_LIMITS -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
     DOMOVOI_PROVISION_ROOT="$OSROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 \
     ${venv_env[@]+"${venv_env[@]}"} \
     ${manage_env[@]+"${manage_env[@]}"} \
@@ -6740,6 +6744,10 @@ CASES=(
   case_offline_kit_needs_root_s_own_release_check
   case_offline_kit_image_hiding_its_names_refuses_the_run
   case_offline_kit_unlisted_tags_refuse_the_load
+  case_ollama_release_upgraded case_ollama_release_checksum_mismatch case_ollama_release_download_fails
+  case_ollama_release_new_one_is_put_back case_ollama_release_cut_short_is_undone case_ollama_release_not_under_never
+  case_ollama_release_newer_or_current_is_left case_ollama_release_not_domovois_ollama
+  case_ollama_release_detached_under_systemd case_ollama_release_from_an_offline_kit_under_never
 )
 
 # An update from an offline kit (1.5.0, P5): the core uploaded the kit into
@@ -7018,6 +7026,208 @@ case_offline_kit_rollback_puts_the_venv_copy_back() {
   check "no copy left beside it" test ! -e "$CASE/venv.before-offline-kit"
   check "one locked install only (no re-sync of A)" eq "$(grep -c -- '--no-build-isolation -r ' "$STATE/calls.log")" 1
   check "checkout back at A" eq "$(g rev-parse HEAD)" "$SHA_A"
+  end_case
+}
+
+# ─── Domovoi's own Ollama follows the pin (reconcile_ollama_release) ─────
+
+# ollama_box: a Domovoi Ollama 0.34.4 in the case's root, a pin of 0.40.26
+# whose "release file" is a plain tar (tar's --zstd is dropped by a shim),
+# and a curl that downloads it and answers /api/version with whatever the
+# installed binary says.
+ollama_box() {
+  local up=$CASE/upbin rel=$CASE/release real_tar real_curl=$CASE/bin/curl
+  real_tar=$(command -v tar)
+  mkdir -p "$up" "$rel/bin" "$rel/lib/ollama" "$OSROOT/usr/local/bin" "$OSROOT/usr/local/lib/ollama" "$OSROOT/etc/systemd/system"
+  printf '#!/usr/bin/env bash\necho 0.34.4\n' >"$OSROOT/usr/local/bin/ollama"
+  printf '#!/usr/bin/env bash\necho 0.40.26\n' >"$rel/bin/ollama"
+  chmod +x "$OSROOT/usr/local/bin/ollama" "$rel/bin/ollama"
+  echo new-libs >"$rel/lib/ollama/libggml"
+  echo old-libs >"$OSROOT/usr/local/lib/ollama/libggml"
+  echo "0.34.4 $(printf 'a%.0s' $(seq 64))" >"$OSROOT/usr/local/lib/ollama/.domovoi-provision"
+  printf '[Service]\nExecStart=/usr/local/bin/ollama serve\n' >"$OSROOT/etc/systemd/system/ollama.service"
+  "$real_tar" -cf "$CASE/release.tar" -C "$rel" bin lib
+  OLLAMA_SHA=$(sha256sum "$CASE/release.tar" | cut -d' ' -f1)
+  printf 'OLLAMA_VERSION=0.40.26\nOLLAMA_SHA256=%s\nOLLAMA_SHA256_ARM64=%s\n' "$OLLAMA_SHA" "$OLLAMA_SHA" >"$CASE/pin.md"
+  OLLAMA_PIN_DOC=$CASE/pin.md
+  cat >"$up/tar" <<SH
+#!/usr/bin/env bash
+args=()
+for a in "\$@"; do [ "\$a" = --zstd ] || args+=("\$a"); done
+exec "$real_tar" "\${args[@]}"
+SH
+  cat >"$up/curl" <<SH
+#!/usr/bin/env bash
+out="" url=""
+while [ \$# -gt 0 ]; do
+  case \$1 in -o) out=\$2; shift ;; http*) url=\$1 ;; esac
+  args+=("\$1"); shift
+done
+case \$url in
+  https://github.com/ollama/*)
+    echo "curl \$url" >>"\$SHIM_STATE/calls.log"
+    [ ! -f "\$SHIM_STATE/ollama-download-fails" ] || exit 18
+    cp "$CASE/release.tar" "\$out"
+    [ ! -f "\$SHIM_STATE/ollama-download-wrong" ] || echo tampered >>"\$out" ;;
+  http://127.0.0.1:11434/api/version)
+    v=\$("$OSROOT/usr/local/bin/ollama" 2>/dev/null) || exit 7
+    if [ -f "\$SHIM_STATE/ollama-new-is-mute" ] && [ "\$v" = 0.40.26 ]; then exit 7; fi
+    echo "{\"version\":\"\$v\"}" ;;
+  *) exec "$real_curl" "\${args[@]}" ;;
+esac
+SH
+  chmod +x "$up"/*
+}
+
+# restart_over_ollama: a plain restart with that box.
+restart_over_ollama() {
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  run_update "$CASE/upbin"
+}
+
+ollama_is_old() {
+  check "the old binary is in place" eq "$("$OSROOT/usr/local/bin/ollama")" 0.34.4
+  check "the old libraries too" file_is "$OSROOT/usr/local/lib/ollama/libggml" old-libs
+  check "the stamp still says 0.34.4" grep -q '^0.34.4 ' "$OSROOT/usr/local/lib/ollama/.domovoi-provision"
+}
+
+case_ollama_release_upgraded() {
+  new_case ollama_release_upgraded
+  ollama_box
+  restart_over_ollama
+  check "status ok" eq "$(field status)" '"ok"'
+  check "step ok" step_is ollama-upgrade ok
+  check "downloads the pinned release" called "curl https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-"
+  check "the new binary" eq "$("$OSROOT/usr/local/bin/ollama")" 0.40.26
+  check "the new libraries" file_is "$OSROOT/usr/local/lib/ollama/libggml" new-libs
+  check "the stamp is the pin" eq "$(cat "$OSROOT/usr/local/lib/ollama/.domovoi-provision")" "0.40.26 $OLLAMA_SHA"
+  check "stopped, then started" again_after "systemctl stop ollama.service" "systemctl start ollama.service"
+  check "nothing left beside it" test ! -e "$OSROOT/usr/local/lib/.domovoi-ollama-upgrade"
+  end_case
+}
+
+case_ollama_release_checksum_mismatch() {
+  new_case ollama_release_checksum_mismatch
+  ollama_box
+  : >"$STATE/ollama-download-wrong"
+  restart_over_ollama
+  check "status ok" eq "$(field status)" '"ok"'
+  check "step warn" step_is ollama-upgrade warn
+  check "says why" grep -q "did not match its checksum" "$RESULT"
+  check "Ollama never stopped" not_called "systemctl stop ollama.service"
+  ollama_is_old
+  end_case
+}
+
+case_ollama_release_download_fails() {
+  new_case ollama_release_download_fails
+  ollama_box
+  : >"$STATE/ollama-download-fails"
+  restart_over_ollama
+  check "step warn" step_is ollama-upgrade warn
+  check "says why" grep -q "did not finish; Ollama 0.34.4 is still running" "$RESULT"
+  check "Ollama never stopped" not_called "systemctl stop ollama.service"
+  ollama_is_old
+  end_case
+}
+
+case_ollama_release_new_one_is_put_back() {
+  new_case ollama_release_new_one_is_put_back
+  ollama_box
+  : >"$STATE/ollama-new-is-mute"
+  restart_over_ollama
+  check "step warn" step_is ollama-upgrade warn
+  check "says it was put back" grep -q "did not answer; Ollama 0.34.4 was put back" "$RESULT"
+  check "started again" again_after "systemctl stop ollama.service" "systemctl start ollama.service"
+  ollama_is_old
+  end_case
+}
+
+case_ollama_release_cut_short_is_undone() {
+  new_case ollama_release_cut_short_is_undone
+  ollama_box
+  local side=$OSROOT/usr/local/lib/.domovoi-ollama-upgrade
+  mkdir -p "$side/old"
+  mv "$OSROOT/usr/local/bin/ollama" "$side/old/ollama"
+  mv "$OSROOT/usr/local/lib/ollama" "$side/old/lib"
+  : >"$side/swapping"
+  # No download is needed to put the old one back.
+  echo never >"$STATE/internet-policy"
+  restart_over_ollama
+  check "restored" step_is ollama-restore ok
+  check "then says the newer one needs internet" step_is ollama-upgrade warn
+  check "no download" not_called "curl https://github.com/ollama/"
+  ollama_is_old
+  end_case
+}
+
+case_ollama_release_not_under_never() {
+  new_case ollama_release_not_under_never
+  ollama_box
+  echo never >"$STATE/internet-policy"
+  restart_over_ollama
+  check "step warn" step_is ollama-upgrade warn
+  check "says internet access is off" grep -q "internet access is turned off" "$RESULT"
+  check "no download" not_called "curl https://github.com/ollama/"
+  ollama_is_old
+  end_case
+}
+
+case_ollama_release_newer_or_current_is_left() {
+  new_case ollama_release_newer_or_current_is_left
+  ollama_box
+  echo "0.41.0 $OLLAMA_SHA" >"$OSROOT/usr/local/lib/ollama/.domovoi-provision"
+  restart_over_ollama
+  check "no step for a newer one" eq "$(grep -c '"name": "ollama-upgrade"' "$RESULT")" 0
+  echo "0.40.26 $OLLAMA_SHA" >"$OSROOT/usr/local/lib/ollama/.domovoi-provision"
+  run_update "$CASE/upbin"
+  check "no step for the pinned one" eq "$(grep -c '"name": "ollama-upgrade"' "$RESULT")" 0
+  check "no download" not_called "curl https://github.com/ollama/"
+  end_case
+}
+
+case_ollama_release_not_domovois_ollama() {
+  new_case ollama_release_not_domovois_ollama
+  ollama_box
+  rm "$OSROOT/usr/local/lib/ollama/.domovoi-provision"
+  restart_over_ollama
+  check "no step" eq "$(grep -c '"name": "ollama-upgrade"' "$RESULT")" 0
+  check "no download" not_called "curl https://github.com/ollama/"
+  end_case
+}
+
+case_ollama_release_detached_under_systemd() {
+  new_case ollama_release_detached_under_systemd
+  ollama_box
+  cat >"$CASE/upbin/systemd-run" <<'SH'
+#!/usr/bin/env bash
+echo "systemd-run $*" >>"$SHIM_STATE/calls.log"
+SH
+  chmod +x "$CASE/upbin/systemd-run"
+  OLLAMA_DETACH=1 restart_over_ollama
+  check "step ok" step_is ollama-upgrade ok
+  check "handed to its own unit" called "systemd-run --no-block --collect --quiet --unit=domovoi-ollama-upgrade /bin/bash"
+  check "the update downloaded nothing" not_called "curl https://github.com/ollama/"
+  end_case
+}
+
+case_ollama_release_from_an_offline_kit_under_never() {
+  new_case ollama_release_from_an_offline_kit_under_never
+  mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
+  echo never >"$STATE/internet-policy"
+  write_linux_lock numpy==2.4.7 setuptools==81.0.0 wheel==0.48.0
+  ollama_box
+  local sha_b kit asset=ollama-linux-amd64.tar.zst
+  case $(uname -m) in aarch64|arm64) asset=ollama-linux-arm64.tar.zst ;; esac
+  sha_b=$(commit_all "B: a new lock, from a kit")
+  kit=$(offline_kit_folder "$sha_b")
+  mkdir -p "$kit/files/ollama"
+  cp "$CASE/release.tar" "$kit/files/ollama/$asset"
+  OFFLINE_KIT_DIR=$kit run_update "$CASE/upbin"
+  check "status ok" eq "$(field status)" '"ok"'
+  check "step ok" step_is ollama-upgrade ok
+  check "no download" not_called "curl https://github.com/ollama/"
+  check "the new binary" eq "$("$OSROOT/usr/local/bin/ollama")" 0.40.26
   end_case
 }
 
