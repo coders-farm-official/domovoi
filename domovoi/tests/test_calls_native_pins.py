@@ -119,10 +119,12 @@ def test_both_apps_fetch_the_same_published_release() -> None:
         return tuple(int(x) for x in v.split("."))
 
     assert key(version.group(1)) >= key(pinned.group(1)), "the apps pin a release newer than the sources"
-    tag = f"domovoi-calls-{pinned.group(1)}"
     package = (REPO / "ios/Vendor/domovoi-calls/Package.swift").read_text(encoding="utf-8")
     assert re.search(r"^let published = true$", package, re.M)
-    assert f'let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/{tag}"' in package
+    # The iPhone may pin the Apple build of the same sources, -apple<N> (native/domovoi-calls/README.md).
+    assert re.search(
+        rf'^let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-calls-{re.escape(pinned.group(1))}(-apple[0-9]+)?"$',
+        package, re.M)
     checksum = re.search(r'^let checksum = "([0-9a-f]{64})"$', package, re.M)
     sums = (REPO / "ios/Vendor/domovoi-calls/SHA256SUMS").read_text(encoding="utf-8").splitlines()
     zip_line = [line.split()[0] for line in sums if line.endswith("  DomovoiCalls.xcframework.zip")]

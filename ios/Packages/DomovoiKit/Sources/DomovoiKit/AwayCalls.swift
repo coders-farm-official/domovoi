@@ -284,7 +284,7 @@ public enum AwayCallListenEvent: Equatable, Sendable {
         case .ringCancel(let id, let reason): return .ringCancel(callID: id, reason: reason)
         case .other("listen_ended"):
             let o = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any]
-            return .listenEnded(reason: o?["reason"] as? String ?? "replaced")
+            return .listenEnded(reason: o?["reason"] as? String ?? "")
         default: return nil
         }
     }
@@ -482,6 +482,7 @@ public enum AwayCallStrings {
         "calls_off": "Calls are turned off in this house.",
         "calls_away_off": "Calls from away are turned off in this house.",
         "room_offline": "That room isn't connected right now.",
+        "target_muted": DropInStrings.mutedRoom,
         "room_no_aec": "That room can't take calls. It needs a microphone that cancels echo.",
         "room_busy": "That room is already in a call.",
         "kids_room": "That's a kids' room. Only its parents or an admin can listen in, at home.",
@@ -503,19 +504,12 @@ public enum AwayCallStrings {
     public static func line(_ err: AwayErr) -> String {
         let said = err.detail.trimmingCharacters(in: .whitespacesAndNewlines)
         if !said.isEmpty { return said }
-        return reasons[err.code] ?? "The call couldn't go through."
+        return reasons[err.code] ?? CallNotices.couldntConnect
     }
 
-    /// An `ended` event's reason, in words (the event carries no `detail`).
+    /// An `ended` event's reason, in words (the event carries no `detail`):
+    /// ``CallNotices/forReason(_:messagePath:)``, which also says what to try.
     public static func ended(_ reason: String) -> String {
-        switch reason {
-        case "ended": return "Call ended."
-        case "damaged": return "The call's connection was damaged."
-        case "declined": return "The room said no."
-        case "no_answer": return "Nobody answered."
-        case "target_busy": return reasons["room_busy"]!
-        case "failed": return "The call couldn't go through."
-        default: return reasons[reason] ?? "Call ended."
-        }
+        CallNotices.forReason(reason, messagePath: false).words
     }
 }

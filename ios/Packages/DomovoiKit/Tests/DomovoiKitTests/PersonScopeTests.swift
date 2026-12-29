@@ -24,6 +24,7 @@ final class PersonScopeTests: XCTestCase {
     }
 
     override func tearDown() {
+        HeldGate.openEverything()
         StubURLProtocol.reset()
         super.tearDown()
     }
@@ -464,16 +465,17 @@ final class PersonScopeTests: XCTestCase {
 
     func testAReadBegunUnderOneIdentityAndAnsweringAfterTheChangeIsDropped() async {
         let container = bareContainer()
-        let first = Shared<Bool>(false)
+        let first = HeldGate()
         let calls = Shared<Int>(0)
+        let lateAnswered = Shared<Int>(0)
         let read = ApiRead<String>(in: container, identity: .person) {
             let call = calls.mutate { n -> Int in n += 1; return n }
             if call == 1 {
-                // A fetch that ignores cancellation and answers late.
-                for _ in 0..<settleYieldLimit {
-                    if first.current { break }
-                    await Task.yield()
-                }
+                // A fetch that ignores cancellation and answers late: held
+                // until the test lets it, not for a budget of turns that
+                // could run out before the identity has changed.
+                try? await first.wait(cancellable: false)
+                lateAnswered.mutate { $0 += 1 }
                 return "alex's"
             }
             return "nobody's"
@@ -485,7 +487,9 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertNil(read.data, "not emptied in the same turn")
         let reread = await awayEventually { read.data == "nobody's" }
         XCTAssertTrue(reread, "a read in use did not ask again under the new identity")
-        first.set(true)
+        first.open()
+        _ = await awayEventually(30) { lateAnswered.current == 1 }
+        XCTAssertEqual(1, lateAnswered.current, "the late answer was given before asserting it landed nowhere")
         for _ in 0..<2000 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(50))
         XCTAssertEqual("nobody's", read.data, "the old identity's late answer was drawn")
@@ -571,6 +575,43 @@ final class PersonScopeTests: XCTestCase {
         shell.refresh()
         XCTAssertTrue(chat.rows.isEmpty, "the last house's chats are drawn under the new one")
         XCTAssertNil(chat.threads.data)
+    }
+
+    func testTheWatchedDeviceIDFollowsASwitchToAHouseWithAnotherID() async {
+        let (shell, _, store, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        let there = shell.container.deviceKeys.startOver(at: otherServer)
+        XCTAssertEqual(deviceID, shell.watchedDeviceID)
+        let before = shell.ownerRevision
+        XCTAssertTrue(store.setServerURL(otherServer))
+        shell.refresh()
+        XCTAssertEqual(there, shell.watchedDeviceID, "the id of the house it was at")
+        XCTAssertGreaterThan(shell.ownerRevision, before, "a screen watching the id was not told")
+    }
+
+    func testTheSameIDAgainDoesNotMoveTheRevision() async {
+        let (shell, _, _, house) = await claimedChat()
+        defer { shell.stop(); house.release(16) }
+        shell.ownersChanged()
+        let seen = shell.ownerRevision
+        shell.ownersChanged()
+        shell.ownersChanged()
+        XCTAssertEqual(seen, shell.ownerRevision)
+    }
+
+    func testAHouseSwitchUnderACoveredScreenIsSeenWhenItReappears() {
+        XCTAssertFalse(DeviceIDWatch.houseMoved(builtAt: nil, now: server), "nothing built yet")
+        XCTAssertFalse(DeviceIDWatch.houseMoved(builtAt: server, now: server))
+        XCTAssertFalse(DeviceIDWatch.houseMoved(builtAt: server, now: server + "/"), "the same address, written another way")
+        XCTAssertTrue(DeviceIDWatch.houseMoved(builtAt: server, now: otherServer))
+    }
+
+    func testTheScreensRebuildDecisionNilNilNilIDIDIDAndIDOther() {
+        XCTAssertFalse(DeviceIDWatch.moved(builtFor: nil, to: nil))
+        XCTAssertTrue(DeviceIDWatch.moved(builtFor: nil, to: "a"))
+        XCTAssertFalse(DeviceIDWatch.moved(builtFor: "a", to: "a"))
+        XCTAssertTrue(DeviceIDWatch.moved(builtFor: "a", to: "b"))
+        XCTAssertTrue(DeviceIDWatch.moved(builtFor: "a", to: nil))
     }
 
     func testForgettingTheActiveServerEmptiesTheChatListAtOnce() async {
@@ -1294,12 +1335,16 @@ final class PersonScopeTests: XCTestCase {
         XCTAssertTrue(PeopleThisPhoneModel(shell: shell).needsAdminToReconnect)
         XCTAssertEqual("device-key-AAAAAAAAAAAA", keys.deviceKey(for: server), "the key went with the state")
         XCTAssertEqual(deviceID, shell.deviceID)
+        XCTAssertEqual(deviceID, shell.watchedDeviceID)
+        let revisionBefore = shell.ownerRevision
 
         shell.startFreshOnThisPhone()
         XCTAssertFalse(shell.needsAdminToReconnect)
         XCTAssertNil(keys.deviceKey(for: server))
         XCTAssertNotNil(keys.startedOverID(for: server))
         XCTAssertNotEqual(deviceID, shell.deviceID, "started fresh under the same id")
+        XCTAssertEqual(shell.deviceID, shell.watchedDeviceID)
+        XCTAssertGreaterThan(shell.ownerRevision, revisionBefore, "a screen watching the id was not told it moved")
         XCTAssertTrue(chat.rows.isEmpty, "the old id's chats are drawn under the new one")
         let registered = await awayEventually { house.seen.contains("POST /api/devices/register") }
         XCTAssertTrue(registered, "no registration for a new key")

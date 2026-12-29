@@ -641,7 +641,18 @@ public final class ShellModel {
     /// this is the address, which is also what Android shows for a server
     /// with no saved name (`AppShell.kt:1013`).
     public var serverLabel: String {
-        ServerCredentials.isBlank(inputs.serverURL) ? "" : ServerCredentials.address(inputs.serverURL)
+        #if DEBUG
+        // Store screenshots only (ios/scripts/store-screenshots.sh): a friendly
+        // name for the stub house, in place of its 127.0.0.1 address. Compiled
+        // out of Release; the argument is read from the launched process.
+        let arguments = ProcessInfo.processInfo.arguments
+        if let at = arguments.firstIndex(of: "-domovoi-server-label"),
+           arguments.index(after: at) < arguments.endIndex,
+           !ServerCredentials.isBlank(inputs.serverURL) {
+            return arguments[arguments.index(after: at)]
+        }
+        #endif
+        return ServerCredentials.isBlank(inputs.serverURL) ? "" : ServerCredentials.address(inputs.serverURL)
     }
 
     /// The connection dialog's server side.
@@ -1207,6 +1218,9 @@ public final class ShellModel {
     /// not a pick they made), their chat pins and the phone's audiobook
     /// places (``PersonLeftovers``). Other servers' are untouched.
     private func forgetTheOwnersLeftovers() {
+        // The phone changed hands ("not me", a claim, the house's word): the
+        // previous person's unsent away messages go, for every saved house.
+        container.awayKept.forgetAll()
         let server = container.store.serverURL
         guard !ServerCredentials.isBlank(server) else { return }
         listeners.forgetPick(for: server)
@@ -1353,7 +1367,8 @@ public final class ShellModel {
         guard !ServerCredentials.isBlank(server) else { return }
         let had = owners.deviceOwner(for: server)
         _ = container.deviceKeys.startOver(at: server)
-        personIdentityMayHaveMoved()
+        // The id moved with no change of server: ``watchedDeviceID`` follows.
+        ownersChanged()
         // A new device id is a new asker at the house: the full refresh, as
         // for a change of owner, and its registration fetches the new key.
         Task { @MainActor [weak self] in
@@ -1412,11 +1427,17 @@ public final class ShellModel {
     /// Raise a toast. It goes away by itself after ``ShellStrings/toastMs``,
     /// on the same injected `tick` the countdown uses, so a test does not
     /// wait on real time.
-    public func showToast(_ text: String) {
+    ///
+    /// - Parameter notice: the server's own notice. It has no timer: it
+    ///   stays until it is tapped (``dismissToast()``) or another toast
+    ///   replaces it, as the dashboard's does. Every other toast is as before.
+    public func showToast(_ text: String, notice: Bool = false) {
         toastGeneration += 1
         let generation = toastGeneration
-        toast = ShellToast(id: generation, text: text)
+        toast = ShellToast(id: generation, text: text, isNotice: notice)
         toastTask?.cancel()
+        toastTask = nil
+        if notice { return }
         toastTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do { try await self.tick(ShellStrings.toastMs) } catch { return }
@@ -1513,6 +1534,7 @@ public final class ShellModel {
             // app, so no callback is missed and `connected` *is* believable.
             // The re-mint earns its cost only against a frozen app.
             let returning = departed
+            container.heldAnnouncements.resume()
             if departed {
                 departed = false
                 // Before `refresh()`, because `connected` is **not to be
@@ -1566,6 +1588,7 @@ public final class ShellModel {
             // real departure.
             if phase == .background, was != .background {
                 departed = true
+                container.heldAnnouncements.pause()
                 container.appBackgrounded()
                 // Listening history waiting in the outbox goes when the app
                 // leaves the screen (`MainActivity.onStop`).
@@ -1788,6 +1811,16 @@ public final class ShellModel {
     /// screen that needs it.
     public var deviceID: String? { deviceSelf?().deviceID }
 
+    /// ``deviceID``, for a view to watch. The id is per house and a fresh start
+    /// changes it with no change of server, and the key store behind it is not
+    /// observable, so this reads ``ownerRevision``, which moves with it
+    /// (``ownersChanged()``). A screen that built a model with the id drops it
+    /// and builds another when this changes.
+    public var watchedDeviceID: String? {
+        _ = ownerRevision
+        return deviceID
+    }
+
     /// The device register's sender, or nil when there is nothing to send.
     ///
     /// **This is the thing I1-C part 2's F9 left a hole for.** It wrote the
@@ -1933,6 +1966,7 @@ public final class ShellModel {
         if let loaded {
             loadedCapabilities = loaded
             capabilitiesFor = asked
+            container.houseFeatures.set(loaded.apiFeatures, for: asked)
             // A home check that ran before the version was known is decided now.
             if loaded.serverVersion != nil { Task { await away.serverVersionArrived() } }
         }
@@ -2043,7 +2077,7 @@ public final class ShellModel {
             // reworded (`StationsStrings`, `PhoneMediaStrings`).
             return nil
         }
-        guard let made = buildPlayer(container, deviceID) else { return nil }
+        guard let made = buildPlayer(container, { [weak self] in self?.deviceID ?? "" }) else { return nil }
         playerBuilds += 1
         heldPlayer = made
         // Told on the next turn, never here: this getter runs inside view
@@ -2068,7 +2102,7 @@ public final class ShellModel {
         // a session for this phone's queue. Only while paired, never in room
         // mode, and only for a shell given the preference (the app's).
         if let autoplay = upNextAutoplay {
-            made.upNext = makeUpNext(for: made, deviceID: deviceID, autoplay: autoplay)
+            made.upNext = makeUpNext(for: made, autoplay: autoplay)
         }
         return made
     }
@@ -2088,7 +2122,9 @@ public final class ShellModel {
 
     /// The phone's Up next over `player`, keyed by the server the app talks
     /// to (`AppContainer.kt`, 4fb53334).
-    private func makeUpNext(for player: PlayerModel, deviceID: String, autoplay: UpNextAutoplayStore) -> PhoneUpNext {
+    private func makeUpNext(for player: PlayerModel, autoplay: UpNextAutoplayStore) -> PhoneUpNext {
+        // Read live: the id is per house (see ``deviceID``), and a switch changes it.
+        let deviceID: @MainActor () -> String = { [weak self] in self?.deviceID ?? "" }
         let store = container.store
         let lock = container.lock
         let client = container.client
@@ -2098,7 +2134,7 @@ public final class ShellModel {
         let env = PhoneUpNextEnv(
             server: { ServerCredentials.normalize(store.serverURL) },
             paired: { [weak self] in (self?.isPaired ?? false) && !lock.roomModeActive },
-            deviceID: { deviceID },
+            deviceID: deviceID,
             autoplayChoice: { autoplay.choice },
             autoplayDefault: { server in defaults.autoplayDefault(for: server) },
             readAutoplayDefault: { server in
@@ -2122,7 +2158,7 @@ public final class ShellModel {
                 }
             }
         )
-        return PhoneUpNext(api: HttpUpNextApi(client: client, deviceID: { deviceID }), host: player, env: env)
+        return PhoneUpNext(api: HttpUpNextApi(client: client, deviceID: deviceID), host: player, env: env)
     }
 
     /// Whether a player exists **without building one**.
@@ -2199,7 +2235,7 @@ public final class ShellModel {
     public var listenAlong: ListenAlongModel? {
         if let heldListenAlong { return heldListenAlong }
         guard let deviceID, !ServerCredentials.isBlank(deviceID),
-              let made = buildListenAlong(container, deviceID) else { return nil }
+              let made = buildListenAlong(container, { [weak self] in self?.deviceID ?? "" }) else { return nil }
         heldListenAlong = made
         // The rule with the phone's own player (``ListenAlongModel``):
         // joining pauses it, and it hands the lock screen back on leave.
@@ -2211,12 +2247,18 @@ public final class ShellModel {
 
     @ObservationIgnored private var heldListenAlong: ListenAlongModel?
 
+    /// The phone's one lyrics reader and one set of timing nudges, shared by
+    /// Music and the listening-along bar (1.6.2): two nudge stores would each
+    /// write their own copy of the map over the other's.
+    @ObservationIgnored public private(set) lazy var lyricsStore = MusicLyricsStore(container: container)
+    @ObservationIgnored public private(set) lazy var lyricsNudges = MusicLyricsNudgeStore()
+
     /// How listening along is built; a test passes its own.
     @ObservationIgnored public var buildListenAlong: ShellListenAlongBuilder = ShellModel.systemListenAlong
 
     /// The real one: `AVPlayer` with a short buffer, the `.playback` session
     /// and the app's one lock-screen publisher. Nil on any platform but iOS.
-    public static func systemListenAlong(_ container: AppContainer, _ deviceID: String) -> ListenAlongModel? {
+    public static func systemListenAlong(_ container: AppContainer, _ deviceID: @escaping @MainActor () -> String) -> ListenAlongModel? {
         #if os(iOS)
         return ListenAlongModel(
             client: container.client,
@@ -2284,7 +2326,8 @@ public final class ShellModel {
             owner: owners.deviceOwner(for: server),
             shared: owners.sharedScreen(for: server),
             keyHeld: owners.holdsClaimKey(for: server),
-            listener: listeners.personID
+            listener: listeners.personID,
+            deviceID: deviceID
         )
         if seen != ownerSeen {
             ownerSeen = seen
@@ -2419,6 +2462,7 @@ public final class ShellModel {
         let shared: Bool?
         let keyHeld: Bool
         let listener: String?
+        let deviceID: String?
     }
 
     @ObservationIgnored private var ownerSeen: OwnerSeen?

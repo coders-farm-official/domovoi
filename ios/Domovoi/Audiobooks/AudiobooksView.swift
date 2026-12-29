@@ -74,6 +74,9 @@ struct AudiobooksView: View {
     let model: ShellModel
 
     @State private var books: AudiobooksModel?
+    /// The device id the models below were built for (``ShellModel/watchedDeviceID``): the id is per
+    /// house, and a fresh start gives a new one, so a model built under the old one is dropped.
+    @State private var devicesBuiltFor: String?
 
     /// The book whose page is open, or nil for the library.
     ///
@@ -152,7 +155,17 @@ struct AudiobooksView: View {
                 )
             }
         }
-        .task {
+        .task(id: model.watchedDeviceID) {
+            if DeviceIDWatch.moved(builtFor: devicesBuiltFor, to: model.deviceID) {
+                // Another id: the old model's places and remotes were made
+                // with the old one. Its open page goes with it, as for a
+                // change of house.
+                books?.stop()
+                books = nil
+                openBook = nil
+                page = nil
+                devicesBuiltFor = model.deviceID
+            }
             // Built here and not in `init`, for ``HomeView``'s reason: the
             // model needs the container and a `@State` initialiser runs
             // before the view has one.

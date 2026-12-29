@@ -187,14 +187,14 @@ final class MusicGenresTests: XCTestCase {
     // MARK: - the player's panel tabs (`PlayerSheetTabsTest.kt`)
 
     private func tab(
-        here: MusicPlayerPanelTab? = nil,
+        shown: MusicPlayerPanelTab? = nil,
         picked: MusicPlayerPanelTab? = nil,
         lyricsTab: Bool = true,
         found: Bool = false,
         loading: Bool = false
     ) -> MusicPlayerPanelTab {
         MusicPlayerPanel.choose(
-            here: here, picked: picked, lyricsTab: lyricsTab, lyricsFound: found, lyricsLoading: loading
+            shown: shown, picked: picked, lyricsTab: lyricsTab, lyricsFound: found, lyricsLoading: loading
         )
     }
 
@@ -220,10 +220,15 @@ final class MusicGenresTests: XCTestCase {
         XCTAssertEqual(.queue, tab(picked: .lyrics, lyricsTab: false))
     }
 
-    func testATabPickedForThisSongStaysEvenLyricsWithNone() {
-        XCTAssertEqual(.lyrics, tab(here: .lyrics, found: false))
-        XCTAssertEqual(.queue, tab(here: .queue, picked: .hide, found: true))
-        XCTAssertEqual(.queue, tab(here: .lyrics, lyricsTab: false))
+    func testTheTabTheOpenPlayerSettledOnStaysEvenLyricsWithNone() {
+        XCTAssertEqual(.lyrics, tab(shown: .lyrics, found: false))
+        XCTAssertEqual(.queue, tab(shown: .queue, picked: .hide, found: true))
+        XCTAssertEqual(.lyrics, tab(shown: .lyrics, found: false, loading: true))
+    }
+
+    func testASongThatCannotHaveLyricsShowsTheQueueWithoutForgettingLyrics() {
+        XCTAssertEqual(.queue, tab(shown: .lyrics, lyricsTab: false))
+        XCTAssertEqual(.hide, tab(shown: .hide, lyricsTab: false))
     }
 
     func testTheTabsOffered() {
@@ -238,16 +243,6 @@ final class MusicGenresTests: XCTestCase {
         XCTAssertFalse(MusicPlayerPanel.lyricsFound(.looking))
         XCTAssertFalse(MusicPlayerPanel.lyricsFound(.noLyrics))
         XCTAssertFalse(MusicPlayerPanel.lyricsFound(nil))
-    }
-
-    /// While casting, the room's track keys the pick, so a new song in the
-    /// room is a new song even though the phone's own entry has not moved.
-    func testTheSongAPickBelongsToFollowsTheRoomWhileCasting() {
-        XCTAssertEqual("lib-7", MusicPlayerPanel.songKey(castingTo: nil, lyricsTrackID: 7, currentUID: "lib-7"))
-        XCTAssertNotEqual(
-            MusicPlayerPanel.songKey(castingTo: "parlour", lyricsTrackID: 7, currentUID: "lib-1"),
-            MusicPlayerPanel.songKey(castingTo: "parlour", lyricsTrackID: 8, currentUID: "lib-1")
-        )
     }
 
     // MARK: - the models, against a house

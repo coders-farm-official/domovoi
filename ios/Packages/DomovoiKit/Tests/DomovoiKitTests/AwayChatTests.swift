@@ -519,3 +519,51 @@ final class AwayModelTests: XCTestCase {
         XCTAssertNil(keys.enrolment)
     }
 }
+
+
+/// The real client tells a send's `writing` hook right before the request goes
+/// out on a connection, and not when the house couldn't be reached.
+final class AwayWritingHookTests: XCTestCase {
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _set = false
+        private var _seenAtRequest: Bool?
+        var isSet: Bool { lock.withLock { _set } }
+        func set() { lock.withLock { _set = true } }
+        var seenAtRequest: Bool? { lock.withLock { _seenAtRequest } }
+        func requestArrived() { lock.withLock { _seenAtRequest = _set } }
+    }
+
+    func testTheHookRunsBeforeTheHouseGetsTheRequest() async throws {
+        let flag = Flag()
+        let house = FakeAwayHouse { m in
+            if m.json["text"] != nil { flag.requestArrived() }
+            return [(.resp, m.req, #"{"chat_id":12,"message_id":345}"#, false)]
+        }
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: FakeAwayTransport(house: house),
+                                  version: "1.5.0", handshakeTimeout: 5)
+        let client = AwayChatClient(session: session)
+        _ = try await client.send(chatID: nil, clientID: AwayRequest.newClientID(), text: "hi", picture: nil,
+                                  writing: { flag.set() })
+        XCTAssertTrue(flag.isSet)
+        XCTAssertEqual(flag.seenAtRequest, true, "the mark was made before the house saw the request")
+        await session.stop()
+    }
+
+    func testTheHookDoesNotRunWhenTheHouseCantBeReached() async {
+        let flag = Flag()
+        let house = FakeAwayHouse { m in [(.resp, m.req, #"{"chat_id":12,"message_id":345}"#, false)] }
+        let transport = FakeAwayTransport(house: house)
+        transport.failOpens = 1
+        let session = AwaySession(enrolment: await fakeEnrolment(house: house), transport: transport,
+                                  version: "1.5.0", handshakeTimeout: 5)
+        let client = AwayChatClient(session: session)
+        do {
+            _ = try await client.send(chatID: nil, clientID: AwayRequest.newClientID(), text: "hi", picture: nil,
+                                      writing: { flag.set() })
+            XCTFail("reached a house that wasn't there")
+        } catch {}
+        XCTAssertFalse(flag.isSet, "nothing was written to a house that couldn't be reached")
+        await session.stop()
+    }
+}

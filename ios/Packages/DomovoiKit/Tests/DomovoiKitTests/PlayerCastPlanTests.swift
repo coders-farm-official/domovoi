@@ -108,8 +108,8 @@ final class PlayerCastPlanTests: XCTestCase {
             PlayerCastPlanner.followRoom(queue: library, index: 0, roomTitle: "A Song Not Here"), 0
         )
         XCTAssertEqual(
-            PlayerCastPlanner.followRoom(queue: library, index: 2, roomTitle: "Transmission"), 2,
-            "at or AFTER the index: a title behind the play head is not gone back for"
+            PlayerCastPlanner.followRoom(queue: library, index: 2, roomTitle: "Transmission"), 0,
+            "at or after the index first, then earlier rows: the room went back (Previous)"
         )
     }
 

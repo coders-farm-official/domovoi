@@ -394,8 +394,28 @@ public enum PhotosOrganizeRules {
     public static func monthParam(_ m: PhotoMonth) -> String { String(format: "%04d-%02d", m.year, m.month) }
 
     /// The Timeline: photos only, so no `kind=`.
-    public static func timelinePath(month: PhotoMonth?) -> String {
-        "/api/photos/timeline" + query([("month", month.map(monthParam))])
+    ///
+    /// `sort=oldest` only for the oldest first, as the dashboard asks
+    /// (newest is the server's own default).
+    public static func timelinePath(month: PhotoMonth?, sort: PhotosSort = .newest) -> String {
+        "/api/photos/timeline" + query([("month", month.map(monthParam)), ("sort", sort == .oldest ? "oldest" : nil)])
+    }
+
+    /// The Timeline asked for an order no house has. One that takes `sort`
+    /// refuses it (a 422); an older one (1.5.0 to 1.6.1) ignores a query it
+    /// does not know and answers (a page of one).
+    public static let sortProbePath = "/api/photos/timeline?limit=1&sort=probe"
+
+    /// What the probe's answer says: only a refusal of the value means the
+    /// house takes `sort`; an answer, or no such page, means it does not. No
+    /// status (no reply), or any other (a refusal of who is asking, a server
+    /// error), settles nothing.
+    public static func sortSupport(afterStatus status: Int?) -> PhotosSortSupport {
+        switch status {
+        case 422?: return .supported
+        case 200?, 404?: return .absent
+        default: return .unknown
+        }
     }
 
     public static let monthsPath = "/api/photos/months"

@@ -120,7 +120,7 @@ public enum KidsListenStrings {
         case "admin_signed_out":
             return "Your admin sign-in on this phone has ended. Sign in as admin again to listen in here."
         case "unauthorized", "setup_required", "target_offline", "target_no_aec", "target_busy",
-             "initiator_busy", "disabled":
+             "initiator_busy", "disabled", "target_muted":
             // "As for drop-in".
             return DropInStrings.refusal(code)
         default:

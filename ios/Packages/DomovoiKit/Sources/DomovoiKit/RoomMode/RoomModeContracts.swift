@@ -152,6 +152,11 @@ public struct RoomStatus: Equatable, Sendable {
     public var listenIn: Bool
     /// Who listens (`dropin_start`'s `listener`); nil: someone.
     public var listener: String?
+    /// A wake was heard while a call is opening, on a house that does not
+    /// list `hang_up_while_opening` (so the wake was ignored): the screen
+    /// says the call is still connecting, with no sound. Clears when the call
+    /// opens or ends.
+    public var callStillConnecting: Bool
 
     public init(
         link: RoomLink = .connecting,
@@ -167,7 +172,8 @@ public struct RoomStatus: Equatable, Sendable {
         stoppedByIOS: RoomMicStop? = nil,
         place: RoomPlace? = nil,
         listenIn: Bool = false,
-        listener: String? = nil
+        listener: String? = nil,
+        callStillConnecting: Bool = false
     ) {
         self.link = link
         self.phase = phase
@@ -183,6 +189,7 @@ public struct RoomStatus: Equatable, Sendable {
         self.place = place
         self.listenIn = listenIn
         self.listener = listener
+        self.callStillConnecting = callStillConnecting
     }
 }
 

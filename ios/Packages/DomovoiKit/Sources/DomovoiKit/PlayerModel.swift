@@ -94,7 +94,7 @@ import UIKit
 ///
 /// Returns nil for a platform with no engine; see
 /// ``ShellModel/systemPlayer(_:_:)``.
-public typealias ShellPlayerBuilder = @MainActor (AppContainer, String) -> PlayerModel?
+public typealias ShellPlayerBuilder = @MainActor (AppContainer, @escaping @MainActor () -> String) -> PlayerModel?
 
 extension ShellModel {
 
@@ -108,7 +108,7 @@ extension ShellModel {
     /// One player serves songs and books alike, and a book is the case that
     /// flag was written for; the engine reads it per `setRate`, so a song
     /// played at 1.0 is unaffected either way.
-    public static func systemPlayer(_ container: AppContainer, _ deviceID: String) -> PlayerModel? {
+    public static func systemPlayer(_ container: AppContainer, _ deviceID: @escaping @MainActor () -> String) -> PlayerModel? {
         #if os(iOS)
         return PlayerModel(
             client: container.client,
@@ -177,7 +177,17 @@ public final class PlayerModel {
 
     public private(set) var queue: [PlayerItem] = []
     public private(set) var index = 0
-    public private(set) var isPlaying = false
+    /// Whether sound is coming out of the phone. What the listens, the lyrics
+    /// and the saved places follow; a button follows ``showsPause``, which is
+    /// also true while a song is loading.
+    public private(set) var isPlaying = false {
+        didSet { syncShowsPause() }
+    }
+    /// What a play/pause button shows: Pause while the phone plays **or is
+    /// about to**, including the second or two a skipped-to song takes to load
+    /// — when ``isPlaying`` is false, because no sound is coming out yet.
+    /// Following ``isPlaying`` flashed Play on every Next (2026-12-24).
+    public private(set) var showsPause = false
     /// Seconds into the current item. For a folder book this is the position
     /// from the **book's** start when the timeline is whole
     /// (``PlayerBookTimeline``), and the part's own otherwise.
@@ -188,6 +198,10 @@ public final class PlayerModel {
     /// The room's last reading, with the phone's clock on it. Nil on this
     /// phone, and nil for a room that has not answered yet.
     public private(set) var roomReading: PlayerRoomReading?
+
+    /// Which room readings may be shown (``RoomReadOrder``): one asked for
+    /// before a newer one was shown, or before a press, is dropped.
+    private var readOrder = RoomReadOrder()
     public private(set) var sleepRemainingSec: Int?
     /// The last refusal, in the person's words. Taken by the screen, as
     /// ``MusicQueueModel/toast`` is.
@@ -249,7 +263,12 @@ public final class PlayerModel {
     // MARK: - what it was built from
 
     private let client: DomovoiClient
-    private let deviceID: String
+    /// This phone's device id at the house it is at now: per server, so read
+    /// at each request and never held (see ``ShellModel/deviceID``). A request
+    /// takes it **before** its round trip, so an operation that started under
+    /// one id is sent under it, and one that finished after a house switch is
+    /// dropped by ``sameServer(_:)`` rather than sent under the new house's id.
+    private let deviceID: @MainActor () -> String
     private let engine: any PlayerAudioEngine
     private let session: any PlayerAudioSessionControl
     private let nowPlaying: any PlayerNowPlayingPublisher
@@ -296,6 +315,13 @@ public final class PlayerModel {
         return engine.durationSec
     }
 
+    /// Whether the engine's current source is the model's current item (nil
+    /// from the engine: nothing loaded, which has no other song's time).
+    private var engineIsOnCurrentItem: Bool {
+        guard let at = engine.currentIndex else { return true }
+        return at == index - engineBase
+    }
+
     /// Which part of a folder book the engine is on.
     private var partIndex = 0
 
@@ -323,7 +349,7 @@ public final class PlayerModel {
 
     public init(
         client: DomovoiClient,
-        deviceID: String,
+        deviceID: @escaping @MainActor () -> String,
         engine: any PlayerAudioEngine,
         session: any PlayerAudioSessionControl,
         nowPlaying: any PlayerNowPlayingPublisher,
@@ -336,6 +362,19 @@ public final class PlayerModel {
         self.nowPlaying = nowPlaying
         self.clock = clock
         wire()
+    }
+
+    /// A fixed id (tests, and anything that has one for good).
+    public convenience init(
+        client: DomovoiClient,
+        deviceID: String,
+        engine: any PlayerAudioEngine,
+        session: any PlayerAudioSessionControl,
+        nowPlaying: any PlayerNowPlayingPublisher,
+        clock: any PlayerClock = PlayerSystemClock()
+    ) {
+        self.init(client: client, deviceID: { deviceID }, engine: engine, session: session,
+                  nowPlaying: nowPlaying, clock: clock)
     }
 
     deinit {
@@ -559,6 +598,7 @@ public final class PlayerModel {
         queue = window.items
         index = window.index
         partIndex = 0
+        placeKnown = true // started at the place it was left at
         if let newSpeed { speed = newSpeed }
         activateSession()
         rebuildEngine(offsetSec: resumeSec)
@@ -605,6 +645,7 @@ public final class PlayerModel {
         if i != index { listens?.skip() }
         index = i
         partIndex = 0
+        placeKnown = false
         activateSession()
         rebuildEngine(offsetSec: 0)
         engine.setRate(speed)
@@ -624,7 +665,8 @@ public final class PlayerModel {
         if i < index { index -= 1 }
         if index >= queue.count { index = max(queue.count - 1, 0) }
         if wasCurrent { partIndex = 0 }
-        rebuildEngine(offsetSec: wasCurrent ? 0 : engine.currentTimeSec, keepPlaying: isPlaying)
+        if wasCurrent { placeKnown = false }
+        rebuildEngine(offsetSec: wasCurrent ? 0 : engine.currentTimeSec, keepPlaying: true)
         refreshNowPlaying()
         // An Up next pick taken out: the session hears it (best-effort).
         if gone.queueOrigin == .auto { upNext?.removed(gone) }
@@ -649,7 +691,7 @@ public final class PlayerModel {
             if to <= index { index += 1 }
             index = min(max(index, 0), max(queue.count - 1, 0))
         }
-        rebuildEngine(offsetSec: engine.currentTimeSec, keepPlaying: isPlaying)
+        rebuildEngine(offsetSec: engine.currentTimeSec, keepPlaying: true)
         refreshNowPlaying()
         upNext?.check()
     }
@@ -692,7 +734,7 @@ public final class PlayerModel {
             roomAction(roomReading?.isPlaying == true ? "pause" : "resume", room)
             return
         }
-        if isPlaying { pause() } else { resume() }
+        if showsPause { pause() } else { resume() }
     }
 
     public func resume() {
@@ -799,6 +841,7 @@ public final class PlayerModel {
     public func seek(to sec: Double) {
         guard !target.isCasting, let item = current, item.seekable else { return }
         let want = max(sec, 0)
+        placeKnown = true // the person put it here
         guard item.parts.count > 1 else {
             engine.seek(toSec: want)
             positionSec = want
@@ -820,7 +863,7 @@ public final class PlayerModel {
             engine.seek(toSec: landing.within)
         } else {
             partIndex = landing.index
-            rebuildEngine(offsetSec: landing.within, keepPlaying: isPlaying)
+            rebuildEngine(offsetSec: landing.within, keepPlaying: true)
         }
         positionSec = want
         refreshNowPlaying()
@@ -897,6 +940,9 @@ public final class PlayerModel {
     /// One turn of the 500 ms ticker.
     func tickForTests() { tick() }
 
+    /// Whether a position save is in flight (set only past the server and id guards).
+    var isSavingForTests: Bool { saving }
+
     /// The current source reached its end.
     func itemFinishedForTests() { itemFinished() }
 
@@ -923,7 +969,11 @@ public final class PlayerModel {
     /// The one call that stands in for `AVQueuePlayer`'s missing move, jump and
     /// previous (MAP §4.2). A folder book hands it the book's **parts** from
     /// ``partIndex`` on instead, so the engine never knows a book is one thing.
-    private func rebuildEngine(offsetSec: Double, keepPlaying: Bool = true) {
+    private func rebuildEngine(
+        offsetSec: Double,
+        keepPlaying: Bool = true,
+        playsOnlyIfModelIsPlaying: Bool = false
+    ) {
         guard let item = current else {
             engine.removeAll()
             return
@@ -932,6 +982,14 @@ public final class PlayerModel {
         // mixes songs with speech, so it is set on every rebuild rather than
         // once for the engine's life (``PlayerAudioEngine/spokenAudio``).
         engine.spokenAudio = item.isSpoken
+        // Read before the sources are replaced: a song still loading is not
+        // `isPlaying` yet, but it is wanted, and a skip in a skip must not
+        // turn that into a pause.
+        // `playsOnlyIfModelIsPlaying` is the proof task's rule: the engine's
+        // own word is not asked, because a real `AVQueuePlayer` can keep a
+        // non-zero rate after `removeAllItems` and would read as wanting to
+        // play on a restore the person left paused.
+        let wantsPlay = playsOnlyIfModelIsPlaying ? isPlaying : (isPlaying || engine.wantsToPlay)
         let urls: [URL]
         if item.parts.count > 1 {
             urls = item.parts[min(partIndex, item.parts.count - 1)...]
@@ -942,18 +1000,33 @@ public final class PlayerModel {
         engine.setItems(urls, startingAt: 0, offsetSec: offsetSec)
         engineBase = index
         engine.setRate(speed)
-        if keepPlaying && isPlaying { engine.play() }
+        if keepPlaying && wantsPlay { engine.play() }
         updatePosition()
+        syncShowsPause()
+        proofThenRebuild(offsetSec: offsetSec)
     }
+
+    private func syncShowsPause() {
+        let now = isPlaying || (!target.isCasting && engine.wantsToPlay)
+        if showsPause != now { showsPause = now }
+    }
+
+    /// Whether the position says where the person is in the current item. False
+    /// from the moment a skip moves to another item until sound starts (or the
+    /// person moves the position): a pause, a backgrounding or a close then
+    /// would save 0 over the place a podcast or a book had been left at.
+    private var placeKnown = true
 
     /// A server-relative path resolves against the active server; a phone
     /// song's own URL passes through (`PlayerController.kt:266`).
     ///
-    /// **No token in it.** Every audio route this reads is open on the server,
-    /// so `VideoStream.swift`'s query-string token is not repeated — see
-    /// ``AVQueueAudioEngine``.
+    /// **A token only where the gate asks for one.** The three audio routes
+    /// carry `?device_token=` when the phone has a token for the active server
+    /// and none otherwise (``AudioStream``, which says why this repeats
+    /// `VideoStream.swift`'s query-string token after all). Every other path
+    /// is the bare address.
     private func resolve(_ pathOrURI: String) -> URL? {
-        pathOrURI.hasPrefix("/") ? URL(string: client.absolute(pathOrURI)) : URL(string: pathOrURI)
+        AudioStream.url(for: pathOrURI, client: client)
     }
 
     /// Recover from a stopped engine with a queue still loaded
@@ -979,11 +1052,70 @@ public final class PlayerModel {
         refreshNowPlaying()
     }
 
+    /// A cold identity gate (nothing proved on this network yet, or the
+    /// proof ran out) leaves an audio address with **no token**
+    /// (``AudioStream``), which a house behind its own proxy answers with a
+    /// 401 and the player with silence. Every move that hands the engine its
+    /// sources ends in ``rebuildEngine(offsetSec:keepPlaying:)``, and that
+    /// calls this once, so a play, a skip, a part advance and a seek all take
+    /// the proof the same way.
+    ///
+    /// It acts only when the phone is paired, the current item has a gated
+    /// address and the gate says "not proved" (a warm gate costs nothing).
+    /// It takes the proof (``DomovoiClient/prepareIdentity(forAddress:wsUpgrade:)``
+    /// has its own time bound), and then hands the engine the same sources
+    /// again **only if the bare item is not doing fine**: failed, or still
+    /// not ready. A house that is not behind a proxy plays the bare address,
+    /// and a rebuild would re-buffer it; the next natural rebuild picks the
+    /// token up.
+    ///
+    /// The rebuild is at `offsetSec`, the place the caller meant, not at the
+    /// engine's clock: an item that failed or has not loaded reports 0, and
+    /// a resumed book or podcast must not start over (nor save 0). Whether it
+    /// plays is the **live** `isPlaying` after the wait (alone: see
+    /// `playsOnlyIfModelIsPlaying`; `playNow` and `resumeLocal` set it before
+    /// this fires), not what the caller passed: a
+    /// `resumeLocal` rebuilds with `keepPlaying: false` and plays afterwards,
+    /// and a pause in the meantime stays a pause. A rebuild by anyone else
+    /// cancels this one.
+    private func proofThenRebuild(offsetSec: Double) {
+        proofRebuild?.cancel()
+        proofRebuild = nil
+        guard let item = current, client.deviceToken != nil else { return }
+        let paths = item.parts.count > 1 ? item.parts.map(\.src) : [item.src]
+        guard paths.contains(where: { AudioStream.needsProof($0, client: client) }) else { return }
+        let stamp = (item.uid, index, partIndex, playHereGen)
+        let address = client.baseURL
+        let house = self.client
+        // Weak across the await: the wait must not keep a model (and what it
+        // holds) alive past the screen that owns it.
+        proofRebuild = Task { [weak self] in
+            await house.prepareIdentity(forAddress: address, wsUpgrade: false)
+            guard let self, !Task.isCancelled,
+                  let now = self.current,
+                  (now.uid, self.index, self.partIndex, self.playHereGen) == stamp,
+                  paths.contains(where: { AudioStream.hasToken($0, client: self.client) })
+            else { return }
+            switch self.engine.status {
+            case .idle, .failed: break
+            case .readyToPlay, .playing: return
+            }
+            self.rebuildEngine(offsetSec: offsetSec, keepPlaying: true, playsOnlyIfModelIsPlaying: true)
+        }
+    }
+
+    /// The proof-then-rebuild task, for a case that has to wait for it.
+    func settleProofForTests() async { await proofRebuild?.value }
+
+    /// The task that takes the server's proof after a rebuild that found none.
+    private var proofRebuild: Task<Void, Never>?
+
     private func advanceItem() {
         guard index < queue.count - 1 else { return }
         index += 1
         partIndex = 0
-        rebuildEngine(offsetSec: 0, keepPlaying: isPlaying)
+        placeKnown = false
+        rebuildEngine(offsetSec: 0, keepPlaying: true)
         refreshNowPlaying()
         upNext?.check()
     }
@@ -992,7 +1124,8 @@ public final class PlayerModel {
         guard index > 0 else { seek(to: 0); return }
         index -= 1
         partIndex = 0
-        rebuildEngine(offsetSec: 0, keepPlaying: isPlaying)
+        placeKnown = false
+        rebuildEngine(offsetSec: 0, keepPlaying: true)
         refreshNowPlaying()
         upNext?.check()
     }
@@ -1023,7 +1156,7 @@ public final class PlayerModel {
         let wasNarrowed = (current?.parts.count ?? 0) > 1
         if let item = current, item.parts.count > 1, partIndex < item.parts.count - 1 {
             partIndex += 1
-            rebuildEngine(offsetSec: 0, keepPlaying: isPlaying)
+            rebuildEngine(offsetSec: 0, keepPlaying: true)
             refreshNowPlaying()
             return
         }
@@ -1031,11 +1164,12 @@ public final class PlayerModel {
         if index < queue.count - 1 {
             index += 1
             partIndex = 0
+            placeKnown = false
             // Conditional: in the plain case `AVQueuePlayer` has already
             // advanced itself, and an unconditional rebuild would restart the
             // new item from zero.
             if wasNarrowed {
-                rebuildEngine(offsetSec: 0, keepPlaying: isPlaying)
+                rebuildEngine(offsetSec: 0, keepPlaying: true)
             } else {
                 updatePosition()
             }
@@ -1052,9 +1186,16 @@ public final class PlayerModel {
     /// The 500 ms ticker's job (`PlayerController.kt:218-237`): the position,
     /// the duration, the ten-second position save, and the lock screen.
     private func tick() {
-        updatePosition()
+        // `AVQueuePlayer` moves to the next source by itself, and the model
+        // hears of it a moment later (``itemFinished()``). In that moment the
+        // engine's time and length are the NEXT song's: drawn under this
+        // song's title they are the wrong time under the right name.
+        if engineIsOnCurrentItem { updatePosition() }
         isPlaying = engine.status == .playing
+        syncShowsPause()
         if isPlaying {
+            // Sound has started: the position is the song's own from here.
+            placeKnown = true
             tenSecondCounter += 1
             if tenSecondCounter >= 20 {
                 tenSecondCounter = 0
@@ -1139,7 +1280,12 @@ public final class PlayerModel {
         }
         let info: PlayerNowPlayingInfo
         if let room = target.roomID {
-            info = .room(room, reading: roomReading, item: item, isPlaying: roomReading?.isPlaying == true)
+            let reading = roomReading.flatMap { $0.roomID == room ? $0 : nil }
+            info = .room(
+                room, reading: reading,
+                coverPath: PlayerCastPlanner.roomCoverPath(queue: queue, reading: reading),
+                isPlaying: reading?.isPlaying == true
+            )
         } else {
             info = .local(
                 item: item, positionSec: positionSec, durationSec: durationSec,
@@ -1246,8 +1392,14 @@ public final class PlayerModel {
             return await store.open(item, server: item.origin ?? activeServer)
         }
         guard let path = PlayerServerPositions.path(for: item) else { return .start }
+        // The id, like the server, is taken before the round trip.
+        // And nothing goes out in the gap between the store's move and the
+        // shell's refresh: the path is the old house's.
+        guard !liveServerMoved else { return .start }
+        let who = deviceID()
+        guard !ServerCredentials.isBlank(who) else { return .start }
         let wantedServer = activeServer
-        let query = PlayerServerPositions.readQuery(deviceID: deviceID, personID: listenerPersonID)
+        let query = PlayerServerPositions.readQuery(deviceID: who, personID: listenerPersonID)
         let read: PlayerPositionRead
         do {
             read = try await client.get(path + query, as: PlayerPositionRead.self)
@@ -1264,6 +1416,9 @@ public final class PlayerModel {
     /// pause, on a speed change and on `clear()` (`PlayerController.kt:605`).
     private func flushSpokenPosition() {
         guard let item = current, item.isSpoken else { return }
+        // An item just skipped to, with nothing played of it yet, has no place
+        // of its own to keep: saving 0 would wipe the one it was left at.
+        guard placeKnown else { return }
         if let store = positions, store.owns(item) {
             let server = item.origin ?? activeServer
             let pos = positionSec
@@ -1278,9 +1433,14 @@ public final class PlayerModel {
         // still running", and a check that always answered no would be a
         // throttle in name only.
         guard !saving else { return }
+        // This house's id for this phone, now: a blank one (a shell with none)
+        // saves nothing rather than a row of nobody's.
+        guard !liveServerMoved else { return }
+        let who = deviceID()
+        guard !ServerCredentials.isBlank(who) else { return }
         saving = true
         let body = PlayerServerPositions.saveBody(
-            deviceID: deviceID, personID: listenerPersonID, positionSec: positionSec, speed: speed
+            deviceID: who, personID: listenerPersonID, positionSec: positionSec, speed: speed
         )
         // The server this is for is captured **now**: a save that lands after
         // the shell moved house must not be sent to the new one.
@@ -1302,7 +1462,22 @@ public final class PlayerModel {
 
     // MARK: - which server the queue belongs to
 
+    /// The address the app talked to when ``activeServer`` was last set.
+    private var activeBase: String?
+
+    /// Whether the live store has moved house since ``activeServer`` was set.
+    /// It only follows at the shell's `refresh()`, and the client reads the
+    /// live store, so a save or an up-next call started in between would carry
+    /// the old house's item path to the new one under its id: nothing is the
+    /// same server until the shell has said so (as
+    /// ``ListenAlongModel``'s `serverMoved`).
+    private var liveServerMoved: Bool {
+        guard let activeBase else { return false }
+        return ServerCredentials.normalize(client.baseURL) != ServerCredentials.normalize(activeBase)
+    }
+
     private func sameServer(_ captured: PlayerServerScope?) -> Bool {
+        guard !liveServerMoved else { return false }
         switch (captured, activeServer) {
         case (nil, nil): return true
         case (let a?, let b?): return a.isSameServer(as: b)
@@ -1328,6 +1503,7 @@ public final class PlayerModel {
     public func serverChanged(to: PlayerServerScope) {
         let before = activeServer
         activeServer = to
+        activeBase = client.baseURL
         if let queued = queueServer, queued.isSameServer(as: to) {
             queueServer = queued.merge(to)
             return
@@ -1397,6 +1573,15 @@ public final class PlayerModel {
             // for the plugin rule — anything but a station): it plays on.
             queue = plan.kept
             index = plan.keptIndex
+            // The engine still holds the removed entries behind it, with the
+            // old house's `device_token` in their addresses (``AudioStream``):
+            // they would play when this one ends. Hand it what is left. A
+            // rebuild, not a trim of the queued items: the protocol has no
+            // removal, and the model's `engineBase` / the engine's own
+            // `currentIndex` are worked out from the sources the engine was
+            // last handed, so removing some behind its back would leave the
+            // two out of step. The cost is one re-buffer of the playing item.
+            rebuildEngine(offsetSec: engine.currentTimeSec, keepPlaying: true)
         }
         refreshNowPlaying()
     }
@@ -1480,7 +1665,8 @@ public final class PlayerModel {
     private func castToRoom(_ room: String, gen: Int) async -> PlayerCastOutcome {
         let from = target.roomID
         if let from {
-            if let fresh = await readRoom(from) { roomReading = fresh }
+            let seq = readOrder.ask()
+            if let fresh = await readRoom(from), readOrder.accept(seq) { roomReading = fresh }
             // Read after await: a play here while that read was in flight wins.
             guard playHereGen == gen else { return .superseded(room: room) }
         }
@@ -1620,8 +1806,23 @@ public final class PlayerModel {
             partIndex = 0
             positionSec = Double(plan.startSec)
         }
-        // A reading of the room being left says nothing about this one.
-        if roomReading?.roomID != room { roomReading = nil }
+        // A reading of the room being left says nothing about this one. A row
+        // picked in the room it is already playing is read as the picked song
+        // at once, and anything asked for before the pick is dropped: the room
+        // takes the jump, the next reading has not come yet.
+        if let old = roomReading, old.roomID == room,
+           plan.startIndex >= 0, plan.startIndex < queue.count {
+            let first = queue[plan.startIndex]
+            roomReading = PlayerRoomReading(
+                roomID: room, state: startPaused ? "pause" : "play",
+                title: first.title, artist: first.artist,
+                elapsedSec: Double(plan.startSec), durationSec: first.durationSec,
+                trackID: first.itemID, readAtMs: clock.nowMs, group: old.group
+            )
+            readOrder.pressed()
+        } else if roomReading?.roomID != room {
+            roomReading = nil
+        }
         target = .room(room)
         startPoll(room)
         refreshNowPlaying()
@@ -1635,24 +1836,38 @@ public final class PlayerModel {
         "/api/music/\(action)/\(encodedRoomPathSegment(room))"
     }
 
-    /// Fire and forget (`PlayerController.kt:654`).
+    /// Fire and forget (`PlayerController.kt:654`), then **read the room once,
+    /// straight away** (Android #255's `rereadRoom`): play, pause, next,
+    /// previous and stop show at once, not at the next 2 s poll. The read is
+    /// made whether or not the room took the press — what it says is true
+    /// either way.
     private func roomAction(_ action: String, _ room: String) {
         let client = self.client
+        // A press: a reading asked for before it describes the room before it.
+        readOrder.pressed()
         Task { @MainActor [weak self] in
             do throws(DomovoiError) {
                 try await client.send(method: "POST", path: Self.roomActionPath(action, room))
-                if let fresh = await self?.readRoom(room) {
-                    // Read after await: a reading for a room this phone is no
-                    // longer pointed at is dropped, not shown.
-                    guard self?.target.roomID == room else { return }
-                    self?.roomReading = fresh
-                    self?.refreshNowPlaying()
-                }
             } catch let trouble {
                 // Said, not just noted: nobody awaited this one (`say`).
                 self?.report(PlayerCastPlanner.failureNote(trouble, room: room))
             }
+            await self?.rereadRoom(room)
         }
+    }
+
+    /// Read `room` now and show it, unless a newer reading or a press came
+    /// while it was out, or the cast moved on.
+    private func rereadRoom(_ room: String) async {
+        guard target.roomID == room else { return }
+        let seq = readOrder.ask()
+        guard let fresh = await readRoom(room) else { return }
+        // Read after await: a reading for a room this phone is no longer
+        // pointed at is dropped, not shown, and so is one a newer reading has
+        // already replaced.
+        guard target.roomID == room, readOrder.accept(seq) else { return }
+        roomReading = fresh
+        refreshNowPlaying()
     }
 
     /// The same, waited for: whether the room **did** it
@@ -1728,11 +1943,13 @@ public final class PlayerModel {
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
+                let seq = self.readOrder.ask()
                 if let reading = await self.readRoom(room) {
                     // A poll that lands after the cast moved on is **dropped**
                     // (`:914`) — read after await, with the room captured
-                    // before it.
-                    if self.target.roomID == room {
+                    // before it — and so is one older than a press or than a
+                    // reading already shown.
+                    if !Task.isCancelled, self.target.roomID == room, self.readOrder.accept(seq) {
                         self.roomReading = reading
                         self.refreshNowPlaying()
                     }
@@ -1744,6 +1961,7 @@ public final class PlayerModel {
     }
 
     private func stopPoll() {
+        readOrder.pressed()
         pollTask?.cancel()
         pollTask = nil
     }

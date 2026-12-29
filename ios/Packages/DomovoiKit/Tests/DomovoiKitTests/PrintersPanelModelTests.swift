@@ -29,42 +29,9 @@ final class PrintersPanelModelTests: XCTestCase {
     /// A gate that stands in for `Task.sleep`, so a minute's wait is a line
     /// in a test rather than a minute.
     ///
-    /// Bounded, like every wait in this suite: a wiring that never waits
-    /// fails its test instead of leaving an orphaned `xctest` on the shared
-    /// Mac.
-    private final class Clock: Sendable {
-        let asked = Shared<[Int64]>([])
-        let gaveUp = Shared<Bool>(false)
-        private let permits = Shared<Int>(0)
-
-        /// Let `count` more waits through.
-        func tick(_ count: Int = 1) { permits.mutate { $0 += count } }
-
-        var sleeper: @Sendable (Int64) async throws -> Void {
-            let asked = self.asked
-            let permits = self.permits
-            let gaveUp = self.gaveUp
-            return { ms in
-                asked.mutate { $0.append(ms) }
-                for _ in 0..<settleYieldLimit {
-                    if permits.mutate({ (value: inout Int) -> Bool in
-                        // Cancellation under the permits' lock, before the
-                        // take: a cancelled waiter must not spend a permit
-                        // meant for its successor. This closure runs off the
-                        // main actor; `RoomsModelTests.Waits` has the story
-                        // (its poll flake, 2026-11-17).
-                        guard !Task.isCancelled, value > 0 else { return false }
-                        value -= 1
-                        return true
-                    }) { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                gaveUp.set(true)
-                throw CancellationError()
-            }
-        }
-    }
+    /// Held until the test lets it through (see ``HeldGate``); a wiring that
+    /// never does fails on the case's own settle rather than hanging.
+    private typealias Clock = SleepGate
 
     /// A house with two printers: one that prints and scans, mono-only and
     /// duplex; one that prints in colour, cannot scan and cannot identify
@@ -341,7 +308,6 @@ final class PrintersPanelModelTests: XCTestCase {
         clock.tick()
         for _ in 0..<200 { await Task.yield() }
         XCTAssertEqual(house.asked.current.count, soFar, "a stopped panel went on reading")
-        XCTAssertFalse(clock.gaveUp.current)
     }
 
     func testAFailedFirstReadIsAnErrorStateAndRetryAsksAgain() async {

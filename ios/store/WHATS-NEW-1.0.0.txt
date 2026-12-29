@@ -2,9 +2,14 @@ Domovoi for iPhone and iPad is here.
 
 - Music, movies, audiobooks, radio and podcasts from your own Domovoi server
 - Play music in any room of the house, or on the phone
-- Save audiobooks to the phone and pick up where you left off
+- Browse the household photos, and send one to a friend's house
+- Friend houses: message, share lists, photos and files
+- Chat with your house, and from away over Tor
+- Calls: rooms can ring your phone at home, and you can call a room from away
+- Drop in on a room like an intercom
+- Parents and admins can listen in to a kids' room
+- Back up the phone's photos and videos to your house
 - Your household's files and documents, with editing
 - Timer and reminder alerts from anywhere in the house
-- Drop in on a room like an intercom
 - Turn a spare iPhone into a room
 - Works on its own too: your phone's music, videos and saved audiobooks

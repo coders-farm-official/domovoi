@@ -84,6 +84,25 @@ public final class AVListenAlongAudio: ListenAlongAudio {
         player.play()
     }
 
+    /// What the player has received and not yet played: the end of the
+    /// buffered range the playhead is in, less the playhead. Nil when the
+    /// player can't say (nothing loaded, or no range holds the playhead).
+    public var aheadMs: Int64? {
+        guard active, let item = player.currentItem else { return nil }
+        let now = item.currentTime()
+        guard now.isValid, !now.isIndefinite else { return nil }
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            guard range.isValid, CMTimeRangeContainsTime(range, time: now) else { continue }
+            let ahead = CMTimeGetSeconds(CMTimeSubtract(CMTimeRangeGetEnd(range), now))
+            guard ahead.isFinite, ahead >= 0 else { return nil }
+            // Clamped before the conversion: a bad range must not overflow it
+            // (the lag ignores anything at or past the cap anyway).
+            return Int64((min(ahead, Double(HeardLag.maxAheadMs) / 1000) * 1000).rounded())
+        }
+        return nil
+    }
+
     public func stop() {
         active = false
         clearItem()

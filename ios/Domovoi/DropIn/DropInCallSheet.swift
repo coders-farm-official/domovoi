@@ -114,8 +114,11 @@ struct DropInCallSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
-        case .ended:
-            HomeTonePill(label: DropInStrings.callEnded, tone: .idle)
+        case .ended(let reason):
+            // "call ended" only for a real hang-up; a room that declined or
+            // never answered, or a socket that closed, says so
+            // (``CallNotices/dropInEnded(_:)``).
+            HomeTonePill(label: CallNotices.dropInEnded(reason), tone: .idle)
         case .failed(let note):
             // The sentence, not a code: every one of these comes from
             // ``DropInStrings/refusal(_:)`` or from the microphone, and each

@@ -630,7 +630,7 @@ final class FriendHousesApiTests: XCTestCase {
             {"friends":[{"id":"a","name":"The Smiths","alert":"read","online":true,
                          "last_seen_at":"2026-12-11T10:00:00+00:00","close":true},
                         {"id":"b","name":"Gran"}],
-             "quiet_hours":null,"close_max":8,"friend_count":2,"friend_max":150,"close_note":true}
+             "quiet_hours":null,"close_max":8,"friend_count":2,"friend_max":42,"close_note":true}
             """)
         let page = try await api.friendsPage()
         XCTAssertEqual(["a", "b"], page.friends.map(\.id))
@@ -640,7 +640,8 @@ final class FriendHousesApiTests: XCTestCase {
         XCTAssertNil(page.quietHours)
         XCTAssertEqual(8, page.closeMax)
         XCTAssertEqual(2, page.friendCount)
-        XCTAssertEqual(150, page.friendMax)
+        XCTAssertEqual(42, page.friendMax)
+        XCTAssertNil(page.friendFullWords)
         XCTAssertTrue(page.closeNote)
 
         // An older house: none of it. No close_max means no groups and no

@@ -3,7 +3,7 @@ import XCTest
 @testable import DomovoiKit
 
 /// Close friends in Friend houses (1.6.0): the groups, the toggle and its
-/// refusals, the one-time note, the 150-friend cap, and the on-demand check.
+/// refusals, the one-time note, the friend limit, and the on-demand check.
 /// The words are the dashboard's, and the numbers are the server's.
 final class CloseFriendsTests: XCTestCase {
 
@@ -24,7 +24,7 @@ final class CloseFriendsTests: XCTestCase {
         FhFriend(id: id, name: "House \(id)", house: String(repeating: "ab", count: 32), online: online, lastSeenAt: seen, close: close)
     }
 
-    private func page(_ friends: [FhFriend], max: Int? = 8, count: Int? = nil, cap: Int? = 150, note: Bool = false) -> FhFriendsPage {
+    private func page(_ friends: [FhFriend], max: Int? = 8, count: Int? = nil, cap: Int? = 42, note: Bool = false) -> FhFriendsPage {
         FhFriendsPage(friends: friends, closeMax: max, friendCount: count ?? friends.count, friendMax: cap, closeNote: note)
     }
 
@@ -96,16 +96,14 @@ final class CloseFriendsTests: XCTestCase {
     }
 
     func testTheCapSentenceStandsInForTheAddControls() {
-        let sentence = "This house has reached 150 friends, the most Domovoi supports. Remove a friend to add another."
-        XCTAssertEqual(sentence, fhFriendCapSentence(page([], count: 150, cap: 150)))
-        XCTAssertEqual(sentence, fhFriendCapSentence(page([], count: 151, cap: 150)))
-        XCTAssertNil(fhFriendCapSentence(page([], count: 149, cap: 150)))
+        let fallback = "This house has reached its limit of friends. Remove a friend to add another."
+        // An older house sends no sentence: no number, no setting.
+        XCTAssertEqual(fallback, fhFriendCapSentence(page([], count: 42, cap: 42)))
+        XCTAssertEqual(fallback, fhFriendCapSentence(page([], count: 43, cap: 42)))
+        XCTAssertNil(fhFriendCapSentence(page([], count: 41, cap: 42)))
         XCTAssertNil(fhFriendCapSentence(page([], count: 5, cap: nil)))
-        XCTAssertEqual(
-            "This house has reached 20 friends, the most Domovoi supports. Remove a friend to add another.",
-            fhFriendCapSentence(page([], count: 20, cap: 20))
-        )
-        XCTAssertEqual("That house has reached the most friends Domovoi supports.", FhCloseWords.requestToFullHouse)
+        XCTAssertEqual(fallback, fhFriendCapSentence(page([], count: 20, cap: 20)))
+        XCTAssertEqual("That house has reached its limit of friends.", FhCloseWords.requestToFullHouse)
     }
 
     func testAConflictShowsTheServersSentenceAsSent() {
@@ -147,7 +145,7 @@ final class CloseFriendsTests: XCTestCase {
         let rows = all.map { id, isClose in
             #"{"id":"\#(id)","name":"House \#(id)","house":"\#(String(repeating: "ab", count: 32))","online":false,"close":\#(isClose)}"#
         }.joined(separator: ",")
-        return #"{"friends":[\#(rows)],"close_max":8,"friend_count":\#(all.count),"friend_max":150,"close_note":\#(note)\#(extra)}"#
+        return #"{"friends":[\#(rows)],"close_max":8,"friend_count":\#(all.count),"friend_max":42,"close_note":\#(note)\#(extra)}"#
     }
 
     /// The admin session behind the last ``zone(_:friendsBody:)``.
@@ -218,11 +216,11 @@ final class CloseFriendsTests: XCTestCase {
     @MainActor
     func testTheCapSentenceReplacesAcceptingAtTheLimit() async {
         let fh = FhHouse()
-        let full = #"{"friends":[],"close_max":8,"friend_count":150,"friend_max":150}"#
+        let full = #"{"friends":[],"close_max":8,"friend_count":42,"friend_max":42,"friend_full_words":"This house has reached 42 friends, its limit. Remove a friend to add another, or change the limit in Settings."}"#
         let z = await zone(fh, friendsBody: full)
-        XCTAssertEqual(FhCloseWords.friendCap(150), z.friendCap)
+        let sentence = "This house has reached 42 friends, its limit. Remove a friend to add another, or change the limit in Settings."
+        XCTAssertEqual(sentence, z.friendCap)
         // A refused accept (409) is the server's sentence, as sent.
-        let sentence = FhCloseWords.friendCap(150)
         fh.answer("POST", "/api/friend-houses/requests/r1/accept", #"{"detail":"\#(sentence)"}"#, status: 409)
         let said = await z.accept(FhRequest(id: "r1"), name: "Smiths")
         XCTAssertNil(said)

@@ -67,6 +67,13 @@ struct MusicCoverView: View {
     /// read carries none (a room card, the player) or an older server.
     var coverV: Int? = nil
 
+    /// Keep the last picture this box drew until the next track's has loaded,
+    /// instead of the placeholder coming between two songs. For the box of
+    /// whatever plays now (``MusicCoverHold``).
+    var holdLast = false
+
+    @State private var held: MusicCover?
+
     /// The newest versions the live event announced (V059), observed so a
     /// cover redraws the moment its version moves.
     private var versions: MusicCoverVersions { MusicCoverVersions.shared }
@@ -104,6 +111,9 @@ struct MusicCoverView: View {
                 settledAbsent ? MusicMoreStrings.noCoverArt : MusicMoreStrings.coverArt
             )
             .task(id: askID) { covers.want(key) }
+            .onChange(of: currentCover, initial: true) { _, now in
+                if holdLast { held = MusicCoverHold.held(after: now, was: held) }
+            }
     }
 
     /// The cover and the renewal epoch: a new version is a new picture, and
@@ -123,9 +133,15 @@ struct MusicCoverView: View {
         return earlier ?? now
     }
 
+    /// What is drawn: the picture for this track, or — with ``holdLast`` and
+    /// this one still loading — the last one drawn.
+    private var drawnCover: MusicCover? {
+        holdLast ? MusicCoverHold.shown(now: currentCover, held: held) : currentCover
+    }
+
     @ViewBuilder
     private var art: some View {
-        switch currentCover {
+        switch drawnCover {
         case .image(let bytes):
             if let image = UIImage(data: bytes) {
                 Image(uiImage: image)

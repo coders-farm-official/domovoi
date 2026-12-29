@@ -492,6 +492,55 @@ public struct ChatTranscript: Equatable, Sendable {
         liveIndex = messages.count - 1
     }
 
+    /// A message kept on the phone that never reached the house (the away
+    /// outbox, ``AwayKeptStore``): drawn as the person's own, "Not sent", at
+    /// the end, or above the message `before`. Returns its ordinal. Nothing
+    /// here sends it: only the person's tap does.
+    @discardableResult
+    public mutating func appendUnsent(
+        content: String, atISO: String, pictures: Int, line: String, retryable: Bool,
+        mayHaveBeenSent: Bool, before: Int? = nil
+    ) -> Int {
+        var message = ChatLiveMessage(role: "user", content: content, createdAt: atISO, device: ChatStrings.thisPhone,
+                                      hasAttachments: pictures > 0, pictures: pictures)
+        message.ordinal = nextOrdinal
+        nextOrdinal += 1
+        message.notSent = line
+        message.notSentRetryable = retryable
+        message.mayHaveBeenSent = mayHaveBeenSent
+        if let before, let i = messages.firstIndex(where: { $0.ordinal == before }) {
+            messages.insert(message, at: i)
+        } else {
+            messages.append(message)
+        }
+        return message.ordinal
+    }
+
+    /// The send just begun is dropped whole (the person's message and the
+    /// pending reply under it): it was refused before it left the phone.
+    /// Returns the ordinal of the message dropped.
+    @discardableResult
+    public mutating func abandonSend() -> Int? {
+        guard let index = liveIndex, messages.indices.contains(index) else { return nil }
+        messages.remove(at: index)
+        liveIndex = nil
+        stashed = nil
+        replaced = false
+        let mine = index - 1
+        guard messages.indices.contains(mine), messages[mine].role == "user" else { return nil }
+        return messages.remove(at: mine).ordinal
+    }
+
+    /// A message that wasn't sent, taken out (the person deleted it, or it
+    /// moved to a new chat). False when it isn't there as one.
+    @discardableResult
+    public mutating func removeUnsent(_ ordinal: Int) -> Bool {
+        guard let i = messages.firstIndex(where: { $0.ordinal == ordinal && $0.notSent != nil }) else { return false }
+        if let live = liveIndex, live > i { liveIndex = live - 1 }
+        messages.remove(at: i)
+        return true
+    }
+
     private mutating func append(_ message: ChatLiveMessage) {
         var copy = message
         copy.ordinal = nextOrdinal

@@ -103,6 +103,11 @@ public struct PhotoFacesCaller: Sendable {
         }
     }
 
+    /// A refusal's sentence without its "not done: " lead.
+    public static func unprefixed(_ said: String) -> String {
+        said.hasPrefix("not done: ") ? String(said.dropFirst("not done: ".count)) : said
+    }
+
     static func why(_ error: any Error) -> String {
         if let e = error as? DomovoiError {
             if let detail = PhotosRules.refusalDetail(e.failure?.body) { return detail }
@@ -197,6 +202,8 @@ public final class PhotoPersonModel {
     public let items: Pager<PersonItem, Int64>
     public private(set) var busy = false
     public private(set) var said: String?
+    /// `said` is the server's notice, said until it is dismissed.
+    public private(set) var saidIsNotice = false
     /// The person is gone (forgotten): the page closes.
     public private(set) var gone = false
 
@@ -258,7 +265,20 @@ public final class PhotoPersonModel {
 
     public func takeSaid() -> String? { defer { said = nil }; return said }
 
-    private func act(_ path: String, body: Data?, as who: PhotoFacesAs, done: String, after: @escaping @MainActor () -> Void) {
+    /// What `said` is, with whether it is the server's notice.
+    public func takeSaidWithKind() -> (text: String, isNotice: Bool)? {
+        guard let text = said else { return nil }
+        defer { said = nil; saidIsNotice = false }
+        return (text, saidIsNotice)
+    }
+
+    private func act(_ path: String, body: Data?, as who: PhotoFacesAs, done: String,
+                     after: @escaping @MainActor () -> Void) {
+        act(path, body: body, as: who, saying: { _ in ForgetSaid(text: done, isNotice: false) }, after: after)
+    }
+
+    private func act(_ path: String, body: Data?, as who: PhotoFacesAs, saying: @escaping @Sendable (Data) -> ForgetSaid,
+                     after: @escaping @MainActor () -> Void) {
         guard !busy else { return }
         busy = true
         let caller = caller
@@ -267,10 +287,13 @@ public final class PhotoPersonModel {
             guard let self else { return }
             self.busy = false
             switch out {
-            case .success:
-                self.said = done
+            case .success(let answer):
+                let line = saying(answer)
+                self.said = line.text
+                self.saidIsNotice = line.isNotice
                 after()
             case .failure(let f):
+                self.saidIsNotice = false
                 self.said = f.said
             }
         }
@@ -297,8 +320,24 @@ public final class PhotoPersonModel {
     }
 
     /// "Forget my face", after the confirmation.
-    public func forget(as who: PhotoFacesAs) {
-        act("/api/faces/people/\(personID)/forget", body: nil, as: who, done: "face forgotten") { [weak self] in
+    ///
+    /// Said once the server answered: its `notice` when it sent one (some of
+    /// the faces were or were not theirs to remove), INSTEAD of "face
+    /// forgotten" (the dashboard's words). A person whose faces include
+    /// another named person's, put together in the last day, is asked again
+    /// with `confirm_merged` once this phone has shown that warning in the
+    /// confirmation.
+    ///
+    /// - Parameter shownWarning: the `merged_warning` the confirmation
+    ///   showed (nil if it showed none). `confirm_merged` goes only if the
+    ///   person's warning now is that very text; if it changed (or came) since,
+    ///   no flag is sent and the server's 409 says what it is, so a person
+    ///   never confirms a warning they were not shown.
+    public func forget(as who: PhotoFacesAs, shownWarning: String? = nil) {
+        let confirmed = shownWarning != nil && shownWarning == person?.mergedWarning
+        let body = confirmed ? try? JSONSerialization.data(withJSONObject: ["confirm_merged": true]) : nil
+        act("/api/faces/people/\(personID)/forget", body: body, as: who,
+            saying: { ForgetSaid.from($0, usual: "face forgotten") }) { [weak self] in
             self?.gone = true
         }
     }

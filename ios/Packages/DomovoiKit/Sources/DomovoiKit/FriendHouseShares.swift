@@ -64,9 +64,13 @@ public struct FhNotice: Equatable, Sendable, Decodable {
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = c.fhOptional(String.self, .kind) ?? ""
-        text = c.fhOptional(String.self, .text) ?? ""
+        // Plain, one line, capped: it came from another house's sentence.
+        text = c.fhOptional(String.self, .text).flatMap(ServerNotice.tidy) ?? ""
         at = c.fhOptional(String.self, .at)
     }
+
+    /// The notice that says a friend house removed this one.
+    public static let unfriended = "unfriended"
 }
 
 /// One share, in or out (`GET /api/friend-houses/shares` `shares`). Only what

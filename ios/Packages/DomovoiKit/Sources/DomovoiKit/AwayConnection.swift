@@ -129,6 +129,9 @@ public actor AwayConnection {
     private(set) public var closed: AwayClosed?
     public private(set) var hello: AwayHouseHello?
     private var onClose: (@Sendable (AwayClosed) -> Void)?
+    /// Told of the handshake and of each frame read from the house, a PONG
+    /// included: proof it was there just now. Changes nothing here.
+    private var onHeard: (@Sendable () -> Void)?
 
     private final class Pending {
         let request: AwayRequest
@@ -165,6 +168,9 @@ public actor AwayConnection {
     public func onClose(_ sink: @Sendable @escaping (AwayClosed) -> Void) {
         if let closed { sink(closed) } else { onClose = sink }
     }
+
+    /// See ``onHeard``.
+    public func setOnHeard(_ sink: @Sendable @escaping () -> Void) { onHeard = sink }
 
     public var isOpen: Bool { transport != nil && closed == nil }
 
@@ -218,6 +224,7 @@ public actor AwayConnection {
         hello = houseHello
         lastRekey = clock.now()
         openedAt = lastRekey
+        onHeard?()
         reader = Task { [weak self] in await self?.readLoop() }
         pinger = Task { [weak self] in await self?.pingLoop() }
         return houseHello
@@ -302,6 +309,7 @@ public actor AwayConnection {
         hello = parsed.hello
         lastRekey = clock.now()
         openedAt = lastRekey
+        onHeard?()
         reader = Task { [weak self] in await self?.readLoop() }
         pinger = Task { [weak self] in await self?.pingLoop() }
         return parsed.hello
@@ -410,6 +418,9 @@ public actor AwayConnection {
                 guard var t = transport else { return }
                 let plain = try t.decrypt(frame)
                 transport = t
+                // A frame that was decrypted as the connection closed proves
+                // nothing about the house now.
+                if closed == nil { onHeard?() }
                 try await handle(try AwayWire.houseMessage(plain, hybrid: t.isHybrid))
             } catch let e as AwayWireError {
                 await finish(.protocolError(e.reason))

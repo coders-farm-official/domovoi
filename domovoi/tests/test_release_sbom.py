@@ -450,7 +450,7 @@ def test_the_iphone_sbom_lists_calls_from_away_and_the_libraries_inside_it():
     files = {f["name"]: f["hashes"][0]["content"] for f in calls["components"] if f["type"] == "file"}
     assert files == {f"{sbom.IOS_CALLS}/{n}": sums[n] for n in sbom.IOS_CALLS_FILES}
     assert sums["DomovoiCalls.xcframework.zip"] in (REPO / sbom.IOS_CALLS / "Package.swift").read_text(encoding="utf-8")
-    assert calls["externalReferences"][0]["url"].endswith("/domovoi-calls-1.0.2/DomovoiCalls.xcframework.zip")
+    assert calls["externalReferences"][0]["url"].endswith("/domovoi-calls-1.0.2-apple1/DomovoiCalls.xcframework.zip")
     _check_calls_libraries(calls, sbom.IOS_CALLS)
 
 

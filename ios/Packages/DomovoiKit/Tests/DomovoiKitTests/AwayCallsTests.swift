@@ -238,7 +238,8 @@ final class AwayCallsTests: XCTestCase {
                        "Something new the house says.")
         XCTAssertEqual(AwayCallStrings.line(AwayErr(code: "helper_down", detail: "")),
                        "This house can't carry calls from away right now.")
-        XCTAssertEqual(AwayCallStrings.ended("no_direct_path"), "This network doesn't give the phone an address the house can reach.")
+        // The phone's own link failing is not the house saying "no address".
+        XCTAssertEqual(AwayCallStrings.ended("no_direct_path"), "Couldn't reach home from this network.")
     }
 
     // MARK: - the direct link's keys and packets

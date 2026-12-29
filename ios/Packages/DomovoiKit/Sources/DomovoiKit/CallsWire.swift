@@ -108,6 +108,10 @@ public enum CallsFrame: Equatable, Sendable {
     /// is shown is ``DropInStrings/houseRefusalSentence(_:)``'s call.
     case error(code: String, callID: String?, detail: String? = nil)
     case pong
+    /// `{"type":"peer_mic","muted":bool,"detail":"..."}` (domovoi/mic_state.py
+    /// `_tell_phone`): during a call a person answered, the room's Mute. The
+    /// call stays up. `detail`: the house's sentence, empty on an unmute.
+    case peerMic(muted: Bool, detail: String?)
     /// A frame this build doesn't know: ignored, never a failure.
     case other(String)
 }
@@ -157,6 +161,10 @@ public enum CallsFrames {
             return .error(code: object["code"] as? String ?? "unavailable", callID: id, detail: object["detail"] as? String)
         case "pong":
             return .pong
+        case "peer_mic":
+            // A JSON `true`/`false` only: a 1, a string or a missing key says nothing.
+            guard let raw = object["muted"] as? NSNumber, CFGetTypeID(raw) == CFBooleanGetTypeID() else { return nil }
+            return .peerMic(muted: raw.boolValue, detail: object["detail"] as? String)
         default:
             return .other(type)
         }

@@ -57,6 +57,8 @@ final class FakeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
         ])
     /// What `open` does: connect at this step, or fail with this reason.
     var opens: Result<String, DirectCallLinkFailed> = .success("punch")
+    /// Set, `prepare` fails with it (the socket or the network's STUN).
+    var prepareFails: DirectCallLinkFailed?
     /// Whether the link mixed the psk in.
     var pq = true
     private(set) var knownStun: [String]?
@@ -74,6 +76,7 @@ final class FakeDirectCallMedia: DirectCallMedia, @unchecked Sendable {
     func prepare(knownStun: [String]) async throws -> DirectCallOffer {
         prepared += 1
         self.knownStun = knownStun
+        if let prepareFails { throw prepareFails }
         return offer
     }
 
@@ -107,6 +110,9 @@ final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
         case resp([String: Any])
         case err(String, String)
         case open([String: Any])
+        /// Open, with no answer yet (the house hasn't replied).
+        case openSilent
+        case errAfter(String, String, Int)
     }
 
     private let lock = NSLock()
@@ -130,11 +136,22 @@ final class ScriptedCallSignalling: AwayCallSignalling, @unchecked Sendable {
             continuation.finish()
         case .err(let code, let detail):
             continuation.finish(throwing: AwayErr(code: code, detail: detail))
+        case .errAfter(let code, let detail, let after):
+            continuation.finish(throwing: AwayErr(code: code, detail: detail, retryAfter: after))
+        case .openSilent:
+            lock.withLock { open[request.op] = continuation }
         case .open(let body):
             continuation.yield(.resp(try JSONSerialization.data(withJSONObject: body)))
             lock.withLock { open[request.op] = continuation }
         }
         return stream
+    }
+
+    /// The house's end of an open stream goes away (a dropped connection).
+    func drop(_ op: String) {
+        let c = lock.withLock { open[op] }
+        lock.withLock { open[op] = nil }
+        c?.finish(throwing: AwayClosed.lost)
     }
 
     func event(_ op: String, _ body: [String: Any]) {
@@ -393,6 +410,13 @@ final class SessionBox: @unchecked Sendable {
 
 // MARK: - the engine
 
+/// A switch a Sendable closure can read.
+final class RoomModeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var on: Bool { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
+}
+
 @MainActor
 final class AwayCallsModelTests: XCTestCase {
 
@@ -406,6 +430,12 @@ final class AwayCallsModelTests: XCTestCase {
     private var session = RecordingPlayerAudioSession()
     private var ringer = RecordingAwayRinger()
     private var speaker: [Bool] = []
+    private var elsewhere = false
+    private var serverNow = "http://192.168.1.20:6369"
+    /// Every model a test made, stopped at the end so no wait is left sleeping.
+    private var made: [AwayCallsModel] = []
+    private let roomModeFlag = RoomModeFlag()
+    private var roomModeOn: Bool { get { roomModeFlag.on } set { roomModeFlag.on = newValue } }
     private let housePQ = Data(repeating: 4, count: 32)
     private let phonePQ = Data(repeating: 9, count: 32)
     private var mediaAnswer: [String: Any] {
@@ -420,6 +450,11 @@ final class AwayCallsModelTests: XCTestCase {
         ]
     }
 
+    override func tearDown() async throws {
+        for m in made { m.linkChanged(nil) }   // stops its listen and any wait
+        made = []
+    }
+
     override func setUp() async throws {
         memory = InMemoryAwayCallMemory()
         link = ScriptedCallSignalling()
@@ -429,6 +464,9 @@ final class AwayCallsModelTests: XCTestCase {
         session = RecordingPlayerAudioSession()
         ringer = RecordingAwayRinger()
         speaker = []
+        elsewhere = false
+        roomModeOn = false
+        serverNow = server
         memory.setCalls(1, for: server)
         link.replies = [
             "call.listen": .open(["calls": 1, "audio": true, "ring_timeout_sec": 30]),
@@ -437,27 +475,39 @@ final class AwayCallsModelTests: XCTestCase {
         ]
     }
 
+    /// A model whose result grace (the wait for the house's own `ended` after
+    /// a failed link) is over at once, and whose deadlines never fire.
+    private func modelWithoutGrace() -> AwayCallsModel {
+        model(sleep: { ms in
+            if ms == 5_000 { return }  // AwayCallsModel.resultGraceMs
+            try await Task.sleep(for: .seconds(3600))
+        })
+    }
+
     private func model(carriesAudio: Bool = true, permission: Bool = true,
-                       using other: (any AwayCallMemory)? = nil) -> AwayCallsModel {
+                       using other: (any AwayCallMemory)? = nil,
+                       track: Bool = true,
+                       sleep: @escaping @Sendable (Int64) async throws -> Void = { _ in try await Task.sleep(for: .seconds(3600)) }) -> AwayCallsModel {
         let media = self.media, ticker = self.ticker
-        let server = self.server
         let m = AwayCallsModel(deps: AwayCallsDeps(
             carriesAudio: carriesAudio,
             makeMedia: { media },
             makeTicker: { ticker },
             memory: other ?? memory,
-            server: { server },
-            roomMode: { false },
+            server: { [weak self] in self?.serverNow ?? "" },
+            roomMode: { [roomModeFlag] in roomModeFlag.on },
             audio: audio,
             session: session,
             permission: FixedMicPermission(permission),
             arbiter: PlayerMicOwnership(),
             speaker: { [weak self] in self?.speaker.append($0) },
-            sleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+            busyElsewhere: { [weak self] in self?.elsewhere ?? false },
+            sleep: sleep,
             nowMs: { 0 },
             random: { [phonePQ] n in phonePQ.prefix(n) },
             clientID: { "00000000-0000-4000-8000-000000000000" }
         ), ringer: ringer)
+        if track { made.append(m) }
         return m
     }
 
@@ -801,6 +851,33 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertEqual(m.call?.phase, .ended("This network doesn't give the phone an address the house can reach."))
     }
 
+    /// `call.start` refused for a muted room (`target_muted`): the house's
+    /// words as written, else "That room's microphone is muted.".
+    func testAMutedRoomRefusalShowsItsDetailElseTheFallback() async {
+        link.replies["call.start"] = .err("target_muted", "The microphones in that room are muted.")
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        XCTAssertEqual(m.call?.phase, .ended("The microphones in that room are muted."))
+        XCTAssertFalse(link.ops().contains("call.media"))
+
+        link.replies["call.start"] = .err("target_muted", "")
+        m.dismiss()
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        XCTAssertEqual(m.call?.phase, .ended("That room's microphone is muted."))
+    }
+
+    /// A mute that ends a call from away.
+    func testAMuteEndingACallFromAwaySaysSo() async {
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { link.ops().contains("call.media") }
+        link.event("call.media", ["type": "ended", "reason": "target_muted"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("That room's microphone was muted, so the call ended."))
+    }
+
     /// The link not opening is told to the house as `call.result`, and the
     /// house's `ended` says why.
     func testAFailedLinkIsReported() async {
@@ -813,7 +890,201 @@ final class AwayCallsModelTests: XCTestCase {
         XCTAssertFalse(audio.open, "nothing goes up without a link")
         link.event("call.media", ["type": "ended", "reason": "no_direct_path"])
         await waitFor { m.call?.isOver == true }
-        XCTAssertEqual(m.call?.phase, .ended(AwayCallStrings.reasons["no_direct_path"]!))
+        XCTAssertEqual(m.call?.phase, .ended("Couldn't reach home from this network."))
+    }
+
+    // MARK: honest failures (a failed link says what happened)
+
+    /// Dials a kitchen call whose link fails with `reason`, with no word from
+    /// the house, and waits for the call to end.
+    private func failedLink(_ reason: String) async -> AwayCallsModel {
+        media.opens = .failure(DirectCallLinkFailed(reason: reason))
+        let m = modelWithoutGrace()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor("the call ended after \(reason)") { m.call?.isOver == true }
+        return m
+    }
+
+    func testALinkThatTimedOutSaysItTimedOut() async {
+        let m = await failedLink("timeout")
+        XCTAssertEqual(m.call?.phase, .ended("The call couldn't connect in time."))
+    }
+
+    func testABlockedNetworkSaysSo() async {
+        let m = await failedLink("udp_blocked")
+        XCTAssertEqual(m.call?.phase, .ended("This network blocks the call's direct connection."))
+    }
+
+    /// The phone's own link finding no way through is not "no address": the
+    /// address was offered. Only the house's own refusal says that.
+    func testALinkWithNoWayThroughNeverBlamesTheAddress() async {
+        let m = await failedLink("no_direct_path")
+        XCTAssertEqual(m.call?.phase, .ended("Couldn't reach home from this network."))
+        if case .ended(let words)? = m.call?.phase { XCTAssertFalse(words.contains("address"), words) }
+    }
+
+    func testALinkThatFailedForNoNamedReasonSaysItCouldntConnect() async {
+        let m = await failedLink("failed")
+        XCTAssertEqual(m.call?.phase, .ended("The call couldn't connect."))
+    }
+
+    /// No socket, or no STUN answer, before anything is offered.
+    func testANetworkThatCannotOpenALinkSaysItCouldntConnect() async {
+        media.prepareFails = DirectCallLinkFailed(reason: "udp_blocked")
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("This network blocks the call's direct connection."))
+        XCTAssertFalse(link.ops().contains("call.media"), "nothing is offered without a link")
+    }
+
+    /// The house's own `ended`: a timeout is a timeout, and "Call ended."
+    /// stays for the far end hanging up.
+    func testTheHousesEndedSaysTimedOutOrEndedHonestly() async {
+        let m = model()
+        await listening(m)
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { self.audio.open }
+        link.event("call.media", ["type": "ended", "reason": "timeout"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("The call couldn't connect in time."))
+
+        m.dismiss()
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { self.audio.open }
+        // Ended with no reason before the room was in the call: it never
+        // connected (1.6.2, Android #334).
+        link.event("call.media", ["type": "ended", "reason": "ended"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended(CallNotices.houseEndedBeforeLive().words))
+
+        m.dismiss()
+        await m.dial(AwayCallRoom(roomID: "kitchen", label: "Kitchen"))
+        await waitFor { self.audio.open }
+        link.event("call.media", ["type": "open", "label": "Kitchen"])
+        await waitFor { if case .live = m.call?.phase { return true } else { return false } }
+        link.event("call.media", ["type": "ended", "reason": "ended"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("Call ended."))
+    }
+
+    /// A ring that ran out unanswered is a missed call, not a hang-up.
+    func testARingThatRanOutIsNotACallEnded() async {
+        let m = model()
+        await listening(m)
+        link.event("call.listen", ["type": "ring", "call_id": callID,
+                                   "from": ["kind": "room", "room_id": "kitchen", "label": "Kitchen"]])
+        await waitFor { m.call?.phase == .ringing }
+        link.event("call.listen", ["type": "ring_cancel", "call_id": callID, "reason": "timeout"])
+        await waitFor { m.call?.isOver == true }
+        XCTAssertEqual(m.call?.phase, .ended("It stopped ringing before it was answered."))
+    }
+
+    /// PINNED, not endorsed: standing down while a room is ringing (the app
+    /// goes home, or off the screen) ends the ring as `failed`, which the
+    /// system's call screen shows as a failed call, and says nothing missed:
+    /// no notification. Whether a ring the phone stood down on should be
+    /// "missed" is a product question (asked of Core); this test is the
+    /// current answer, so a change to it is a decision rather than a drift.
+    private func ringingRoom(_ m: AwayCallsModel) async {
+        await listening(m)
+        link.event("call.listen", ["type": "ring", "call_id": callID,
+                                   "from": ["kind": "room", "room_id": "kitchen", "label": "Kitchen"]])
+        await waitFor("it rang") { m.call?.phase == .ringing && self.ringer.rung.count == 1 }
+    }
+
+    private func standDown(away: Bool, active: Bool) async {
+        let m = model()
+        await ringingRoom(m)
+        m.update(away: away, active: active)
+        XCTAssertEqual(m.call?.phase, .ended(CallsStrings.connectionLost))
+        XCTAssertEqual(ringer.stopped, [.failed])
+        XCTAssertTrue(ringer.missedCalls.isEmpty, "stood down: not a missed call")
+    }
+
+    func testGoingHomeWhileRingingEndsTheRingWithoutAMissedCall() async {
+        await standDown(away: false, active: true)
+    }
+
+    func testLeavingTheScreenWhileRingingEndsTheRingWithoutAMissedCall() async {
+        await standDown(away: true, active: false)
+    }
+
+    func testGoingHomeAndOffScreenWhileRingingEndsTheRingWithoutAMissedCall() async {
+        await standDown(away: false, active: false)
+    }
+
+    /// And the house's later word on that ring, a timeout, changes nothing:
+    /// the call is already over, so no "missed" comes afterwards either.
+    func testATimeoutAfterStandingDownSaysNothing() async {
+        let m = model()
+        await ringingRoom(m)
+        m.update(away: false, active: true)
+        XCTAssertEqual(ringer.stopped, [.failed])
+        let phase = m.call?.phase
+        // The ring_cancel as the house would send it, on a link that is
+        // still open (the stand-down stops the listen, so nothing reads it;
+        // if that ever changes, the call's state guard must still hold).
+        link.event("call.listen", ["type": "ring_cancel", "call_id": callID, "reason": "timeout"])
+        // Listening again would read it; the guard is what must hold then.
+        m.update(away: true, active: true)
+        XCTAssertEqual(m.call?.phase, phase)
+        XCTAssertEqual(ringer.stopped, [.failed], "no second stop")
+        XCTAssertTrue(ringer.missedCalls.isEmpty)
+    }
+
+    /// Each failure carries the action it offers: a message, where the room
+    /// couldn't be reached. A real hang-up offers none.
+    func testAFailedCallOffersAMessageAndAHangUpOffersNothing() async {
+        let m = await failedLink("timeout")
+        XCTAssertEqual(m.call?.endNotice?.action, .sendMessage)
+        XCTAssertEqual(m.call?.endNotice?.tryLine, "Try again, or try from another network.")
+        m.requestMessage()
+        XCTAssertNil(m.call)
+        XCTAssertTrue(m.messageRequested)
+        m.messageOpened()
+        XCTAssertFalse(m.messageRequested)
+    }
+
+    func testAHangUpOffersNoAction() async {
+        let m = model()
+        await live(m)
+        m.hangUp()
+        XCTAssertEqual(m.call?.phase, .ended("Call ended."))
+        XCTAssertNil(m.call?.endNotice?.action)
+        XCTAssertNil(m.call?.endNotice?.tryLine)
+    }
+
+    // MARK: no hidden Call button
+
+    func testEveryStateThatHidesTheCallButtonSaysWhy() async {
+        // Away, on screen, the house takes calls, the link up and listening: on offer.
+        let m = model()
+        XCTAssertEqual(m.unavailable, .notSetUp, "before the app says it is away")
+        m.update(away: true, active: true)
+        XCTAssertEqual(m.unavailable, .linkOff, "no link, and nothing holds one up")
+        m.linkChanged(link)
+        await waitFor("listen answered") { m.listenAudio != nil }
+        XCTAssertNil(m.unavailable)
+        XCTAssertTrue(m.canCall)
+
+        let silent = model(carriesAudio: false)
+        silent.update(away: true, active: true)
+        XCTAssertEqual(silent.unavailable, .notInThisBuild)
+
+        let unknown = InMemoryAwayCallMemory()
+        let none = model(using: unknown)
+        none.update(away: true, active: true)
+        XCTAssertEqual(none.unavailable, .houseDoesntTakeCalls)
+
+        link.replies["call.listen"] = .err("bad_request", "")
+        let old = model()
+        old.update(away: true, active: true)
+        old.linkChanged(link)
+        await waitFor("an older house refused the listen") { old.listenAudio == false }
+        XCTAssertEqual(old.unavailable, .houseCantCarry)
     }
 
     /// The microphone refused: nothing is started at the house.
@@ -915,6 +1186,479 @@ final class AwayCallsModelTests: XCTestCase {
         await waitFor { self.link.ops().contains("call.decline") }
         XCTAssertEqual(link.requests.last, .callDecline(callID: other, busy: true))
         XCTAssertEqual(m.call?.phase, .live)
+    }
+
+    // MARK: the Call button always dials or says why (1.6.2)
+
+    private let kitchen = AwayCallRoom(roomID: "kitchen", label: "Kitchen")
+
+    /// What the Call button says for one situation, and whether a tap on a
+    /// room then really started a call.
+    private func tap(carries: Bool = true, calls: Int = 1, rooms: [AwayCallRoom]? = nil,
+                     reach: AwayReach = .reachable, active: Bool = true, away: Bool = true,
+                     listen: Bool = true) async -> (why: String?, dialed: Bool) {
+        memory.setCalls(calls, for: server)
+        if let rooms { memory.setRooms(rooms, for: server) }
+        let m = model(carriesAudio: carries)
+        m.update(away: away, active: active)
+        if listen {
+            m.linkChanged(link)
+            for _ in 0..<200 where m.listenAudio == nil {
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        m.noteReach(reach)
+        let why = m.whyNotCall
+        await m.dial(kitchen)
+        return (why, m.call != nil)
+    }
+
+    func testATapOnCallEitherDialsOrSaysWhyForEveryGuard() async {
+        let ready = [kitchen]
+        // Nothing in the way: no reason, and the tap dials.
+        var r = await tap(rooms: ready)
+        XCTAssertNil(r.why)
+        XCTAssertTrue(r.dialed)
+
+        // Each guard: a reason, and the tap dials nothing.
+        let cases: [(String, String, () async -> (why: String?, dialed: Bool))] = [
+            ("build without audio", CallWhy.phoneCant, { await self.tap(carries: false, rooms: ready) }),
+            ("not away", CallWhy.setUpAtHome, { await self.tap(rooms: ready, away: false, listen: false) }),
+            ("house takes no calls", CallWhy.offAtHome, { await self.tap(calls: 0, rooms: ready, listen: false) }),
+            ("link off", CallWhy.linkOff, { await self.tap(rooms: ready, listen: false) }),
+            ("unreachable", CallWhy.unreachable, { await self.tap(rooms: ready, reach: .unreachable) }),
+            ("app not active", CallWhy.checking, { await self.tap(rooms: ready, active: false) }),
+            ("rooms never learned", CallWhy.learnRooms, { await self.tap() }),
+            ("no room can take a call", CallWhy.noRooms, { await self.tap(rooms: []) }),
+        ]
+        for (name, words, run) in cases {
+            setUpFresh()
+            r = await run()
+            XCTAssertEqual(r.why, words, name)
+            // What the model's own dial() refuses must not dial. Reach and the
+            // room list are the Call button's gate (its tap says why instead
+            // of calling dial), not dial's.
+            let buttonOnly: Set<String> = ["unreachable", "rooms never learned", "no room can take a call"]
+            if !buttonOnly.contains(name) { XCTAssertFalse(r.dialed, "\(name): the tap must not dial") }
+        }
+    }
+
+    /// The room card on the shell screen never goes through away chat's
+    /// screen, so reach was never noted for it: its tap must still dial.
+    func testTheRoomCardDialsWithoutAnyScreenHavingNotedReach() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)           // the link is up, the listen answered
+        XCTAssertEqual(m.reach, .unknown, "no view has said anything")
+        XCTAssertNil(m.whyNotCall)
+        // Away chat's screen came and went: reachable, then reset on leaving.
+        m.noteReach(.reachable)
+        m.noteReach(.unknown)
+        XCTAssertNil(m.whyNotCall, "leaving the chat screen doesn't make a reachable house unreachable")
+        await m.dial(kitchen)
+        XCTAssertNotNil(m.call)
+    }
+
+    func testOnlyAwayChatCanSayTheHouseCantBeReached() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        m.noteReach(.unreachable)
+        XCTAssertEqual(m.whyNotCall, CallWhy.unreachable)
+        m.noteReach(.unknown)        // that screen went away
+        XCTAssertNil(m.whyNotCall)
+        // Nothing answered yet: still reaching, from the model's own facts.
+        let waiting = model()
+        waiting.update(away: true, active: true)
+        XCTAssertEqual(waiting.whyNotCall, CallWhy.linkOff)
+    }
+
+    func testSwitchingHousesForgetsWhatAwayChatSaidAboutTheOldOne() async {
+        for noted in [AwayReach.unreachable, .checking] {
+            setUpFresh()
+            memory.setRooms([kitchen], for: server)
+            let m = model()
+            await listening(m)
+            m.noteReach(noted)
+            XCTAssertNotNil(m.whyNotCall, "\(noted)")
+            m.serverChanged()
+            XCTAssertEqual(m.reach, .unknown)
+            XCTAssertNotEqual(m.effectiveReach, .unreachable)
+            XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
+            // The new house's own listen is asked for; once it answers, the
+            // old verdict leaves nothing behind.
+            await waitFor("the new house's listen answered") { m.listenAudio != nil }
+            XCTAssertNil(m.whyNotCall, "\(noted): the old verdict is gone")
+        }
+    }
+
+    func testTheLivePhaseIsSaidAgainAfterAResetWhicheverCameFirst() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        let before = m.reachResets
+        // The phase was noted, then the model's reset came.
+        m.noteReach(.unreachable)
+        m.serverChanged()
+        XCTAssertEqual(m.reach, .unknown)
+        XCTAssertEqual(m.reachResets, before + 1, "away chat watches this and says the phase again")
+        m.noteReach(.unreachable)    // what away chat then does
+        XCTAssertEqual(m.effectiveReach, .unreachable)
+        XCTAssertEqual(m.whyNotCall, CallWhy.unreachable)
+    }
+
+    func testLinkChangedGuards() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        m.noteReach(.unreachable)
+        m.linkChanged(link)      // the same link object: nothing changed
+        XCTAssertEqual(m.reach, .unreachable)
+        m.linkChanged(nil)
+        XCTAssertEqual(m.reach, .unknown, "no link, no verdict")
+    }
+
+    func testASwitchToAnotherHouseShowsItsFactsAndNoneOfTheOldOnes() async {
+        let houseB = "http://192.168.1.21:6369"
+        memory.setRooms([kitchen], for: server)
+        link.replies["call.listen"] = .open(["calls": 1, "audio": true, "ring_timeout_sec": 45])
+        let m = model()
+        await listening(m)
+        XCTAssertEqual(m.ringTimeoutSec, 45)
+        m.noteReach(.unreachable)
+        XCTAssertEqual(m.rooms, [kitchen])
+        // House B: its own rooms, ring flag and calls; house A's refusal and
+        // listen answer must be gone, and nothing is asked until it answers.
+        let attic = AwayCallRoom(roomID: "attic", label: "Attic")
+        memory.setRooms([attic], for: houseB)
+        memory.setCalls(1, for: houseB)
+        memory.setRingWhenAway(true, for: houseB)
+        link.replies["call.listen"] = .err("rate", "")
+        serverNow = houseB
+        m.serverChanged()
+        XCTAssertEqual(m.rooms, [attic])
+        XCTAssertTrue(m.ringWhenAway)
+        XCTAssertEqual(m.statusCalls, 1)
+        XCTAssertEqual(m.reach, .unknown)
+        XCTAssertEqual(m.ringTimeoutSec, 30, "house A's ring time is gone")
+        await waitFor("house B's own answer") { m.listenAudio == false }
+        XCTAssertEqual(m.whyNotCall, "That's a lot of calls. Try again in a few minutes.", "B's word, not A's")
+        XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
+    }
+
+    func testANewLinkForgetsTheOldPhasesVerdict() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        m.noteReach(.unreachable)
+        m.linkChanged(ScriptedCallSignalling())
+        XCTAssertEqual(m.reach, .unknown)
+        XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
+    }
+
+    func testADroppedListenSaysCantReachBeforeAnyDial() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        XCTAssertNil(m.whyNotCall)
+        link.drop("call.listen")
+        await waitFor("listen dropped") { m.listenAudio == nil }
+        XCTAssertEqual(m.whyNotCall, CallWhy.unreachable)
+        await m.dial(kitchen)
+        XCTAssertNil(m.call, "the card doesn't dial into a dead link")
+    }
+
+    /// An ERR is the house ANSWERING (Android's StreamEnd.Refused): it is
+    /// reachable, and the button says the house's own sentence.
+    func testAnErrorAnswerToTheListenIsTheHousesOwnSentence() async {
+        let cases: [(code: String, detail: String, words: String)] = [
+            ("unavailable", "", "Your house is busy. Try again shortly."),
+            ("rate", "", "That's a lot of calls. Try again in a few minutes."),
+            ("rate", "Too many calls today.", "Too many calls today."),
+            ("unavailable", "The call helper is restarting.", "The call helper is restarting."),
+            ("bad_request", "", CallWhy.noAudio),
+        ]
+        for c in cases {
+            setUpFresh()
+            link.replies["call.listen"] = .err(c.code, c.detail)
+            memory.setRooms([kitchen], for: server)
+            let m = model()
+            m.update(away: true, active: true)
+            m.linkChanged(link)
+            await waitFor("answered with \(c.code)") { m.listenAudio == false }
+            XCTAssertEqual(m.whyNotCall, c.words, "\(c.code) \(c.detail)")
+            XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable, c.code)
+            await m.dial(kitchen)
+            XCTAssertNil(m.call, "\(c.code): no dial")
+        }
+    }
+
+    func testAListenRetryHonoursTheHousesRetryAfterWithinFiveSecondsAndAnHour() {
+        func wait(_ code: String, _ after: Int?) -> Int64 {
+            AwayCallsModel.relistenWait(for: AwayErr(code: code, detail: "", retryAfter: after))
+        }
+        XCTAssertEqual(wait("rate", 1), 5_000, "never faster than 5 s")
+        XCTAssertEqual(wait("rate", 90), 90_000)
+        XCTAssertEqual(wait("unavailable", 100_000), 3_600_000, "never longer than an hour")
+        XCTAssertEqual(wait("rate", nil), 30_000, "no retry_after: not every 5 s")
+        XCTAssertEqual(wait("unavailable", nil), 30_000)
+        XCTAssertEqual(wait("not_allowed", nil), 600_000, "any other refusal: ten minutes, as Android")
+    }
+
+    /// What the injected sleep was asked for.
+    private final class Slept: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [Int64] = []
+        private var gated = false
+        private var wasCancelled = false
+        var cancelled: Bool { get { lock.withLock { wasCancelled } } set { lock.withLock { wasCancelled = newValue } } }
+        var asked: [Int64] { lock.withLock { list } }
+        func note(_ ms: Int64) { lock.withLock { list.append(ms) } }
+        var open: Bool { get { lock.withLock { gated } } set { lock.withLock { gated = newValue } } }
+    }
+
+    func testTheRunningListenSleepsForTheHousesRetryAfterOrTenMinutes() async {
+        for (reply, expect) in [(ScriptedCallSignalling.Reply.errAfter("rate", "", 60), Int64(60_000)),
+                                (.err("rate", ""), 30_000),
+                                (.errAfter("unavailable", "", 1), 5_000),
+                                (.err("not_allowed", "No."), 600_000),
+                                (.err("bad_request", ""), 600_000)] {
+            setUpFresh()
+            link.replies["call.listen"] = reply
+            let slept = Slept()
+            let m = model(sleep: { ms in
+                slept.note(ms)
+                try await Task.sleep(for: .seconds(3600))
+            })
+            m.update(away: true, active: true)
+            m.linkChanged(link)
+            await waitFor("slept \(expect)") { slept.asked.contains(expect) }
+            XCTAssertEqual(slept.asked.first, expect, "\(reply): never the flat 5 s")
+        }
+    }
+
+    func testAStopDuringTheWaitCancelsItAndNoListenFollows() async {
+        link.replies["call.listen"] = .err("rate", "")
+        let slept = Slept()
+        let m = model(sleep: { ms in
+            slept.note(ms)
+            do { try await Task.sleep(for: .seconds(3600)) } catch { slept.cancelled = true; throw error }
+        })
+        m.update(away: true, active: true)
+        m.linkChanged(link)
+        await waitFor("waiting to listen again") { slept.asked.contains(30_000) }
+        XCTAssertFalse(slept.cancelled)
+        m.linkChanged(nil)
+        await waitFor("the wait was cancelled") { slept.cancelled }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(link.ops().filter { $0 == "call.listen" }.count, 1, "no listen followed")
+    }
+
+    private func listens(_ n: Int) -> Bool { link.ops().filter { $0 == "call.listen" }.count == n }
+
+    func testAReplacedListenListensAgainWhenThePhoneMovesHomeAndBackAway() async {
+        let slept = Slept()
+        let m = model(sleep: { ms in
+            slept.note(ms)
+            try await Task.sleep(for: .seconds(3600))
+        })
+        await listening(m)
+        let whyBefore = m.whyNotCall
+        link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
+        await waitFor("replaced, waiting five minutes") { slept.asked.contains(AwayCallsModel.replacedRelistenMs) }
+        XCTAssertNotNil(m.listenAudio, "what the house last said stays, as on Android")
+        XCTAssertNotEqual(m.effectiveReach, .unreachable, "replaced is not a dropped link")
+        XCTAssertEqual(m.whyNotCall, whyBefore, "no new words while replaced: the Call button stays as it was")
+        // Nothing changed: no new listen (no fight with the home line).
+        m.update(away: true, active: true)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(listens(1), "still replaced and nothing changed: no new listen")
+        // Home, then away again: a fresh start.
+        m.update(away: false, active: true)
+        m.update(away: true, active: true)
+        await waitFor("a new listen") { self.listens(2) }
+        await waitFor("answered") { m.listenAudio != nil }
+    }
+
+    func testAListenEndedForAnyOtherReasonBacksOffNormally() async {
+        for reason in ["something_else", nil] as [String?] {
+            setUpFresh()
+            let slept = Slept()
+            let m = model(sleep: { ms in
+                slept.note(ms)
+                try await Task.sleep(for: .seconds(3600))
+            })
+            await listening(m)
+            link.event("call.listen", reason.map { ["type": "listen_ended", "reason": $0] } ?? ["type": "listen_ended"])
+            await waitFor("waited") { !slept.asked.isEmpty }
+            XCTAssertEqual(slept.asked.first, AwayCallsModel.relistenMs, "\(reason ?? "no reason"): the normal wait, not 300 s")
+        }
+    }
+
+    func testAnEarlierDropIsntShownAsCantReachOnceTheHouseSaysReplaced() async {
+        let gate = Slept()
+        let m = model(sleep: { ms in
+            gate.note(ms)
+            while !gate.open { try await Task.sleep(for: .milliseconds(2)) }
+        })
+        link.replies["call.listen"] = .open(["calls": true, "audio": true])
+        await listening(m)
+        link.drop("call.listen")
+        await waitFor("dropped") { m.effectiveReach == .unreachable }
+        // The next listen is open but unanswered, then replaced.
+        link.replies["call.listen"] = .openSilent
+        gate.open = true
+        await waitFor("listening again") { self.listens(2) }
+        link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
+        await waitFor("no longer can't-reach") { m.effectiveReach != .unreachable }
+        XCTAssertNotEqual(m.whyNotCall, CallWhy.unreachable)
+    }
+
+    func testAReplacedListenListensAgainAfterTheSlowWait() async {
+        let gate = Slept()
+        let m = model(sleep: { ms in
+            gate.note(ms)
+            while !gate.open { try await Task.sleep(for: .milliseconds(2)) }
+        })
+        await listening(m)
+        link.event("call.listen", ["type": "listen_ended", "reason": "replaced"])
+        await waitFor("waiting") { gate.asked.contains(300_000) }
+        XCTAssertTrue(listens(1))
+        gate.open = true
+        await waitFor("the slow retry listens") { self.listens(2) }
+    }
+
+    func testADiscardedModelIsFreedWhileItWaitsToListenAgain() async {
+        link.replies["call.listen"] = .err("not_allowed", "No.")   // waits 10 minutes
+        let slept = Slept()
+        weak var weakModel: AwayCallsModel?
+        do {
+            let m = model(track: false, sleep: { ms in
+                slept.note(ms)
+                try await Task.sleep(for: .seconds(3600))
+            })
+            weakModel = m
+            m.update(away: true, active: true)
+            m.linkChanged(link)
+            await waitFor("waiting ten minutes") { slept.asked.contains(600_000) }
+        }
+        for _ in 0..<200 where weakModel != nil {
+            await Task.yield()
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNil(weakModel, "the wait doesn't keep the model alive")
+    }
+
+    func testARefusalDoesntSurviveALaterDrop() async {
+        memory.setRooms([kitchen], for: server)
+        link.replies["call.listen"] = .err("unavailable", "")
+        let slept = Slept()
+        let m = model(sleep: { ms in
+            slept.note(ms)
+            if ms == 30_000 {   // the listen's retry waits for the test
+                while !slept.open { try await Task.sleep(for: .milliseconds(2)) }
+                return
+            }
+            try await Task.sleep(for: .seconds(3600))
+        })
+        m.update(away: true, active: true)
+        m.linkChanged(link)
+        await waitFor("refused") { m.whyNotCall == "Your house is busy. Try again shortly." }
+        // The house comes back, then the connection drops with no answer.
+        link.replies["call.listen"] = .open(["calls": 1, "audio": true, "ring_timeout_sec": 30])
+        slept.open = true
+        await waitFor("answered") { m.listenAudio == true }
+        XCTAssertNil(m.whyNotCall)
+        link.drop("call.listen")
+        await waitFor("dropped") { m.listenAudio == nil }
+        XCTAssertEqual(m.whyNotCall, CallWhy.unreachable, "not the old 'busy'")
+    }
+
+    func testAListenAnsweredAgainIsReachableAgain() async {
+        memory.setRooms([kitchen], for: server)
+        let m = modelWithoutGrace()   // the tried-again wait is over at once
+        await listening(m)
+        link.drop("call.listen")
+        await waitFor("asked again") { self.link.ops().filter { $0 == "call.listen" }.count == 2 }
+        await waitFor("answered again") { m.listenAudio == true }
+        XCTAssertNil(m.whyNotCall)
+        await m.dial(kitchen)
+        XCTAssertNotNil(m.call)
+    }
+
+    func testAwayChatSayingItIsConnectingWinsWhileItsScreenIsUp() async {
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await listening(m)
+        m.noteReach(.checking)
+        XCTAssertEqual(m.whyNotCall, CallWhy.checking, "an old listen answer doesn't skip the wait")
+        m.noteReach(.unknown)         // that screen went away
+        XCTAssertNil(m.whyNotCall, "and the card still dials without it")
+    }
+
+    func testBusyAndRoomModeAreSaidAndNeverDial() async {
+        // A call elsewhere on the phone.
+        elsewhere = true
+        var r = await tap(rooms: [kitchen])
+        XCTAssertEqual(r.why, CallWhy.busy)
+        XCTAssertFalse(r.dialed)
+
+        // This phone is a room.
+        setUpFresh()
+        roomModeOn = true
+        r = await tap(rooms: [kitchen], listen: false)
+        XCTAssertEqual(r.why, CallWhy.roomMode)
+        XCTAssertFalse(r.dialed)
+
+        // A call of its own that is still on.
+        setUpFresh()
+        memory.setRooms([kitchen], for: server)
+        let m = model()
+        await live(m)
+        m.noteReach(.reachable)
+        XCTAssertEqual(m.whyNotCall, CallWhy.busy)
+        let before = m.call?.id
+        await m.dial(kitchen)
+        XCTAssertEqual(m.call?.id, before, "no second call")
+    }
+
+    func testRoomsNeverLearnedAreNotRoomsTheHouseSentEmpty() {
+        XCTAssertFalse(model().roomsLearned)
+        memory.setRooms([], for: server)
+        XCTAssertTrue(model().roomsLearned)
+        let m = model()
+        XCTAssertEqual(callBlocker(unavailable: nil, reach: .reachable, busy: false,
+                                   rooms: m.roomsLearned ? m.rooms.count : nil), CallWhy.noRooms)
+        let fresh = InMemoryAwayCallMemory()
+        XCTAssertFalse(fresh.roomsLearned(for: server))
+        fresh.setRooms([], for: server)
+        XCTAssertTrue(fresh.roomsLearned(for: server), "an empty list the house sent is learned")
+    }
+
+    func testTheCallButtonShowsWhenCallsAreOnAtTheHouseInABuildWithAudio() {
+        XCTAssertTrue(model().showsCallButton)
+        XCTAssertFalse(model(carriesAudio: false).showsCallButton)
+        memory.setCalls(0, for: server)
+        XCTAssertFalse(model().showsCallButton)
+    }
+
+    private func setUpFresh() {
+        memory = InMemoryAwayCallMemory()
+        link = ScriptedCallSignalling()
+        media = FakeDirectCallMedia()
+        ticker = ManualCallTicker()
+        audio = RecordingDropInAudio()
+        session = RecordingPlayerAudioSession()
+        ringer = RecordingAwayRinger()
+        elsewhere = false
+        roomModeOn = false
+        memory.setCalls(1, for: server)
+        link.replies = [
+            "call.listen": .open(["calls": 1, "audio": true, "ring_timeout_sec": 30]),
+            "call.start": .resp(["call_id": callID, "state": "connecting"]),
+            "call.media": .open(mediaAnswer),
+        ]
     }
 }
 

@@ -14,9 +14,11 @@ import class Foundation.ProcessInfo
 // this file). A different file fails the build. SHA256SUMS and
 // BUILD-INFO.txt say which bytes and what built them.
 //
-// Published: the owner published domovoi-calls-1.0.2
-// (native/domovoi-calls/README.md, "Releases"), so `published` is true and
-// every build fetches it. DOMOVOI_CALLS_XCFRAMEWORK names a local build
+// Published: domovoi-calls-1.0.2-apple1, the iPhone's build of the 1.0.2
+// sources with libuv's sendmsg_x/recvmsg_x patched out
+// (native/domovoi-calls/README.md, "Releases"; staged: this pin names it
+// before it is published, so it doesn't merge first), so `published` is true
+// and every build fetches it. DOMOVOI_CALLS_XCFRAMEWORK names a local build
 // instead (Debug only; offline, or testing a new build):
 //
 //   export DOMOVOI_CALLS_XCFRAMEWORK=../../../native/domovoi-calls/target/ios/DomovoiCalls.xcframework.zip
@@ -27,8 +29,8 @@ import class Foundation.ProcessInfo
 // empty stand-in module, Unpublished/, and `canImport(DomovoiCallsFFI)` is
 // false) until its release is published; set it to true in the same change
 // that names that release, so a build never fetches one that isn't there.
-let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-calls-1.0.2"
-let checksum = "8ab6cd2fc8af076db135d2835de973c1d089ee7953177e54029d9c959cc4daeb"
+let release = "https://github.com/coders-farm-official/domovoi-models/releases/download/domovoi-calls-1.0.2-apple1"
+let checksum = "6127fca6b8a8d33eafec2393190d4c1ab0b9f07ebe398056db9f70d471000384"
 let published = true
 
 let calls: Target

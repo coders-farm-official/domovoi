@@ -27,7 +27,12 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     // MARK: - timings (RoomEngine.kt:1176-1188)
 
     public static let nudgeFloorMS: Int64 = 10_000
+    /// `ready.features`: a wake while a call is opening is acted on (PC #268).
+    public static let hangUpWhileOpening = "hang_up_while_opening"
     public static let replyTimeoutMS: Int64 = 60_000
+    /// A socket the core accepted but never finished with `ready` is given
+    /// up after this (the Pi satellite's `ready_deadline_sec`, PR #218).
+    public static let readyDeadlineMS: Int64 = 120_000
     public static let healthIntervalMS: Int64 = 60_000
     /// 210 ms of mic dropped after the acknowledgement (the Pi's tail).
     public static let ackTailFrames = 7
@@ -69,8 +74,20 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         // the turn
         var phase = RoomPhase.listening
         var muted = false
+        /// How many times Mute was tapped on: a turn that began before one is
+        /// over, though the phone was unmuted again (``RoomEngine/muteHit(_:)``).
+        var muteCount = 0
+        /// A wake's turn is in hand (claim wait, greeting, capture, wait for
+        /// the reply): late audio of a reply closed by its deadline does not
+        /// reopen the speaker meanwhile.
+        var inTurn = false
         var captureUtt: Int?
         var endCaptureFor: Int?
+        /// One turn per wake word (``WakeClaim``): the room says `claim`
+        /// (`ready.room`, the `room` frame), and the claim the capture in
+        /// progress owns its turn by.
+        var roomClaim = false
+        var captureClaim: Int?
         var responseStarts = 0
         var captureMark = 0
         var acceptingAudio = false
@@ -109,6 +126,14 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         /// The last turn went wrong: the next wake waits out the cooldown.
         var quietNextWake = false
 
+        /// The last quiet stream's claim and when it began (the engine's
+        /// clock), for a mute after it (``WakeClaim/muteQuietFrame(claim:sinceMS:)``).
+        var lastQuiet: (claim: Int, at: Int64, house: String)?
+        /// A mute the house may not have heard (offline, or a dead socket).
+        var lateMute = WakeClaim.LateMute()
+        /// The house this run dials, as ``RoomEngine/houseKey(_:)`` names it.
+        var house: String?
+
         // health
         var lastFrameAt: Int64 = 0
         var framesThisMinute = 0
@@ -121,10 +146,38 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
 
     let shared = RoomLock(Shared())
 
+    /// The wake claims of this session (``WakeClaim``): the listening thread
+    /// opens and awaits them, the socket's thread answers them.
+    let claims = WakeClaimBook()
+    /// Closes a reply the house never finishes (``ReplyWatch``).
+    let replyWatch: ReplyWatch
+    /// Held across "check Mute, then send an audio frame" and across "set
+    /// Mute, then send its cancel", so no audio frame follows the cancel.
+    /// Taken before ``shared``, never inside it.
+    let sendLock = NSLock()
+    /// Package-test seams: run on the listening thread at one point of a
+    /// turn, so a test can land a mute or a call at exactly that point. Both
+    /// nil in production.
+    struct Seams {
+        /// Just before the turn goes on to its greeting (after the claim).
+        var afterWake: (@Sendable () -> Void)?
+        /// After the greeting's mute check, before the capture loop.
+        var afterGreeting: (@Sendable () -> Void)?
+        /// After the turn's Mute count was taken and just before the
+        /// `wake_claim` goes out: a test lands a Mute in that window.
+        var beforeClaim: (@Sendable () -> Void)?
+        /// Just before the trigger `utterance_start` goes out.
+        var beforeUtteranceStart: (@Sendable () -> Void)?
+    }
+    let seams = RoomLock(Seams())
+
     /// Sleeps that `stop()`, Wi-Fi and "check now" wake.
     let waiter = NSCondition()
 
     let worker = DispatchQueue(label: "room-worker", qos: .utility)
+    /// The drop-in's wait for its announcement runs here, never behind the
+    /// worker's downloads (``DropinAfterReply``'s 8 s cap must be the cap).
+    let dropinQueue = DispatchQueue(label: "room-dropin-wait", qos: .userInitiated)
     let clipQueue = DispatchQueue(label: "room-clips", qos: .userInitiated)
     let healthQueue = DispatchQueue(label: "room-health", qos: .utility)
 
@@ -164,6 +217,7 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     /// fills with the real parts.
     public init(parts: RoomEngineParts) {
         self.parts = parts
+        replyWatch = ReplyWatch(now: parts.clock)
         models = RoomModels(directory: parts.directory.appendingPathComponent("models"), book: parts.store)
         sounds = RoomSounds(directory: parts.directory.appendingPathComponent("sounds"), store: parts.store)
         let muted = parts.store.muted
@@ -187,13 +241,13 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         )
         let music = parts.music
         parts.gain.follow { music.setGain($0) }
-        let worker = self.worker
+        let dropinQueue = self.dropinQueue
         dropin = DropinAfterReply(
             // A reply arriving or playing; a call's own track is not one.
             stillPlaying: { [weak self] in self?.replyPlaying() ?? false },
             sendReady: { [weak self] in _ = self?.send(RoomProtocol.dropinReady) },
             now: parts.clock,
-            launch: { work in worker.async { work() } },
+            launch: { work in dropinQueue.async { work() } },
             pause: { ms in Thread.sleep(forTimeInterval: Double(ms) / 1000) }
         )
     }
@@ -277,6 +331,15 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     var features: Set<String> { shared.withLock { $0.features } }
     var ready: Bool { shared.withLock { $0.ready } }
     var inCall: Bool { shared.withLock { $0.inCall } }
+    /// A call is open, or its `dropin_start` has been taken and the call is
+    /// waiting for its announcement to play out (`await_ready`, at most
+    /// ``DropinAfterReply/capMS``). Lock-free of the drop-in's own lock (which
+    /// is held across a socket send): ``DropinAfterReply/waiting`` is read
+    /// FIRST and clears only after ``enterCall(peer:sampleRate:)`` has set
+    /// `inCall`, so a call that opens at this moment is never missed. An
+    /// ordinary wake starts no capture from here on; only the in-call wake
+    /// (``callCommand(_:_:wakeScore:wakeWord:)``) does.
+    var callOpening: Bool { dropin.waiting || inCall }
     var muted: Bool { shared.withLock { $0.muted } }
     var phase: RoomPhase { shared.withLock { $0.phase } }
     var now: Int64 { parts.clock() }
@@ -299,6 +362,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             s.micRelease = release
             s.downSince = parts.clock()
             s.muted = store.muted
+            if s.house != Self.houseKey(enrol) {
+                s.lastQuiet = nil
+                s.lateMute = WakeClaim.LateMute()
+            }
+            s.house = Self.houseKey(enrol)
             s.wakeWord = store.wakeWord
             s.wakeThreshold = store.wakeThreshold
             s.wakeExtras = Self.capped(store.wakeExtras, max: parts.wakeWordsMax)
@@ -364,6 +432,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             return r ?? {}
         }
         guard let release else { return }
+        // A quiet stream or a mute of this run says nothing to a later one.
+        shared.withLock { s in
+            s.lastQuiet = nil
+            s.lateMute = WakeClaim.LateMute()
+        }
         // A call still waiting for its announcement never opens now.
         dropin.cancel()
         poke()
@@ -388,6 +461,8 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             $0.connectDone = nil
             $0.source = nil
         }
+        replyWatch.end()
+        replyWatch.beats = false
         parts.speaker.stop()
         parts.music.stop()
         let wasInCall: Bool = dropin.exclusive {
@@ -401,9 +476,11 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
             }
         }
         _ = wasInCall
+        claims.abort()
         shared.withLock { s in
             s.ready = false
             s.features = []
+            s.roomClaim = false
             s.pendingMusic = nil
             s.acceptingAudio = false
             s.phase = .listening
@@ -429,13 +506,96 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
         displayChannel.finish()
     }
 
+    /// The house an enrolment names: a mute is only ever said to the house it
+    /// was made under.
+    static func houseKey(_ e: RoomEnrolment) -> String {
+        "\(e.coreURL)|\(e.roomID)|\(e.fingerprint)"
+    }
+
     public func setMuted(_ on: Bool) {
-        shared.withLock { $0.muted = on }
+        // Muted first: the listening thread asks before every audio frame
+        // it sends (``RoomEngine/quietListen(_:_:claim:decision:)``,
+        // ``RoomEngine/callFrame(_:_:)``, ``RoomEngine/capture(_:_:trigger:ack:wakeMS:preSpeech:wakeScore:wakeWord:claim:inCallCommand:)``),
+        // so no audio frame follows the cancel that tells the house of it.
+        sendLock.lock()
+        // Saved first, inside the lock: two taps never leave the saved state
+        // and the engine's disagreeing, and a `start()` in between reloads
+        // the new value, never a stale one over `s.muted`. (Lock order:
+        // sendLock, then shared; the store takes neither.)
         store.setMuted(on)
+        shared.withLock { s in
+            s.muted = on
+            if on { s.muteCount += 1 }
+        }
+        if on { muteQuietStream() }
+        // Still under the send lock: the frame says the Mute as it is now,
+        // and a `ready` landing at the same time says it after this one.
+        sendMicState()
+        sendLock.unlock()
         update {
             $0.muted = on
             if on { $0.micLive = false }
         }
+    }
+
+    /// The Mute as it is now, to a house that said `mic_state` in its
+    /// `ready.features` and only on a session it has accepted. Read at the
+    /// moment of sending, never carried from an earlier one. The caller holds
+    /// ``sendLock``, so two of these never cross.
+    func sendMicState() {
+        // The socket is read in the same block as `ready` and `features`, so
+        // a reconnect between the reads can't send to a socket the house has
+        // not accepted.
+        let (muted, socket): (Bool, (any RoomSocket)?) = shared.withLock { s in
+            (s.muted, s.ready && s.features.contains(RoomProtocol.micStateAbility) ? s.socket : nil)
+        }
+        guard let socket else { return }
+        _ = socket.sendText(RoomProtocol.text(RoomProtocol.micState(muted: muted)))
+    }
+
+    enum GuardedSend { case sent, failed, muted }
+
+    /// A frame that tells the house this phone's microphone is open (a
+    /// `wake_claim`, a trigger `utterance_start`): sent under ``sendLock``
+    /// only if the phone is not muted now and no Mute was tapped since
+    /// `mutes` (the turn's count). Then the Mute is said again, so the
+    /// house's last word is always the current one (it takes these frames as
+    /// proof of an open microphone).
+    func sendUnlessMuted(_ frame: RoomProtocol.Frame, mutes: Int) -> GuardedSend {
+        sendLock.lock()
+        defer { sendLock.unlock() }
+        let muted = shared.withLock { $0.muted || $0.muteCount != mutes }
+        if muted { return .muted }
+        let ok = send(frame)
+        if ok { sendMicState() }
+        return ok ? .sent : .failed
+    }
+
+    /// `frame`, then the Mute as it is now: for what says the microphone
+    /// stopped (`capture_cancel`, `quiet_end`), which a late `muted` one
+    /// would otherwise leave the house believing after an unmute.
+    @discardableResult
+    func sendThenMicState(_ frame: RoomProtocol.Frame) -> Bool {
+        sendLock.lock()
+        defer { sendLock.unlock() }
+        let ok = send(frame)
+        if ok { sendMicState() }
+        return ok
+    }
+
+    /// A mute after a quiet stream already over, whose turn may still be
+    /// running: the house is told to use none of it (`capture_cancel {claim,
+    /// muted}`, within 60 s of the stream). Sent from here, and kept for one
+    /// more send right after the next `ready` (offline, or a dead socket).
+    func muteQuietStream() {
+        let now = parts.clock()
+        let frame: RoomProtocol.Frame? = shared.withLock { s in
+            let last = s.lastQuiet
+            s.lastQuiet = nil
+            // The house the stream was made under, not the one enrolled now.
+            return s.lateMute.mute(claim: last?.claim, sinceMS: now - (last?.at ?? now), now: now, house: last?.house ?? "")
+        }
+        if let frame { send(frame) }
     }
 
     /// "Check now" while waiting for approval: one retry, at most every 10 s.
@@ -522,17 +682,33 @@ public final class RoomEngine: RoomEngineControl, @unchecked Sendable {
     }
 
     /// One frame of PCM16, little-endian, as the core reads it.
+    /// `mutes`: the turn's (or call's) Mute count, when it has one: a Mute
+    /// since then is a mute here too, though the phone is unmuted again.
+    /// Muted, nothing is sent and the answer says so (``AudioSend/muted``):
+    /// its caller treats it as it treats its own mute path, whose cancel is
+    /// already on its way (the check is not a failure, so `capture()` does not
+    /// drop the turn without a cancel).
     @discardableResult
-    func sendAudio(_ frame: [Int16], _ n: Int) -> Bool {
-        guard let socket = shared.withLock({ $0.socket }) else { return false }
+    func sendAudio(_ frame: [Int16], _ n: Int, mutes: Int? = nil) -> AudioSend {
+        sendLock.lock()
+        defer { sendLock.unlock() }
+        // Never before the core's `ready`: no audio goes to a socket the core
+        // has not accepted, a call or a turn.
+        let (socket, muted): ((any RoomSocket)?, Bool) = shared.withLock { s in
+            (s.ready ? s.socket : nil, s.muted || (mutes.map { $0 != s.muteCount } ?? false))
+        }
+        if muted { return .muted }
+        guard let socket else { return .failed }
         var bytes = [UInt8](repeating: 0, count: n * 2)
         for i in 0..<n {
             let v = UInt16(bitPattern: frame[i])
             bytes[2 * i] = UInt8(v & 0xFF)
             bytes[2 * i + 1] = UInt8(v >> 8)
         }
-        return socket.sendBinary(Data(bytes))
+        return socket.sendBinary(Data(bytes)) ? .sent : .failed
     }
+
+    enum AudioSend { case sent, failed, muted }
 
     /// A reply arriving or playing (a call's own track is not one).
     func replyPlaying() -> Bool {
@@ -623,6 +799,15 @@ public struct RoomEngineParts: Sendable {
     /// A host name's addresses (``RoomResolver/system``): what a named
     /// plain-http server is dialled at (``RoomIdentity/dialBase(_:resolve:)``).
     public var resolve: @Sendable (String) -> [String]
+    /// How long a wake claim waits for its `wake_grant` before the phone
+    /// owns the turn (``WakeClaim/failOpenMS``, the contract's 150 ms). Only
+    /// a test sets another.
+    public var claimWaitMS: Int64
+    /// How long a socket may stay open without the core's `ready` before the
+    /// phone gives it up and dials again (the Pi satellite's
+    /// `[health] ready_deadline_sec`, 120 s; 0 or less is off). Only a test
+    /// sets another.
+    public var readyDeadlineMS: Int64
 
     public init(
         store: any RoomKeeping,
@@ -646,7 +831,9 @@ public struct RoomEngineParts: Sendable {
         clock: @escaping @Sendable () -> Int64 = RoomClock.monotonicMS,
         wall: @escaping @Sendable () -> Double = RoomClock.wallSeconds,
         healthIntervalMS: Int64 = RoomEngine.healthIntervalMS,
-        resolve: @escaping @Sendable (String) -> [String] = RoomResolver.system
+        resolve: @escaping @Sendable (String) -> [String] = RoomResolver.system,
+        claimWaitMS: Int64 = WakeClaim.failOpenMS,
+        readyDeadlineMS: Int64 = RoomEngine.readyDeadlineMS
     ) {
         self.store = store
         self.ears = ears
@@ -670,6 +857,8 @@ public struct RoomEngineParts: Sendable {
         self.wall = wall
         self.healthIntervalMS = healthIntervalMS
         self.resolve = resolve
+        self.claimWaitMS = claimWaitMS
+        self.readyDeadlineMS = readyDeadlineMS
     }
 }
 

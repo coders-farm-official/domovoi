@@ -29,29 +29,9 @@ final class PodcastsModelTests: XCTestCase {
 
     /// A search field's debounce, as a gate a test opens.
     ///
-    /// Bounded rather than `while !open`: an unreleased wait that spun for
-    /// ever would be a hung suite instead of a failed test, which is the trap
-    /// ``settle(for:what:)`` exists for.
-    private final class Waits: Sendable {
-        let asked = Shared<[Int64]>([])
-        private let opened = Shared<Bool>(false)
-
-        func release() { opened.set(true) }
-
-        var sleeper: @Sendable (Int64) async throws -> Void {
-            let asked = self.asked
-            let opened = self.opened
-            return { ms in
-                asked.mutate { $0.append(ms) }
-                for _ in 0..<settleYieldLimit {
-                    if opened.current { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                throw CancellationError()
-            }
-        }
-    }
+    /// Held until the test lets it through (see ``HeldGate``); a wiring that
+    /// never does fails on the case's own settle rather than hanging.
+    private typealias Waits = SleepGate
 
     /// A house with 62 shows and one back catalogue.
     ///

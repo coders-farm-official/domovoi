@@ -34,17 +34,18 @@ final class ScanReadTests: XCTestCase {
     // MARK: - the rig
 
     /// A gate that stands in for `Task.sleep`: the 1.5 s poll is a line in a
-    /// test. Bounded, so a wiring that never waits fails instead of hanging.
+    /// test. Each ``tick(_:)`` lets one wait through; a wait suspends until
+    /// then, however long that takes (see ``HeldGate``), so a wiring that
+    /// never ticks fails on the case's own settle budget instead of hanging.
     private final class Clock: Sendable {
         let asked = Shared<[Int64]>([])
-        let gaveUp = Shared<Bool>(false)
-        private let permits = Shared<Int>(0)
+        private let gate = HeldGate()
         /// Bumped each time the model asks to wait. The poll loop asks again
         /// only after it has handled the previous answer, so "asked n times"
         /// is the signal that poll n - 1 is fully done: no wall time involved.
         private let asks = CountGate()
 
-        func tick(_ count: Int = 1) { permits.mutate { $0 += count } }
+        func tick(_ count: Int = 1) { gate.permit(count) }
 
         /// Suspend until the model has asked to wait `count` times.
         func parked(
@@ -57,23 +58,12 @@ final class ScanReadTests: XCTestCase {
 
         var sleeper: @Sendable (Int64) async throws -> Void {
             let asked = self.asked
-            let permits = self.permits
-            let gaveUp = self.gaveUp
+            let gate = self.gate
             let asks = self.asks
             return { ms in
                 asked.mutate { $0.append(ms) }
                 asks.bump()
-                for _ in 0..<settleYieldLimit {
-                    if permits.mutate({ (value: inout Int) -> Bool in
-                        guard value > 0 else { return false }
-                        value -= 1
-                        return true
-                    }) { return }
-                    try Task.checkCancellation()
-                    await Task.yield()
-                }
-                gaveUp.set(true)
-                throw CancellationError()
+                try await gate.wait()
             }
         }
     }
@@ -447,7 +437,6 @@ final class ScanReadTests: XCTestCase {
         XCTAssertEqual(house.count("GET /api/scan/reads/\(Self.readID)"), 3)
         XCTAssertEqual(house.count("GET /api/scan/reads/\(Self.readID)/summary"), 1, "the summary is asked once")
         XCTAssertEqual(clock.asked.current.count, 3, "a done read is not polled again")
-        XCTAssertFalse(clock.gaveUp.current)
 
         // Reopening the sheet does not ask again.
         model.open()

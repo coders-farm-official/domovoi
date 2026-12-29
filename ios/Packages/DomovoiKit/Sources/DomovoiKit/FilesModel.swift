@@ -102,6 +102,9 @@ public final class FilesModel {
     public init(
         in container: AppContainer,
         deviceID: String?,
+        // The screen's save in flight, handed over when the model is built
+        // again under a new device id (see ``VideosModel``).
+        saves: FileSaveModel? = nil,
         wait: @Sendable @escaping (Int64) async throws -> Void = {
             try await Task.sleep(for: .milliseconds($0))
         },
@@ -111,7 +114,7 @@ public final class FilesModel {
         self.deviceID = deviceID
         self.wait = wait
         self.clock = clock
-        self.saves = FileSaveModel(in: container)
+        self.saves = saves ?? FileSaveModel(in: container)
 
         let client = container.client
         self.libraries = ApiRead(in: container, eventTypes: Self.listEvents) {

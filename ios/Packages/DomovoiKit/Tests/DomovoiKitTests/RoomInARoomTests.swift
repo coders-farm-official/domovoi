@@ -186,7 +186,7 @@ final class RoomInARoomTests: XCTestCase {
             "type": .string("ready"), "satellite_id": .string("kitchen_2"), "room_id": .string("kitchen"),
             "room": try XCTUnwrap(rooms["ready_room_unnamed"]),
         ])
-        guard case let .ready(_, _, _, _, _, place) = RoomProtocol.parse(ready.serialized) else { return XCTFail() }
+        guard case let .ready(_, _, _, _, _, place, _) = RoomProtocol.parse(ready.serialized) else { return XCTFail() }
         XCTAssertEqual(RoomPlace(roomID: "kitchen", name: nil, shared: false, claim: false), place)
         XCTAssertEqual(
             .room(RoomPlace(roomID: "den", name: nil, shared: false, claim: false)),
@@ -244,22 +244,22 @@ final class RoomInARoomTests: XCTestCase {
     func testReadyNamesThePhoneAndItsRoom() throws {
         let fixtures = try RoomTestKit.json("docs/uml/satellite-fixtures.json")
         let ready = try XCTUnwrap(fixtures["devices"]?["android_room"]?["ready"])
-        guard case let .ready(_, _, _, _, satellite, room) = RoomProtocol.parse(ready.serialized) else {
+        guard case let .ready(_, _, _, _, satellite, room, _) = RoomProtocol.parse(ready.serialized) else {
             return XCTFail("the fixture's ready did not parse")
         }
         XCTAssertEqual("nursery", satellite)
         XCTAssertEqual(RoomPlace(roomID: "nursery", name: "nursery", shared: false, claim: false), room)
         // A room other devices share, with its name and wake claims: the
-        // claim flag is kept, the phone does not claim yet.
+        // claim flag is kept, and the phone declares `wake_claim`.
         let turns = try XCTUnwrap(fixtures["room_turns"])
         let shared = RoomJSON.object([
             "type": .string("ready"), "satellite_id": .string("kitchen_2"), "room_id": .string("kitchen"),
             "room": try XCTUnwrap(turns["ready_room"]),
         ])
-        guard case let .ready(_, _, _, _, id, place) = RoomProtocol.parse(shared.serialized) else { return XCTFail() }
+        guard case let .ready(_, _, _, _, id, place, _) = RoomProtocol.parse(shared.serialized) else { return XCTFail() }
         XCTAssertEqual(RoomPlace(roomID: "kitchen", name: "Kitchen", shared: true, claim: true), place)
         XCTAssertEqual("kitchen_2", id)
-        XCTAssertFalse(RoomProtocol.supports(echoCanceller: true).contains(turns["hello_supports_adds"]?.stringValue ?? "wake_claim"))
+        XCTAssertTrue(RoomProtocol.supports(echoCanceller: true).contains(turns["hello_supports_adds"]?.stringValue ?? "wake_claim"))
         // An older core says neither.
         XCTAssertEqual(
             .ready(features: [], roomID: "kitchen", botName: nil, roomVoice: nil),

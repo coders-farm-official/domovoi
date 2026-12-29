@@ -109,17 +109,22 @@ public struct MuSettings: Equatable, Sendable, Decodable {
 public struct MediaUnderstanding: Equatable, Sendable, Decodable {
     public var settings = MuSettings()
     public var progress = MuProgress()
+    /// The newest photos' small pictures being made ahead; nil when the
+    /// server has nothing to say (not running, or an older server).
+    public var smallPictures: SmallPictures?
 
-    public init(settings: MuSettings = MuSettings(), progress: MuProgress = MuProgress()) {
-        self.settings = settings; self.progress = progress
+    public init(settings: MuSettings = MuSettings(), progress: MuProgress = MuProgress(),
+                smallPictures: SmallPictures? = nil) {
+        self.settings = settings; self.progress = progress; self.smallPictures = smallPictures
     }
 
-    enum CodingKeys: String, CodingKey { case settings, progress }
+    enum CodingKeys: String, CodingKey { case settings, progress, smallPictures = "small_pictures" }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         settings = (try? c.decodeIfPresent(MuSettings.self, forKey: .settings)) ?? MuSettings()
         progress = (try? c.decodeIfPresent(MuProgress.self, forKey: .progress)) ?? MuProgress()
+        smallPictures = (try? c.decodeIfPresent(SmallPictures.self, forKey: .smallPictures)) ?? nil
     }
 }
 
@@ -260,18 +265,27 @@ public struct FacePerson: Equatable, Sendable, Decodable, Identifiable {
     public var name = ""
     public var faces = 0, confirmed = 0
     public var groupID: Int64?
+    /// What the server warns before forgetting this person: faces of
+    /// another named person, put together with theirs in the last day, go
+    /// too. The forget asks again with `confirm_merged` once this is read.
+    public var mergedWarning: String?
 
-    public init(id: Int64 = 0, name: String = "", faces: Int = 0, confirmed: Int = 0, groupID: Int64? = nil) {
+    public init(id: Int64 = 0, name: String = "", faces: Int = 0, confirmed: Int = 0, groupID: Int64? = nil,
+                mergedWarning: String? = nil) {
         self.id = id; self.name = name; self.faces = faces; self.confirmed = confirmed; self.groupID = groupID
+        self.mergedWarning = mergedWarning
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, faces, confirmed, groupID = "group_id" }
+    enum CodingKeys: String, CodingKey {
+        case id, name, faces, confirmed, groupID = "group_id", mergedWarning = "merged_warning"
+    }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = c.opt(Int64.self, .id) ?? 0; name = c.str(.name)
         faces = c.opt(Int.self, .faces) ?? 0; confirmed = c.opt(Int.self, .confirmed) ?? 0
         groupID = c.opt(Int64.self, .groupID)
+        mergedWarning = ServerNotice.tidy(c.str(.mergedWarning))
     }
 }
 
@@ -899,6 +913,8 @@ public enum PhotosRules {
             guard let o = e as? [String: Any] else { return nil }
             func s(_ k: String) -> String { (o[k] as? String) ?? "" }
             let kind = s("kind")
+            // A face's crop is named by its id alone.
+            if kind == "face" { return s("path").isEmpty ? nil : ["face", "", s("path"), ""].joined(separator: "\n") }
             guard kind == "thumb" || kind == "poster" else { return nil }
             let size = s("size").isEmpty ? "m" : s("size")
             return [kind, s("library_id"), s("path"), kind == "thumb" ? size : ""].joined(separator: "\n")
@@ -909,7 +925,8 @@ public enum PhotosRules {
 
     /// Where one face sits in its photo's thumbnail, with a margin round it
     /// (`FacesCrop`): the picture drawn `scaleX` × `scaleY` the tile, moved
-    /// left and up by `offsetX` and `offsetY` of the tile.
+    /// left and up by `offsetX` and `offsetY` of the tile. How faces are drawn
+    /// at a house that has no face-crop route (``FaceCropSupport/local``).
     public struct FaceCrop: Equatable, Sendable {
         public let scaleX: Double, scaleY: Double, offsetX: Double, offsetY: Double
     }
@@ -975,7 +992,14 @@ public enum PhotosRules {
 
     public static func forgetTitle(mine: Bool, name: String) -> String { mine ? "Forget my face?" : "Forget \(name)’s face?" }
 
-    public static func forgetBody(_ name: String) -> String {
+    /// `warning`: the server's note that another named person's faces were
+    /// put together with theirs in the last day and go too, read in the
+    /// People list; said first, as plain text.
+    public static func forgetBody(_ name: String, warning: String? = nil) -> String {
+        (warning.map { $0 + "\n\n" } ?? "") + forgetBodyLines(name)
+    }
+
+    private static func forgetBodyLines(_ name: String) -> String {
         "This deletes every saved face of \(name) and the groups they are in, and keeps a face pattern tied to nobody, "
             + "so new photos of them aren’t grouped or suggested again.\n\n"
             + "It’s permanent: \(name) stays forgotten even if faces are later turned off and on again "
@@ -994,6 +1018,8 @@ public enum PhotosRules {
     public static func refusalDetail(_ body: String?) -> String? {
         guard let body, let data = body.data(using: .utf8),
               let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        return o["detail"] as? String
+        // The server's sentence, as plain tidy text like a notice: no
+        // control characters, one line of white space, capped.
+        return (o["detail"] as? String).flatMap(ServerNotice.tidy)
     }
 }
