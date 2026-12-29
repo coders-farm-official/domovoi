@@ -71,6 +71,13 @@ internal fun awayListOnWipe(cur: AwayListShown, liveLoaded: Boolean, baseline: I
     if (awayDropSavedOnWipe(cur.savedAt != null, liveLoaded, baseline, now)) AwayListShown(emptyList(), null, false) else cur
 
 /** Whether a saved chat may be shown: not once the live history is there, the screen is stale, chat
- *  from away is off, or a wipe has happened since it opened. */
-internal fun awayMaySeedSaved(liveHistory: Boolean, stale: Boolean, holdsAway: Boolean, baseline: Int, now: Int): Boolean =
-    !liveHistory && !stale && holdsAway && now == baseline
+ *  from away is off, a wipe has happened since it opened, or this is a shared screen (the iPhone's
+ *  `sharedScreenNow()` rule: a saved copy is one person's, never shown on a screen the household shares). */
+internal fun awayMaySeedSaved(
+    liveHistory: Boolean, stale: Boolean, holdsAway: Boolean, baseline: Int, now: Int, shared: Boolean = false,
+): Boolean = !shared && !liveHistory && !stale && holdsAway && now == baseline
+
+/** Whether the saved chat LIST may be shown: only for a screen that isn't shared, while chat from
+ *  away is set up, the house hasn't answered ([live]), and no wipe came between the read and now. */
+internal fun awayMayShowSavedList(shared: Boolean, live: Boolean, holdsAway: Boolean, baseline: Int, now: Int): Boolean =
+    !shared && !live && holdsAway && now == baseline

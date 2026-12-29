@@ -400,6 +400,18 @@ object AwayEnroll {
     )
 
     /**
+     * Any status read that says the house turned chat from away off ([st]
+     * `away_off`) drops the saved copy of the chats here, the same way the
+     * away link's "off" does ([AwayLinks.enrolmentEnded]: forget + wipeTicks,
+     * so a screen showing the copy follows). Unsent messages are not
+     * touched: they are [AwayLinks.houseGone]'s. A forged answer can only
+     * delete a cache, never keep or add anything.
+     */
+    fun noteHouseOff(server: String, st: AwayHouseStatus?) {
+        if (st?.house == "away_off") AwayLinks.enrolmentEnded(server)
+    }
+
+    /**
      * The re-check at home after the away link went quiet: [st] is the
      * UNSIGNED `GET /api/away/status`, which anyone who can alter answers on
      * the home network can forge. It never wipes the keys or the pin
@@ -409,6 +421,7 @@ object AwayEnroll {
      * ([checkAtHome]: the house signing keys that aren't ours), are what wipe.
      */
     fun applyRecheck(book: AwayRecheckBook, server: String, st: AwayHouseStatus, holdsKeys: Boolean) {
+        noteHouseOff(server, st)
         book.setAwayRecheck(server, false)
         book.setAwayNote(server, if (!st.enrolled && st.house == "on" && holdsKeys) AwayText.MAY_NOT_BE_SET_UP else st.line)
     }
@@ -423,6 +436,7 @@ object AwayEnroll {
      */
     fun noteHomeStatus(book: AwayStateBook, session: AwaySession, server: String, st: AwayHouseStatus?, nowMs: Long = System.currentTimeMillis()) {
         st ?: return
+        noteHouseOff(server, st)
         if (st.house == "away_off") {
             book.setAwayNote(server, AwayText.AWAY_OFF)
             if (st.enrolled) book.setAwayState(server, null)
@@ -531,6 +545,7 @@ object AwayEnroll {
         versionPending: Boolean = false,
     ): HomeCheck {
         val c = checkStatus(http, book.awayEnrolmentFor(server), trust, pinned = book.awayPinFor(server))
+        noteHouseOff(server, c.status)
         if (c.houseNeedsUpdate && versionPending) {
             log("away chat: a v1 document from a pinned house, but the house's version isn't known yet; will ask again")
             return HomeCheck.NotChecked(VERSION_PENDING)
