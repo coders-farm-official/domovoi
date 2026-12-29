@@ -186,6 +186,27 @@ async def test_nothing_trains_while_training_is_being_set_up(queue, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_the_test_after_a_training_waits_while_setup_is_starting(queue, monkeypatch):
+    def fake_run(argv, **kw):
+        Path(argv[-1]).write_bytes(b"onnx")
+        monkeypatch.setattr(wts, "_STARTING", True)   # "Check again" arrives
+        return wwt.TrainRun(0, "ok")
+
+    tested: list[int] = []
+
+    async def fake_test(self, wake_word_id):
+        tested.append(wake_word_id)
+
+    monkeypatch.setattr(wwt, "run_train_command", fake_run)
+    monkeypatch.setattr(wwt.WakeWordTrainer, "_test_word", fake_test)
+    monkeypatch.setattr(wwt, "_TEST_QUEUE", [])
+    with egress.override_policy("always"):
+        await wwt.WakeWordTrainer().tick()
+    assert [wid for wid, _ in FakeQueue.ready] == [7]
+    assert tested == [] and wwt._TEST_QUEUE == [7]
+
+
+@pytest.mark.asyncio
 async def test_training_active_holds_during_the_run_only(queue, monkeypatch):
     seen = _capture(monkeypatch, during=lambda s: s.update(active=wwt.training_active()))
     with egress.override_policy("always"):

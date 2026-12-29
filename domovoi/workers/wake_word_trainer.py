@@ -980,7 +980,12 @@ class WakeWordTrainer(Worker):
             # ever add a report (never touches the word).
             if wake_word_id in _TEST_QUEUE:
                 _TEST_QUEUE.remove(wake_word_id)
-            await self._test_word(wake_word_id)
+            from domovoi import wake_trainer_setup
+
+            if wake_trainer_setup.busy():
+                request_test(wake_word_id)   # the image may be rebuilding: later
+            else:
+                await self._test_word(wake_word_id)
         else:
             # Surface the tail of the output so the dashboard shows
             # something diagnosable without exposing the full multi-MB log

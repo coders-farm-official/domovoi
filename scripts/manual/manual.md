@@ -1046,7 +1046,7 @@ by voice (a chat you start with the mic stays on that device).
   you again in
   [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
 - Saying **yes** on the card lets that phone or browser see and write in
-  the chats you make while signed in.
+  the new chats you type while signed in.
 - Signing out (**this is not me**) hides them at once. On a shared screen
   they never show. Anyone using a phone or browser you stay signed in on can
   read them.
