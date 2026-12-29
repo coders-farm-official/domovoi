@@ -157,3 +157,8 @@ def test_attaching_a_picture_does_not_name_the_vision_model():
 def test_the_chats_picture_hints_are_plain_words():
     chat = (REPO_ROOT / "web" / "static" / "chat.jsx").read_text(encoding="utf-8")
     assert "for the vision model" not in chat and "need the vision model" not in chat
+    assert "attach a document${visionMissing ? '' : ' or a picture'} to ask about it" in chat
+    assert "pictures can't be read here yet: an admin can turn this on" in chat
+    # Both error places are told who is looking.
+    assert "ChatDetails.errorView(m, admin)" in chat
+    assert "ChatDetails.visionMissingText(model, admin)" in chat

@@ -155,6 +155,20 @@ const ChatDetails = (() => {
     + 'Settings → Chat & AI → Models.';
   const PICTURE_MEMORY_TEXT = "This picture couldn't be read: there isn't enough memory free "
     + 'right now. Try again in a few minutes.';
+  const CHAT_OFF_TEXT = "Chat can't answer here yet. An admin can fix this in "
+    + 'Settings → Chat & AI → Models.';
+  const CHAT_MEMORY_TEXT = "There isn't enough memory free to answer right now. Try again in a "
+    + 'few minutes.';
+
+  /* The server's words for a model problem name the model; this is what
+   * someone who isn't an admin reads instead. */
+  const memberErrorText = (code, stats) => {
+    const picture = ['vision', 'letter'].includes(stats && stats.model_role);
+    if (code === 'vision_model_missing' || code === 'vision_unsupported') return PICTURES_OFF_TEXT;
+    if (code === 'model_missing') return picture ? PICTURES_OFF_TEXT : CHAT_OFF_TEXT;
+    if (code === 'model_memory') return picture ? PICTURE_MEMORY_TEXT : CHAT_MEMORY_TEXT;
+    return null;
+  };
   const visionMissingText = (model, admin) => {
     if (!admin) return PICTURES_OFF_TEXT;
     return String(model || '').trim()
@@ -180,11 +194,7 @@ const ChatDetails = (() => {
     if (!m || !m.error) return null;
     let code = (m.stats && m.stats.error_code) || m.error_code || null;
     let text = code === 'vision_model_missing' ? visionMissingText(m.model || '', admin) : String(m.error);
-    // The server's words for these name the model.
-    if (!admin && code === 'vision_unsupported') text = PICTURES_OFF_TEXT;
-    if (!admin && code === 'model_memory' && ['vision', 'letter'].includes(m.stats && m.stats.model_role)) {
-      text = PICTURE_MEMORY_TEXT;
-    }
+    if (!admin) text = memberErrorText(code, m.stats) || text;
     if (!code && RAW_HTTP_RE.test(text)) {
       // "500 Internal Server Error: Internal Server Error" is never shown.
       text = SEND_FAILED_TEXT;

@@ -57,6 +57,14 @@ CASES = {
         "id": 7, "role": "assistant", "content": "x", "model": "m", "stats": {"model_role": "draft"}}},
     "video_reply": {"now": NOW, "thread": 1, "rows": {
         "id": 8, "role": "assistant", "content": "x", "model": "m", "stats": {"model_role": "video"}}},
+    "err_chat_missing_member": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "The model m isn't installed.", "error_code": "model_missing"}, False]},
+    "err_letter_missing_member": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "The model v isn't installed.",
+        "stats": {"model_role": "letter", "error_code": "model_missing"}}, False]},
+    "err_chat_memory_member": {"call": "errorView", "args": [{
+        "role": "assistant", "error": "The model m needs more memory.",
+        "stats": {"model_role": "documents", "error_code": "model_memory"}}, False]},
     "user_unsaved": {"now": NOW, "thread": 7, "rows": {
         "id": "u-123", "role": "user", "content": "what is this?", "model": "ignored",
         "error": "500 boom", "device": "Kitchen tablet",
@@ -224,6 +232,14 @@ def test_a_household_member_is_told_about_pictures_without_model_names(out) -> N
     assert out["err_unsupported_member"]["text"] == off
     assert out["err_memory_member"]["text"] == (
         "This picture couldn't be read: there isn't enough memory free right now. Try again in a few minutes.")
+
+
+def test_a_member_never_reads_a_model_name_in_an_error(out) -> None:
+    assert out["err_chat_missing_member"]["text"] == (
+        "Chat can't answer here yet. An admin can fix this in Settings → Chat & AI → Models.")
+    assert out["err_letter_missing_member"]["text"].startswith("Pictures can't be read here yet.")
+    assert out["err_chat_memory_member"]["text"] == (
+        "There isn't enough memory free to answer right now. Try again in a few minutes.")
 
 
 def test_a_user_message_not_saved_yet(out) -> None:
