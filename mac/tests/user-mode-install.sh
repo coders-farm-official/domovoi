@@ -92,7 +92,7 @@ if [ "$rc" = 0 ]; then
   check web_health "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/api/health")" 200
   check core_health "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$CORE_PORT/v1/health")" 200
   check dashboard "$(curl -s -m 10 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$WEB_PORT/")" 200
-  check ollama_version "$(curl -s -m 5 "http://127.0.0.1:$OLLAMA_PORT/api/version")" '{"version":"0.34.4"}'
+  check ollama_version "$(curl -s -m 5 "http://127.0.0.1:$OLLAMA_PORT/api/version")" '{"version":"0.40.26"}'
   # Every listener of the helper's jobs and their children (lsof -a: AND).
   pids=$(awk '{print $2}' "$WORK/pids.txt" | tr '\n' ',' | sed 's/,$//')
   pg=$(for p in $(awk '{print $2}' "$WORK/pids.txt"); do pgrep -g "$p"; done | sort -u | tr '\n' ',' | sed 's/,$//')

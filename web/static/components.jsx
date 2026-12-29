@@ -6152,3 +6152,39 @@ Object.assign(window, {
   upNextBasis, roomQueuePath, roomPlayEntry, roomUpNextRows, roomUpNextBasis, roomUpNextLine, roomSaveNote,
   QueueGrip, QueueSectionHead, useQueueFollow, SongRowMenu,
 });
+
+/* The AI engine's version, on About & updates and Models: what
+ * GET /api/models/installed says (`kind`, `ollama_version`, `ai_engine`).
+ * Says nothing to a server from before `ai_engine`. */
+const aiEngineWords = (data) => {
+  if (!data) return null;
+  if (data.kind === 'openai') {
+    return { line: 'AI engine: a model server you set up (version not known)', note: null };
+  }
+  const engine = data.ai_engine;
+  if (!engine) return null;
+  const version = data.ollama_version && data.ollama_version.version;
+  const line = `AI engine: Ollama ${version || '(version not known)'}`
+    + (engine.remote ? ', on another computer (Domovoi doesn’t update that one)' : '');
+  const ships = `This Domovoi ships ${engine.ships}`;
+  const note = {
+    'next-update': `${ships}; it is installed at the next update or restart.`,
+    'needs-internet': `${ships}; installing it needs internet access, which is turned off (or an update from an offline kit).`,
+    kept: `${ships}; the newer one here is kept.`,
+    'not-managed': `${ships}; an update here doesn’t change this Ollama.`,
+  }[engine.installs] || null;
+  return { line, note };
+};
+
+const AiEngineVersion = ({ data }) => {
+  const words = aiEngineWords(data);
+  if (!words) return null;
+  return (
+    <div className="ai-engine-version" style={{ fontSize: 13, color: 'var(--fg-muted)', lineHeight: 1.55 }}>
+      <div>{words.line}</div>
+      {words.note && <div className="ai-engine-note">{words.note}</div>}
+    </div>
+  );
+};
+window.AiEngineVersion = AiEngineVersion;
+

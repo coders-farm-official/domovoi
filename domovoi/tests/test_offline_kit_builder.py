@@ -169,6 +169,24 @@ def test_a_local_model_is_found_by_its_pinned_manifest_digest(tmp_path):
     assert ollama_store.local_model("qwen3:4b", digest, [folder]) is None
 
 
+def test_a_model_a_newer_ollama_pulled_is_read_from_its_own_record(tmp_path):
+    """Ollama 0.40 keeps the registry's bytes under manifests-v2/ollama.com
+    and leaves a rewritten copy, with another SHA-256, under manifests/."""
+    folder = tmp_path / "models"
+    digest, raw = _model_folder(folder, "qwen3", "4b", [b"config", b"weights" * 100])
+    legacy = folder / "manifests" / "registry.ollama.ai" / "library" / "qwen3" / "4b"
+    new = folder / "manifests-v2" / "ollama.com" / "library" / "qwen3" / "4b"
+    new.parent.mkdir(parents=True)
+    new.write_bytes(raw)
+    legacy.write_bytes(raw + b" ")
+    m = ollama_store.local_model("qwen3:4b", digest, [folder])
+    assert m and m.manifest == raw
+    assert m.manifest_path() == "manifests/registry.ollama.ai/library/qwen3/4b"
+    assert [x.tag for x in ollama_store.list_local([folder])] == ["qwen3:4b"]
+    legacy.unlink()
+    assert [x.digest for x in ollama_store.list_local([folder])] == [digest]
+
+
 def test_a_missing_model_comes_from_the_registry_held_to_its_pin(tmp_path, kit_home, monkeypatch):
     src = tmp_path / "upstream"
     digest, manifest = _model_folder(src, "qwen3", "4b", [b"c", b"w" * 50])

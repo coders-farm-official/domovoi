@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A newer AI engine, so newer models can be installed.** <!-- manual: models, updates -->
+  Domovoi now uses a newer Ollama (0.40.26), which some newer models need. A
+  house that already runs Domovoi gets it with this update: about 2 GB comes
+  down in the background while everything keeps working, then the AI service
+  restarts once (voice answers pause for a minute or so). If the download or
+  its check fails, the old one keeps running and the next update or Restart
+  tries again. It needs internet access, or an update from an offline kit; an
+  Ollama you installed yourself is left alone, and a Mac gets it with its new
+  Setup. Settings → About & updates and → Models show which version the house
+  uses.
 * **"Just a moment, I'm getting ready" before every answer.** <!-- manual: health -->
   Some houses with a mid-size graphics card (12 GB, say) heard it on nearly
   every question: the two voice models didn't both fit, so one was loaded

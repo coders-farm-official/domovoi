@@ -6469,6 +6469,10 @@ no_internet() {
 
 case_kit_full_install() {
   kit_case kit_full_install || return 0
+  # A record of one of the tags an Ollama 0.40 pulled itself, which it would
+  # read before the kit's.
+  local own=$ROOT/home/ollama/.ollama/models/manifests-v2/ollama.com/library/llama3.2/3b-instruct-q4_K_M
+  mkdir -p "$(dirname "$own")" && echo stale >"$own"
   run_prov --offline-kit "$KIT" --internet never --timezone Etc/UTC
   check "exit 0" eq "$RC" 0
   check "progress format" progress_ok
@@ -6490,6 +6494,7 @@ case_kit_full_install() {
   check "Ollama from the kit" test -x "$ROOT/usr/local/bin/ollama"
   check "the floor tier's models copied in" test -f "$ROOT/home/ollama/.ollama/models/manifests/registry.ollama.ai/library/llama3.2/3b-instruct-q4_K_M"
   check "  their blobs too" eq "$(ls "$ROOT/home/ollama/.ollama/models/blobs" | grep -c '^sha256-')" 6
+  check "  and Ollama's own old record of one is gone" absent "$own"
   check "Whisper's snapshot" test -f "$ROOT/home/domovoi/.cache/huggingface/hub/models--Systran--faster-whisper-small.en/snapshots/$(sed -n 's/^whisper_revision=//p' "$ORIGIN/scripts/linux/provision-manifest.conf")/model.bin"
   check "the voices" test -f "$ROOT/home/domovoi/.domovoi/piper_voices/en_US-kristin-medium.onnx"
   check "voice ID's model" test -f "$ROOT/home/domovoi/.domovoi/piper_voices/speaker.onnx"

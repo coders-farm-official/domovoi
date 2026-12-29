@@ -36,7 +36,7 @@ LINUX_OLLAMA_DIRS = (
 
 def _readable_dir(p: Path) -> bool:
     try:
-        return p.is_dir() and os.access(p, os.R_OK | os.X_OK) and (p / "manifests").is_dir()
+        return p.is_dir() and os.access(p, os.R_OK | os.X_OK) and ((p / "manifests").is_dir() or (p / "manifests-v2").is_dir())
     except OSError:
         return False
 

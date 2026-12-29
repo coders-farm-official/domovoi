@@ -59,7 +59,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
-from domovoi import admin_auth, ai_features, ai_memory, egress, llm_endpoint, net_safety, off_switches, whisper_cache
+from domovoi import (admin_auth, ai_features, ai_memory, egress, llm_endpoint, net_safety, off_switches,
+                     ollama_engine, whisper_cache)
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -217,7 +218,12 @@ async def get_installed() -> dict[str, Any]:
     so in words, for an Ollama the household brings itself.
 
     With another model server (``kind: "openai"``) the list is that
-    server's: names only, nothing loaded, no version."""
+    server's: names only, nothing loaded, no version.
+
+    ``ai_engine`` (null with another model server): ``{ships, remote,
+    installs}``, the Ollama release this Domovoi pins, whether the configured
+    one is on another computer, and what becomes of one that differs
+    (``domovoi.ollama_engine``)."""
     if llm_endpoint.active():
         rows = await ollama_client.tags_or_none()
         return {
@@ -226,6 +232,7 @@ async def get_installed() -> dict[str, Any]:
             "installed": [{"name": m["name"], "size_bytes": None, "modified_at": None, "quant": None,
                            "family": None, "param_size": None, "loaded": False} for m in rows or []],
             "ollama_version": {"version": None, "ok": None, "min": None},
+            "ai_engine": None,
         }
     tags, loaded, version = await asyncio.gather(
         ollama_client.list_models(), ollama_client.ps(), ollama_client.server_version()
@@ -251,7 +258,9 @@ async def get_installed() -> dict[str, Any]:
             }
         )
     installed.sort(key=lambda x: (x["name"] or "").lower())
-    return {"ollama_reachable": reachable, "installed": installed, "ollama_version": version}
+    engine = await asyncio.to_thread(ollama_engine.describe, version.get("version"))
+    return {"ollama_reachable": reachable, "installed": installed, "ollama_version": version,
+            "ai_engine": engine}
 
 
 # ─── Active role slots ───────────────────────────────────────────────────────
