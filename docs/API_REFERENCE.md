@@ -4155,7 +4155,9 @@ phone's enrolled `noise_pub` as its static key), framed messages with a
 `kind`/`req`/`flags` header, and strict JSON (no duplicate keys, depth at
 most 4, unknown keys refused). The request set is closed: `chat.list`,
 `chat.history` (both also say `ai_off` and `ai_off_notice`, as the home
-thread list and messages do), `chat.send` (text up to 32,000 code points, an optional
+thread list and messages do, and `person_id`: the person the calling phone
+is linked to, or null; a phone drops a kept copy bound to someone else, and
+takes a reply without the key, as from an older house), `chat.send` (text up to 32,000 code points, an optional
 JPEG or WebP picture up to 1 MiB with its sha256, an optional phone admin
 grant counting for that turn only), `chat.stream`, `chat.cancel`,
 `chat.lookup` (1.6.0: `{chat_id, message_id, decision}` with `decision`
