@@ -35,6 +35,7 @@ ROOT=""
 if [ "${DOMOVOI_PROVISION_TEST_HARNESS:-}" = 1 ] && [[ ${DOMOVOI_PROVISION_ROOT:-} == /?* ]]; then
   ROOT=${DOMOVOI_PROVISION_ROOT%/}
 fi
+BOOT=0
 PREFIX=$ROOT/usr/local
 BIN=$PREFIX/bin/ollama
 LIB=$PREFIX/lib/ollama
@@ -119,10 +120,10 @@ wait_for_quiet() {
 # was moved aside returns, over whatever of the new one is in its place.
 restore_old() {
   [ -e "$SWAPPING" ] || return 0
-  [ "${BOOT:-0}" = 1 ] || systemctl stop "$UNIT" >/dev/null 2>&1 || true
+  [ "$BOOT" = 1 ] || systemctl stop "$UNIT" >/dev/null 2>&1 || true
   if [ -d "$OLD/lib" ]; then rm -rf -- "${LIB:?}" && mv -- "$OLD/lib" "$LIB"; fi
   if [ -e "$OLD/ollama" ]; then mv -f -- "$OLD/ollama" "$BIN"; fi
-  [ "${BOOT:-0}" = 1 ] || systemctl start "$UNIT" >/dev/null 2>&1 || true
+  [ "$BOOT" = 1 ] || systemctl start "$UNIT" >/dev/null 2>&1 || true
   rm -f -- "$SWAPPING"
   [ -s "$STATUS" ] || printf '%s\n' "The switch to the new Ollama did not finish; the previous one was put back." >"$STATUS" 2>/dev/null || true
   log "the previous Ollama is back"
@@ -214,6 +215,7 @@ main() {
   got=$(sha256sum "$dest" | cut -d' ' -f1)
   if [ "$got" != "$sha" ]; then
     rm -f -- "${dest:?}"
+    if [ -n "$file" ]; then fail "The offline kit's Ollama $version did not match its checksum; Ollama $stamp_v is still running."; fi
     fail_pin "The Ollama $version file did not match its checksum and was deleted; Ollama $stamp_v is still running."
   fi
 

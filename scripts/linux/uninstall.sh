@@ -390,8 +390,21 @@ confirm() {
 
 # ─── doing it ────────────────────────────────────────────────────────────
 
+# Ollama stays on the computer: an upgrade of it still running is stopped,
+# and a switch it left half done is undone before its folders go.
+settle_ollama_upgrade() {
+  local side=/usr/local/lib/.domovoi-ollama-upgrade
+  local helper=$ROOT/usr/local/lib/domovoi-ollama-upgrade/ollama-upgrade.sh
+  systemctl stop domovoi-ollama-upgrade.service >/dev/null 2>&1 || true
+  [ -e "$ROOT$side/swapping" ] || return 0
+  if [ -f "$helper" ] && bash "$helper" --restore; then return 0; fi
+  warn "the previous Ollama could not be put back; it is kept in $side/old"
+  KEEP_OLLAMA_SIDE=1
+}
+
 stop_units() {
   local u
+  settle_ollama_upgrade
   for u in "${UNITS[@]}"; do
     if [ -f "$ROOT/etc/systemd/system/$u" ] || systemctl cat "$u" >/dev/null 2>&1; then
       systemctl disable --now "$u" >/dev/null 2>&1 || systemctl stop "$u" >/dev/null 2>&1 || warn "could not stop $u"
@@ -455,7 +468,10 @@ remove_integration() {
     remove_path "/etc/systemd/system/$u"
     remove_path "/etc/systemd/system/$u.d"
   done
-  for p in "${INTEGRATION_FILES[@]}" "${INTEGRATION_DIRS[@]}"; do remove_path "$p"; done
+  for p in "${INTEGRATION_FILES[@]}" "${INTEGRATION_DIRS[@]}"; do
+    if [ "${KEEP_OLLAMA_SIDE:-0}" = 1 ] && [ "$p" = /usr/local/lib/.domovoi-ollama-upgrade ]; then continue; fi
+    remove_path "$p"
+  done
   systemctl daemon-reload >/dev/null 2>&1 || true
 }
 

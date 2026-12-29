@@ -104,6 +104,9 @@ def test_what_an_upgrade_is_doing_is_said(house):
     (work / "running").write_text("4242\n", encoding="utf-8")
     assert ollama_engine.describe("0.34.4")["installs"] == "failed"      # no such process
     (house / "proc" / "4242").mkdir(parents=True)
+    (house / "proc" / "4242" / "cmdline").write_bytes(b"/usr/bin/sleep\x00")
+    assert ollama_engine.describe("0.34.4")["installs"] == "failed"      # the number reused
+    (house / "proc" / "4242" / "cmdline").write_bytes(b"/bin/bash\x00/usr/local/lib/x/ollama-upgrade.sh\x00")
     assert ollama_engine.describe("0.34.4")["installs"] == "installing"
 
 

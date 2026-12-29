@@ -95,7 +95,13 @@ def _pin_sha() -> str | None:
 
 def _upgrading_now() -> bool:
     pid = "".join(_lines(WORK_DIR / "running")[:1]).strip()
-    return pid.isdigit() and (PROC_DIR / pid).exists()
+    if not pid.isdigit():
+        return False
+    # The number alone may be another program's after a restart.
+    try:
+        return b"ollama-upgrade" in (PROC_DIR / pid / "cmdline").read_bytes()
+    except OSError:
+        return False
 
 
 def upgrade_state(ships: str) -> dict[str, Any]:

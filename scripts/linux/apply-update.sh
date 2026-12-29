@@ -3806,7 +3806,8 @@ install_ollama_restore_unit() {
   local rc=0
   [ -f "$SCRIPT_DIR/units/$OLLAMA_RESTORE_UNIT" ] || return 0
   install_if_changed "$SCRIPT_DIR/units/$OLLAMA_RESTORE_UNIT" "$OLLAMA_PARALLEL_UNIT_DIR/$OLLAMA_RESTORE_UNIT" 0644 || rc=$?
-  if [ "$rc" = 0 ] && command -v systemctl >/dev/null 2>&1; then
+  if command -v systemctl >/dev/null 2>&1 \
+    && { [ "$rc" = 0 ] || ! systemctl is-enabled --quiet "$OLLAMA_RESTORE_UNIT" 2>/dev/null; }; then
     { systemctl daemon-reload && systemctl enable --quiet "$OLLAMA_RESTORE_UNIT"; } \
       || log "$OLLAMA_RESTORE_UNIT could not be enabled: a cut-short switch is undone at the next update or Restart"
   fi
@@ -3872,7 +3873,10 @@ reconcile_ollama_release() {
   if command -v timeout >/dev/null 2>&1; then run=(timeout "$OLLAMA_UPGRADE_TIMEOUT"); fi
   tmp=$(mktemp) || return 0
   rc=0
-  ${run[@]+"${run[@]}"} bash "$OLLAMA_UPGRADE_LIB" "$PIN_VERSION" "$PIN_SHA" "$PIN_ASSET" ${kit:+"$kit"} >"$tmp" 2>&1 || rc=$?
+  # A short wait for quiet here: it shares the time limit above with the
+  # unpack and the start (the background job waits up to 10 minutes).
+  DOMOVOI_OLLAMA_UPGRADE_QUIET_WAIT=${DOMOVOI_OLLAMA_UPGRADE_QUIET_WAIT:-60} \
+    ${run[@]+"${run[@]}"} bash "$OLLAMA_UPGRADE_LIB" "$PIN_VERSION" "$PIN_SHA" "$PIN_ASSET" ${kit:+"$kit"} >"$tmp" 2>&1 || rc=$?
   sed 's/^/    /' "$tmp"
   rm -f "$tmp"
   if [ "$rc" = 75 ]; then
@@ -3884,7 +3888,7 @@ reconcile_ollama_release() {
     if ollama_upgrade_held; then
       add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not work.} It is not tried again for a day; a Domovoi update with a different Ollama tries at once."
     else
-      add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not finish.} The next update or Restart tries again."
+      add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not finish.} $([ -n "$kit" ] && echo "A later update tries again." || echo "The next update or Restart tries again.")"
     fi
   fi
   return 0
