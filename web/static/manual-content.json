@@ -4322,7 +4322,7 @@
        "text": "By voice, \"to-do\", \"todo\" and \"to do\" are the To-do list, and \"grocery\" and \"groceries\" are the Shopping list. A list Domovoi doesn't know, it asks about before making, so a word it misheard never becomes a list."
       },
       {
-       "text": "Say several things at once with commas: \"add milk, eggs and bread to the shopping list\". A long list is read eight items at a time."
+       "text": "Say several things at once with commas. A long list is read eight items at a time."
       },
       {
        "text": "Lists are separate from playlists and the music queue: \"add this song to my playlist\" still goes to Music."
@@ -4360,6 +4360,21 @@
       },
       {
        "text": "what lists do I have",
+       "handler": "lists",
+       "path": "fast"
+      },
+      {
+       "text": "add milk, eggs and bread to the shopping list",
+       "handler": "lists",
+       "path": "fast"
+      },
+      {
+       "text": "is milk on the shopping list",
+       "handler": "lists",
+       "path": "fast"
+      },
+      {
+       "text": "remove milk from the shopping list",
        "handler": "lists",
        "path": "fast"
       }

@@ -2027,8 +2027,8 @@ dashboard and in the app, and a change shows everywhere at once.
   "grocery" and "groceries" are the Shopping list. A list Domovoi
   doesn't know, it asks about before making, so a word it misheard
   never becomes a list.
-- Say several things at once with commas: "add milk, eggs and bread to
-  the shopping list". A long list is read eight items at a time.
+- Say several things at once with commas. A long list is read eight
+  items at a time.
 - Lists are separate from playlists and the music queue: "add this song
   to my playlist" still goes to Music.
 
@@ -2039,6 +2039,9 @@ dashboard and in the app, and a change shows everywhere at once.
 - "cross milk off the shopping list"
 - "clear the shopping list" (asks first)
 - "what lists do I have"
+- "add milk, eggs and bread to the shopping list"
+- "is milk on the shopping list"
+- "remove milk from the shopping list"
 
 ### News
 
