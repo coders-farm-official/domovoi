@@ -128,9 +128,15 @@ def _core_setting(name: str, default: float) -> float:
 
 def silence_needed_sec() -> float:
     """How long the core must give no answer at all before the dashboard
-    may end it: longer than its own loop watchdog waits (30 s by default),
-    whether or not that watchdog is on."""
-    return max(30.0, _core_setting("loop_watchdog_stall_sec", 30.0)) + SILENCE_MARGIN_SEC
+    may end it: longer than its own loop watchdog waits (30 s by default,
+    90 s in the first minutes after it started), whether or not that
+    watchdog is on."""
+    wait = max(30.0, _core_setting("loop_watchdog_stall_sec", 30.0))
+    note = loop_watchdog.read_ready()
+    at = note.get("at") if note else None
+    if isinstance(at, (int, float)) and 0 <= time.time() - at < loop_watchdog.SETTLE_SEC:
+        wait = max(wait, loop_watchdog.SETTLE_STALL_SEC)
+    return wait + SILENCE_MARGIN_SEC
 
 
 def startup_limit_sec() -> float:

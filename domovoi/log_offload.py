@@ -6,11 +6,13 @@ stops the whole house (the freezes of December 2026). In the real server the
 handlers are wrapped so that logging only puts the record on a queue, and one
 thread of its own does the writing.
 
-* The queue is bounded (:data:`MAX_QUEUED`). Full, the OLDEST line goes, so
-  the lines that led up to a problem are the ones kept, and how many were
-  dropped is written once there is room.
-* At exit the queue is flushed (``atexit``; and by the loop watchdog and the
-  shutdown watchdog before they end the process). Their own reports don't go
+* The queue is bounded (:data:`MAX_QUEUED` lines). Full, the OLDEST line
+  goes, so the newest are kept, and how many were dropped is said on the
+  server's error output once it can be.
+* At the end of a stop's lifespan the queue is written out and logging goes
+  back to direct writes (:func:`around`): uvicorn then ends the process by
+  raising the signal again, so nothing may count on ``atexit``. ``atexit``,
+  the loop watchdog and the shutdown watchdog flush too. Their own reports don't go
   through here: they write straight to the file descriptor.
 * A crash of the interpreter itself can lose what is still queued, normally
   well under a second's worth.
@@ -25,16 +27,35 @@ tests and tools.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import copy
 import logging
+import os
+import sys
 import threading
 import time
 from collections import deque
+from typing import Any, Callable
 
 #: Lines waiting to be written, at most.
 MAX_QUEUED = 10_000
 #: The longest a process that is ending waits for the queue.
 FLUSH_SEC = 2.0
+#: The same for an ordinary stop, which has the time.
+STOP_FLUSH_SEC = 5.0
+
+
+def _say_dropped(count: int) -> None:
+    """Straight to the error output: the next queued line may be for a
+    plugin's file, or for a formatter that takes only its own lines."""
+    try:
+        fd = sys.stderr.fileno()
+    except Exception:  # noqa: BLE001 — a stderr without a descriptor
+        fd = 2
+    line = (f"{time.strftime('%H:%M:%S')} WARNING {__name__}: {count} log lines were dropped: "
+            "the disk could not keep up\n")
+    with contextlib.suppress(OSError):
+        os.write(fd, line.encode("utf-8"))
 
 
 class _Writer:
@@ -66,9 +87,7 @@ class _Writer:
                 self.writing = True
             try:
                 if dropped:
-                    target.handle(logging.LogRecord(
-                        __name__, logging.WARNING, __file__, 0,
-                        "%d log lines were dropped: the disk could not keep up", (dropped,), None))
+                    _say_dropped(dropped)
                 target.handle(record)
             except Exception:  # noqa: BLE001 — the writer must not die
                 target.handleError(record)
@@ -185,3 +204,32 @@ def install(loggers: list[logging.Logger] | None = None) -> int:
                         setattr(new, marker, value)
                 logger.handlers[i] = new
     return len(wrapped)
+
+
+def stop(timeout: float = STOP_FLUSH_SEC) -> None:
+    """Write what is queued and give every logger its own handler back, so
+    what is logged from here on is written at once."""
+    global _active
+    if not _active:
+        return
+    flush(timeout)
+    _active = False
+    loggers = [logging.getLogger()] + [
+        lg for lg in list(logging.Logger.manager.loggerDict.values()) if isinstance(lg, logging.Logger)]
+    for logger in loggers:
+        for i, handler in enumerate(list(logger.handlers)):
+            if isinstance(handler, OffLoopHandler):
+                logger.handlers[i] = handler.target
+
+
+def around(lifespan: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """``lifespan`` with :func:`stop` after it, however it ends."""
+    @contextlib.asynccontextmanager
+    async def wrapped(app: Any):
+        try:
+            async with lifespan(app) as state:
+                yield state
+        finally:
+            stop()
+
+    return wrapped

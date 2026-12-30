@@ -1284,3 +1284,21 @@ def test_the_server_has_a_settle_window() -> None:
     from domovoi.config import settings
 
     assert Limits.from_settings(settings).settle_sec == loop_watchdog.SETTLE_SEC
+
+
+def test_unanswered_probes_count_only_after_the_settle_window(tmp_path: Path) -> None:
+    clock = {"t": 1000.0}
+    wd = LoopWatchdog(Limits(stall_sec=30.0, settle_sec=300.0, probe_interval_sec=100_000.0),
+                      clock=lambda: clock["t"], exit_fn=lambda c: None, backstop=lambda s: None,
+                      report_file=tmp_path / "r.log", last_file=tmp_path / "l.json")
+    loop = asyncio.new_event_loop()
+    try:
+        wd.attach(loop)
+        wd._hung = wd.limits.probe_failures
+        assert wd.check() is None and wd._hung == 0
+        clock["t"] += 301.0
+        wd._hung, wd._beat_at = wd.limits.probe_failures, clock["t"]
+        assert "database probes" in (wd.check() or "")
+    finally:
+        wd.detach()
+        loop.close()

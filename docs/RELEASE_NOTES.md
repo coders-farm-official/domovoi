@@ -13,8 +13,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   The orange showed as red on the light ring, so a house that was only
   restarting looked like a row of errors. Rooms take the new colour with
   **Upgrade satellite** (or Upgrade all satellites); nothing needs setting up
-  again. On the ReSpeaker 2-Mics HAT it is a steady white. While a satellite is
-  first being set up, or one that isn't upgraded, it can still show orange.
+  again. On the ReSpeaker 2-Mics HAT it is a steady white. A satellite you
+  haven't upgraded yet still shows orange.
 * **A slow disk stalls less of the house.** <!-- manual: none (the server's own workings; nothing to set or press) -->
   Log lines are now written off to the side, and so are the dashboard's helper
   programs. In the first five minutes after it starts, the house gives a busy

@@ -243,8 +243,9 @@ def restart_reason(*, now: float | None = None) -> str | None:
     Asked by the loop watchdog's thread (it only acts on it under a
     service manager). Conservative on purpose: one room's decode stuck
     while the others still decode is a Health warning, not a restart. But
-    a single stuck decode IS a reason when nothing has decoded since it
-    began and a request has timed out on it — which is also what one room
+    a single stuck decode IS a reason when the speech model has answered
+    nothing for half of the wait (:func:`_nothing_recognised_lately`) and a
+    request has timed out on it — which is also what one room
     wedged in a quiet house looks like: then that room's turns all fail,
     and the restart is what frees it."""
     after = float(settings.voice_speech_restart_after_sec)

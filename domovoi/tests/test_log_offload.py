@@ -68,6 +68,8 @@ def test_logging_never_waits_for_the_write(offloaded) -> None:
 
 def test_a_full_queue_drops_the_oldest_and_says_so(offloaded, monkeypatch) -> None:
     logger, slow = offloaded
+    said: list[int] = []
+    monkeypatch.setattr(log_offload, "_say_dropped", said.append)
     monkeypatch.setattr(log_offload, "MAX_QUEUED", 5)
     for n in range(50):
         logger.info("line %d", n)
@@ -75,7 +77,28 @@ def test_a_full_queue_drops_the_oldest_and_says_so(offloaded, monkeypatch) -> No
     assert log_offload.flush(10)
     lines = slow.stream.getvalue().splitlines()
     assert lines[-1] == "INFO line 49" and len(lines) < 12
-    assert any("log lines were dropped" in line for line in lines)
+    assert said and sum(said) == 50 - len(lines)
+
+
+async def test_a_stop_writes_the_queue_and_goes_back_to_direct_writes(offloaded) -> None:
+    """uvicorn ends the process by raising the signal again after the
+    lifespan: atexit never runs, so the end of the lifespan must write."""
+    import contextlib
+
+    logger, slow = offloaded
+    root = logging.getLogger()
+    root_before = list(root.handlers)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        yield
+        logger.warning("teardown")
+
+    async with log_offload.around(lifespan)(None):
+        logger.info("running")
+        slow.gate.set()
+    root.handlers[:] = root_before
+    assert slow.stream.getvalue().splitlines() == ["INFO running", "WARNING teardown"]
 
 
 def test_a_traceback_survives_the_queue(offloaded) -> None:
@@ -106,4 +129,5 @@ def test_both_servers_ask_for_it_and_start_programs_off_the_loop(module: str) ->
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
     called = {ast.unparse(n.func) for n in ast.walk(main) if isinstance(n, ast.Call)}
     assert {"log_offload.request", "offloop_spawn.install"} <= called
-    assert "log_offload.install" in (ROOT / module).read_text(encoding="utf-8")
+    source = (ROOT / module).read_text(encoding="utf-8")
+    assert "log_offload.install" in source and "log_offload.around(lifespan)" in source

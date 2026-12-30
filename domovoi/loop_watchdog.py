@@ -626,7 +626,10 @@ class LoopWatchdog:
             f"heartbeat or {self.limits.probe_failures} database probes without an answer in "
             f"{self.limits.probe_timeout_sec:.0f} s"
             + (f"; systemd WatchdogSec={wd:.0f}" if wd else "")
-            + ")",
+            + ")"
+            + (f"; for the first {self.limits.settle_sec:.0f} s only a heartbeat "
+               f"{max(self.limits.stall_sec, self.limits.settle_stall_sec):.0f} s late counts"
+               if self.limits.settle_sec else ""),
         )
 
     def detach(self) -> None:

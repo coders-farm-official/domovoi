@@ -449,7 +449,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="Domovoi Web",
     description="Management UI for the local-first voice domovoi.",
-    lifespan=lifespan,
+    lifespan=log_offload.around(lifespan),
 )
 
 

@@ -1527,7 +1527,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
 
 
-app = FastAPI(title="Voice Domovoi", lifespan=lifespan)
+app = FastAPI(title="Voice Domovoi", lifespan=log_offload.around(lifespan))
 
 # CORE-42. Innermost: an admin write restarts the idle hour only once the
 # route answered 2xx; a refused write (422, 404, 409...) changes nothing.

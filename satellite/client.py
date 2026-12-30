@@ -9523,7 +9523,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         # `run()` says `no-server` once at about t+3 s and then relies on
         # the ring holding it. An unconditional resync here landed ten
         # seconds later and painted the cached `idle` (i.e. off) over the
-        # orange, and nothing ever said it again: the device listened
+        # no-server light, and nothing ever said it again: the device listened
         # through the whole outage looking exactly like a healthy one, on
         # the only surface left when the network is what is broken.
         self._wake_armed.set()

@@ -2596,6 +2596,8 @@ same rooms.
 - violet breathing: waiting for an admin to approve it. Teal breathing: the
   server at its address isn't the one it was set up for.
 - solid red: a call or drop-in, or something that needs you (below).
+  Breathing red: it couldn't join the Wi-Fi. Amber: being set up.
+  Breathing magenta: a support session is open.
 
 **If something's wrong**
 
