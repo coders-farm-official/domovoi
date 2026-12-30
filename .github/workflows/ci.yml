@@ -216,7 +216,7 @@ jobs:
           # The real Ollama upgrade: its own files, an Ollama line of the
           # update script or of the pin's document, or its job here.
           ollama() {
-            if [ "$(has '^(scripts/linux/(ollama-upgrade\.sh|units/domovoi-ollama-restore\.service)|scripts/dev/ollama(-upgrade-real\.sh|_upgrade_probe\.py))$')" = true ]; then echo true; return; fi
+            if [ "$(has '^(scripts/linux/(ollama-upgrade\.sh|units/domovoi-ollama-(restore|upgrade)\.service)|scripts/dev/ollama(-upgrade-real\.sh|_upgrade_probe\.py))$')" = true ]; then echo true; return; fi
             if git diff -U0 "$BEFORE" "$AFTER" -- scripts/linux/apply-update.sh docs/LINUX_HOST.md | grep -iE '^[+-].*ollama' >/dev/null; then echo true; return; fi
             if [ "$(block "$BEFORE" ollama-upgrade)" = "$(block "$AFTER" ollama-upgrade)" ]; then echo false; else echo true; fi
           }

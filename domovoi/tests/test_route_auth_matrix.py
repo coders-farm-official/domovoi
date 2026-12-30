@@ -166,6 +166,15 @@ ALLOWLIST: dict[tuple[str, str, str], str] = {
         "the Mac app's twin of /v1/windows/update/result: loopback peer only with no forwarding "
         "headers, 409 off a Mac install; only the claimer may answer (test_mac_update.py)"
     ),
+    ("core", "POST", "/v1/mac/ai-engine/claim"): (
+        "the Mac app takes an admin's waiting AI engine update (no version or path in it): loopback "
+        "peer only with no forwarding headers, 409 off a Mac install, first caller only "
+        "(test_ai_engine_host.py)"
+    ),
+    ("core", "POST", "/v1/mac/ai-engine/report"): (
+        "the Mac app's progress and result for that update: loopback peer only with no forwarding "
+        "headers, only with the claim's token, known words only (test_ai_engine_host.py)"
+    ),
     ("web", "DELETE", "/api/auth/sessions/{token_hash}"): "checks the Bearer inside the handler",
     ("web", "POST", "/api/auth/password"): "checks the Bearer inside the handler",
     ("web", "POST", "/api/auth/phone-grant"): (
@@ -315,6 +324,9 @@ SECURITY_TIER_ROUTES = [
     ("core", "POST", "/v1/admin/config/acoustid-test"),
     ("web", "POST", "/api/config/acoustid-test"),
     ("core", "POST", "/v1/admin/version/restart"),
+    # The AI engine's Update button starts a root job: no pre-setup grace.
+    ("core", "POST", "/v1/admin/ai-engine/update"),
+    ("web", "POST", "/api/models/ai-engine/update"),
     # The update channel (stable / main): what every later pull, and so
     # the update unit's root run, follows.
     ("core", "POST", "/v1/admin/version/channel"),

@@ -140,6 +140,7 @@ class _House:
         m.poll_sec = 0.005
         m.settle_wait_sec = 0.02
         m.retry_wait_sec = 0.1
+        m.offline_wait_sec = 0.05
         m.reconnect_wait_sec = 0.05
         m.house_wait_sec = 5
         return m
@@ -1372,3 +1373,220 @@ def test_only_a_restart_accepted_since_the_look_counts_as_moving(monkeypatch) ->
     monkeypatch.setattr(self_restart, "_REQUEST", (100.0, 0.0, "update"))
     assert m.moving_now(101.0) is False
     assert m.moving_now(99.0) is True
+
+
+# ─── one that isn't connected gets one more chance ────────────────────────
+#
+# The owner, 2026-12-29: three satellites "couldn't be reached" while every
+# room showed online. The run had looked at one instant and left them out.
+
+
+def _drop(house: _House, sid: str) -> _Sat:
+    house.state.satellite_synced_sha.pop(sid, None)
+    return house.live.pop(sid)
+
+
+def _return(house: _House, sat: _Sat, version: str | None = OLD) -> None:
+    house.live[sat.satellite_id] = sat
+    house.state.satellite_synced_sha[sat.satellite_id] = version
+
+
+def _during(house: _House, m: ua.UpdateAll, first: str, what) -> None:
+    """Call ``what()`` as ``first`` is asked to upgrade."""
+    async def upgrade(sid, expect=None):
+        out = await house.upgrade(sid, expect)
+        if sid == first:
+            what()
+        return out
+
+    m._upgrade = upgrade
+
+
+@pytest.mark.parametrize("gone", [("office",), ("office", "den")])
+async def test_ones_that_drop_before_their_turn_are_tried_again(gone) -> None:
+    house = _House("kitchen", "office", "den")
+    m = house.manager()
+    m.offline_wait_sec = 2
+
+    def drop() -> None:
+        for sid in gone:
+            sat = _drop(house, sid)
+            asyncio.get_running_loop().call_later(0.15, _return, house, sat)
+
+    _during(house, m, "kitchen", drop)
+    await m.start()
+    run = await _finish(m)
+    assert sorted(house.asked) == ["den", "kitchen", "office"]
+    assert set(_results(run).values()) == {("done", None)}
+
+
+async def test_one_away_when_the_run_is_made_is_upgraded_if_it_returns() -> None:
+    house = _House("kitchen")
+    house.add("attic", connected=False)
+    m = house.manager()
+    m.offline_wait_sec = 2
+
+    def back() -> None:
+        asyncio.get_running_loop().call_later(0.1, _return, house, _Sat("attic"))
+
+    _during(house, m, "kitchen", back)
+    run = await m.start()
+    assert _results(run)["attic"] == ("waiting", "offline")
+    run = await _finish(m)
+    assert house.asked == ["kitchen", "attic"]
+    assert _results(run)["attic"] == ("done", None)
+
+
+@pytest.mark.parametrize(("sat", "version", "result"), [
+    (_Sat("attic"), "newer99", ("skipped", "newer")),
+    (_Sat("attic"), NEW, ("done", "already")),
+    (_Sat("attic", code_sync=False), None, ("skipped", "no_code_sync")),
+    (_Sat("attic"), None, ("skipped", "no_version")),
+])
+async def test_one_that_returns_is_looked_at_before_it_is_asked(sat, version, result) -> None:
+    house = _House("kitchen")
+    house.add("attic", connected=False)
+    m = house.manager()
+    m.offline_wait_sec = 2
+    _during(house, m, "kitchen", lambda: _return(house, sat, version))
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen"]
+    assert _results(run)["attic"] == result
+    assert run["state"] == "done"
+
+
+async def test_ones_that_stay_away_are_skipped_and_are_not_failures() -> None:
+    house = _House("kitchen")
+    house.add("attic", connected=False)
+    house.add("den", connected=False)
+    m = house.manager()
+    await m.start()
+    run = await _finish(m)
+    assert run["state"] == "done" and run["stop_reason"] is None
+    assert _results(run) == {"kitchen": ("done", None), "attic": ("skipped", "offline"),
+                             "den": ("skipped", "offline")}
+    assert house.stored["failed"] == []
+
+
+async def test_one_that_leaves_between_the_look_and_the_ask_is_waited_for() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    m.offline_wait_sec = 2
+    left: list = []
+
+    async def upgrade(sid, expect=None):
+        if not left:
+            left.append(_drop(house, sid))
+            asyncio.get_running_loop().call_later(0.1, _return, house, left[0])
+            raise HTTPException(status_code=404, detail="not connected")
+        return await house.upgrade(sid, expect)
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen"]
+    assert _results(run) == {"kitchen": ("done", None)}
+
+
+async def test_one_that_drops_late_in_the_retry_gets_its_own_wait() -> None:
+    """The office is busy, then goes away once the attic's own wait is long
+    over: it is still waited for."""
+    house = _House("kitchen", "office")
+    house.add("attic", connected=False)
+    office = house.live["office"]
+    office.block = "in_call"
+    m = house.manager()
+    m.retry_wait_sec, m.offline_wait_sec = 5, 0.3
+
+    def drop() -> None:
+        _drop(house, "office")
+        office.block = None
+        asyncio.get_running_loop().call_later(0.1, _return, house, office)
+
+    await m.start()
+    await asyncio.sleep(0.6)
+    drop()
+    run = await _finish(m)
+    assert house.asked == ["kitchen", "office"]
+    assert _results(run)["office"] == ("done", None)
+    assert _results(run)["attic"] == ("skipped", "offline")
+
+
+async def test_a_send_on_a_dead_socket_waits_for_the_reconnect() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    m.settle_wait_sec, m.offline_wait_sec = 2, 2
+    failed: list = []
+
+    async def upgrade(sid, expect=None):
+        if not failed:
+            failed.append(1)
+            sat = house.live[sid]
+
+            def notice() -> None:
+                _drop(house, sid)
+                asyncio.get_running_loop().call_later(0.1, _return, house, _Sat(sat.satellite_id))
+
+            asyncio.get_running_loop().call_later(0.05, notice)
+            raise HTTPException(status_code=502, detail="couldn't reach the room device")
+        return await house.upgrade(sid, expect)
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen"]
+    assert _results(run) == {"kitchen": ("done", None)}
+
+
+async def test_stop_ends_the_wait_for_one_that_is_away() -> None:
+    house = _House("kitchen")
+    house.add("attic", connected=False)
+    m = house.manager()
+    m.offline_wait_sec = 30
+    await m.start()
+    await asyncio.sleep(0.1)
+    await m.request_stop()
+    run = await _finish(m)
+    assert house.asked == ["kitchen"]
+    assert _results(run)["attic"] == ("skipped", "stopped_by_admin")
+
+
+async def test_after_the_update_one_that_is_late_is_still_upgraded() -> None:
+    house = _House("kitchen")
+    house.add("attic", connected=False)
+    house.stored = {"pending": {"target": TARGET, "at": ua._now_iso(),
+                                "connected": ["kitchen", "attic"]}}
+    m = house.manager()
+    m.offline_wait_sec = 2
+
+    async def go(target):
+        return "go"
+
+    m.verdict = go
+    _during(house, m, "kitchen",
+            lambda: asyncio.get_running_loop().call_later(0.1, _return, house, _Sat("attic")))
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == ["kitchen", "attic"]
+    assert _results(house.stored["run"])["attic"] == ("done", None)
+
+
+async def test_the_log_says_what_the_run_saw(caplog) -> None:
+    caplog.set_level("INFO", logger=ua.log.name)
+    house = _House("kitchen")
+    house.add("attic", connected=False)
+    house.state.satellite_last_close = {
+        "attic": {"at": "2026-12-29T21:59:00+00:00", "code": 1006, "label": "dropped"}}
+    m = house.manager()
+    _during(house, m, "kitchen", lambda: m.note_link("kitchen", "disconnected (code 1006)"))
+    await m.start()
+    run = await _finish(m)
+    said = caplog.text
+    assert f"run {run['id']} starts (button, house {NEW}): behind=kitchen not connected=attic" in said
+    assert "attic skipped (offline): not connected, version=None, last close: " in said
+    assert "code=1006 (dropped)" in said
+    assert "kitchen disconnected (code 1006)" in said
+    assert "ended (done): kitchen=done, attic=skipped/offline" in said
+    caplog.clear()
+    m.note_link("kitchen", "connected")          # no run going: nothing said
+    assert "kitchen connected" not in caplog.text

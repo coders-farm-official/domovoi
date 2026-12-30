@@ -81,6 +81,8 @@ final class ListsModelTests: XCTestCase {
         let afterGone = Shared<[String]?>(nil)
         /// Parks the first lists read and the 404 behind it, in that order.
         let hold = Shared<Hold?>(nil)
+        /// When set, a gone list's 404 is not answered until it is opened.
+        let lateGone = Shared<ParkGate?>(nil)
 
         /// Every request, as `METHOD path`.
         let seen = Shared<[String]>([])
@@ -138,6 +140,7 @@ final class ListsModelTests: XCTestCase {
             if method == "GET", parts.path.hasPrefix("/api/lists/"),
                let id = Int64(parts.path.dropFirst("/api/lists/".count)) {
                 guard !goneDetail.current.contains(id) else {
+                    lateGone.current?.park()
                     hold.current?.parked.park()
                     if let after = afterGone.current { lists.set(after) }
                     return .json(#"{"detail": "list \#(id) not found"}"#, status: 404)
@@ -380,6 +383,40 @@ final class ListsModelTests: XCTestCase {
                 && model.loadedLists?.map(\.id) == [1]
         }, "the drop back and the lists read again after the 404")
         XCTAssertNil(selection.read(server: server), "the gone list is still this phone's choice")
+    }
+
+    /// The other order: the lists answer (without the deleted list) reaches
+    /// the phone **before** the open list's 404, so the lists move the screen
+    /// to the first and the 404 finds nothing selected to drop. The saved
+    /// choice must still go, and the first list is shown.
+    func testAListGoneFromTheListsFirstClearsTheSavedChoice() async {
+        let house = House()
+        let (container, _) = container(house)
+        StubURLProtocol.answerConcurrently()
+        let selection = ListsSelection(place: SavedStateBox())
+        selection.save(server: server, id: 2)
+        let model = ListsModel(container: container, selection: selection)
+        await opened(model)
+        XCTAssertEqual(2, model.selectedID)
+
+        let gate = ParkGate()
+        defer { gate.open() }
+        house.lateGone.set(gate)
+        house.goneDetail.set([2])
+        house.lists.set([House.list(1, "To-do", position: 1, open: 0)])
+        container.stateEventArrived(StateEvent(type: "lists.changed", frame: "{}"))
+
+        // The 404 is parked, so only the lists answer can have moved this.
+        await settleUntil({
+            model.selectedID == 1 && model.openDetail?.list.id == 1
+                && model.loadedLists?.map(\.id) == [1]
+        }, "the first list, from the lists read alone")
+        XCTAssertNil(selection.read(server: server), "the gone list is still this phone's choice")
+
+        gate.open()
+        await everythingLands()
+        XCTAssertEqual(1, model.selectedID)
+        XCTAssertNil(selection.read(server: server))
     }
 
     /// The re-read after the 404 is the one that matters, so it is forced:

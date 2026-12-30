@@ -129,14 +129,18 @@ An NVIDIA graphics card makes them faster: Ollama uses it by itself, on
 Linux and on Windows. An admin can change models in [Settings → Chat & AI
 → Models](#settings/models). [More detail](docs/CPU_HOST.md)
 
-**The AI engine's version.** [Settings → Chat & AI →
-Models](#settings/models) and [Settings → System → About &
-updates](#settings/about) say which Ollama the house uses. Where Domovoi
-installed it, an update moves it to the one Domovoi ships: about 2 GB in the
-background, then the AI service restarts once. If that fails, the old one
-keeps answering and the next update or Restart Domovoi tries again. It is a
-download, so with "No" under Internet it waits for a later offline kit; on a
-Mac it comes with the Mac part of an update.
+**The AI engine.** Ollama runs the AI models. Domovoi's own updates leave it
+as it is. When there is a newer version this Domovoi has checked, [Settings →
+Chat & AI → Models](#settings/models) says so and an admin presses **Update**:
+about 2 GB comes down (about 200 MB on a Mac) while the old one keeps answering, it waits for a reply
+or a model download to finish (at most 10 minutes), then voice answers pause for about a minute.
+On a Mac, one still going after 10 minutes stops the update instead, and you try
+again later. If it fails, the old one keeps running and you can try again. With "No" under
+Internet, the button appears only when an offline kit has brought the file. On
+a Mac the Mac's own helper does it, with nobody needing to be signed in; a Domovoi
+update leaves Domovoi's own Ollama as it is, and with "No" under Internet a Mac has no
+button. [Settings → System →
+About & updates](#settings/about) shows the version in use.
 
 **Your own model server.** Domovoi normally runs its models with Ollama.
 An admin can point it at another server instead, one that speaks the
@@ -3158,7 +3162,9 @@ card also offers **Upgrade all satellites** (an admin) and then says how each
 room went. **Stop** lets the satellite being upgraded finish and starts no
 more. On this card, **Restart Domovoi** can't be pressed until the run is
 over. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once
-more. One that is switched off is offered again when it's back. Music in a
+more. One that isn't connected also waits: it is tried after the others, for
+up to a minute and a half, and if it still isn't there it is offered again
+when it's back. Music in a
 room stops while its satellite restarts, then starts again. Phones and
 tablets used as rooms update through their app. On a Windows PC or Mac, the
 satellites wait until that part of the update is done too; if it doesn't

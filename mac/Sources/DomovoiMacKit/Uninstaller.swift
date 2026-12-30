@@ -233,6 +233,13 @@ public final class Uninstaller {
         // Domovoi folder from emptying (security review round 2). The lock
         // itself stays held until the process ends.
         unlink(layout.busyStatus.path)
+        // And the AI engine update's own memory (AIEngine.swift), unlisted too.
+        unlink(layout.aiEngineState.path)
+        unlink(layout.aiEngineLock.path)
+        // Leftovers of a cut-off download or unpack, which nothing records
+        // and which would keep the Domovoi folder from emptying.
+        Downloader.removeLeftovers(in: layout.cache)
+        try? FileManager.default.removeItem(at: layout.ollamaRoot.appendingPathComponent(".unpack"))
 
         // 5. folders, last made first, each only when empty. The record's
         // own folder last of all (a keep-data run keeps it).

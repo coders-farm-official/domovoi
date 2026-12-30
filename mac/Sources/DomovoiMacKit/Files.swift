@@ -176,8 +176,9 @@ public final class Downloader {
             log("took \(pin.fileName) from the offline kit (\(p); SHA-256 checked against the pin)")
             return (dest, true)
         }
-        let part = dest.appendingPathExtension("part")
-        try? fm.removeItem(at: part)
+        // Its own temporary name: the helper's AI engine update downloads
+        // outside the busy lock, and a repair may fetch the same file.
+        let part = dest.appendingPathExtension("part-" + UUID().uuidString.prefix(8).lowercased())
         log("downloading \(pin.url)")
         let r = try runner.run(Command("/usr/bin/curl", ["-fL", "--retry", "3", "-sS", "--proto", "=https", "-o", part.path, pin.url], timeout: 3600))
         guard r.ok else {
@@ -189,7 +190,26 @@ public final class Downloader {
             try? fm.removeItem(at: part)
             throw HelperError("SHA-256 mismatch for \(pin.url): got \(got), want \(pin.sha256)")
         }
+        // Another writer may have finished first: its file is as good.
+        if fm.fileExists(atPath: dest.path), (try? Digest.sha256(of: dest)) == pin.sha256 {
+            try? fm.removeItem(at: part)
+            return (dest, false)
+        }
+        try? fm.removeItem(at: dest)
         try fm.moveItem(at: part, to: dest)
         return (dest, true)
+    }
+
+    /// A name this class's downloads leave behind: `.part-<8 hex>` (or the
+    /// older `.part`) at the end, and nothing else that merely contains it.
+    public static func isLeftover(_ name: String) -> Bool {
+        name.hasSuffix(".part") || name.range(of: #"\.part-[0-9a-f]{8}$"#, options: .regularExpression) != nil
+    }
+
+    /// Partly written downloads a cut-off left (`<name>.part-<id>`), removed.
+    /// Only for a caller that holds the busy lock: nothing else is writing.
+    public static func removeLeftovers(in cache: URL) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
+        for n in names where isLeftover(n) { try? FileManager.default.removeItem(at: cache.appendingPathComponent(n)) }
     }
 }

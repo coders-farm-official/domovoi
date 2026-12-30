@@ -898,32 +898,133 @@ unit has.
 sudo systemctl daemon-reload && sudo systemctl enable --now ollama
 ```
 
-**An installed server follows the pin.** After a healthy update or Restart,
-the update unit compares the release `provision.sh` installed (its stamp,
-`/usr/local/lib/ollama/.domovoi-provision`) with the pin above. When the pin
-is newer, `scripts/linux/ollama-upgrade.sh` (copied to
-`/usr/local/lib/domovoi-ollama-upgrade/`, root's) downloads the release in
-the background (`journalctl -u domovoi-ollama-upgrade`), checks its SHA-256,
-unpacks it beside the old one, then stops `ollama.service`, swaps the two and
-starts it; if the new one does not answer with its version, the old one is
-put back. A failed try says why on the Version card at the next update or
-Restart, which tries again. From an offline kit the kit's copy is used, in
-the update itself (a server still on a release from before this sends no
-Ollama from a kit, so its first move needs internet). Under `INTERNET_ACCESS=never` without a kit nothing is
-downloaded, and the card says so. It never goes back to an older release,
-and an Ollama installed by hand (no stamp), by another unit, or elsewhere
-(`--ollama-url`) is left alone, as is every one with
-`DOMOVOI_MANAGE_OLLAMA_RELEASE=0` in `/etc/default/domovoi-update`. The
-upgrade needs about 10 GB of free disk while it runs.
+**An installed server is updated only when an admin asks.** A Domovoi update
+or Restart leaves Ollama as it is (the pin above is the release this Domovoi
+has checked). Where `ollama.service` is Domovoi's and `provision.sh` installed
+it (its stamp, `/usr/local/lib/ollama/.domovoi-provision`), the update puts in
+place, all root's: `scripts/linux/ollama-upgrade.sh` in
+`/usr/local/lib/domovoi-ollama-upgrade/` with a `pin` file naming the checked
+release, `domovoi-ollama-upgrade.service`, the boot-time
+`domovoi-ollama-restore.service`, and one sudoers grant,
+`/etc/sudoers.d/domovoi-ollama-upgrade`, that lets the service user start the
+upgrade's unit and nothing else (the same way the update button starts its
+own). When the running Ollama is older than the `pin`, the Models page's AI
+engine card offers **Update**. The press carries no version or address; the
+unit reads them from the `pin` file. It downloads the release
+(`journalctl -u domovoi-ollama-upgrade`), checks its SHA-256, unpacks it beside
+the old one, waits at most 10 minutes while Ollama is pulling a model or
+sending a reply, waits for a Domovoi update that is running, then stops
+`ollama.service`, swaps the two and starts it; if the new one does not answer
+with its version, the old one is put back and the card says why. Pressing
+again tries again, without downloading a file it already has. A switch cut
+short by a power cut is undone at boot, or by the next update.
 
-Before the swap it waits, for at most 10 minutes, while Ollama is pulling a
-model or sending a reply. A release that was downloaded and then did not
-match its checksum, run or serve is not tried again for a day (the Version
-card says when); a Domovoi update that pins another release tries it at
-once. A switch cut short by a power cut is undone at boot
-(`domovoi-ollama-restore.service`, installed with the first upgrade). CI
-runs the upgrade for real when it or the pin changes
+An offline kit that brings the checked release leaves its file (verified) for
+the button, during the kit update, and installs nothing (a server still on a
+release from before this sends no Ollama from a kit). Under
+`INTERNET_ACCESS=never` the button shows only when that file is there. The
+upgrade never goes back to an older release, and an Ollama installed by hand
+(no stamp), by another unit, or elsewhere (`--ollama-url`) gets no button, as
+none does with `DOMOVOI_MANAGE_OLLAMA_RELEASE=0` in
+`/etc/default/domovoi-update`. It needs about 10 GB of free disk. Running
+`provision.sh` again (a repair) installs the pinned release as before. The
+Windows part of an update (`DomovoiSetup.exe /update=1`) passes it
+`--keep-ollama`: an Ollama Domovoi installed that still runs and is new enough
+stays, and the button is set up; a missing or unusable one gets the pin. CI runs
+the upgrade for real when it or the pin changes
 (`scripts/dev/ollama-upgrade-real.sh`), on a machine with no graphics card.
+
+**The AI engine on a Mac host.** Ollama runs on the Mac, outside the VM, so
+the VM has no unit that can upgrade it. `domovoi/ai_engine_host.py` is the
+core's half of the exchange below; until a Mac side declares it, its card shows
+no button.
+
+The same route and card. The Mac side already talks to the core in the VM
+over the loopback forward and writes `side.json` as root
+(`domovoi/windows_side.py`, "A Mac install"); this reuses both.
+
+1. **Can it** (a capability, not a platform check). `side.json` gains
+
+   ```json
+   "ai_engine": {"updates": 1, "version": "0.40.26"}
+   ```
+
+   `updates: 1`: this Mac side can upgrade Domovoi's own Ollama when asked.
+   `version`: the release its own installed package pins (`pins.conf`), the
+   only thing it will install. Leave the object out when the house uses an
+   Ollama the Mac already had. The core's live Internet setting decides the
+   button (`needs-internet` under "never"), not the install's old answer. Until a Mac says this, its card shows no
+   button.
+2. **Asking.** Poll, loopback only, as for updates:
+   `GET /v1/mac/ai-engine` → `{"schema": 1, "request": {"id", "at"} | null,
+   "busy": bool}`. `busy`: a Domovoi update or restart is under way; wait.
+3. **Claiming** (the Mac's root helper, `DomovoiHelper serve`, which polls
+   every 30 seconds; it is already a LaunchDaemon, so no password prompt
+   and nobody has to be signed in):
+   `POST /v1/mac/ai-engine/claim` `{"request_id"}` → `{"claim"}`, or `409`.
+4. **Progress**, at each step and at least every 5 minutes:
+   `POST /v1/mac/ai-engine/report` `{"request_id", "claim", "phase"}`.
+5. **Result**, the same route: `{"request_id", "claim", "outcome": "ok"}` or
+   `{"request_id", "claim", "outcome": "failed", "reason": "<one plain
+   sentence>"}`.
+6. **What the Mac must hold to**, as the Linux script does: check the
+   download's SHA-256 before unpacking; keep the old Ollama answering while
+   the file downloads, unpacks and the Mac waits for a quiet moment (launchd
+   boots the old job out before the new one starts, so the AI engine is
+   **down for the start-and-verify window**, up to about 75 s for a switch that works; one that fails costs the 60 s the new
+   one is given to answer, then the old one's restart: about 2.5 minutes); wait
+   (bounded, 10 minutes, on its own clock apart from the wait for a Domovoi
+   update) for a reply or a model download, and stop the update if one is still
+   going (never switch in the middle of one); put
+   the old one back if the new one does not answer; never run beside a
+   Domovoi update (it takes the helper's busy lock, and waits while the core
+   says `busy`); and take the Ollama step **out of the Mac part of a Domovoi
+   update**. As built: the repair after a Domovoi update is the old helper's
+   plain `install --system --repair --no-kit`, so a plain repair keeps
+   Domovoi's own Ollama while it answers at or above `OLLAMA_MIN_VERSION`
+   (and renders its job for the version actually installed); a fresh install
+   and the Setup app's Repair (`--ai-engine pin`) install the pin; a kept
+   Ollama that is missing, broken or too old gets the pin from any repair.
+   The helper never starts an Ollama as root (the job must name the role
+   account, or it refuses), clears setuid, setgid and group/other write bits
+   in what it unpacks, and caps what it reads from the core at 64 KB.
+   Anything on loopback can pose as the core while the VM is down, so it
+   handles a request id once, skips a request when the installed Ollama is
+   already at or above the pin, backs off after a failed swap (15 min,
+   doubling, 6 h at most; a new pin resets it) and tries at most 6 swaps a
+   day; a request that arrives during a back-off or after the cap is claimed and
+   answered `failed` at once with the reason and when you can try again (nothing retries by itself; not
+   counted toward either). Lima's port forward is dynamic, so a local user
+   could bind the core's loopback port while the core is down or restarting.
+   The helper therefore reads nothing from the core, claims nothing and sends
+   nothing (reports, outcomes, heartbeat) unless every listener on the core's
+   port (`lsof`, as root, fixed arguments; every listener is judged except `[::1]`
+   and a LAN IPv4 address, which can't take its connection) belongs to the role account that runs Lima's host
+   agent. No such listener, another uid, or `lsof` failing means it does not
+   act; A role-owned
+   listener also means the host agent, so the VM, is running, so there is no
+   separate `limactl` call. The check runs before every request to the core.
+   It keeps other local users out; a process of the role account itself is
+   trusted as Domovoi's own. It checks 2 GB of free space before
+   downloading, writes the claim down right after it is made and a journal (`state/ai-engine.json`: step, old and new
+   folders, old job file) before each risky step and fails closed if it
+   can't, and at start finishes or undoes a swap a restart cut off (finishing
+   if the job runs the new folder and it answers; otherwise the old job, from
+   the saved file or rendered for the old folder, comes back; if the old
+   Ollama is gone the new one stays). A Domovoi update or a repair waits up to
+   10 minutes for a swap's lock rather than failing. How a claimed request ended is kept in that file until the core has taken it (retried from each poll, dropped after 40 minutes), so a reboot while the VM boots doesn't lose it; a helper killed before any swap step reports "cut off, nothing changed". A cut-off swap that never reached the switch touches only its new folder, and one whose job now runs another Ollama (a repair's) changes nothing; a repair clears the journal and the helper tells the core a repair cut it off. Leftover `.unpack` and
+   `.part-*` files go at start and in an uninstall. The helper refuses (`failed`, with the reason) when the house uses an
+   Ollama the Mac already had (side.json then leaves `ai_engine` out); the
+   core's live Internet setting is what turns the button off. The lock is
+   held only while it unpacks and switches: the download and the wait for a
+   quiet Ollama are outside it, and a record that changed meanwhile (a
+   repair) stops the swap with a plain reason. It takes the pin,
+   URL and SHA-256 from the installed package's root-owned `pins.conf` and
+   nothing from the request.
+
+A request nobody picks up shows as `installing` / `waiting-host` for 10
+minutes, then `failed` ("The Mac's background helper did not answer: restart the Mac, or choose Repair..."). A claimed one with
+no report for 30 minutes shows `failed`.
 
 To move to another release, take its digest from that release's
 `sha256sum.txt` (or `gh release view v<version> -R ollama/ollama --json

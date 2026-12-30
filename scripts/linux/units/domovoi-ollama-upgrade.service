@@ -1,0 +1,13 @@
+[Unit]
+# Installed by scripts/linux/apply-update.sh. Started by an admin's Update
+# button (AI engine, the Models page) through one sudoers grant, and by
+# nothing else: not enabled, and no Domovoi update starts it.
+Description=Domovoi: update the AI engine (Ollama), when an admin asks
+After=network-online.target
+
+[Service]
+Type=oneshot
+# The root-owned copy, never the checkout's.
+ExecStart=/bin/bash /usr/local/lib/domovoi-ollama-upgrade/ollama-upgrade.sh --run
+# A slow connection: about 2 GB.
+TimeoutStartSec=3h

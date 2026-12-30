@@ -1419,7 +1419,9 @@ const SAT_ALL_BUSY = {
 };
 const satAllBusy = (reason) => SAT_ALL_BUSY[String(reason || '').slice(5)] || 'busy talking';
 const SAT_ALL_WHY = {
-  offline: 'couldn’t be reached. Check it has power and is on the network; it is offered again when it’s back.',
+  offline: 'wasn’t connected when the house tried, so it was left as it is. It is offered again when it’s back.',
+  no_code_sync: 'updates itself another way, so it was left as it is.',
+  no_version: 'didn’t say which software it runs, so it was left as it is. Try Upgrade on it under Satellites.',
   newer: 'already runs newer software than the house, so it was left as it is.',
   already: 'was already up to date.',
   rolled_back: 'went back to its old software by itself: the new one didn’t start. Its Logs tab says why.',
@@ -1451,6 +1453,7 @@ const satAllLine = (item) => {
   if (item.state === 'done') return why === 'already' ? SAT_ALL_WHY.already : 'upgraded.';
   if (item.state === 'upgrading') return 'upgrading now…';
   if (item.state === 'waiting') {
+    if (why === 'offline') return 'waiting: it isn’t connected just now. It will be tried again.';
     return why.startsWith('busy_') ? `waiting: it is ${satAllBusy(why)}. It will be tried again.` : 'waiting its turn.';
   }
   if (why.startsWith('busy_')) return `was skipped: it was ${satAllBusy(why)}. Press Upgrade all satellites to try again.`;
@@ -1481,7 +1484,7 @@ const satAllOffer = (admin, plan) => {
     note: 'The house updates first, then each room, one at a time, so the others keep listening. '
       + `Each: ${SAT_UPGRADE_EFFECT} Music playing there stops and starts again.`
       + (behind.length ? ` Already behind now: ${satAllNames(behind)}.` : '')
-      + (offline.length ? ` Can’t be reached now: ${satAllNames(offline)} (offered again when back).` : ''),
+      + (offline.length ? ` Not connected just now: ${satAllNames(offline)}. Tried at the end, and upgraded if back.` : ''),
     checked: true,
   };
   offer.wanted = offer.checked;
@@ -1535,6 +1538,8 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
       `Upgrade ${satAllCount(behind.length)}?\n\n${behind.map(satAllName).join('\n')}\n\n`
       + `One at a time, so the others keep listening. ${SAT_UPGRADE_EFFECT} `
       + 'Music playing there stops and starts again. One that is in a call or talking waits its turn.'
+      + (offline.length
+        ? `\n\nNot connected just now: ${satAllNames(offline)}. Tried at the end, and upgraded if it’s back.` : '')
     )) return;
     setAsking(true);
     try {
@@ -2226,6 +2231,7 @@ const VersionSection = () => {
             </span>
           )}
         </div>
+        <AiEngineLine/>
         {win && (
           <React.Fragment>
             <div className="label">Windows side</div>
@@ -5784,15 +5790,17 @@ const ShortAddressCard = () => {
   );
 };
 
-/* The AI engine's version, beside Domovoi's own. */
-const AiEngineCard = () => {
+/* The AI engine's version, the line under Domovoi's own (the card with its
+ * update is on Models). */
+const AiEngineLine = () => {
   const { data } = useApiObject('/api/models/installed', { quiet: true, refetchOnAuth: true });
-  const Version = window.AiEngineVersion;
-  if (!Version || !data || (data.kind !== 'openai' && !data.ai_engine)) return null;
+  const words = window.aiEngineWords ? window.aiEngineWords(data) : null;
+  if (!words) return null;
   return (
-    <Card title="AI engine" sub="The program that runs the AI models." padded>
-      <Version data={data}/>
-    </Card>
+    <React.Fragment>
+      <div className="label">AI engine</div>
+      <div className="version-ai-engine mono">{words.value}</div>
+    </React.Fragment>
   );
 };
 
@@ -5817,7 +5825,7 @@ const AboutPanel = () => {
       <div data-settings-mark="updates">
         {/* Home's Update lands on the card itself (VersionSection runs its one update action). */}
         <div data-settings-mark="update-now"/>
-        {household ? <><VersionSection/><AiEngineCard/></> : (
+        {household ? <VersionSection/> : (
           <Card title="Version and updates" padded>
             <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>
               Pair this browser or sign in as the admin to see the version Domovoi runs and its updates.

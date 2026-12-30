@@ -276,8 +276,8 @@ def test_a_model_needing_a_newer_ollama_is_said_plainly(
     assert fin["error"].startswith("This model needs a newer Ollama than ")
     assert says in fin["error"]
     assert "ollama.com" not in fin["error"] and "412" not in fin["error"]
-    # An update is promised only for the Ollama Domovoi's updates move.
-    assert ("Domovoi update" in fin["error"]) == (says == "don't install it by hand")
+    # A Domovoi update doesn't move Ollama, so none is promised.
+    assert "Domovoi update" not in fin["error"]
     # Ollama's own words stay in the log.
     assert NEEDS_NEWER in caplog.text
 

@@ -9,19 +9,34 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
-* **A newer AI engine, so newer models can be installed.** <!-- manual: models, updates -->
-  Domovoi now uses a newer Ollama (0.40.26), which some newer models need. A
-  house that already runs Domovoi gets it with this update: about 2 GB comes
-  down in the background while everything keeps working, then the AI service
-  restarts once (voice answers pause for a minute or so). If the download or
-  its check fails, the old one keeps running and a later update or Restart
-  tries again (a release that did not work is left alone for a day). It needs
-  about 10 GB of free disk while it installs: a server with less keeps the old
-  Ollama, and the Version card says why. This first time it needs internet access: with "No" under
-  Internet, a later update from an offline kit installs it. An
-  Ollama you installed yourself is left alone, and a Mac gets it with the Mac
-  part of the update. Settings → About & updates and → Models show which version the house
-  uses.
+* **Upgrade all satellites no longer leaves one out over a short drop.** <!-- manual: updates -->
+  A satellite that wasn't connected at the moment its turn came was skipped at
+  once, with "couldn't be reached" even while its room showed online. It is now
+  tried again after the others, with up to a minute and a half to come back
+  (also one that was already away when you pressed). If it still isn't there,
+  the card says it wasn't connected when the house tried and offers it again.
+* **The AI engine has its own update button now, on the Models page.** <!-- manual: models, updates -->
+  A Domovoi update leaves Ollama, the program that runs the AI models, as it
+  is. When this Domovoi has checked a newer one (0.40.26, which some newer
+  models need), Settings → Chat & AI → Models says so and an admin can press
+  **Update**: on Linux and Windows about 2 GB comes down (a Mac about 200 MB)
+  while the old one keeps answering, it waits for a reply or a model download
+  to finish (at most 10 minutes), then voice answers pause for about a minute.
+  If it fails, the old one keeps running and you can try again. It needs about
+  10 GB of free disk (a Mac about 2 GB). With "No" under Internet, an update of
+  Domovoi from an offline kit can bring the file, and the button installs it.
+  There is no button for a model server or an Ollama you installed yourself. On
+  a Mac the Mac's own helper does it (about 200 MB), so nobody has to be signed in or give a password, and a
+  Domovoi update leaves Domovoi's own Ollama as it is (only Repair in the
+  Domovoi app installs the version this Domovoi pins). With "No" under Internet a Mac has no button. On a Mac, a reply or model
+  download still going after 10 minutes stops the update (you can try again)
+  instead of switching, as Linux does. If the Mac tried and failed lately, or
+  hit its limit of 6 tries a day, pressing Update gets an answer at once, with
+  when you can try again; nothing retries by itself. While Domovoi itself is
+  updating or restarting the request simply waits, and can run out after 10
+  minutes (the card then says the Mac's helper didn't answer and to restart the Mac or choose Repair in the Domovoi app there, then try again). A swap cut off by a restart is finished or undone when the Mac's helper
+  starts, and Repair keeps a working AI engine if the new one can't be downloaded.
+  About & updates shows the version in use.
 * **Installing a model by name now shows how it's going.** <!-- manual: models -->
   Under the box you now see the download's progress, a Cancel button, and
   then whether it installed, until you dismiss it. Before, the only sign

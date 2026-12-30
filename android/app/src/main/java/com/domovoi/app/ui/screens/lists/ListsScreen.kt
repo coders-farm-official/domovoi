@@ -112,15 +112,16 @@ fun ListsScreen() {
     val paired = !token.isNullOrBlank()
 
     var savedId by remember(serverUrl) { mutableStateOf(ListsSelection.read(context, serverUrl)) }
-    val data = rememberListsData(paired) { lists -> selectedList(lists, savedId)?.id }
-    val listsRead = data.lists.data
-    val loaded = (listsRead as? ListsRead.Loaded)?.lists
-    val selected = loaded?.firstOrNull { it.id == data.selectedId }
-
     val select: (Long?) -> Unit = { id ->
         savedId = id
         ListsSelection.save(context, serverUrl, id)
     }
+    val data = rememberListsData(paired, saved = { savedId }, forget = { select(null) }) { lists ->
+        selectedList(lists, savedId)?.id
+    }
+    val listsRead = data.lists.data
+    val loaded = (listsRead as? ListsRead.Loaded)?.lists
+    val selected = loaded?.firstOrNull { it.id == data.selectedId }
 
     // A list deleted elsewhere while open here: back to the first, re-read.
     val detailRead = data.detail.data

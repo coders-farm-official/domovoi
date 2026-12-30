@@ -11,7 +11,11 @@ import SystemConfiguration
 /// - the VM's lima0 address is asked again every five minutes, every 30 s
 ///   while the VM doesn't answer, and whenever the VM's job restarted;
 /// - `domovoi.local`, while no other device answers for it;
-/// - the media folders' FSEvents, sent to the core once quiet.
+/// - the media folders' FSEvents, sent to the core once quiet;
+/// - the AI engine's update, when an admin presses Update on the dashboard's
+///   Models page: asked of the core every 30 s, claimed and done on a queue
+///   of its own (AIEngine.swift), so a long download never holds the
+///   network sync up.
 ///
 /// On SIGTERM (launchd stopping it, an upgrade) it stops watching and
 /// withdraws domovoi.local, but leaves the redirect in place: the next start
@@ -22,6 +26,7 @@ public final class HelperService {
     public static let vmEvery: Double = 300
     public static let vmRetryEvery: Double = 30
     public static let afterChange: Double = 2
+    public static let aiEngineEvery: Double = 30
 
     let layout: Layout
     let record: InstallRecord
@@ -32,6 +37,10 @@ public final class HelperService {
     let watcher: MediaWatcher
     let name: LocalNamePublisher
     let jobs: JobManager
+    let aiEngine: AIEngineUpdater
+    let aiQueue = DispatchQueue(label: "com.domovoi.mac.helper.ai-engine")
+    var aiRunning = false
+    var lastAI = Date.distantPast
     var store: SCDynamicStore?
     var timer: DispatchSourceTimer?
     var signals: [DispatchSourceSignal] = []
@@ -55,6 +64,8 @@ public final class HelperService {
         queue = q
         name = LocalNamePublisher(queue: q, log: log)
         jobs = jobManager(domain: record.launchdDomain, layout: layout, runner: runner, sleeper: RealSleeper(), fileOps: fileOps)
+        aiEngine = AIEngineUpdater(layout: layout, runner: runner, fileOps: fileOps, http: URLSessionHTTP(maxBytes: 64 * 1024), sleeper: RealSleeper(),
+                                   corePort: record.answers.ports.core, log: log)
         // lan_name.json carries what domovoi.local does (read on this queue).
         sync.localNameState = { [name] in name.state }
     }
@@ -88,6 +99,7 @@ public final class HelperService {
     func tick() {
         let now = Date()
         watcher.tick(at: now)
+        pollAIEngine(now)
         var refreshVM = false
         if now.timeIntervalSince(lastVM) >= (sync.vm == nil ? Self.vmRetryEvery : Self.vmEvery) { refreshVM = true }
         // The VM's job restarted (kill -9, a crash, an update): its address
@@ -103,6 +115,18 @@ public final class HelperService {
         }
         if let c = changeAt, now >= c { changeAt = nil; runSync(refreshVM: refreshVM); return }
         if refreshVM || now.timeIntervalSince(lastSync) >= Self.syncEvery { runSync(refreshVM: refreshVM) }
+    }
+
+    /// Every 30 s, one look at the core for a waiting AI engine update, off
+    /// this queue; one at a time (a swap can take many minutes).
+    func pollAIEngine(_ now: Date) {
+        guard !aiRunning, now.timeIntervalSince(lastAI) >= Self.aiEngineEvery else { return }
+        lastAI = now
+        aiRunning = true
+        aiQueue.async { [self] in
+            aiEngine.pollOnce()
+            queue.async { [self] in aiRunning = false }
+        }
     }
 
     func runSync(refreshVM: Bool) {

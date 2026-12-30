@@ -53,8 +53,8 @@ public enum Handoff {
 /// update or a restart at work?") is `state/busy.json`, which the holder
 /// writes (root-owned, 0644) and removes when it lets go.
 public final class BusyLock {
-    let fd: Int32
-    let status: URL?
+    var fd: Int32
+    var status: URL?
 
     /// Where a holder of `lock` says so: `<folder>/state/busy.json`
     /// (Layout.busyStatus for Layout.busyLock).
@@ -86,9 +86,50 @@ public final class BusyLock {
         }
     }
 
-    deinit {
+    deinit { release() }
+
+    /// Lets go now (and again harmlessly): the lock is held exactly as long
+    /// as the holder says, not as long as the compiler happens to keep it.
+    public func release() {
+        guard fd >= 0 else { return }
         if let s = status { unlink(s.path) }
         close(fd)
+        fd = -1
+        status = nil
+    }
+
+    /// What the AI engine update says it is (`what` in busy.json).
+    public static let aiEngineWhat = "AI engine update"
+
+    /// What the holder of the lock says it is doing, from its status file.
+    public static func holder(status url: URL) -> String? {
+        func read() -> String? {
+            guard let d = try? Data(contentsOf: url), d.count < 4096,
+                  let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+            return obj["what"] as? String
+        }
+        // A holder writes its status just after it takes the lock: look once more.
+        if let w = read() { return w }
+        usleep(150_000)
+        return read()
+    }
+
+    /// The lock, but a swap of the AI engine that holds it is waited for
+    /// (at most `upTo` seconds, looking every 5): it takes a few minutes,
+    /// and an update or a repair that failed on it would go on to restart
+    /// the very jobs the swap is in the middle of. Any other holder fails at
+    /// once, as before.
+    public static func waiting(_ url: URL, what: String, upTo: Double = 600, sleeper: Sleeper = RealSleeper(),
+                               say: (String) -> Void = { _ in }) throws -> BusyLock {
+        let start = sleeper.now()
+        var said = false
+        while true {
+            do { return try BusyLock(url, what: what) } catch {
+                guard holder(status: statusURL(for: url)) == aiEngineWhat, sleeper.now().timeIntervalSince(start) < upTo else { throw error }
+                if !said { said = true; say("Waiting for the AI engine update to finish...") }
+                sleeper.sleep(5)
+            }
+        }
     }
 
     /// For any account (the menu): whether a live process says it holds the

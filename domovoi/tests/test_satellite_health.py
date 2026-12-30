@@ -221,8 +221,10 @@ async def test_a_malformed_health_frame_is_dropped_quietly(no_db):
 def test_health_is_not_dropped_when_the_room_disconnects():
     """The last sample before an outage is the point; wifi_status and the
     rest are popped, this is not."""
-    src = inspect.getsource(StreamSession.run)
-    assert "wifi_status.pop(" in src
+    run = inspect.getsource(StreamSession.run)
+    drop = inspect.getsource(StreamSession._drop_device_caches)
+    assert "self._drop_device_caches()" in run and '"wifi_status"' in drop
+    src = run + drop
     assert "satellite_health" not in src and "satellite_last_outage" not in src
 
 

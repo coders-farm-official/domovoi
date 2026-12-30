@@ -243,19 +243,16 @@
 # through it; provision.sh installs the same files.
 # DOMOVOI_MANAGE_OLLAMA_PARALLEL=0 leaves all of it alone. Never fatal.
 #
-# After a healthy run, last: Domovoi's own Ollama follows the pin
-# (reconcile_ollama_release). Where ollama.service is Domovoi's and the
-# release installed by provision.sh (its stamp) is older than the one
-# docs/LINUX_HOST.md of the verified copy pins, scripts/linux/ollama-upgrade.sh
-# (copied to /usr/local/lib/domovoi-ollama-upgrade, root's) downloads it,
-# holds it to the pinned SHA-256, unpacks it beside the old one and only
-# then swaps them, restarting Ollama once; the old one comes back if the new
-# one does not answer. Under systemd in a transient unit
-# (domovoi-ollama-upgrade) the update does not wait for; without it, in the
-# foreground bounded by DOMOVOI_UPDATE_OLLAMA_TIMEOUT. From an offline kit
-# that carries the release, it is installed from the kit. Under never,
-# otherwise, a `warn` step says so. A newer Ollama than the pin, one Domovoi
-# did not install, or an outside one is left alone.
+# After a healthy run, last: Domovoi's own Ollama is NOT upgraded by an
+# update (owner decision 2026-12-29). reconcile_ollama_button only makes the
+# Models page's Update button work, where ollama.service is Domovoi's and
+# provision.sh installed it (its stamp): scripts/linux/ollama-upgrade.sh
+# (root's copy), domovoi-ollama-upgrade.service and the one sudoers grant
+# that starts it, the boot-time restore, and the `pin` file naming the
+# release docs/LINUX_HOST.md of the verified copy pins. An offline kit that
+# brings that release leaves its file (checked) where the button finds it.
+# A switch cut short is undone here too. No update or restart swaps Ollama
+# while the button's run does (they share swap.lock).
 # DOMOVOI_MANAGE_OLLAMA_RELEASE=0 leaves it alone. Never fatal.
 #
 # Then Friend Houses' firewall (reconcile_fh_firewall; docs/LINUX_HOST.md,
@@ -455,23 +452,21 @@ MANAGE_CACHE_TRIM=${DOMOVOI_MANAGE_CACHE_TRIM:-1}
 # The core reads Ollama's models folder (reconcile_ollama_access, 1.5.0).
 MANAGE_OLLAMA_ACCESS=${DOMOVOI_MANAGE_OLLAMA_ACCESS:-1}
 CACHE_TRIM_SRC=$SCRIPT_DIR/cache-trim.py
-# Domovoi's own Ollama follows the pin (reconcile_ollama_release): the pin's
-# document of this copy, the script's root-owned copy and its work folder,
-# under the harness's root in the tests.
+# The AI engine's Update button (reconcile_ollama_button): the pin's document
+# of this copy, the script's root-owned copy and its work folder, under the
+# harness's root in the tests.
 MANAGE_OLLAMA_RELEASE=${DOMOVOI_MANAGE_OLLAMA_RELEASE:-1}
+OLLAMA_UPGRADE_SERVICE=domovoi-ollama-upgrade.service
+OLLAMA_UPGRADE_SUDOERS=$TEST_ROOT/etc/sudoers.d/domovoi-ollama-upgrade
 OLLAMA_PIN_DOC=$SCRIPT_DIR/../../docs/LINUX_HOST.md
 if [ -n "$TEST_ROOT" ] && [ -n "${DOMOVOI_TEST_OLLAMA_PIN_DOC:-}" ]; then OLLAMA_PIN_DOC=$DOMOVOI_TEST_OLLAMA_PIN_DOC; fi
 OLLAMA_UPGRADE_SRC=$SCRIPT_DIR/ollama-upgrade.sh
 OLLAMA_UPGRADE_LIB_DIR=$TEST_ROOT/usr/local/lib/domovoi-ollama-upgrade
 OLLAMA_UPGRADE_LIB=$OLLAMA_UPGRADE_LIB_DIR/ollama-upgrade.sh
 OLLAMA_UPGRADE_WORK=$TEST_ROOT/var/lib/domovoi-ollama-upgrade
-OLLAMA_UPGRADE_UNIT=domovoi-ollama-upgrade
-OLLAMA_UPGRADE_DETACH=${DOMOVOI_UPDATE_OLLAMA_DETACH:-auto}
-OLLAMA_UPGRADE_TIMEOUT=${DOMOVOI_UPDATE_OLLAMA_TIMEOUT:-900}
 # Puts the old Ollama back at boot after a switch a power cut interrupted.
 OLLAMA_RESTORE_UNIT=domovoi-ollama-restore.service
-# How long a pin that failed once it was downloaded is left alone.
-OLLAMA_UPGRADE_RETRY_SEC=86400
+
 # Docker after the media folders (reconcile_docker_media_order): read from
 # the box's /etc/fstab, the drop-in beside docker.service; the harness's
 # root in the tests.
@@ -3746,6 +3741,14 @@ ollama_pin() {
   PIN_VERSION=$v PIN_SHA=$s
 }
 
+ollama_domovois() {
+  case "$(printf '%s' "$MANAGE_OLLAMA_RELEASE" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) return 1 ;;
+  esac
+  grep -qx 'ExecStart=/usr/local/bin/ollama serve' "$OLLAMA_PARALLEL_UNIT_DIR/ollama.service" 2>/dev/null \
+    && [ -f "$TEST_ROOT/usr/local/lib/ollama/.domovoi-provision" ]
+}
+
 # Is Domovoi's own Ollama older than the pin? Sets PIN_* and
 # OLLAMA_INSTALLED (the version provision.sh's stamp names).
 ollama_upgrade_due() {
@@ -3765,14 +3768,6 @@ ollama_upgrade_due() {
     || [ "$(printf '%s\n%s\n' "$OLLAMA_INSTALLED" "$PIN_VERSION" | sort -V | tail -n 1)" = "$PIN_VERSION" ]
 }
 
-ollama_upgrade_detach() {
-  case "$(printf '%s' "$OLLAMA_UPGRADE_DETACH" | tr '[:upper:]' '[:lower:]')" in
-    0|false|no|off) return 1 ;;
-    1|true|yes|on) command -v systemd-run >/dev/null 2>&1 ;;
-    *) [ -d /run/systemd/system ] && command -v systemd-run >/dev/null 2>&1 ;;
-  esac
-}
-
 # A swap cut short (a power cut) is undone whatever else holds: no download
 # is needed, and Ollama may have no binary until it is.
 restore_cut_short_ollama() {
@@ -3789,18 +3784,6 @@ restore_cut_short_ollama() {
   fi
 }
 
-# Did this exact pin fail after its download within the last day
-# (ollama-upgrade.sh's `failed` file, in root's work folder)? Sets
-# OLLAMA_RETRY_AT, when it is tried again.
-ollama_upgrade_held() {
-  local v s at
-  [ -f "$OLLAMA_UPGRADE_WORK/failed" ] || return 1
-  read -r v s at <"$OLLAMA_UPGRADE_WORK/failed" || return 1
-  [ "$v" = "$PIN_VERSION" ] && [ "$s" = "$PIN_SHA" ] && [[ $at =~ ^[0-9]{1,12}$ ]] || return 1
-  [ "$(date +%s)" -lt $(( at + OLLAMA_UPGRADE_RETRY_SEC )) ] || return 1
-  OLLAMA_RETRY_AT=$(( at + OLLAMA_UPGRADE_RETRY_SEC ))
-}
-
 # The boot-time restore, beside the helper it runs.
 install_ollama_restore_unit() {
   local rc=0
@@ -3813,83 +3796,94 @@ install_ollama_restore_unit() {
   fi
 }
 
-# See the header. A step only when an upgrade is due.
-reconcile_ollama_release() {
-  local t0 policy kit="" last="" rc=0 tmp
-  local -a run=()
+# The one grant that lets the service user start the upgrade, as the update
+# button's (install-update-unit.sh): that exact command, checked by visudo
+# before it goes in. Status 1 when it can't be put there.
+ollama_upgrade_grant() {
+  local systemctl rule tmp
+  [[ $SERVICE_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
+  [ "$SERVICE_USER" != root ] || return 0
+  systemctl=$(command -v systemctl) || return 1
+  if [ -z "$TEST_ROOT" ]; then
+    case $systemctl in /usr/bin/*|/bin/*) ;; *) return 1 ;; esac
+  fi
+  rule="$SERVICE_USER ALL=(root) NOPASSWD: $systemctl --no-block start $OLLAMA_UPGRADE_SERVICE"
+  [ "$(cat "$OLLAMA_UPGRADE_SUDOERS" 2>/dev/null)" != "$rule" ] || return 0
+  mkdir -p "$(dirname "$OLLAMA_UPGRADE_SUDOERS")" || return 1
+  # A name sudo skips (it has a dot) until it is checked and in place.
+  tmp=$(mktemp "$(dirname "$OLLAMA_UPGRADE_SUDOERS")/.ollama-upgrade.XXXXXX") || return 1
+  if printf '%s\n' "$rule" >"$tmp" && chmod 0440 "$tmp" && visudo -cf "$tmp" >/dev/null 2>&1 \
+      && mv -f "$tmp" "$OLLAMA_UPGRADE_SUDOERS"; then
+    OLLAMA_BUTTON_CHANGED=1
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
+}
+
+# See the header. Downloads nothing and swaps nothing. A step only when
+# something was put in place (ok) or could not be (warn).
+reconcile_ollama_button() {
+  local t0 rc=0 why="" kit_why="" pin env tmp dest u
   if [ "$(id -u)" != 0 ] && [ -z "$TEST_ROOT" ]; then return 0; fi
   restore_cut_short_ollama
-  ollama_upgrade_due || return 0
-  [ -f "$OLLAMA_UPGRADE_SRC" ] || { log "no $OLLAMA_UPGRADE_SRC: Ollama left as it is"; return 0; }
+  OLLAMA_BUTTON_CHANGED=0
+  if ! ollama_domovois || ! ollama_pin || [ ! -f "$OLLAMA_UPGRADE_SRC" ]; then
+    # Nothing Domovoi may upgrade: no button.
+    rm -f -- "$OLLAMA_UPGRADE_LIB_DIR/pin" "$OLLAMA_UPGRADE_SUDOERS"
+    return 0
+  fi
   t0=$(now_ms)
-  log "step ollama-upgrade"
-  if ollama_upgrade_held; then
-    last=$(head -n 1 "$OLLAMA_UPGRADE_WORK/status" 2>/dev/null | cut -c1-200) || last=""
-    add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not work.} It is not tried again before $(date -d "@$OLLAMA_RETRY_AT" '+%d %b %H:%M' 2>/dev/null || echo tomorrow); a Domovoi update with a different Ollama tries at once."
-    return 0
-  fi
-  [ ! -f "$OLLAMA_UPGRADE_WORK/status" ] \
-    || last=$(head -n 1 "$OLLAMA_UPGRADE_WORK/status" 2>/dev/null | cut -c1-200) || last=""
-  if [ -n "$OFFLINE_STAGE" ] && [ -f "$OFFLINE_STAGE/ollama/$PIN_ASSET" ]; then
-    kit=$OFFLINE_STAGE/ollama/$PIN_ASSET
-  else
-    if ! policy=$(internet_policy); then
-      log "this checkout can't say the internet answer: Ollama not upgraded"
-      return 0
-    fi
-    if [ "$policy" = never ]; then
-      add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: this Domovoi ships $PIN_VERSION, which is a download, and internet access is turned off (a later update from an offline kit installs it)"
-      return 0
-    fi
-  fi
   if [ ! -d "$OLLAMA_UPGRADE_LIB_DIR" ]; then mkdir -p "$OLLAMA_UPGRADE_LIB_DIR" && chmod 0755 "$OLLAMA_UPGRADE_LIB_DIR" || true; fi
-  if ! root_dir "$OLLAMA_UPGRADE_LIB_DIR"; then
-    add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: $OLLAMA_UPGRADE_LIB_DIR is not a folder only root can write"
-    return 0
-  fi
-  rc=0; install_if_changed "$OLLAMA_UPGRADE_SRC" "$OLLAMA_UPGRADE_LIB" 0755 || rc=$?
-  if [ "$rc" = 2 ]; then
-    add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: $OLLAMA_UPGRADE_LIB could not be written"
-    return 0
-  fi
-  install_ollama_restore_unit
-  # The kit's staged copy goes at the end of this run: used in the
-  # foreground. A download is handed to a unit of its own.
-  if [ -z "$kit" ] && ollama_upgrade_detach; then
-    if systemd-run --no-block --collect --quiet --unit="$OLLAMA_UPGRADE_UNIT" \
-        /bin/bash "$OLLAMA_UPGRADE_LIB" "$PIN_VERSION" "$PIN_SHA" "$PIN_ASSET"; then
-      if [ -n "$last" ]; then
-        add_step ollama-upgrade warn "$t0" "the last try did not work: $last Trying again in the background."
-      else
-        add_step ollama-upgrade ok "$t0" "downloading Ollama $PIN_VERSION (now $OLLAMA_INSTALLED) in the background, about 2 GB; voice answers pause for a minute when it switches"
-      fi
-    elif systemctl is-active --quiet "$OLLAMA_UPGRADE_UNIT" 2>/dev/null; then
-      add_step ollama-upgrade ok "$t0" "Ollama $PIN_VERSION is already being installed in the background ($OLLAMA_UPGRADE_UNIT)"
-    else
-      add_step ollama-upgrade warn "$t0" "Ollama is still $OLLAMA_INSTALLED: the background job $OLLAMA_UPGRADE_UNIT could not be started; the next update or Restart tries again"
-    fi
-    return 0
-  fi
-  if command -v timeout >/dev/null 2>&1; then run=(timeout "$OLLAMA_UPGRADE_TIMEOUT"); fi
-  tmp=$(mktemp) || return 0
-  rc=0
-  # A short wait for quiet here: it shares the time limit above with the
-  # unpack and the start (the background job waits up to 10 minutes).
-  DOMOVOI_OLLAMA_UPGRADE_QUIET_WAIT=${DOMOVOI_OLLAMA_UPGRADE_QUIET_WAIT:-60} \
-    ${run[@]+"${run[@]}"} bash "$OLLAMA_UPGRADE_LIB" "$PIN_VERSION" "$PIN_SHA" "$PIN_ASSET" ${kit:+"$kit"} >"$tmp" 2>&1 || rc=$?
-  sed 's/^/    /' "$tmp"
-  rm -f "$tmp"
-  if [ "$rc" = 75 ]; then
-    add_step ollama-upgrade warn "$t0" "another upgrade of Ollama is already running; see the next update or Restart"
-  elif [ "$rc" = 0 ]; then
-    add_step ollama-upgrade ok "$t0" "Ollama is now $PIN_VERSION (was $OLLAMA_INSTALLED)"
+  if [ ! -d "$OLLAMA_UPGRADE_WORK" ]; then mkdir -p "$OLLAMA_UPGRADE_WORK" && chmod 0755 "$OLLAMA_UPGRADE_WORK" || true; fi
+  if ! root_dir "$OLLAMA_UPGRADE_LIB_DIR" || ! root_dir "$OLLAMA_UPGRADE_WORK"; then
+    why="$OLLAMA_UPGRADE_LIB_DIR is not a folder only root can write"
   else
-    last=$(head -n 1 "$OLLAMA_UPGRADE_WORK/status" 2>/dev/null | cut -c1-200) || last=""
-    if ollama_upgrade_held; then
-      add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not work.} It is not tried again for a day; a Domovoi update with a different Ollama tries at once."
-    else
-      add_step ollama-upgrade warn "$t0" "${last:-the upgrade to Ollama $PIN_VERSION did not finish.} $([ -n "$kit" ] && echo "A later update tries again." || echo "The next update or Restart tries again.")"
+    install_if_changed "$OLLAMA_UPGRADE_SRC" "$OLLAMA_UPGRADE_LIB" 0755 || rc=$?
+    case $rc in 0) OLLAMA_BUTTON_CHANGED=1 ;; 2) why="$OLLAMA_UPGRADE_LIB could not be written" ;; esac
+    rc=0
+    u=$SCRIPT_DIR/units/$OLLAMA_UPGRADE_SERVICE
+    install_if_changed "$u" "$OLLAMA_PARALLEL_UNIT_DIR/$OLLAMA_UPGRADE_SERVICE" 0644 || rc=$?
+    case $rc in
+      0) OLLAMA_BUTTON_CHANGED=1; systemctl daemon-reload >/dev/null 2>&1 || true ;;
+      2) why="$OLLAMA_PARALLEL_UNIT_DIR/$OLLAMA_UPGRADE_SERVICE could not be written" ;;
+    esac
+    install_ollama_restore_unit
+  fi
+  # The grant before the pin: the dashboard takes a pin to mean the button
+  # can start the upgrade.
+  if [ -z "$why" ] && ! ollama_upgrade_grant; then
+    why="the sudoers grant for the Update button could not be put in place"
+    rm -f -- "$OLLAMA_UPGRADE_LIB_DIR/pin"
+  fi
+  if [ -z "$why" ]; then
+    env=$REPO_DIR/domovoi/.env
+    pin="$PIN_VERSION $PIN_SHA $PIN_ASSET $env"
+    if [ "$(cat "$OLLAMA_UPGRADE_LIB_DIR/pin" 2>/dev/null)" != "$pin" ]; then
+      write_atomic "$OLLAMA_UPGRADE_LIB_DIR/pin" "$pin"$'\n' && OLLAMA_BUTTON_CHANGED=1 || why="the pin file could not be written"
     fi
+  fi
+  # The kit's copy, checked, where the button finds it (it goes at the end of
+  # this run otherwise).
+  if [ -z "$why" ] && [ -n "$OFFLINE_STAGE" ] && [ -f "$OFFLINE_STAGE/ollama/$PIN_ASSET" ]; then
+    dest=$OLLAMA_UPGRADE_WORK/$PIN_VERSION-$PIN_ASSET.part
+    tmp=$OFFLINE_STAGE/ollama/$PIN_ASSET
+    if [ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$PIN_SHA" ]; then
+      kit_why="the offline kit's Ollama did not match its checksum, so it was not kept"
+    elif ! command -v flock >/dev/null 2>&1 || ! flock -n "$OLLAMA_UPGRADE_WORK/lock" true; then
+      kit_why="Ollama is being updated right now, so the offline kit's file was not kept"
+    elif flock -n "$OLLAMA_UPGRADE_WORK/lock" mv -f -- "$tmp" "$dest" && printf '%s %s\n' "$PIN_VERSION" "$PIN_SHA" >"$OLLAMA_UPGRADE_WORK/kit-ready"; then
+      add_step ollama-kit ok "$t0" "Ollama $PIN_VERSION from the offline kit is ready: an admin can update the AI engine on the Models page"
+    else
+      rm -f -- "$dest"
+      kit_why="the offline kit's Ollama could not be kept (is the disk full?)"
+    fi
+  fi
+  if [ -n "$kit_why" ]; then add_step ollama-kit warn "$t0" "$kit_why"; fi
+  if [ -n "$why" ]; then
+    add_step ollama-button warn "$t0" "$why; the AI engine can't be updated from the Models page yet"
+  elif [ "$OLLAMA_BUTTON_CHANGED" = 1 ]; then
+    add_step ollama-button ok "$t0" "the Models page can update the AI engine (Ollama) when an admin asks; this update left it as it is"
   fi
   return 0
 }
@@ -4097,14 +4091,14 @@ offline_stage() {
       echo "copying ${sub[*]} out of the offline kit failed"; return 1
     fi
   fi
-  # The kit's Ollama, only when this run will install it. Without it (no
-  # room for the copy, say) the update goes on and Ollama is left as it is.
+  # The kit's Ollama, kept for the Models page's button when it is newer than
+  # the one installed. Without it (no room for the copy, say) the update goes on.
   if ollama_upgrade_due && as_src test -f "$OFFLINE_SOURCE/ollama/$PIN_ASSET"; then
     if ! { as_src tar -C "$OFFLINE_SOURCE" -cf - -- "ollama/$PIN_ASSET" \
            | tar -C "$OFFLINE_STAGE" -xf - --no-same-owner --no-same-permissions; } \
         || [ -L "$OFFLINE_STAGE/ollama/$PIN_ASSET" ] || [ ! -f "$OFFLINE_STAGE/ollama/$PIN_ASSET" ]; then
       rm -rf -- "${OFFLINE_STAGE:?}/ollama"
-      echo "the kit's Ollama could not be copied; it is left for the next update"
+      echo "the kit's Ollama could not be copied; the AI engine stays as it is"
     else
       sub+=("ollama/$PIN_ASSET")
     fi
@@ -4504,7 +4498,7 @@ plain_restart() {
     reconcile_os_jobs
     reconcile_added_packages
     reconcile_wake_trainer || true
-    reconcile_ollama_release || true
+    reconcile_ollama_button || true
     finish ok
   else
     # Nothing to roll back to: the services, without the limits this run added.
@@ -4680,7 +4674,7 @@ full_update() {
     reconcile_os_jobs
     reconcile_added_packages
     if [ -n "$OFFLINE_STAGE" ]; then run_soft_step rooms offline_rooms; fi
-    reconcile_ollama_release || true
+    reconcile_ollama_button || true
     reconcile_wake_trainer || true
     prune_python
     finish ok
@@ -4784,10 +4778,24 @@ rollback() {
   fi
 }
 
+# `--ollama-button` (provision.sh --keep-ollama, which runs this from its
+# verified copy): only reconcile_ollama_button, with the kit's Ollama in
+# DOMOVOI_OLLAMA_BUTTON_STAGE when there is one.
+ollama_button_only() {
+  resolve_service_user || return 1
+  OFFLINE_STAGE=${DOMOVOI_OLLAMA_BUTTON_STAGE:-}
+  reconcile_ollama_button || return 1
+  if [ "${#STEPS[@]}" -gt 0 ]; then printf 'apply-update: %s\n' "${STEPS[@]}"; fi
+}
+
 main() {
   umask 022
   STARTED_AT=$(now_iso)
   START_MS=$(now_ms)
+  if [ "${1:-}" = --ollama-button ]; then
+    ollama_button_only || exit 1
+    exit 0
+  fi
   # As root, only ever the verified copy: anything else hands over to the
   # verifier here, before this script has touched a thing.
   if [ -z "$VERIFIED_SHA" ] && [ "$(id -u)" = 0 ]; then
@@ -4840,6 +4848,12 @@ main() {
     HEAD_SHA=""
     finish failed "cannot read HEAD in $REPO_DIR"
     exit 1
+  fi
+  # The button's upgrade may be swapping Ollama: wait for it, and keep it
+  # from swapping while this run goes (ollama-upgrade.sh).
+  if [ -d "$OLLAMA_UPGRADE_WORK" ] && command -v flock >/dev/null 2>&1; then
+    exec 7>"$OLLAMA_UPGRADE_WORK/swap.lock"
+    flock -w 900 7 || log "Ollama's upgrade is still switching; going on"
   fi
   resolve_prev
   BAD_SHA=$(read_sha_file "$BAD_FILE" || true)
