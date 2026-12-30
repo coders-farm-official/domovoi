@@ -282,6 +282,16 @@ public final class ListsModel {
 
     private func listsLanded() {
         rememberSelection()
+        // A loaded read that no longer has the saved list: it was deleted
+        // elsewhere, and the choice is dropped here, not only when the open
+        // list's own 404 lands (that answer can come second, after the lists
+        // have already moved the screen to the first). A refused or failed
+        // read is not `.loaded`, and `rememberSelection` has just made
+        // `savedID` this server's.
+        if let rows = loadedLists, let saved = savedID, !rows.contains(where: { $0.id == saved }) {
+            savedID = nil
+            selection.save(server: container.store.serverURL, id: nil)
+        }
         reselect()
     }
 
