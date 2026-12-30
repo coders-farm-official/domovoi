@@ -96,9 +96,12 @@ async def test_a_stop_writes_the_queue_and_goes_back_to_direct_writes(offloaded)
 
     async with log_offload.around(lifespan)(None):
         logger.info("running")
-        slow.gate.set()
+        assert logger.handlers != [slow]
+        # The disk answers a little after the stop began: it has to wait.
+        threading.Timer(0.3, slow.gate.set).start()
     root.handlers[:] = root_before
     assert slow.stream.getvalue().splitlines() == ["INFO running", "WARNING teardown"]
+    assert logger.handlers == [slow]
 
 
 def test_a_traceback_survives_the_queue(offloaded) -> None:

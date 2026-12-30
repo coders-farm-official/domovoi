@@ -41,8 +41,9 @@ from typing import Any, Callable
 MAX_QUEUED = 10_000
 #: The longest a process that is ending waits for the queue.
 FLUSH_SEC = 2.0
-#: The same for an ordinary stop, which has the time.
-STOP_FLUSH_SEC = 5.0
+#: The same for an ordinary stop. Short of the shutdown deadline, which the
+#: grace for open requests and the teardown have mostly used.
+STOP_FLUSH_SEC = 3.0
 
 
 def _say_dropped(count: int) -> None:

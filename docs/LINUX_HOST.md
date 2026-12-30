@@ -1532,7 +1532,8 @@ truly stuck, never one that is busy, slow or missing its database:
 - **Silent for longer than the core's own watchdog waits.** A press ends
   the core only after `/v1/alive` has given no answer, asked every second
   (3 s each), for `LOOP_WATCHDOG_STALL_SEC` + 15 s (45 s by default; never
-  under 45): a loop busy for a few seconds answers again within that, and
+  under 45; 105 s in the first five minutes after the core started, when
+  its own watchdog waits longer): a loop busy for a few seconds answers again within that, and
   a core truly frozen has usually ended itself first. The page reads the
   status every 5 s while the core is silent, and that silence counts, so a
   press after a minute of watching acts at once; otherwise the button says

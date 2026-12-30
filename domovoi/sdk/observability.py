@@ -44,6 +44,8 @@ def get_logger(slug: str) -> logging.Logger:
                 datefmt="%Y-%m-%d %H:%M:%S",
             ))
             # A plugin's file is written off the event loop in the server.
+            # The marker on both: the server takes the wrapper off at a stop.
+            setattr(handler, _FILE_MARKER, True)
             handler = log_offload.wrap(handler)
             setattr(handler, _FILE_MARKER, True)
             logger.addHandler(handler)

@@ -16,7 +16,8 @@ that answers ``/v1/health`` slowly, or with 503 because its database is
 down, is alive: restarting it fixes nothing, so the dashboard says what is
 wrong instead (``db_down``). The core must stay silent for
 :func:`silence_needed_sec`, longer than its own loop watchdog waits before
-it ends itself (``LOOP_WATCHDOG_STALL_SEC`` + :data:`SILENCE_MARGIN_SEC`),
+it ends itself (``LOOP_WATCHDOG_STALL_SEC``, or 90 s just after it started,
++ :data:`SILENCE_MARGIN_SEC`),
 so the button acts only once the core's own watchdog has failed. The
 silence is counted per main PID from the first probe that got nothing
 (the status read the page polls is one), so a press after the page has
@@ -465,7 +466,7 @@ async def _restart_unanswering_core() -> dict[str, Any]:
     if not p["capable"]:
         return {**base, "ok": False, "how": None, "error": p["why"]}
     pid = p["pid"]
-    need = silence_needed_sec()
+    need = await asyncio.to_thread(silence_needed_sec)  # reads a file
     if pid > 0:
         silent = _note_probe(pid, False)
         while silent < need:
@@ -503,7 +504,7 @@ async def status() -> dict[str, Any]:
     "starting", "manual_command", "silent_sec", "silence_needed_sec"}``.
     Each read counts toward the silence a press needs."""
     probe = await probe_core()
-    need = silence_needed_sec()
+    need = await asyncio.to_thread(silence_needed_sec)  # reads a file
     if probe.alive:
         _note_probe(0, True)
         return {"answering": True, "db_down": probe.db_down, "health": probe.health,
