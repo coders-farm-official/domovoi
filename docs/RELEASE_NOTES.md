@@ -9,6 +9,21 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **The house should stop freezing when the server's disk is slow.** <!-- manual: none (the server's own workings; nothing to set or press) -->
+  Starting a helper program (Docker for the music player or a plugin, the
+  graphics card reading a dashboard page asks for) used to stop everything the
+  server did until the disk answered. A house could stop answering long enough
+  to restart itself, with every satellite showing its can't-reach-the-house
+  light. Those programs now start off to the side. A disk that stalls still
+  makes things slow, but no longer through these.
+* **A video's transcript can no longer use up speech recognition.** <!-- manual: videos -->
+  What is said in your videos is written down on its own single lane, apart
+  from what your rooms use. A piece that is still not done after three minutes
+  is given up; after the second time, that video's words are left out and the
+  rest of it is still looked at. If speech recognition itself stays stuck on
+  such a piece for 10 minutes, Domovoi restarts itself, without waiting for a
+  room's request to fail first.
+
 * **Upgrade all satellites no longer leaves one out over a short drop.** <!-- manual: updates -->
   A satellite that wasn't connected at the moment its turn came was skipped at
   once, with "couldn't be reached" even while its room showed online. It is now

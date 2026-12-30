@@ -11,7 +11,8 @@ connects (a ``localhost`` lookup each) could no longer get a thread
 (reproduced in the maintainers' functional test harness, kept outside this repo).
 
 So the heavy users get pools of their own, each with a fixed number of
-threads: speech recognition and voice analysis, speech synthesis,
+threads: speech recognition and voice analysis (background transcripts
+apart from live ones), starting helper programs, speech synthesis,
 plugin installs, reading audio files' tags and decoding pictures (in the
 dashboard's process too, which uses the same pools). When one of them is saturated,
 only its own work waits; the default pool, and the database behind it,
@@ -30,13 +31,14 @@ demand, up to the limit.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import itertools
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, Iterator, TypeVar
 
 T = TypeVar("T")
 
@@ -48,6 +50,15 @@ POOL_SIZES: dict[str, int] = {
     # Whisper transcriptions (speculative and final) and the voice
     # embedder that tells household members apart.
     "speech": 8,
+    # Speech recognition for background work (a video's transcript): one at
+    # a time, and never one of the live "speech" threads, so a transcript
+    # that is slow, cancelled or never returns can't use them up
+    # (background_speech).
+    "speech-background": 1,
+    # Starting a helper program (domovoi/offloop_spawn.py). Starting one
+    # waits on the disk; on a stalled disk that wait must not be the event
+    # loop's, nor the speech or default pool's.
+    "spawn": 4,
     # Text to speech: Piper synthesis. Never a download: a reply in a voice
     # that is loaded must not wait behind one that is still coming.
     "tts": 4,
@@ -111,17 +122,48 @@ _running: dict[str, dict[int, float]] = {}
 _last_done: dict[str, float] = {}
 _track_lock = threading.Lock()
 _call_ids = itertools.count(1)
+# call id -> the tag its caller gave it (background speech only).
+_tags: dict[int, str] = {}
+
+# Set (to the caller's tag) while the current task asks for speech
+# recognition on behalf of background work.
+_background: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "domovoi_background_speech", default=None)
 
 
-def _tracked(name: str, call: Callable[[], T]) -> T:
+@contextlib.contextmanager
+def background_speech(tag: str) -> Iterator[None]:
+    """Within this block (and in tasks created inside it), work asked of the
+    "speech" pool goes to "speech-background" instead, remembered as
+    ``tag``. A client that falls back to this server's own model from a
+    remote one is covered too, because the variable travels with the task."""
+    token = _background.set(tag)
+    try:
+        yield
+    finally:
+        _background.reset(token)
+
+
+def running_tagged(name: str, *, now: float | None = None) -> list[tuple[float, str]]:
+    """``(age in seconds, tag)`` for each tagged call pool ``name`` is
+    running."""
+    t = time.monotonic() if now is None else now
+    with _track_lock:
+        return [(max(0.0, t - s), _tags.get(k, "")) for k, s in _running.get(name, {}).items()]
+
+
+def _tracked(name: str, call: Callable[[], T], tag: str | None = None) -> T:
     key = next(_call_ids)
     with _track_lock:
         _running.setdefault(name, {})[key] = time.monotonic()
+        if tag is not None:
+            _tags[key] = tag
     try:
         return call()
     finally:
         with _track_lock:
             _running.get(name, {}).pop(key, None)
+            _tags.pop(key, None)
             _last_done[name] = time.monotonic()
 
 
@@ -131,7 +173,10 @@ async def run(name: str, func: Callable[..., T], /, *args: Any, **kwargs: Any) -
     loop = asyncio.get_running_loop()
     ctx = contextvars.copy_context()
     call = functools.partial(ctx.run, func, *args, **kwargs)
-    return await loop.run_in_executor(pool(name), functools.partial(_tracked, name, call))
+    tag = _background.get() if name == "speech" else None
+    if tag is not None:
+        name = "speech-background"
+    return await loop.run_in_executor(pool(name), functools.partial(_tracked, name, call, tag))
 
 
 def running_ages(name: str, *, now: float | None = None) -> list[float]:

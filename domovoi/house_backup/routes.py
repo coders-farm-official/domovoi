@@ -134,8 +134,12 @@ async def backup_verify(body: ArchiveBody) -> dict:
 @router.post("/v1/admin/backup/restore", dependencies=WRITE)
 async def backup_restore(body: ArchiveBody, request: Request) -> dict:
     await _fresh(request)
+    import asyncio
+
     try:
-        job = jobs.start_restore(body.path, body.password or None)
+        # Off the loop: starting a job asks systemd whether an update runs.
+        job = await asyncio.to_thread(
+            jobs.start_restore, body.path, body.password or None, asyncio.get_running_loop())
     except Refused as e:
         raise _refused(e) from None
     log.warning("house restore started by an admin")

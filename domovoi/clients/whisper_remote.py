@@ -48,6 +48,7 @@ alternate inside it. Off (every other install), nothing of this runs.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import math
@@ -304,7 +305,8 @@ class RemoteWhisperClient:
         return text
 
     async def transcribe_wav_bytes(self, wav_bytes: bytes) -> str:
-        pcm = float32_to_pcm(wav_to_float32(wav_bytes))
+        # A WAV that isn't 16 kHz mono goes through ffmpeg: off the loop.
+        pcm = float32_to_pcm(await asyncio.to_thread(wav_to_float32, wav_bytes))
         text, _window = await self.transcribe_full_window(pcm)
         return text
 

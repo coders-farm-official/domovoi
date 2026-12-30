@@ -59,7 +59,7 @@ from sqlalchemy import text
 
 from domovoi import model_place
 from domovoi import llm_endpoint
-from domovoi import ai_features
+from domovoi import ai_features, background_speech
 from domovoi.chat_video import context, limits, media, plan
 from domovoi.config import settings
 from domovoi.db.session import session_scope
@@ -92,7 +92,10 @@ class RealBrains:
     async def transcribe(self, pcm: bytes) -> str:
         from domovoi.clients.whisper import get_whisper_client
 
-        return (await get_whisper_client().transcribe(pcm)).strip()
+        client = get_whisper_client()
+        # Background work: its own thread and a time limit, so it can't use
+        # up the threads a voice request needs (domovoi/background_speech.py).
+        return (await background_speech.transcribe(pcm, lambda: client.transcribe(pcm))).strip()
 
     async def describe(self, jpeg: bytes) -> str:
         from domovoi.clients import ollama
@@ -537,7 +540,8 @@ class Runner(VoiceFirst):
             except Exception as e:  # noqa: BLE001
                 from domovoi.clients.whisper import SttUnavailableError
 
-                if isinstance(e, SttUnavailableError):
+                if isinstance(e, (SttUnavailableError, background_speech.SpeechTooSlow,
+                                  background_speech.SpeechBusyStuck)):
                     _add_note(job, context.STT_OFF_NOTE)
                     break
                 raise

@@ -74,7 +74,7 @@ from sqlalchemy import text
 
 from domovoi import model_place
 from domovoi import llm_endpoint
-from domovoi import ai_features, voice_activity
+from domovoi import ai_features, background_speech, voice_activity
 from domovoi.db.session import session_scope
 from domovoi.media_understanding import budget, catalog, ratelimit, switches
 from domovoi.voice_first import POLL_SEC, QUIET_SEC, VoiceFirst
@@ -407,7 +407,8 @@ class Runner(VoiceFirst):
     """Chat videos first, then library work in its windows (:meth:`step`)."""
 
     label = "media understanding"
-    passthrough = (Paused, Skip, TimeCapReached)
+    passthrough = (Paused, Skip, TimeCapReached, background_speech.SpeechTooSlow,
+                   background_speech.SpeechBusyStuck)
     stopped = Paused
 
     def __init__(self, *, chat: Any = None, brains: Brains | None = None,
@@ -439,6 +440,8 @@ class Runner(VoiceFirst):
         #: Daytime duty cycle: no trickle item before this (monotonic).
         self.rest_until = 0.0
         self.vision_used = False
+        #: The last item was put back untouched (speech recognition stuck).
+        self.deferred = False
         self.memory_waits = 0
         self._last_notify = 0.0
         self._last_pause_check = 0.0
@@ -680,6 +683,7 @@ class Runner(VoiceFirst):
             return False
         t0 = self.clock()
         self.current = item.id
+        self.deferred = False
         try:
             await self.set_phase("working", item.id)
             await self.run_item(item)
@@ -690,7 +694,8 @@ class Runner(VoiceFirst):
         if mode == "day":
             # 1:1 duty cycle: rest as long as the item took.
             self.rest_until = self.clock() + (self.clock() - t0)
-        return True
+        # An item put back to wait: nothing was done, so don't spin on it.
+        return not self.deferred
 
     # ── off: the basics only ────────────────────────────────────────────
     def _basic(self) -> list[Analyser]:
@@ -941,6 +946,15 @@ class Runner(VoiceFirst):
                 with contextlib.suppress(Exception):
                     await ctx.save()
                 raise
+            except background_speech.SpeechBusyStuck:
+                # Not this item's fault: it waits for the restart that frees
+                # speech recognition, and no try is counted against it.
+                await ctx.save()
+                await self._stage_wait(item, a.name)
+                await self._end_item(item, "pending", None, attempts_back=True)
+                self.deferred = True
+                failed = True
+                break
             except Exception as e:  # noqa: BLE001
                 log.warning("media understanding: %s on item %d failed: %s", a.name, item.id, type(e).__name__)
                 tries = await self._stage_fail(item, a.name, ctx)
@@ -967,6 +981,14 @@ class Runner(VoiceFirst):
                 "attempts = media_item_stages.attempts + 1, updated_at = now()"),
                 {"i": item.id, "a": name, "p": pass_kind})
             await s.execute(text("UPDATE media_items SET stage = :a WHERE id = :i"), {"a": name, "i": item.id})
+
+    async def _stage_wait(self, item: Item, name: str) -> None:
+        """A stage that was started but could not be tried: back to pending."""
+        async with session_scope() as s:
+            await s.execute(text(
+                "UPDATE media_item_stages SET state = 'pending', attempts = GREATEST(attempts - 1, 0), "
+                "updated_at = now() WHERE item_id = :i AND analyser = :a"),
+                {"i": item.id, "a": name})
 
     async def _stage_end(self, item: Item, name: str, state: str, ctx: StepContext, *,
                          capped: bool = False, code: str | None = None) -> None:

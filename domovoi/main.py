@@ -744,7 +744,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.container_guard import engine as container_guard_engine
 
     container_guard_engine.reset_guard(container_guard_engine.ContainerGuard())
-    container_guard_engine.get_guard().compose_services()
+    await asyncio.to_thread(container_guard_engine.get_guard().compose_services)
 
     # This house's Docker names (domovoi/docker_names.py, SDK 1.27): its
     # identity, and the decisions about the bare-named containers an older
@@ -12114,9 +12114,9 @@ async def admin_hardware() -> dict[str, Any]:
     ``--vm-guard``; then ``{loaded, unit}``, and Health flags a fence that
     isn't loaded (``domovoi/vm_guard.py``).
     """
-    from domovoi.handlers.homelab import _query_gpus, other_gpu_note, other_gpu_vendors
+    from domovoi.handlers.homelab import other_gpu_note, other_gpu_vendors, recent_gpus
 
-    gpus_raw = await _query_gpus()
+    gpus_raw = await recent_gpus()
     # A card nvidia-smi can't see (AMD, Intel): said, not silently "no GPU".
     other_gpu = "" if gpus_raw else other_gpu_note(await asyncio.to_thread(other_gpu_vendors))
     gpus = [
@@ -13389,6 +13389,13 @@ def main() -> None:
     from domovoi import loop_watchdog
 
     loop_watchdog.install(settings)
+
+    # Helper programs (docker, nvidia-smi, git, a plugin's own) are started
+    # off the event loop: on a stalled disk, starting one took the whole
+    # house with it (domovoi/offloop_spawn.py).
+    from domovoi import offloop_spawn
+
+    offloop_spawn.install()
 
     # WSL only: this run's secret for the dashboard's hop (domovoi/web_hop.py).
     web_hop.renew()

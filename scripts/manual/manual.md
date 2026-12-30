@@ -1004,6 +1004,10 @@ to the server.
 Every video in your libraries, played in the browser or the app, resuming
 where you stopped. [Videos](#videos)
 
+Writing down what is said in your videos never takes the speech recognition
+your rooms use. If it can't finish a piece of a video's sound, it tries once
+more, then leaves the rest of that video's words out and carries on.
+
 ### Radio *(plugin)*
 
 Shown when the radio plugin is installed. Find stations on the
