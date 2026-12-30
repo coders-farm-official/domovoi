@@ -1308,7 +1308,12 @@ extension InstallerTests {
         let beat = Heartbeat(core: u.core, id: Self.requestID, claim: "tok-1", every: 3600)
         beat.set(AIEnginePhase.switching)
         XCTAssertTrue(core.posts.isEmpty, "\(core.posts)")
+        core.stateBody = #"{"schema":1,"request":null,"busy":false}"#
+        let asked = core.stateCalls
+        XCTAssertNil(u.core.state(), "an unverified listener's state counts as no answer")
+        XCTAssertEqual(core.stateCalls, asked, "nothing is asked of an unverified listener")
         aiListenerUIDs = [4242]
+        XCTAssertNotNil(u.core.state())
         XCTAssertEqual(u.core.claim(Self.requestID), "tok-1")
         XCTAssertTrue(u.core.report(Self.requestID, "tok-1", phase: "downloading"))
         u.sendOutcome(Self.requestID, "tok-1", .ok)

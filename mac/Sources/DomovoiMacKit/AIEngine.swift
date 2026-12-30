@@ -56,8 +56,10 @@ public final class AIEngineCore {
         base = "http://127.0.0.1:\(port)/v1/mac/ai-engine"
     }
 
+    /// Nil (which a swap counts as busy) when the listener isn't known to be
+    /// the VM's core: a swap asks again mid-run, after the first check.
     public func state() -> AIEngineState? {
-        guard let r = http.get(base, timeout: 5), r.status == 200 else { return nil }
+        guard allowed(), let r = http.get(base, timeout: 5), r.status == 200 else { return nil }
         return AIEngineState.decode(r.body)
     }
 
