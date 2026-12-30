@@ -6719,6 +6719,10 @@
     },
     {
      "type": "p",
+     "text": "**If the house stalls** now and then, an admin can see why: [Settings → System → Health](route:settings/health) lists each freeze or slow spell, and under **details** what was using the disk at the time."
+    },
+    {
+     "type": "p",
      "text": "**If every satellite is offline but the dashboard opens**, the server's core has stopped answering. It restarts itself within about a minute. While the server's disk is stalled (too busy to answer) it waits for the disk first, usually up to about three minutes, because a restart would only freeze again. If it doesn't come back, an admin presses **Restart the core**. It's on [Home](route:home), on [Settings → Household → Rooms](route:settings/rooms), on [Settings → System → About & updates](route:settings/about), and on the Domovoi server row of [Settings → System → Health](route:settings/health). The app says the core isn't answering, and reconnects by itself."
     },
     {

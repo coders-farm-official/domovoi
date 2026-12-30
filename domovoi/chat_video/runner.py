@@ -59,7 +59,7 @@ from sqlalchemy import text
 
 from domovoi import model_place
 from domovoi import llm_endpoint
-from domovoi import ai_features, background_speech
+from domovoi import ai_features, background_speech, disk_activity
 from domovoi.chat_video import context, limits, media, plan
 from domovoi.config import settings
 from domovoi.db.session import session_scope
@@ -419,6 +419,7 @@ class Runner(VoiceFirst):
             await self.run_job(job, cancel_requested=bool(row["cancel_requested"]))
         finally:
             self.current = None
+            disk_activity.set_job("chat video", None)
         return job.id
 
     async def run_job(self, job: Job, *, cancel_requested: bool = False) -> None:
@@ -460,8 +461,10 @@ class Runner(VoiceFirst):
         if job.plan is None:
             await self._pass0(job, work)
         if job.stage == "transcribe":
+            disk_activity.set_job("chat video", "watching a chat video (words)")
             await self._pass1(job, work)
         if job.stage == "frames":
+            disk_activity.set_job("chat video", "watching a chat video (pictures)")
             await self._pass2(job, work)
         if job.stage == "combine":
             await self._combine(job)

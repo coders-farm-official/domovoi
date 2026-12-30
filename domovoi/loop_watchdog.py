@@ -105,7 +105,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from domovoi import lifecycle, log_offload
+from domovoi import disk_activity, lifecycle, log_offload
 from domovoi.sd_notify import Notifier
 
 # Exit status of a watchdog exit: not 0, so Restart=on-failure starts the
@@ -642,6 +642,13 @@ class LoopWatchdog:
         self._backstop(None)
         self._notifier.notify("STOPPING=1")
 
+    def loop_age(self) -> float | None:
+        """Seconds since the loop's last heartbeat, or None while the loop
+        isn't watched."""
+        if self._loop is None or self._beat_at is None:
+            return None
+        return self._clock() - self._beat_at
+
     def _beat(self) -> None:
         loop = self._loop
         if loop is None:
@@ -975,6 +982,7 @@ class LoopWatchdog:
             report = self.report(reason)
             self._retain(report)
             self._note_last(reason)
+            disk_activity.finalize("restarted")
             if self._speech_restart is not None:
                 try:
                     fut = asyncio.run_coroutine_threadsafe(self._speech_restart(), loop)
@@ -1016,6 +1024,8 @@ class LoopWatchdog:
             self._write_out(report)
             self._retain(report)
             self._note_last(reason)
+            # What was using the disk, if a record is open.
+            disk_activity.finalize("restarted")
             self._notifier.notify(f"STATUS=frozen ({reason}); exiting to be restarted")
             # The log lines still queued: the report itself is already out.
             log_offload.flush()

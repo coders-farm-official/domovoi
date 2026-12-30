@@ -13392,7 +13392,13 @@ def main() -> None:
     # watches the loop from the end of startup (domovoi/loop_watchdog.py).
     from domovoi import loop_watchdog
 
-    loop_watchdog.install(settings)
+    watchdog = loop_watchdog.install(settings)
+
+    # What was using the disk when the house stalls, for the Health page's
+    # freeze details (domovoi/disk_activity.py).
+    from domovoi import disk_activity
+
+    disk_activity.install(watchdog.loop_age if watchdog is not None else lambda: None)
 
     # Helper programs (docker, nvidia-smi, git, a plugin's own) are started
     # off the event loop: on a stalled disk, starting one took the whole

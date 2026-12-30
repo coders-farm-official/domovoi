@@ -1309,13 +1309,21 @@ const HealthFreeze = ({ f }) => (
             {f.stack.map((s) => (s.code ? `${s.where}\n    ${s.code}` : s.where)).join('\n')}
           </pre>
         </React.Fragment>
-      ) : <div className="ctr-hint">Nothing about what was running was recorded.</div>}
+      ) : f.kind !== 'stall' && <div className="ctr-hint">Nothing about what was running was recorded.</div>}
       {(f.machine || []).map((line, i) => <div key={i} className="ctr-hint mono">{line}</div>)}
+      {f.disk && f.disk.length > 0 && (
+        <div data-freeze-disk="true">
+          <div className="ctr-hint">What was using the disk:</div>
+          {f.disk.map((line, i) => <div key={i} className="ctr-hint mono">{line}</div>)}
+        </div>
+      )}
     </details>
   </div>
 );
 const HealthFreezesList = ({ doc }) => {
-  const list = (doc && doc.freezes) || [];
+  // Restarts and freezes, with the slow spells that ended by themselves.
+  const list = [...((doc && doc.freezes) || []), ...((doc && doc.stalls) || [])]
+    .sort((a, b) => new Date(b.at) - new Date(a.at));
   if (!list.length) return <div className="ctr-hint">Domovoi hasn’t frozen or had to restart itself.</div>;
   const week = doc.week_count || 0;
   return (
