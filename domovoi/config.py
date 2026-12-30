@@ -890,9 +890,11 @@ class Settings(BaseSettings):
     # recognition is stuck and to restart Domovoi.
     voice_speech_stuck_after_sec: float = 120.0
     # Automatic recovery: when speech recognition has been stuck this long
-    # (every speech worker stuck, or one stuck with no decode finishing
-    # since and a request timed out on it — also one wedged room in a quiet
-    # house), the loop watchdog writes every thread's stack to its retained
+    # (every speech worker stuck; one stuck with nothing recognised in the
+    # last half of that wait and a request timed out on it — also one wedged
+    # room in a quiet house; or a background transcript stuck that long with
+    # nothing recognised in the last half, no request needed), the loop
+    # watchdog writes every thread's stack to its retained
     # log and asks for the dashboard's graceful restart; when that can't be
     # had it exits the core with status 70 for the service manager to start
     # again. Only under systemd (the shipped unit, also inside the Windows

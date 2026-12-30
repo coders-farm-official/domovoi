@@ -1631,9 +1631,11 @@ warning there for 15 minutes. A request that timed out later, while its
 answer was being worked out, gets its own row (*a spoken request got no
 answer in time · the AI may be slow or still starting up*), with
 no advice to restart. When speech recognition has been stuck for
-`VOICE_SPEECH_RESTART_AFTER_SEC` (600 s) — every speech worker stuck, or
-one stuck with no decode finishing since and a request timed out on it
-(which is also what one wedged room in a quiet house looks like) — the
+`VOICE_SPEECH_RESTART_AFTER_SEC` (600 s) — every speech worker stuck; one
+stuck with nothing recognised in the last half of that wait and a request
+timed out on it (which is also what one wedged room in a quiet house looks
+like); or a video's background transcript stuck that long with nothing
+recognised in the last half of the wait, no request needed — the
 loop watchdog above writes every thread's stack (the stuck one's
 included) to `core-watchdog.log`, notes it in `core-watchdog-last.json`,
 and asks for the dashboard's graceful restart; only when that can't be

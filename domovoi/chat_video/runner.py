@@ -76,8 +76,6 @@ IDLE_POLL_SEC = 2.0
 #: the sound (the restart that frees it comes after ten minutes).
 SPEECH_POLL_SEC = 5.0
 SPEECH_WAIT_SEC = 900.0
-#: How often one piece may run too long before it is left out.
-SPEECH_SLOW_TRIES = 2
 
 
 class Brains(Protocol):
@@ -553,8 +551,10 @@ class Runner(VoiceFirst):
                     _add_note(job, context.STT_OFF_NOTE)
                     break
                 raise
-            if heard is None:  # this piece ran too long twice
+            if heard is None:  # this piece never finished
                 _add_note(job, context.STT_PART_NOTE)
+                if len(job.progress["left_out"]) >= background_speech.MAX_LEFT_OUT:
+                    break
                 continue
             said, took = heard
             job.note_time("stt_per_speech_s", took, max(0.1, b - a))
@@ -569,21 +569,22 @@ class Runner(VoiceFirst):
 
     async def _hear(self, job: Job, i: int, sound: bytes) -> tuple[str, float] | None:
         """Piece ``i``'s words and the seconds that call took (waiting for a
-        stuck one is not part of the job's speed). While speech recognition is stuck on an
-        earlier piece the job waits (:class:`background_speech.SpeechBusyStuck`
-        after :data:`SPEECH_WAIT_SEC`). None for a piece that twice ran too
-        long; the count is saved with the job, so a restart keeps it."""
-        slow = job.progress.setdefault("slow", {})
+        stuck one is not part of the job's speed). While speech recognition
+        is stuck on an earlier piece the job waits
+        (:class:`background_speech.SpeechBusyStuck` after
+        :data:`SPEECH_WAIT_SEC`). None for a piece speech recognition never
+        finished: it is saved with the job and never sent again, restart or
+        not."""
+        left_out = job.progress.setdefault("left_out", [])
         since = time.monotonic()
-        while int(slow.get(str(i)) or 0) < SPEECH_SLOW_TRIES:
+        while i not in left_out:
             try:
                 t0 = time.monotonic()
                 said = await self.brains.transcribe(sound)
                 return said, time.monotonic() - t0
             except background_speech.SpeechTooSlow:
-                slow[str(i)] = int(slow.get(str(i)) or 0) + 1
+                left_out.append(i)
                 await _save_progress(job)
-                since = time.monotonic()
             except background_speech.SpeechBusyStuck:
                 if time.monotonic() - since >= SPEECH_WAIT_SEC:
                     raise

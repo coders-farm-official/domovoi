@@ -57,7 +57,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from domovoi import executors
+from domovoi import background_speech, executors
 from domovoi.config import settings
 
 # The stages a turn can be stuck in, in the words the log line and the
@@ -252,7 +252,10 @@ def restart_reason(*, now: float | None = None) -> str | None:
     if after <= 0:
         return None
     t = time.monotonic() if now is None else now
-    behind = [a for a in executors.running_ages(BACKGROUND_POOL, now=t) if a >= after]
+    # Never before a background wait has given up and saved its piece as
+    # left out (background_speech.CAP_SEC), or a restart would send it again.
+    least = max(after, background_speech.CAP_SEC + 60.0)
+    behind = [a for a in executors.running_ages(BACKGROUND_POOL, now=t) if a >= least]
     if behind:
         if _nothing_recognised_lately(t, after):
             return (f"speech recognition is stuck: a background transcript has been on one call for "

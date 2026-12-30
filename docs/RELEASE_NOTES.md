@@ -16,8 +16,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   again. On the ReSpeaker 2-Mics HAT it is a steady white. A satellite you
   haven't upgraded yet still shows orange.
 * **A slow disk stalls less of the house.** <!-- manual: none (the server's own workings; nothing to set or press) -->
-  Log lines are now written off to the side, and so are the dashboard's helper
-  programs. In the first five minutes after it starts, the house gives a busy
+  Log lines are now written off to the side, and the dashboard starts its helper
+  programs that way too. In the first five minutes after it starts, the house gives a busy
   disk longer (90 seconds instead of 30) before it restarts itself again. The
   restart for stuck speech recognition no longer waits because voice
   identification is still working.
@@ -33,9 +33,11 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   What is said in your videos is written down one short piece at a time, on a
   lane of its own, so it can't fill up the lanes your rooms use. It is still the
   same speech recognition, so a room can wait a moment behind a piece. A piece
-  not done after three minutes is given up on; if that happens to the same piece
-  a second time, later, it is left out (in a video attached to a chat, the
-  answer says some of what was said is missing). If speech recognition stays stuck
+  not done after three minutes is left out and not tried again; the video's
+  words are marked where it was (in a video attached to a chat, the answer says
+  some of what was said is missing), and the rest is still written down. After
+  two such pieces in one video, the rest of its words are left out. If
+  speech recognition stays stuck
   on such a piece for 10 minutes and nothing else has been recognised for 5,
   Domovoi restarts itself (where it can restart itself, at most once an hour,
   and not while the disk is stalled).

@@ -113,11 +113,6 @@ CODE_NO_TOOLS = "video-no-tools"
 CODE_NO_PICTURE = "video-no-picture"
 CODE_TOO_BIG = "video-too-big"
 CODE_STT_OFF = "stt-off"
-#: Speech recognition twice failed to finish the same short piece: the rest
-#: of this video's sound is left out (its pictures are still looked at).
-CODE_STT_SLOW = "stt-too-slow"
-#: How often one piece may run past background_speech.CAP_SEC.
-STT_SLOW_TRIES = 2
 CODE_VISION_MISSING = "vision-model-missing"
 CODE_FACES_OFF = "faces-off"
 #: The model server isn't on the home network: what was said in a video, and
@@ -535,17 +530,18 @@ class VideoTranscriptAnalyser:
         free = _Uncharged(ctx)
         allowed = max(TRANSCRIPT_BUDGET_MIN_S, end * TRANSCRIPT_BUDGET_PER_S)
         spent = float(p.get("work_s") or 0.0)
-        # Times the piece we stopped at ran too long (kept across restarts).
-        slow = int(p.get("slow_tries") or 0)
-        if slow >= STT_SLOW_TRIES:
-            raise Skip(CODE_STT_SLOW)
+        # Pieces left out because speech recognition never finished them.
+        left_out = int(p.get("left_out") or 0)
+        if left_out >= background_speech.MAX_LEFT_OUT:
+            await ctx.save({**p, "stopped_at_s": p.get("chunk_from") or 0.0})
+            return
         # Nothing is read while speech recognition is stuck.
         background_speech.check_free()
         while a < end:
             if spent >= allowed:
                 # Its own time cap (security review 2026-11-23, L52).
                 await ctx.save({"chunk_from": a, "pieces_done": 0, "next_idx": idx, "lines": idx,
-                                "work_s": spent, "capped_at_s": round(a, 2)})
+                                "work_s": spent, "left_out": left_out, "capped_at_s": round(a, 2)})
                 return
             t0 = time.monotonic()
             b = min(end, a + AUDIO_CHUNK_S)
@@ -569,21 +565,20 @@ class VideoTranscriptAnalyser:
                 try:
                     said = await free.model_step(lambda piece=piece: transcribe(piece), needs_ai=False)
                 except background_speech.SpeechTooSlow:
-                    slow += 1
-                    await ctx.save({"chunk_from": a, "pieces_done": j, "next_idx": idx,
-                                    "work_s": round(spent, 2), "slow_tries": slow})
+                    # Never sent again: a piece that hangs the speech model
+                    # would hang it again, and the house restarts for that
+                    # only once an hour. The save below is what a restart
+                    # resumes after.
                     log.warning("media understanding: speech recognition did not finish a piece of "
-                                "item %d's sound in time (%d of %d)", item.id, slow, STT_SLOW_TRIES)
-                    if slow >= STT_SLOW_TRIES:
-                        raise Skip(CODE_STT_SLOW) from None
-                    raise
+                                "item %d's sound in time; it is left out", item.id)
+                    said = budget.TRANSCRIPT_GAP_TEXT
+                    left_out += 1
                 except Exception as e:  # noqa: BLE001
                     from domovoi.clients.whisper import SttUnavailableError
 
                     if isinstance(e, SttUnavailableError):
                         raise Skip(CODE_STT_OFF) from None
                     raise
-                slow = 0  # the count is one piece's
                 words = clean_text(said, SEGMENT_MAX)
                 if words:
                     async with session_scope() as s:
@@ -593,14 +588,22 @@ class VideoTranscriptAnalyser:
                             "start_s = EXCLUDED.start_s, end_s = EXCLUDED.end_s, text = EXCLUDED.text"),
                             {"i": item.id, "n": idx, "a": round(a + s0, 2), "b": round(a + s1, 2), "t": words})
                     idx += 1
-                await ctx.save({"chunk_from": a, "pieces_done": j + 1, "next_idx": idx,
+                await ctx.save({"chunk_from": a, "pieces_done": j + 1, "next_idx": idx, "left_out": left_out,
                                 "work_s": round(spent + time.monotonic() - t0, 2)})
+                if left_out >= background_speech.MAX_LEFT_OUT:
+                    async with session_scope() as s:
+                        await _refresh_doc(s, item.id)
+                    await ctx.save({**ctx.progress, "lines": idx, "stopped_at_s": round(a + s1, 2)})
+                    return
             async with session_scope() as s:
                 await _refresh_doc(s, item.id)
             a, skip = b, 0
             spent += time.monotonic() - t0
-            await ctx.save({"chunk_from": a, "pieces_done": 0, "next_idx": idx, "work_s": round(spent, 2)})
+            await ctx.save({"chunk_from": a, "pieces_done": 0, "next_idx": idx, "left_out": left_out,
+                            "work_s": round(spent, 2)})
         out = {"chunk_from": a, "pieces_done": 0, "next_idx": idx, "lines": idx}
+        if left_out:
+            out["left_out"] = left_out
         if duration > budget.TRANSCRIPT_MAX_S:
             out["capped_at_s"] = budget.TRANSCRIPT_MAX_S
         await ctx.save(out)
@@ -746,8 +749,9 @@ class VideoSummaryAnalyser:
         scan = await _scan(item)
         async with session_scope() as s:
             segs = (await s.execute(text(
-                "SELECT start_s, end_s, text FROM media_segments WHERE item_id = :i ORDER BY idx"),
-                {"i": item.id})).mappings().all()
+                "SELECT start_s, end_s, text FROM media_segments WHERE item_id = :i AND text <> :gap "
+                "ORDER BY idx"),
+                {"i": item.id, "gap": budget.TRANSCRIPT_GAP_TEXT})).mappings().all()
             frames = (await s.execute(text(
                 "SELECT at_s, caption FROM media_frames WHERE item_id = :i AND at_s IS NOT NULL ORDER BY at_s"),
                 {"i": item.id})).mappings().all()
