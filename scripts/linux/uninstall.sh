@@ -62,7 +62,7 @@ OTHER_HOUSE=0
 # vm guard), the order they are stopped in.
 UNITS=(domovoi-web.service domovoi-core.service domovoi-db.service domovoi-update.service
   domovoi-cache-trim-now.path domovoi-cache-trim.timer domovoi-cache-trim.service domovoi-fh-firewall.service domovoi-docworker.socket domovoi-docworker-check.socket domovoi-vm-guard.service
-  domovoi-ollama-parallel.path domovoi-ollama-parallel.service)
+  domovoi-ollama-parallel.path domovoi-ollama-parallel.service domovoi-ollama-restore.service)
 # Files that only wire Domovoi into the system: removed either way. The
 # answers-at-once helper's request and state (/var/lib/domovoi-ollama-parallel)
 # go too: a new install decides the number afresh.
@@ -76,6 +76,7 @@ INTEGRATION_FILES=(/etc/sudoers.d/domovoi-restart /etc/sudoers.d/domovoi-update
   '/etc/systemd/system/domovoi-docworker@.service.d/60-domovoi-memory.conf')
 INTEGRATION_DIRS=(/usr/local/lib/domovoi-cache-trim /usr/local/lib/domovoi-fh-firewall /usr/local/lib/domovoi-update
   /usr/local/lib/domovoi-ollama-parallel /var/lib/domovoi-ollama-parallel
+  /usr/local/lib/domovoi-ollama-upgrade /var/lib/domovoi-ollama-upgrade /usr/local/lib/.domovoi-ollama-upgrade
   /var/lib/domovoi-memory-limits /var/lib/domovoi-cache-trim)
 # Domovoi's records and settings outside the home: kept with the data,
 # removed with everything.
@@ -389,8 +390,21 @@ confirm() {
 
 # ─── doing it ────────────────────────────────────────────────────────────
 
+# Ollama stays on the computer: an upgrade of it still running is stopped,
+# and a switch it left half done is undone before its folders go.
+settle_ollama_upgrade() {
+  local side=/usr/local/lib/.domovoi-ollama-upgrade
+  local helper=$ROOT/usr/local/lib/domovoi-ollama-upgrade/ollama-upgrade.sh
+  systemctl stop domovoi-ollama-upgrade.service >/dev/null 2>&1 || true
+  [ -e "$ROOT$side/swapping" ] || return 0
+  if [ -f "$helper" ] && bash "$helper" --restore; then return 0; fi
+  warn "the previous Ollama could not be put back; it is kept in $side/old"
+  KEEP_OLLAMA_SIDE=1
+}
+
 stop_units() {
   local u
+  settle_ollama_upgrade
   for u in "${UNITS[@]}"; do
     if [ -f "$ROOT/etc/systemd/system/$u" ] || systemctl cat "$u" >/dev/null 2>&1; then
       systemctl disable --now "$u" >/dev/null 2>&1 || systemctl stop "$u" >/dev/null 2>&1 || warn "could not stop $u"
@@ -454,7 +468,10 @@ remove_integration() {
     remove_path "/etc/systemd/system/$u"
     remove_path "/etc/systemd/system/$u.d"
   done
-  for p in "${INTEGRATION_FILES[@]}" "${INTEGRATION_DIRS[@]}"; do remove_path "$p"; done
+  for p in "${INTEGRATION_FILES[@]}" "${INTEGRATION_DIRS[@]}"; do
+    if [ "${KEEP_OLLAMA_SIDE:-0}" = 1 ] && [ "$p" = /usr/local/lib/.domovoi-ollama-upgrade ]; then continue; fi
+    remove_path "$p"
+  done
   systemctl daemon-reload >/dev/null 2>&1 || true
 }
 

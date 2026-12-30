@@ -14,8 +14,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   house that already runs Domovoi gets it with this update: about 2 GB comes
   down in the background while everything keeps working, then the AI service
   restarts once (voice answers pause for a minute or so). If the download or
-  its check fails, the old one keeps running and the next update or Restart
-  tries again. This first time it needs internet access: with "No" under
+  its check fails, the old one keeps running and a later update or Restart
+  tries again (a release that did not work is left alone for a day). It needs
+  about 10 GB of free disk while it installs: a server with less keeps the old
+  Ollama, and the Version card says why. This first time it needs internet access: with "No" under
   Internet, a later update from an offline kit installs it. An
   Ollama you installed yourself is left alone, and a Mac gets it with the Mac
   part of the update. Settings → About & updates and → Models show which version the house

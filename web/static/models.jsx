@@ -543,8 +543,8 @@ const PullJob = ({ j, onCancel }) => {
 
 /* ---- the Install-by-name box's own downloads ------------------ */
 
-/* Owner report 2026-12-30: after Install by name the only sign of the
- * download was a toast (the job list sits above the Installed list, off
+/* Without it, after Install by name the only sign of the
+ * download would be a toast (the job list sits above the Installed list, off
  * screen from the box, and forgets a finished job 30 s later). So the box
  * keeps its own rows: progress while it runs, then how it ended, until
  * dismissed or the page is left. */

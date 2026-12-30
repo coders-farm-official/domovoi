@@ -6169,6 +6169,11 @@ const aiEngineWords = (data) => {
   const ships = `This Domovoi ships ${engine.ships}`;
   const note = {
     'next-update': `${ships}; it is installed at the next update, or when you press Restart Domovoi.`,
+    installing: `${ships}; it is being installed now.`,
+    failed: `${ships}; the last try did not work. ${engine.reason || ''} The next update or Restart tries again.`,
+    'retry-later': `${ships}; the last try did not work. ${engine.reason || ''} It is not tried again before `
+      + `${engine.retry_at ? new Date(engine.retry_at * 1000).toLocaleString() : 'tomorrow'}; `
+      + 'a Domovoi update with a different one tries at once.',
     'needs-internet': `${ships}; installing it needs internet access, which is turned off (or a later update from an offline kit).`,
     kept: `${ships}; the newer one here is kept.`,
     'not-managed': `${ships}; an update here doesn’t change this Ollama.`,

@@ -262,7 +262,7 @@ def test_a_model_needing_a_newer_ollama_is_said_plainly(
     unit = tmp_path / "ollama.service"
     unit.write_text("ExecStart=/usr/local/bin/ollama serve\n", encoding="utf-8")
     if own:
-        stamp.write_text("0.0.0 x", encoding="utf-8")
+        stamp.write_text("99.0.0 x", encoding="utf-8")  # up to date: nothing pending
     monkeypatch.setattr(ollama_engine, "STAMP_FILE", stamp)
     monkeypatch.setattr(ollama_engine, "UNIT_FILE", unit)
     monkeypatch.setattr(ollama_engine, "UPDATE_DEFAULTS", tmp_path / "defaults")

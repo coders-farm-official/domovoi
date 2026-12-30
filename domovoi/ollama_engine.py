@@ -11,7 +11,9 @@ holds to the same three signs, its unit, provision.sh's stamp and the
 
 from __future__ import annotations
 
+import platform
 import re
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,9 +26,22 @@ PIN_DOC = Path(__file__).resolve().parents[1] / "docs" / "LINUX_HOST.md"
 UNIT_FILE = Path("/etc/systemd/system/ollama.service")
 STAMP_FILE = Path("/usr/local/lib/ollama/.domovoi-provision")
 UPDATE_DEFAULTS = Path("/etc/default/domovoi-update")
+#: ollama-upgrade.sh's work folder (root's, readable): ``running`` (its
+#: process number), ``failed`` ("version sha time") and ``status`` (why the
+#: last try did not work).
+WORK_DIR = Path("/var/lib/domovoi-ollama-upgrade")
+PROC_DIR = Path("/proc")
+#: apply-update.sh's OLLAMA_UPGRADE_RETRY_SEC.
+RETRY_SEC = 86400
 
-#: ``installs``: an update or Restart puts the pinned release in.
+#: ``installs``: an update or Restart puts the pinned release in (not tried).
 NEXT_UPDATE = "next-update"
+#: It is being downloaded or switched now.
+INSTALLING = "installing"
+#: The last try did not finish: the next update or Restart tries again.
+FAILED = "failed"
+#: The pinned release itself did not work: left alone until ``retry_at``.
+RETRY_LATER = "retry-later"
 #: The same, but it is a download and internet access is turned off.
 NEEDS_INTERNET = "needs-internet"
 #: The running one is newer than the pin, and stays.
@@ -69,6 +84,54 @@ def _numbers(version: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", version.split("-")[0])[:3])
 
 
+def _pin_sha() -> str | None:
+    key = "OLLAMA_SHA256_ARM64" if platform.machine().lower() in ("aarch64", "arm64") else "OLLAMA_SHA256"
+    try:
+        found = re.findall(rf"^{key}=([0-9a-f]{{64}})\r?$", PIN_DOC.read_text(encoding="utf-8"), re.M)
+    except (OSError, UnicodeDecodeError):
+        return None
+    return found[0] if len(found) == 1 else None
+
+
+def _upgrading_now() -> bool:
+    pid = "".join(_lines(WORK_DIR / "running")[:1]).strip()
+    if not pid.isdigit():
+        return False
+    # The number alone may be another program's after a restart.
+    try:
+        return b"ollama-upgrade" in (PROC_DIR / pid / "cmdline").read_bytes()
+    except OSError:
+        return False
+
+
+def upgrade_state(ships: str) -> dict[str, Any]:
+    """For Domovoi's own Ollama older than ``ships``: ``{"installs", "reason",
+    "retry_at"}``, what is true of the upgrade now."""
+    reason = "".join(_lines(WORK_DIR / "status")[:1]).strip()[:200] or None
+    out: dict[str, Any] = {"installs": NEXT_UPDATE, "reason": None, "retry_at": None}
+    if _upgrading_now():
+        return {**out, "installs": INSTALLING}
+    held = "".join(_lines(WORK_DIR / "failed")[:1]).split()
+    if (len(held) == 3 and held[0] == ships and held[1] == _pin_sha() and held[2].isdigit()
+            and time.time() < int(held[2]) + RETRY_SEC):
+        return {"installs": RETRY_LATER, "reason": reason, "retry_at": int(held[2]) + RETRY_SEC}
+    if egress.policy() == "never":
+        return {**out, "installs": NEEDS_INTERNET}
+    if reason:
+        return {**out, "installs": FAILED, "reason": reason}
+    return out
+
+
+def pending_upgrade() -> dict[str, Any] | None:
+    """:func:`upgrade_state` when an update here still has a newer Ollama to
+    install (by provision.sh's stamp), else None."""
+    ships = shipped()
+    stamp = _lines(STAMP_FILE)
+    if not ships or not stamp or not managed() or _numbers(stamp[0].split(" ")[0]) >= _numbers(ships):
+        return None
+    return upgrade_state(ships)
+
+
 def kit_is_newer(version: str) -> bool:
     """Whether an offline kit's Ollama ``version`` is one an update here
     would install: Domovoi's own, and newer than the one installed."""
@@ -77,15 +140,16 @@ def kit_is_newer(version: str) -> bool:
 
 
 def describe(running: str | None) -> dict[str, Any]:
-    """``{"ships", "remote", "installs"}`` for the running ``version``
-    (None: not known). Never raises; blocking (files, an address lookup)."""
+    """``{"ships", "remote", "installs", "reason", "retry_at"}`` for the
+    running ``version`` (None: not known). Never raises; blocking (files, an
+    address lookup)."""
     ships = shipped()
     try:
         host = (urlsplit(dialled(settings.ollama_url)).hostname or "").lower()
         remote = not model_place.this_computer(host)
     except ValueError:
         host, remote = "", True
-    installs = None
+    installs = reason = retry_at = None
     if ships and running and not remote and _numbers(running) != _numbers(ships):
         if host in VM_HOST_NAMES:
             # A Mac's Ollama seen from inside its VM: Domovoi's own (the Mac
@@ -96,5 +160,6 @@ def describe(running: str | None) -> dict[str, Any]:
         elif _numbers(running) > _numbers(ships):
             installs = KEPT
         else:
-            installs = NEEDS_INTERNET if egress.policy() == "never" else NEXT_UPDATE
-    return {"ships": ships, "remote": remote, "installs": installs}
+            state = upgrade_state(ships)
+            installs, reason, retry_at = state["installs"], state["reason"], state["retry_at"]
+    return {"ships": ships, "remote": remote, "installs": installs, "reason": reason, "retry_at": retry_at}

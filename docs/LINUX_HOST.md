@@ -916,6 +916,15 @@ and an Ollama installed by hand (no stamp), by another unit, or elsewhere
 `DOMOVOI_MANAGE_OLLAMA_RELEASE=0` in `/etc/default/domovoi-update`. The
 upgrade needs about 10 GB of free disk while it runs.
 
+Before the swap it waits, for at most 10 minutes, while Ollama is pulling a
+model or sending a reply. A release that was downloaded and then did not
+match its checksum, run or serve is not tried again for a day (the Version
+card says when); a Domovoi update that pins another release tries it at
+once. A switch cut short by a power cut is undone at boot
+(`domovoi-ollama-restore.service`, installed with the first upgrade). CI
+runs the upgrade for real when it or the pin changes
+(`scripts/dev/ollama-upgrade-real.sh`), on a machine with no graphics card.
+
 To move to another release, take its digest from that release's
 `sha256sum.txt` (or `gh release view v<version> -R ollama/ollama --json
 assets`) and repeat the steps with both values changed. The Windows
