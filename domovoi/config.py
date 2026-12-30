@@ -836,6 +836,8 @@ class Settings(BaseSettings):
     # the real server (`python -m domovoi.main`), from the end of startup
     # until a stop begins; a startup that hasn't finished after
     # loop_watchdog_startup_sec is treated the same way (0: no limit).
+    # For five minutes after startup a frozen loop has 90 s and unanswered
+    # probes don't count (loop_watchdog.SETTLE_SEC).
     # Under systemd it also keeps the unit's WatchdogSec= fed while all is
     # well. loop_watchdog_enabled=false turns all of it off.
     loop_watchdog_enabled: bool = True

@@ -2587,6 +2587,18 @@ same rooms.
 - "how's the wifi"
 - "fix the wifi"
 
+**What the light means** (the round speakerphone satellite):
+
+- slow white breathing: it can't reach the house. It comes back by itself
+  once the house is up again, for example after a restart.
+- yellow breathing: thinking. Blue with a green dot: listening. Blue
+  breathing: speaking. A turning rainbow: music.
+- violet breathing: waiting for an admin to approve it. Teal breathing: the
+  server at its address isn't the one it was set up for.
+- solid red: a call or drop-in, or something that needs you (below).
+  Breathing red: it couldn't join the Wi-Fi. Amber: being set up.
+  Breathing magenta: a support session is open.
+
 **If something's wrong**
 
 - *offline*: power and Wi-Fi first. If **every** satellite says *can't

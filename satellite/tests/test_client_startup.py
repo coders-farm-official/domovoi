@@ -156,3 +156,34 @@ def test_no_server_is_not_confusable_with_another_state():
     assert colors["no-server"] != colors["setting-up"]
     assert colors["no-server"] != colors["startup-failed"]
     assert colors["no-server"] != colors["awaiting-approval"]
+
+
+def test_cannot_reach_the_house_does_not_look_like_an_error():
+    """2026-12-30: the orange (255, 106, 0) rendered as red and was taken
+    for a fault. All channels alike can't drift toward red."""
+    from domovoi.satellite_media import overlay
+    from satellite import leds
+
+    r, g, b = leds.SETUP_COLORS["no-server"]
+    assert r == g == b == leds.COLOR_NO_SERVER[0]
+    for other in (leds.COLOR_ERROR, leds.COLOR_DROPIN, leds.XVF_THINK, leds.COLOR_THINKING,
+                  leds.COLOR_LISTENING, leds.XVF_SPEAK, leds.COLOR_SPEAKING, leds.COLOR_RECORDING):
+        assert leds.COLOR_NO_SERVER != other
+    helper = overlay.render_template("domovoi-status.tmpl", {"HOME": "/home/domovoi", "ANNOUNCE": "1"})
+    assert f"COLOR=0x{r:02x}{g:02x}{b:02x}; SPEED={leds.XVF_SPEED_NO_SERVER}" in helper.split("  no-server)")[1][:80]
+
+
+def test_a_room_set_up_earlier_gets_the_new_light_from_synced_code(monkeypatch):
+    """The installed domovoi-status keeps its old colour, so the client draws
+    this one itself and only falls back to the helper."""
+    ran: list[list[str]] = []
+    monkeypatch.setattr(client.subprocess, "run", lambda argv, **k: ran.append(argv))
+    monkeypatch.setattr(client.os, "access", lambda *a: True)
+    monkeypatch.setattr(client.sys, "platform", "linux")
+    monkeypatch.setattr(client, "_paint_no_server", lambda: True)
+    client._setup_status("no-server")
+    assert ran == []
+    client._setup_status("startup-failed")
+    monkeypatch.setattr(client, "_paint_no_server", lambda: False)
+    client._setup_status("no-server")
+    assert [argv[1] for argv in ran] == ["startup-failed", "no-server"]

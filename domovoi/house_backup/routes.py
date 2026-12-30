@@ -66,7 +66,8 @@ async def backup_status() -> dict:
     except Exception:  # noqa: BLE001 - before V099 is applied
         hist = []
     return {"job": jobs.current(), "history": hist,
-            "places": await asyncio.to_thread(places), "last_restore": jobs.last_restore()}
+            "places": await asyncio.to_thread(places),
+            "last_restore": await asyncio.to_thread(jobs.last_restore)}
 
 
 @router.get("/v1/admin/backup/estimate", dependencies=READ)

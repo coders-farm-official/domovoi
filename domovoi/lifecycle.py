@@ -54,6 +54,8 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
+from domovoi import log_offload
+
 log = logging.getLogger(__name__)
 
 # threading.Event (not asyncio.Event) because it's not bound to any event
@@ -216,6 +218,8 @@ def _dump_and_exit(deadline_sec: float, exit_fn: Callable[[int], Any]) -> None:
             faulthandler.dump_traceback(file=fd, all_threads=True)
         except (OSError, ValueError, RuntimeError):
             pass
+        # Queued log lines (domovoi/log_offload.py), for a bounded time.
+        log_offload.flush()
     finally:
         exit_fn(WATCHDOG_EXIT_CODE)
 

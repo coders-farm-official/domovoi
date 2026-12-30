@@ -5350,6 +5350,28 @@
      ]
     },
     {
+     "type": "p",
+     "text": "**What the light means** (the round speakerphone satellite):"
+    },
+    {
+     "type": "list",
+     "ordered": false,
+     "items": [
+      {
+       "text": "slow white breathing: it can't reach the house. It comes back by itself once the house is up again, for example after a restart."
+      },
+      {
+       "text": "yellow breathing: thinking. Blue with a green dot: listening. Blue breathing: speaking. A turning rainbow: music."
+      },
+      {
+       "text": "violet breathing: waiting for an admin to approve it. Teal breathing: the server at its address isn't the one it was set up for."
+      },
+      {
+       "text": "solid red: a call or drop-in, or something that needs you (below). Breathing red: it couldn't join the Wi-Fi. Amber: being set up. Breathing magenta: a support session is open."
+      }
+     ]
+    },
+    {
      "type": "label",
      "role": "wrong",
      "text": "If something's wrong"

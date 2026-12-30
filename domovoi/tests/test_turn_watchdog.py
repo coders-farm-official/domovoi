@@ -532,13 +532,17 @@ async def test_a_stuck_speech_worker_is_stalled_on_health_and_restarts(monkeypat
         much_later = now + 700
         assert turn_watchdog.restart_reason(now=much_later) is None
         # A request then timed out in speech recognition, and nothing
-        # finished since the stuck call began: restart.
-        if executors.last_finished("speech") is not None:
-            # Another test's call finished after ours started: not stuck
-            # house-wide by this rule; make the evidence unambiguous.
-            monkeypatch.setattr(executors, "last_finished", lambda name: None)
+        # has been recognised lately: restart.
+        monkeypatch.setattr(executors, "_last_decode", None)
         turn_watchdog.note_stall(STAGE_STT, "wd-x", now=now + 100)
+        # Voice identification finishing says nothing about the model.
+        await executors.run("speech", lambda: None)
         assert "speech recognition is stuck" in (turn_watchdog.restart_reason(now=much_later) or "")
+        # A decode just answered: rooms are being understood.
+        executors.note_decode(now=much_later - 10)
+        assert turn_watchdog.restart_reason(now=much_later) is None
+        executors.note_decode(now=now + 1)   # long ago by then
+        assert turn_watchdog.restart_reason(now=much_later)
         monkeypatch.setattr(settings, "voice_speech_restart_after_sec", 0.0)
         assert turn_watchdog.restart_reason(now=much_later) is None
     finally:

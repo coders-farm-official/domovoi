@@ -1338,7 +1338,7 @@ def test_the_wake_word_arming_does_not_wipe_the_no_server_colour():
     `run()` says `no-server` once at about t+3 s and then relies on the ring
     holding it ("the ring holds the colour on its own"). Ten seconds later
     the mic thread finished its ONNX load and called `resync()`, which
-    painted the cached `idle` — i.e. OFF — over the orange, and nothing ever
+    painted the cached `idle` — i.e. OFF — over the no-server light, and nothing ever
     said `no-server` again. The device listened through the whole outage
     looking exactly like a healthy one, on the only surface left when the
     network is what is broken."""

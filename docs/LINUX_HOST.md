@@ -1452,6 +1452,12 @@ status **70**. A database that *refuses* (down, restarting) is logged, not
 counted: restarting the core can't fix that. A startup still unfinished
 after `LOOP_WATCHDOG_STARTUP_SEC` (900) counts too.
 
+**The first five minutes after startup** are given more room, because the
+disk is still busy reading models back and a restart would only start that
+over: a frozen loop has 90 s there instead of 30, and database probes without
+an answer don't count. While still starting up (before the core says it is
+ready) only the 900 s limit above applies, so a slow model load can't end it.
+
 **A stalled disk is waited out.** A restart reads the core back from disk, so
 on a disk that has stalled it only freezes again. When a restart is due and
 the machine's I/O pressure (`full avg10` in `/proc/pressure/io`) is 80% or
@@ -1526,7 +1532,8 @@ truly stuck, never one that is busy, slow or missing its database:
 - **Silent for longer than the core's own watchdog waits.** A press ends
   the core only after `/v1/alive` has given no answer, asked every second
   (3 s each), for `LOOP_WATCHDOG_STALL_SEC` + 15 s (45 s by default; never
-  under 45): a loop busy for a few seconds answers again within that, and
+  under 45; 105 s in the first five minutes after the core started, when
+  its own watchdog waits longer): a loop busy for a few seconds answers again within that, and
   a core truly frozen has usually ended itself first. The page reads the
   status every 5 s while the core is silent, and that silence counts, so a
   press after a minute of watching acts at once; otherwise the button says

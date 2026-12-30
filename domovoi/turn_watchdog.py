@@ -38,7 +38,7 @@ started its current call. One busy for ``voice_speech_stuck_after_sec``
 stuck · restart Domovoi"). :func:`restart_reason` is the loop watchdog's
 question (domovoi/loop_watchdog.py): stuck for
 ``voice_speech_restart_after_sec`` (600 s) — every worker stuck, or one
-stuck with no speech call finishing since and a request timed out on it
+stuck with nothing recognised lately and a request timed out on it
 meanwhile (also what one wedged room in a quiet house looks like), or a
 background transcript stuck that long with nothing recognised lately
 (it holds the one speech model, so the next request would hang) — and only
@@ -228,13 +228,24 @@ def open_speech_health() -> dict[str, Any]:
     }
 
 
+def _nothing_recognised_lately(t: float, after: float) -> bool:
+    """Whether the speech model has answered nothing for half of ``after``.
+    "Lately", not "since the stuck call began": a decode queued ahead of it
+    still finishes just after it starts. Only decodes count
+    (:func:`domovoi.executors.note_decode`): voice identification and noise
+    clean-up share the pool, and finish while the model is wedged."""
+    decoded = executors.last_decode()
+    return decoded is None or t - decoded >= after / 2
+
+
 def restart_reason(*, now: float | None = None) -> str | None:
     """Why the core should restart itself for speech recognition, or None.
     Asked by the loop watchdog's thread (it only acts on it under a
     service manager). Conservative on purpose: one room's decode stuck
     while the others still decode is a Health warning, not a restart. But
-    a single stuck decode IS a reason when nothing has decoded since it
-    began and a request has timed out on it — which is also what one room
+    a single stuck decode IS a reason when the speech model has answered
+    nothing for half of the wait (:func:`_nothing_recognised_lately`) and a
+    request has timed out on it — which is also what one room
     wedged in a quiet house looks like: then that room's turns all fail,
     and the restart is what frees it."""
     after = float(settings.voice_speech_restart_after_sec)
@@ -243,11 +254,7 @@ def restart_reason(*, now: float | None = None) -> str | None:
     t = time.monotonic() if now is None else now
     behind = [a for a in executors.running_ages(BACKGROUND_POOL, now=t) if a >= after]
     if behind:
-        decoded = executors.last_decode()
-        # A decode answered lately (a room is being understood): no restart.
-        # "Lately", not "since it began": one queued ahead of the stuck call
-        # still finishes just after it starts.
-        if decoded is None or t - decoded >= after / 2:
+        if _nothing_recognised_lately(t, after):
             return (f"speech recognition is stuck: a background transcript has been on one call for "
                     f"{behind[0]:.0f} s and nothing has been recognised for a while")
     ages = executors.running_ages(SPEECH_POOL, now=t)
@@ -259,10 +266,8 @@ def restart_reason(*, now: float | None = None) -> str | None:
         return (f"speech recognition is stuck: all {size} speech workers have been on "
                 f"one call for {stuck[-1]:.0f} s or more")
     since = t - stuck[0]
-    done = executors.last_finished(SPEECH_POOL)
-    nothing_finished = done is None or done <= since
-    if nothing_finished and _speech_stalls_since(since) > 0:
+    if _nothing_recognised_lately(t, after) and _speech_stalls_since(since) > 0:
         return (f"speech recognition is stuck: a speech worker has been on one call for "
-                f"{stuck[0]:.0f} s, no speech recognition has finished since, and a "
+                f"{stuck[0]:.0f} s, nothing has been recognised for a while, and a "
                 "request timed out waiting for it")
     return None

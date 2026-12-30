@@ -29,6 +29,7 @@ from domovoi import (
     admin_auth, chat_access, config_env_writer, host_kind, house_id, outside_gate, remembered_settings,
     server_identity, settings_file, web_hop,
 )
+from domovoi import log_offload, offloop_spawn
 from domovoi.build_info import build_info
 from domovoi.config import settings
 from domovoi.transport_guard import (
@@ -255,6 +256,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # and domovoi/.env), said once at boot like the core's.
     from domovoi import egress as _egress
 
+    log_offload.install()  # only in the real server (main() asked for it)
     log.info("internet answer: %s", _egress.describe_policy())
 
     # Off switches the core holds but .env doesn't (domovoi/off_switches.py):
@@ -447,7 +449,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="Domovoi Web",
     description="Management UI for the local-first voice domovoi.",
-    lifespan=lifespan,
+    lifespan=log_offload.around(lifespan),
 )
 
 
@@ -1207,6 +1209,11 @@ def main() -> None:
     # short address on port 80) stays with this process and out of every
     # program it runs (web/backend/short_address.py).
     short_address.keep_bind_capability_from_children()
+    # As the core does: helper programs start and log lines are written off
+    # the event loop, so a stalled disk doesn't take the dashboard with it
+    # (the page that says what is wrong).
+    offloop_spawn.install()
+    log_offload.request()
     uvicorn.run(
         "web.backend.main:app",
         host=_HOST,
