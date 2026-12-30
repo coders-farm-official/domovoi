@@ -558,6 +558,7 @@ class LoopWatchdog:
         self._loop_thread: int | None = None
         self._attached_once = False
         self._beat_at: float | None = None
+        self._longest_gap = 0.0
         self._ready_at: float | None = None
         self._beat_handle: asyncio.TimerHandle | None = None
         self._probe_fut: Future | None = None
@@ -613,6 +614,7 @@ class LoopWatchdog:
         self._control = None
         self._spell_since = self._hold_from = None
         self._probe_last = self._ready_at = self._clock()
+        self._beat_at, self._longest_gap = None, 0.0
         self._beat()
         self._notifier.notify("READY=1\nSTATUS=serving")
         wd = self._notifier.watchdog_sec
@@ -647,13 +649,19 @@ class LoopWatchdog:
         isn't watched."""
         if self._loop is None or self._beat_at is None:
             return None
-        return self._clock() - self._beat_at
+        # And the longest gap between beats since the last call: a freeze
+        # may have stopped the asking thread too.
+        gap, self._longest_gap = self._longest_gap, 0.0
+        return max(self._clock() - self._beat_at, gap)
 
     def _beat(self) -> None:
         loop = self._loop
         if loop is None:
             return
-        self._beat_at = self._clock()
+        now = self._clock()
+        if self._beat_at is not None:
+            self._longest_gap = max(self._longest_gap, now - self._beat_at)
+        self._beat_at = now
         if self.limits.detect and not self._ending:
             self._backstop(self._stall_sec() + self.limits.backstop_extra_sec)
         self._beat_handle = loop.call_later(self.limits.heartbeat_sec, self._beat)

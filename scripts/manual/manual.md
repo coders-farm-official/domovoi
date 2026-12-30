@@ -3322,8 +3322,8 @@ Some settings apply only after a restart: [Settings → System → About &
 updates](#settings/about) → **Restart Domovoi** *(admin)*.
 
 **If the house stalls** now and then, an admin can see why: [Settings → System
-→ Health](#settings/health) lists each freeze or slow spell, and
-under **details** what was using the disk at the time.
+→ Health](#settings/health) lists restarts and recent slow spells, and
+under **details** what was using the disk, where Domovoi could note it.
 
 **If every satellite is offline but the dashboard opens**, the server's core
 has stopped answering. It restarts itself within about a minute. While the

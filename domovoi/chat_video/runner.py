@@ -458,6 +458,7 @@ class Runner(VoiceFirst):
     async def _watch(self, job: Job) -> None:
         work = limits.work_dir(job.id)
         work.mkdir(parents=True, exist_ok=True)
+        disk_activity.set_job("chat video", "watching a chat video")
         if job.plan is None:
             await self._pass0(job, work)
         if job.stage == "transcribe":

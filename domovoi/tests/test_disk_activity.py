@@ -28,8 +28,8 @@ def _machine(root: Path, *, full10: float, sectors: int, rbytes: int, refaults: 
     _write(proc / "diskstats", f"   8 0 sda 1 0 {sectors} 0 1 0 2048 0 0 0 0\n"
                                f"   8 1 sda1 1 0 {sectors} 0 1 0 2048 0 0 0 0\n"
                                "   7 0 loop0 1 0 999999 0 1 0 999999 0 0 0 0\n")
-    _write(cg / "system.slice" / "ollama.service" / "io.stat", f"8:0 rbytes={rbytes} wbytes=0 rios=1\n")
-    _write(cg / "system.slice" / "ollama.service" / "memory.stat", f"workingset_refault_file {refaults}\n")
+    _write(cg / "domovoi.slice" / "ollama.service" / "io.stat", f"8:0 rbytes={rbytes} wbytes=0 rios=1\n")
+    _write(cg / "domovoi.slice" / "ollama.service" / "memory.stat", f"workingset_refault_file {refaults}\n")
     _write(proc / "4321" / "stat", f"4321 (postgres) {state} 1 1 1 0")
 
 
@@ -39,8 +39,7 @@ def _recorder(root: Path, clock: dict, age: dict) -> disk_activity.Recorder:
 
 
 def _finish(rec: disk_activity.Recorder) -> list:
-    if rec._writer is not None:
-        rec._writer.join(10)
+    rec.wait_written()
     return disk_activity.load(rec._out)
 
 
@@ -101,7 +100,7 @@ def test_only_the_last_records_are_kept_and_a_bad_file_is_empty(tmp_path: Path) 
     rec = disk_activity.Recorder(out=out)
     for n in range(disk_activity.MAX_RECORDS + 5):
         rec._write({"at": "2026-12-30T00:00:00+00:00", "n": n})
-        rec._writer.join(10)
+        rec.wait_written()
     kept = disk_activity.load(out)
     assert len(kept) == disk_activity.MAX_RECORDS and kept[-1]["n"] == disk_activity.MAX_RECORDS + 4
     assert disk_activity.describe({"pressure": 3})     # never an error
@@ -121,10 +120,46 @@ def test_health_shows_a_record_with_its_freeze_or_on_its_own(tmp_path: Path) -> 
                                 "reason": "the event loop has not run for 35 s"}), encoding="utf-8")
     records = tmp_path / "records.json"
     records.write_text(json.dumps([
-        {"at": "2026-12-30T10:00:00+00:00", "froze_sec": 35, "lasted_sec": 40},
-        {"at": "2026-12-30T12:00:00+00:00", "froze_sec": 0, "lasted_sec": 50},
+        {"at": "2026-12-30T10:00:00+00:00", "froze_sec": 35, "lasted_sec": 40, "ended": "restarted"},
+        # Opened by the disk still being busy after that restart.
+        {"at": "2026-12-30T10:00:55+00:00", "froze_sec": 0, "lasted_sec": 30, "watched": False},
+        {"at": "2026-12-30T12:00:00+00:00", "froze_sec": 0, "lasted_sec": 50, "busy_sec": 40},
     ]), encoding="utf-8")
     doc = freeze_report.payload(report=report, last=last, disk=records)
     assert doc["total"] == 1 and doc["freezes"][0]["disk"]
     assert [s["title"] for s in doc["stalls"]] == [
-        "The disk was very busy for about 50 seconds. Domovoi kept answering."]
+        "The disk was very busy for about 40 seconds. Domovoi kept answering.",
+        "The disk was very busy for about 30 seconds while Domovoi was starting."]
+
+
+def test_a_record_is_on_file_while_it_lasts_and_is_replaced_at_the_end(tmp_path: Path) -> None:
+    clock, age = {"t": 1000.0}, {"s": 0.5}
+    _machine(tmp_path, full10=0.0, sectors=0, rbytes=0, refaults=0, state="S")
+    rec = _recorder(tmp_path, clock, age)
+    rec.tick()
+    age["s"] = 20.0
+    for _ in range(2):
+        clock["t"] += 2.0
+        rec.tick()
+    assert [r.get("open") for r in _finish(rec)] == [True]
+    age["s"] = 0.5
+    for _ in range(8):
+        clock["t"] += 2.0
+        rec.tick()
+    assert [r.get("open") for r in _finish(rec)] == [None]
+
+
+def test_services_that_are_not_counted_are_named(tmp_path: Path) -> None:
+    proc, cg = tmp_path / "proc", tmp_path / "cgroup"
+    _write(cg / "domovoi.slice" / "domovoi-core.service" / "memory.stat", "pgmajfault 1\n")
+    _write(cg / "system.slice" / "docker-abc.scope" / "io.stat", "8:0 rbytes=1 wbytes=0\n")
+    _write(cg / "system.slice" / "syncthing@alice.service" / "io.stat", "")
+    got = disk_activity.changes(disk_activity.sample(proc, cg), disk_activity.sample(proc, cg))
+    assert got["uncounted"] == ["Domovoi"] and got["counted_any"]
+    assert "Disk reads aren't counted for: Domovoi" in disk_activity.describe(got)
+    assert "syncthing" in disk_activity.sample(proc, cg)["groups"]
+
+
+def test_the_services_are_counted_on_an_installed_house() -> None:
+    script = Path(disk_activity.__file__).resolve().parents[1] / "scripts" / "linux" / "memory-limits.sh"
+    assert "IOAccounting=yes" in script.read_text(encoding="utf-8")

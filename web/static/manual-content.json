@@ -6719,7 +6719,7 @@
     },
     {
      "type": "p",
-     "text": "**If the house stalls** now and then, an admin can see why: [Settings → System → Health](route:settings/health) lists each freeze or slow spell, and under **details** what was using the disk at the time."
+     "text": "**If the house stalls** now and then, an admin can see why: [Settings → System → Health](route:settings/health) lists restarts and recent slow spells, and under **details** what was using the disk, where Domovoi could note it."
     },
     {
      "type": "p",

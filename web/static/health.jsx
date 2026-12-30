@@ -1329,7 +1329,8 @@ const HealthFreezesList = ({ doc }) => {
   return (
     <React.Fragment>
       <div data-freeze-week={week}>
-        {week ? `${healthPlural(week, 'time', 'times')} in the last week.` : 'None in the last week.'}
+        {week ? `${healthPlural(week, 'time', 'times')} in the last week.`
+          : (doc.stalls || []).length ? 'No restarts in the last week.' : 'None in the last week.'}
       </div>
       {list.map((f, i) => <HealthFreeze key={`${f.at}-${i}`} f={f}/>)}
       <div className="ctr-hint">{HEALTH_FREEZE_ADVICE}</div>

@@ -154,7 +154,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from domovoi import connectivity, egress
+from domovoi import connectivity, disk_activity, egress
 from domovoi import library_tag_changes as tag_changes
 from domovoi.config import settings
 from domovoi.db.session import session_scope
@@ -1535,6 +1535,7 @@ async def _store_candidates(session: Any, track_id: int, reason: str, lookup: Lo
         log.debug("enricher: couldn't keep review candidates for %s: %s", track_id, e)
 
 
+@disk_activity.noted("music enrichment")
 async def enrich_library() -> dict[str, Any]:
     """Walk ``library_tracks`` where ``enriched_at IS NULL``, identify
     each track, UPDATE with canonical metadata. Returns counts:

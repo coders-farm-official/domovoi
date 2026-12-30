@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -55,7 +56,9 @@ MIN_BUSY_SEC = 10.0
 #: Records kept.
 MAX_RECORDS = 20
 #: Control groups read per sample.
-MAX_GROUPS = 64
+MAX_GROUPS = 96
+#: Threads looked at for who is waiting on the disk.
+MAX_THREADS = 4000
 #: The most read from the record file.
 MAX_FILE_BYTES = 512 * 1024
 
@@ -88,6 +91,18 @@ def job(name: str) -> Iterator[None]:
         yield
     finally:
         set_job(name, None)
+
+
+def noted(name: str) -> Callable:
+    """An ``async def`` that is a background job called ``name``."""
+    def wrap(fn: Callable) -> Callable:
+        @functools.wraps(fn)
+        async def run(*args: Any, **kwargs: Any) -> Any:
+            with job(name):
+                return await fn(*args, **kwargs)
+        return run
+
+    return wrap
 
 
 def running_jobs() -> list[str]:
@@ -167,6 +182,8 @@ _UNITS = {
     "systemd-journald.service": "the system log",
 }
 _PROGRAMS = {"postgres": "the database", "mpd": "a music player", "tor": "Tor"}
+#: Domovoi's own, named in the record when the system doesn't count them.
+_OURS = ("Domovoi", "the dashboard", "the AI engine (Ollama)", "the database")
 
 
 def _group_name(entry: Path, proc: Path) -> str:
@@ -179,25 +196,50 @@ def _group_name(entry: Path, proc: Path) -> str:
             if comm:
                 return _PROGRAMS.get(comm, f"a container ({comm})")
         return "a container"
-    return name.removesuffix(".service").removesuffix(".scope")[:60]
+    # "syncthing@alice.service": the part after "@" can be an account's name.
+    return name.removesuffix(".service").removesuffix(".scope").split("@")[0][:60]
+
+
+def _group_dirs(cgroup: Path) -> list[Path]:
+    """Services and containers. ``domovoi.slice`` first: the core, the
+    dashboard and the AI engine are put there (scripts/linux/memory-limits.sh),
+    so the cap never cuts them."""
+    found: list[Path] = []
+
+    def scan(parent: Path, depth: int) -> None:
+        try:
+            with os.scandir(parent) as entries:
+                dirs = sorted((e.name, e.path) for e in entries if e.is_dir())
+        except OSError:
+            return
+        for name, path in dirs:
+            if name.endswith((".service", ".scope")) or parent.name == "docker":
+                found.append(Path(path))
+            elif name.endswith(".slice") and depth < 2:
+                scan(Path(path), depth + 1)
+
+    for top in ("domovoi.slice", "docker", "system.slice"):
+        scan(cgroup / top, 0)
+    return found[:MAX_GROUPS]
 
 
 def _groups(cgroup: Path, proc: Path) -> dict[str, dict[str, int]]:
     """Per service and container: bytes read and written (where the kernel
-    counts them) and pages of files read again after being dropped."""
-    entries: list[Path] = []
-    for parent in (cgroup / "system.slice", cgroup / "docker"):
-        try:
-            with os.scandir(parent) as found:
-                entries += [Path(e.path) for e in found
-                            if e.is_dir() and e.name.endswith((".service", ".scope"))
-                            or e.is_dir() and parent.name == "docker"]
-        except OSError:
-            continue
+    counts them; ``uncounted`` says for how many it doesn't) and pages of
+    files read again after being dropped."""
     out: dict[str, dict[str, int]] = {}
-    for entry in entries[:MAX_GROUPS]:
+    for entry in _group_dirs(cgroup):
         got: collections.Counter[str] = collections.Counter()
-        for line in _read(entry / "io.stat").splitlines():
+        counted = False
+        try:
+            text = (entry / "io.stat").read_text(encoding="utf-8", errors="replace")
+            counted = True       # an empty file: counted, and nothing yet
+        except OSError:
+            text = ""
+        if counted:
+            got["rbytes"] += 0
+            got["wbytes"] += 0
+        for line in text.splitlines():
             for part in line.split()[1:]:
                 key, _, value = part.partition("=")
                 if key in ("rbytes", "wbytes") and value.isdigit():
@@ -206,10 +248,11 @@ def _groups(cgroup: Path, proc: Path) -> dict[str, dict[str, int]]:
         for key in ("workingset_refault_file", "pgmajfault"):
             if key in stat:
                 got[key] = stat[key]
-        if got:
-            total = out.setdefault(_group_name(entry, proc), {})
-            for key, value in got.items():
-                total[key] = total.get(key, 0) + value
+        total = out.setdefault(_group_name(entry, proc), {})
+        for key, value in got.items():
+            total[key] = total.get(key, 0) + value
+        if not counted:
+            total["uncounted"] = total.get("uncounted", 0) + 1
     return out
 
 
@@ -233,21 +276,35 @@ def _own_io(proc: Path) -> dict[str, dict[str, int]]:
 
 
 def waiting_on_disk(proc: Path) -> list[str]:
-    """Programs in uninterruptible wait (state D): almost always the disk."""
+    """Programs with a thread in uninterruptible wait (state D): almost
+    always the disk."""
     found: collections.Counter[str] = collections.Counter()
+    looked = 0
     try:
         with os.scandir(proc) as entries:
-            for entry in entries:
-                if not entry.name.isdigit():
-                    continue
-                stat = _read(Path(entry.path) / "stat", 512)
-                head, _, tail = stat.rpartition(")")
-                if tail.split()[:1] == ["D"]:
-                    comm = head.partition("(")[2]
-                    if comm and not comm.startswith("kworker"):
-                        found[comm] += 1
+            pids = [e.path for e in entries if e.name.isdigit()]
     except OSError:
         return []
+    for pid in pids:
+        try:
+            with os.scandir(Path(pid) / "task") as tasks:
+                stats = [Path(t.path) / "stat" for t in tasks]
+        except OSError:
+            stats = [Path(pid) / "stat"]
+        name = ""
+        for path in stats:
+            looked += 1
+            if looked > MAX_THREADS:
+                break
+            head, _, tail = _read(path, 512).rpartition(")")
+            if tail.split()[:1] != ["D"]:
+                continue
+            # The program's name, not the thread's.
+            name = name or _read(Path(pid) / "comm", 64).strip() or head.partition("(")[2]
+            if name and not name.startswith("kworker"):
+                found[name] += 1
+        if looked > MAX_THREADS:
+            break
     return [f"{name} x{count}" if count > 1 else name for name, count in found.most_common(12)]
 
 
@@ -266,7 +323,7 @@ def sample(proc: Path, cgroup: Path) -> dict[str, Any]:
 
 
 def _delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
-    return {k: max(0, after[k] - before[k]) for k in after if k in before}
+    return {k: max(0, after[k] - before.get(k, 0)) for k in after}
 
 
 def changes(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
@@ -276,15 +333,19 @@ def changes(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         disk = [max(0, a - b) for b, a in zip(before["disk"], after["disk"])]
     out: dict[str, Any] = {"mem_kb": after.get("mem_kb", {}), "disk": disk,
                            "vm": _delta(before.get("vm", {}), after.get("vm", {}))}
+    out["uncounted"] = sorted(n for n, c in after.get("groups", {}).items() if c.get("uncounted"))
+    out["counted_any"] = any("rbytes" in c for c in after.get("groups", {}).values())
     for key in ("groups", "own"):
-        rows = {}
+        rows: dict[str, dict[str, int]] = {}
         for name, counts in after.get(key, {}).items():
             # A helper that started in between counts from nothing.
-            start = before.get(key, {}).get(name) or dict.fromkeys(counts, 0)
-            moved = {k: v for k, v in _delta(start, counts).items() if v}
-            if moved:
-                rows[name.split(" ", 1)[1] if key == "own" else name] = moved
-        out[key] = rows
+            moved = _delta(before.get(key, {}).get(name, {}), counts)
+            # "own" is keyed by "pid name": helpers of one name are added up.
+            total = rows.setdefault(name.split(" ", 1)[1] if key == "own" else name, {})
+            for k, v in moved.items():
+                if v and k != "uncounted":
+                    total[k] = total.get(k, 0) + v
+        out[key] = {n: c for n, c in rows.items() if c}
     return out
 
 
@@ -309,7 +370,8 @@ class Recorder:
         self._busy_looks = 0
         self._stop = threading.Event()
         self._writer: threading.Thread | None = None
-        self._pending: dict[str, Any] | None = None
+        self._pending: list[dict[str, Any]] = []
+        self._pending_lock = threading.Lock()
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="disk-activity", daemon=True).start()
@@ -341,6 +403,7 @@ class Recorder:
                     self._base = (now, sample(self._proc, self._cgroup))
                 return
             e = self._episode
+            self._note_memory(e, _numbers(_read(self._proc / "meminfo")))
             e["peak_io_full10"] = max(e["peak_io_full10"], io.get("full10", 0.0))
             if frozen:
                 e["froze_sec"] = max(e["froze_sec"], int(age))
@@ -352,6 +415,18 @@ class Recorder:
             if ((e["clear_at"] is not None and now - e["clear_at"] >= CLEAR_SEC)
                     or now - e["began"] >= MAX_EPISODE_SEC):
                 self._close(now, None)
+            elif not e["saved"] and (e["froze_sec"] or now - e["began"] >= MIN_BUSY_SEC):
+                # On file while it lasts: a kill or a dashboard restart
+                # would otherwise lose it.
+                e["saved"] = True
+                self._write({**self._record(now, None), "open": True})
+
+    def _note_memory(self, e: dict[str, Any], mem: dict[str, int]) -> None:
+        """The lowest free memory and swap of the whole spell: by the end it
+        may look healthy again."""
+        for key in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+            if key in mem:
+                e["mem_kb"][key] = min(mem[key], e["mem_kb"].get(key, mem[key]))
 
     def _note_waiting(self, e: dict[str, Any]) -> None:
         for name in waiting_on_disk(self._proc):
@@ -366,28 +441,36 @@ class Recorder:
             "at": datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds"),
             "began": now - (age or 0.0), "base": base, "clear_at": None, "waiting": [],
             "froze_sec": int(age or 0), "peak_io_full10": first["io"].get("full10", 0.0),
-            "jobs": running_jobs(), "first": first,
+            "jobs": running_jobs(), "first": first, "mem_kb": {}, "saved": False,
+            # False: the loop isn't watched yet, so this is during startup.
+            "watched": self._loop_age() is not None,
         }
+        self._note_memory(self._episode, first["mem_kb"])
         self._note_waiting(self._episode)
 
     def _record(self, now: float, ended: str | None) -> dict[str, Any]:
         e = self._episode
         assert e is not None
         last = sample(self._proc, self._cgroup)
-        return {
-            "at": e["at"], "lasted_sec": int(now - e["began"]), "froze_sec": e["froze_sec"],
+        over = e["clear_at"] if e["clear_at"] is not None else now
+        record = {
+            "at": e["at"], "lasted_sec": int(now - e["began"]), "busy_sec": int(over - e["began"]),
+            "froze_sec": e["froze_sec"], "watched": e["watched"],
             "ended": ended, "window_sec": int(now - e["base"][0]),
             "peak_io_full10": e["peak_io_full10"],
             "pressure": {"io": e["first"]["io"], "memory": e["first"]["memory"]},
             "waiting": e["waiting"], "jobs": sorted(set(e["jobs"]) | set(running_jobs())),
             **changes(e["base"][1], last),
         }
+        record["mem_kb"] = dict(e["mem_kb"])
+        return record
 
     def _close(self, now: float, ended: str | None) -> None:
         e = self._episode
         assert e is not None
         over = e["clear_at"] if e["clear_at"] is not None else now
-        brief = not e["froze_sec"] and ended is None and over - e["began"] < MIN_BUSY_SEC
+        brief = (not e["froze_sec"] and not e["saved"] and ended is None
+                 and over - e["began"] < MIN_BUSY_SEC)
         record = None if brief else self._record(now, ended)
         self._episode = None
         self._base = None
@@ -395,42 +478,58 @@ class Recorder:
             self._write(record)
 
     def finalize(self, ended: str, wait_sec: float = 2.0) -> None:
-        """The core is about to be ended: write what is known, waiting at
-        most ``wait_sec`` (the disk may be the reason). Never raises."""
-        try:
-            if not self._lock.acquire(timeout=wait_sec):
-                return
-            try:
+        """The core is about to be ended: write what is known. The caller
+        (the watchdog) waits at most ``wait_sec`` for the whole of it: the
+        sampling and the write are on other threads. Never raises."""
+        def end() -> None:
+            with self._lock:
                 if self._episode is None:
                     return
                 self._close(self._clock(), ended)
                 writer = self._writer
-            finally:
-                self._lock.release()
             if writer is not None:
-                writer.join(wait_sec)
+                writer.join()
+
+        try:
+            helper = threading.Thread(target=end, name="disk-activity-final", daemon=True)
+            helper.start()
+            helper.join(wait_sec)
         except Exception:  # noqa: BLE001
             pass
 
     def _write(self, record: dict[str, Any]) -> None:
-        self._pending = record
-        if self._writer is None or not self._writer.is_alive():
-            self._writer = threading.Thread(target=self._write_pending, name="disk-activity-write",
-                                            daemon=True)
-            self._writer.start()
+        with self._pending_lock:
+            self._pending.append(record)
+            if self._writer is None:
+                self._writer = threading.Thread(target=self._write_pending, name="disk-activity-write",
+                                                daemon=True)
+                self._writer.start()
 
     def _write_pending(self) -> None:
-        while self._pending is not None:
-            record, self._pending = self._pending, None
+        while True:
+            with self._pending_lock:
+                if not self._pending:
+                    self._writer = None
+                    return
+                batch, self._pending = self._pending, []
             path = self._out or records_path()
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                kept = _trim(load(path) + [record])
+                kept = load(path)
+                for record in batch:
+                    # The finished record replaces the one written while open.
+                    kept = [r for r in kept if not (r.get("open") and r.get("at") == record.get("at"))]
+                    kept.append(record)
                 tmp = path.with_name(path.name + ".tmp")
-                tmp.write_text(json.dumps(kept), encoding="utf-8")
+                tmp.write_text(json.dumps(_trim(kept)), encoding="utf-8")
                 os.replace(tmp, path)
             except OSError as e:
                 log.debug("disk activity: not written: %s", type(e).__name__)
+
+    def wait_written(self, timeout: float = 10.0) -> None:
+        writer = self._writer
+        if writer is not None:
+            writer.join(timeout)
 
 
 def _trim(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -475,40 +574,61 @@ def describe(record: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     try:
         io = record.get("pressure", {}).get("io", {})
-        lines.append(f"Disk busy: tasks were all waiting on it {record.get('peak_io_full10', 0):.0f}% of the "
-                     f"time at worst ({io.get('full60', 0):.0f}% over the minute before)")
+        if io:
+            lines.append(
+                f"Disk busy: tasks were all waiting on it {record.get('peak_io_full10', 0):.0f}% of the "
+                f"time at worst ({io.get('full60', 0):.0f}% over the minute before)")
+        memory = record.get("pressure", {}).get("memory", {})
+        if memory:
+            lines.append(f"Waiting for memory: {memory.get('full10', 0):.0f}% of the time when it began")
         mem = record.get("mem_kb", {})
         if "MemAvailable" in mem:
             lines.append(
-                f"Memory: {_size(mem['MemAvailable'] * 1024)} free to use of {_size(mem.get('MemTotal', 0) * 1024)}; "
-                f"swap {_size(mem.get('SwapFree', 0) * 1024)} free of {_size(mem.get('SwapTotal', 0) * 1024)}")
+                f"Memory at its lowest: {_size(mem['MemAvailable'] * 1024)} free to use of "
+                f"{_size(mem.get('MemTotal', 0) * 1024)}; swap {_size(mem.get('SwapFree', 0) * 1024)} free of "
+                f"{_size(mem.get('SwapTotal', 0) * 1024)}")
         window = record.get("window_sec", 0)
         if record.get("disk"):
             read, written = record["disk"]
             lines.append(f"Over {window} s the disk read {_size(read)} and wrote {_size(written)}")
+        page = _page_size()
         vm = record.get("vm", {})
         if vm:
             lines.append(
-                f"Swapped in {_size(vm.get('pswpin', 0) * 4096)}, out {_size(vm.get('pswpout', 0) * 4096)}; "
-                f"read back {_size(vm.get('workingset_refault_file', 0) * 4096)} of files that had been "
+                f"Swapped in {_size(vm.get('pswpin', 0) * page)}, out {_size(vm.get('pswpout', 0) * page)}; "
+                f"read back {_size(vm.get('workingset_refault_file', 0) * page)} of files that had been "
                 f"dropped from memory; {vm.get('pgmajfault', 0)} waits for a page from disk")
         groups = record.get("groups", {})
         for key, words, scale in (("rbytes", "Read most", 1), ("wbytes", "Wrote most", 1),
-                                  ("workingset_refault_file", "Re-read dropped files most", 4096)):
+                                  ("workingset_refault_file", "Re-read dropped files most", page)):
             top = _top(groups, key, scale)
             if top:
                 lines.append(f"{words}: " + ", ".join(f"{n} {_size(v)}" for n, v in top))
-        if not any("rbytes" in c for c in groups.values()):
+        uncounted = [str(n) for n in record.get("uncounted", [])]
+        ours = [n for n in uncounted if n in _OURS]
+        if not record.get("counted_any"):
+            lines.append("This system doesn't count disk reads per service")
+        elif ours:
+            lines.append("Disk reads aren't counted for: " + ", ".join(ours))
+        if not record.get("counted_any") or "Domovoi" in ours:
             own = _top(record.get("own", {}), "rbytes")
-            lines.append("This system doesn't count disk reads per service"
-                         + (": Domovoi's own, " + ", ".join(f"{n} {_size(v)}" for n, v in own) if own else ""))
+            if own:
+                lines.append("Domovoi and its helper programs read: "
+                             + ", ".join(f"{n} {_size(v)}" for n, v in own))
         if record.get("waiting"):
             lines.append("Waiting on the disk: " + ", ".join(str(w) for w in record["waiting"]))
         lines.append("Domovoi's own background work: "
-                     + (", ".join(str(j) for j in record.get("jobs", [])) or "none"))
-    except (AttributeError, TypeError, ValueError, KeyError):
+                     + (", ".join(str(j) for j in record.get("jobs", [])) or "none noted"))
+    except (AttributeError, TypeError, ValueError, KeyError, OverflowError):
         lines.append("The rest of this record couldn't be read.")
     return lines
+
+
+def _page_size() -> int:
+    try:
+        return os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, ValueError, OSError):
+        return 4096
 
 
 # ─── the process-wide recorder ───────────────────────────────────────────

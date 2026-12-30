@@ -14,9 +14,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   it notes what had changed: how much each part of the house read and wrote (or
   re-read because memory was short), which programs were waiting on the disk,
   and what Domovoi was doing. Settings → System → Health → freezes and
-  restarts, under **details** (admin only). A slow spell that ended without a
+  restarts, under **details** (admin only). On Linux only. So that each
+  service's reads can be counted, the next update turns that counting on for
+  Domovoi's services (which restarts the AI engine once). A slow spell that ended without a
   restart is listed there too. No file names or people are noted, and the last
-  20 are kept. Some systems don't count reads per part; the note says so then.
+  20 are kept. Where the system
+  doesn't count reads for a part, the note says so.
 
 * **A satellite that can't reach the house now breathes white, not orange.** <!-- manual: rooms -->
   The orange showed as red on the light ring, so a house that was only
