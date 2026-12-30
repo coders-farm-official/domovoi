@@ -269,7 +269,13 @@ def read_host_side() -> dict | None:
     # "updates": 1, this Mac side has the updater (one from before it is
     # updated by hand only).
     updates = doc.get("updates")
-    return {**_side_fields(doc), "kind": doc["kind"], "updates": type(updates) is int and updates == 1}
+    side = {**_side_fields(doc), "kind": doc["kind"], "updates": type(updates) is int and updates == 1}
+    # "ai_engine": {"updates": 1, "version"}, this Mac side can update the
+    # AI engine to that release (domovoi/ai_engine_host.py).
+    engine = doc.get("ai_engine")
+    if isinstance(engine, dict) and engine.get("updates") == 1 and valid_version(engine.get("version")):
+        side["ai_engine"] = {"version": engine["version"].lstrip("v")}
+    return side
 
 
 def _side_fields(doc: dict) -> dict:

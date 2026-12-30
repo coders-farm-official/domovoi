@@ -207,8 +207,9 @@ def test_no_room_for_the_kits_ollama_leaves_only_it_out(tmp_path, monkeypatch, r
                                      "file": "ollama/ollama-linux-amd64.tar.zst", "why": "ollama"}]
 
     monkeypatch.setattr(kit_update, "plan_need", _with_ollama)
-    free = kit_update.OLLAMA_UPGRADE_ROOM * 3 if room else kit_update.OLLAMA_UPGRADE_ROOM // 2
-    monkeypatch.setattr(kit_update, "_free_bytes", lambda path: free)
+    monkeypatch.setattr(kit_update, "_disk_needed",
+                        lambda need: 100 if any(n["why"] == "ollama" for n in need) else 10)
+    monkeypatch.setattr(kit_update, "_free_bytes", lambda path: 1000 if room else 50)
     monkeypatch.setattr(kit_update, "_venv_bytes", lambda: 0)
     view = _begin(_make_kit(tmp_path))["session"]
     assert view["ollama_left_out"] is (not room)

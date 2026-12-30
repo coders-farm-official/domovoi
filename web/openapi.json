@@ -33464,6 +33464,26 @@
         }
       }
     },
+    "/api/models/ai-engine/update": {
+      "post": {
+        "tags": [
+          "models"
+        ],
+        "summary": "Update Ai Engine",
+        "description": "The AI engine card's \"Update\" button: the core starts this server's own\nupdate of its Ollama. The request carries nothing. Proxy of the core's\n``POST /v1/admin/ai-engine/update``: ``{ok, error, in_progress}``.",
+        "operationId": "update_ai_engine_api_models_ai_engine_update_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/models/endpoint/test": {
       "post": {
         "tags": [
@@ -33533,7 +33553,7 @@
           "models"
         ],
         "summary": "Get Installed",
-        "description": "Installed-on-disk Ollama models (``/api/tags``) joined with which are\nloaded in VRAM right now (``/api/ps``). ``ollama_reachable`` is false when\nthe local Ollama server is down \u2014 the page then shows an offline notice\ninstead of an empty 'no models' state (they're different situations).\n\n``ollama_version``: the configured Ollama's version against the oldest\nDomovoi runs on (``ollama_client.server_version``): ``{version, ok, min}``,\n``ok`` False when it is older, None when it can't be told. The page says\nso in words, for an Ollama the household brings itself.\n\nWith another model server (``kind: \"openai\"``) the list is that\nserver's: names only, nothing loaded, no version.\n\n``ai_engine`` (null with another model server): ``{ships, remote,\ninstalls, reason, retry_at}``, the Ollama release this Domovoi pins,\nwhether the configured one is on another computer, and what becomes of one\nthat differs\n(``domovoi.ollama_engine``).",
+        "description": "Installed-on-disk Ollama models (``/api/tags``) joined with which are\nloaded in VRAM right now (``/api/ps``). ``ollama_reachable`` is false when\nthe local Ollama server is down \u2014 the page then shows an offline notice\ninstead of an empty 'no models' state (they're different situations).\n\n``ollama_version``: the configured Ollama's version against the oldest\nDomovoi runs on (``ollama_client.server_version``): ``{version, ok, min}``,\n``ok`` False when it is older, None when it can't be told. The page says\nso in words, for an Ollama the household brings itself.\n\nWith another model server (``kind: \"openai\"``) the list is that\nserver's: names only, nothing loaded, no version.\n\n``ai_engine`` (null with another model server): ``{ships, remote,\ninstalls, phase, reason, on_hand}``, the Ollama release this Domovoi\nchecked, whether the configured one is on another computer, and where an\nupdate of it stands\n(``domovoi.ollama_engine``).",
         "operationId": "get_installed_api_models_installed_get",
         "responses": {
           "200": {

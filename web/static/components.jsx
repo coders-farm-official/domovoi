@@ -6153,44 +6153,119 @@ Object.assign(window, {
   QueueGrip, QueueSectionHead, useQueueFollow, SongRowMenu,
 });
 
-/* The AI engine's version, on About & updates and Models: what
- * GET /api/models/installed says (`kind`, `ollama_version`, `ai_engine`).
- * Says nothing to a server from before `ai_engine`. */
+/* The AI engine (Ollama): what GET /api/models/installed says (`kind`,
+ * `ollama_version`, `ai_engine`) in words, for the card on Models and the one
+ * line on About & updates. Domovoi's updates leave Ollama as it is; a newer
+ * version this Domovoi has checked gets the card's button. Says nothing to a
+ * server from before `ai_engine`. */
+const AI_ENGINE_PHASES = {
+  downloading: (v) => `Getting Ollama ${v} (about 2 GB)… The one in use keeps answering.`,
+  unpacking: () => 'Checking and unpacking the new version…',
+  waiting: () => 'Waiting for a reply or a model download to finish, then it switches.',
+  'waiting-update': () => 'Waiting for Domovoi’s own update to finish, then it switches.',
+  switching: () => 'Switching over. Voice answers pause for about a minute.',
+  'waiting-host': () => 'Waiting for the Mac: the Domovoi app there picks it up, and may ask for the Mac’s password.',
+};
+
 const aiEngineWords = (data) => {
   if (!data) return null;
   if (data.kind === 'openai') {
-    return { line: 'AI engine: a model server you set up (version not known)', note: null };
+    return { value: 'a model server you set up (version not known)', note: null, button: null, busy: false };
   }
   const engine = data.ai_engine;
   if (!engine) return null;
   const version = data.ollama_version && data.ollama_version.version;
-  const line = `AI engine: Ollama ${version || '(version not known)'}`
-    + (engine.remote ? ', on another computer (Domovoi doesn’t update that one)' : '');
-  const ships = `This Domovoi ships ${engine.ships}`;
-  const note = {
-    'next-update': `${ships}; it is installed at the next update, or when you press Restart Domovoi.`,
-    installing: `${ships}; it is being installed now.`,
-    failed: `${ships}; the last try did not work. ${engine.reason || ''} The next update or Restart tries again.`,
-    'retry-later': `${ships}; the last try did not work. ${engine.reason || ''} It is not tried again before `
-      + `${engine.retry_at ? new Date(engine.retry_at * 1000).toLocaleString() : 'tomorrow'}; `
-      + 'a Domovoi update with a different one tries at once.',
-    'needs-internet': `${ships}; installing it needs internet access, which is turned off (or a later update from an offline kit).`,
-    kept: `${ships}; the newer one here is kept.`,
-    'not-managed': `${ships}; an update here doesn’t change this Ollama.`,
-    unknown: `${ships}.`,
-  }[engine.installs] || null;
-  return { line, note };
+  const value = `Ollama ${version || '(version not known)'}`
+    + (engine.remote ? ', on another computer' : '');
+  const newer = `Ollama ${engine.ships}`;
+  const out = { value, note: null, button: null, busy: false };
+  switch (engine.installs) {
+    case 'ready':
+      out.note = `A newer version, ${newer}, that this Domovoi has checked is ready. `
+        + (engine.on_hand ? 'It came from the offline kit, so nothing is downloaded. '
+          : 'About 2 GB is downloaded. ')
+        + 'Voice answers pause for about a minute when it switches.';
+      out.button = 'Update';
+      break;
+    case 'installing':
+      out.note = (AI_ENGINE_PHASES[engine.phase] || AI_ENGINE_PHASES.downloading)(engine.ships);
+      out.busy = true;
+      break;
+    case 'failed':
+      out.note = `The update to ${newer} didn’t work. ${engine.reason || ''} You can try again.`;
+      out.button = 'Try again';
+      break;
+    case 'needs-internet':
+      out.note = `A newer version, ${newer}, has been checked, but it has to be downloaded and internet `
+        + 'access is turned off. An update of Domovoi from an offline kit can bring it.';
+      break;
+    case 'kept':
+      out.note = `This Domovoi has checked ${newer}; the newer one here is kept.`;
+      break;
+    case 'not-ready':
+    case 'not-managed':
+    case 'unknown':
+      out.note = `This Domovoi has checked ${newer}. It can’t be updated from this page.`;
+      break;
+    default:
+      break;
+  }
+  return out;
 };
 
-const AiEngineVersion = ({ data }) => {
+/* The Models page's card. `onRefresh` reads the installed list again. */
+const AiEngineCard = ({ data, onRefresh, fire }) => {
+  const admin = useAdminSignedIn();
+  const [pressing, setPressing] = React.useState(false);
   const words = aiEngineWords(data);
+  const busy = !!(words && words.busy);
+  React.useEffect(() => {
+    if (!busy) return undefined;
+    const t = setInterval(onRefresh, 3000);
+    return () => clearInterval(t);
+  }, [busy, onRefresh]);
+  // The one it was busy with is in now.
+  const wasBusy = React.useRef(false);
+  const [updated, setUpdated] = React.useState(false);
+  React.useEffect(() => {
+    if (busy) { wasBusy.current = true; setUpdated(false); return; }
+    const engine = data && data.ai_engine;
+    const version = data && data.ollama_version && data.ollama_version.version;
+    if (wasBusy.current && engine && !engine.installs && version) {
+      wasBusy.current = false;
+      setUpdated(true);
+    }
+  }, [busy, data]);
   if (!words) return null;
+  const update = async () => {
+    setPressing(true);
+    try {
+      const answer = await apiPost('/api/models/ai-engine/update', {});
+      if (answer && answer.ok === false && !answer.in_progress) fire(answer.error);
+      await onRefresh();
+    } catch (e) {
+      reportMutationFailure(fire, 'AI engine update', e);
+    } finally {
+      setPressing(false);
+    }
+  };
   return (
-    <div className="ai-engine-version" style={{ fontSize: 13, color: 'var(--fg-muted)', lineHeight: 1.55 }}>
-      <div>{words.line}</div>
-      {words.note && <div className="ai-engine-note">{words.note}</div>}
-    </div>
+    <Card title="AI engine" sub="The program that runs the AI models." padded>
+      <div className="ai-engine" style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
+        <div className="ai-engine-version">{words.value}</div>
+        {words.note && (
+          <div className="ai-engine-note" role={words.busy ? 'status' : undefined}
+               style={{ color: 'var(--fg-muted)' }}>{words.note}</div>
+        )}
+        {updated && <div className="ai-engine-done" role="status">Updated.</div>}
+        {words.button && (admin
+          ? <div><Button variant="primary" icon="download" disabled={pressing} onClick={update}>
+              {pressing ? 'Starting…' : words.button}
+            </Button></div>
+          : <div style={{ color: 'var(--fg-muted)' }}>An admin can update it.</div>)}
+      </div>
+    </Card>
   );
 };
-window.AiEngineVersion = AiEngineVersion;
-
+window.AiEngineCard = AiEngineCard;
+window.aiEngineWords = aiEngineWords;
