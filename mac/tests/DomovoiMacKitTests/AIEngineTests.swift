@@ -1478,4 +1478,45 @@ extension InstallerTests {
         got.release()
         XCTAssertEqual(said, ["Waiting for the AI engine update to finish..."])
     }
+
+    func testTheListenerCheckFailsClosed() throws {
+        let (u, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        // Foreign: an IPv4-mapped loopback, another IPv6 address, a name, something unparsed.
+        for bad in ["[::ffff:127.0.0.1]", "[fe80::1]", "localhost", "garbage"] {
+            let (u2, core2) = (try updater(), try coreFake())
+            core2.stateBody = Self.waitingBody("cccccccccccccccc")
+            aiListenerExtra = [(501, bad)]
+            XCTAssertNil(run(u2, core2), bad)
+            XCTAssertEqual(core2.stateCalls, 0, bad)
+        }
+        // Still ignored: [::1], a LAN IPv4 address.
+        aiListenerExtra = [(501, "[::1]"), (501, "192.168.1.20")]
+        XCTAssertEqual(run(u, core), .ok)
+    }
+
+    func testARepairsSupersedeBetweenTheHelpersLoadAndSaveIsNotLost() throws {
+        let (_, core) = try aiEngineHouse()
+        let h = settled(core)
+        // The helper has a claim and loaded the state.
+        var g = AIEngineGuardState()
+        g.active = AIEngineClaim(id: Self.requestID, claim: "tok-1", at: sleeper.now())
+        XCTAssertTrue(guardStore.save(g))
+        var stale = h.guardStore.load()
+        // A repair supersedes it meanwhile.
+        guardStore.supersede(by: "a repair", now: sleeper.now())
+        XCTAssertNotNil(guardStore.load().pending)
+        XCTAssertNil(guardStore.load().active)
+        // The helper then writes what it owns from its older copy.
+        stale.handled = ["dddddddddddddddd"]
+        XCTAssertTrue(h.commit(stale))
+        let now = guardStore.load()
+        XCTAssertEqual(now.pending?.id, Self.requestID, "the note survives")
+        XCTAssertNil(now.active, "and the claim stays superseded")
+        XCTAssertEqual(now.handled, ["dddddddddddddddd"])
+        // The lock file is root's own 0600.
+        var st = stat()
+        XCTAssertEqual(stat(layout.aiEngineLock.path, &st), 0)
+        XCTAssertEqual(st.st_mode & 0o777, 0o600)
+    }
 }

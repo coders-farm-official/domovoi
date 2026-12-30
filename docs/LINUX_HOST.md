@@ -995,10 +995,10 @@ over the loopback forward and writes `side.json` as root
    could bind the core's loopback port while the core is down or restarting.
    The helper therefore reads nothing from the core, claims nothing and sends
    nothing (reports, outcomes, heartbeat) unless every listener on the core's
-   port that its connection could reach (`127.0.0.1` or a wildcard; `lsof`, as
-   root, fixed arguments) belongs to the role account that runs Lima's host
+   port (`lsof`, as root, fixed arguments; every listener is judged except `[::1]`
+   and a LAN IPv4 address, which can't take its connection) belongs to the role account that runs Lima's host
    agent. No such listener, another uid, or `lsof` failing means it does not
-   act; a listener only on `[::1]` or a LAN address is ignored. A role-owned
+   act; A role-owned
    listener also means the host agent, so the VM, is running, so there is no
    separate `limactl` call. The check runs before every request to the core.
    It keeps other local users out; a process of the role account itself is

@@ -243,7 +243,7 @@ public final class AIEngineUpdater {
                 }
                 log("ai engine: already \(have), the package's is \(want); told the core it is done")
                 g.handled = Array((g.handled + [request.id]).suffix(20))
-                _ = guardStore.save(g)
+                commit(g)
                 deliver(request.id, token, .ok)
                 return .ok
             }
@@ -264,17 +264,18 @@ public final class AIEngineUpdater {
         log("ai engine: claimed request \(request.id)")
         g.handled = Array((g.handled + [request.id]).suffix(20))
         g.swaps.append(now)
-        g.active = AIEngineClaim(id: request.id, claim: token, at: now)
+        let claim = AIEngineClaim(id: request.id, claim: token, at: now)
         // Fail closed: if what it is about to do can't be written down
         // (the disk is full), it isn't done.
-        guard guardStore.save(g) else {
+        guard commit(g, active: claim) else {
             let why = Self.plain("Domovoi couldn't write its own notes on this Mac's disk (it may be full), so it didn't change the AI engine.")
             log("ai engine: not updated: \(why)")
             deliver(request.id, token, .failed(why))
             return .failed(why)
         }
         let outcome = perform(request.id, claim: token)
-        var after = guardStore.load()
+        let now2 = sleeper.now()
+        _ = guardStore.modify { after in
         switch outcome {
         case .ok:
             log("ai engine: updated")
@@ -286,9 +287,9 @@ public final class AIEngineUpdater {
             after.failures += 1
             after.lastFailure = why
             let wait = min(Self.backoffFirst * pow(2, Double(after.failures - 1)), Self.backoffMax)
-            after.backoffUntil = sleeper.now().addingTimeInterval(wait)
+            after.backoffUntil = now2.addingTimeInterval(wait)
         }
-        _ = guardStore.save(after)
+        }
         return outcome
     }
 
@@ -302,7 +303,7 @@ public final class AIEngineUpdater {
         }
         var g = g
         g.handled = Array((g.handled + [request.id]).suffix(20))
-        _ = guardStore.save(g)
+        commit(g)
         let text = Self.plain(why)
         logOnce(note)
         deliver(request.id, token, .failed(text))
@@ -318,20 +319,21 @@ public final class AIEngineUpdater {
     /// Looks up an account's uid (tests: their own).
     nonisolated(unsafe) public static var lookupUID: (String) -> uid_t? = { getpwnam($0)?.pointee.pw_uid }
 
-    /// Whether what listens where the helper connects (127.0.0.1, or a
-    /// wildcard, which also takes 127.0.0.1 traffic) on the core's port is
+    /// Whether what listens for the core on this Mac's loopback port is
     /// Domovoi's VM's. Lima's port forward is dynamic: while the core is down
     /// (a restart, an update, a crash, or the VM down) the port is free, and
     /// any local user could bind it and answer as the core. The forward is
     /// made by Lima's host agent, which runs as the role account (the VM
-    /// job's UserName), so every such listener must be that account's, and
-    /// there must be one (a role-owned listener also means the host agent
-    /// runs, so the VM does: no separate `limactl` call). lsof (root, fixed
-    /// arguments) failing, no listener, or any other uid among those that
-    /// matter: not the core, nothing is read, claimed or sent. A listener
-    /// only on `[::1]` or a LAN address can't take our connection, so it
-    /// doesn't count either way. (A process of the role account itself is
-    /// trusted as Domovoi's own.)
+    /// job's UserName), so every listener that matters must be that
+    /// account's, and there must be one (a role-owned listener also means the
+    /// host agent, so the VM, runs: no separate `limactl` call). It fails
+    /// closed: every listener is judged except two kinds that can't take the
+    /// helper's connection to 127.0.0.1, `[::1]` and a dotted-quad IPv4
+    /// address other than 127.0.0.1 (a LAN one). A wildcard, an IPv4-mapped
+    /// or other IPv6 address, a name, or anything not understood is judged.
+    /// lsof (root, fixed arguments) failing, no listener, or another uid
+    /// among those judged: not the core, nothing is read, claimed or sent. (A
+    /// process of the role account itself is trusted as Domovoi's own.)
     func coreIsTheVMs() -> Bool {
         guard layout.mode == .system else { return true }
         guard let role = loadRecord()?.roleAccount, !role.isEmpty, let want = Self.lookupUID(role) else {
@@ -353,9 +355,14 @@ public final class AIEngineUpdater {
             case "u": uid = value
             case "n":
                 // "127.0.0.1:6370", "*:6370", "[::]:6370", "[::1]:6370", "192.168.1.20:6370"
-                guard let colon = value.lastIndex(of: ":") else { continue }
+                guard let colon = value.lastIndex(of: ":") else { judged.append(uid ?? "?"); continue }
                 let address = String(value[value.startIndex..<colon])
-                if ["127.0.0.1", "*", "[::]", "::"].contains(address) { judged.append(uid ?? "?") }
+                // Fail closed: everything but `[::1]` and a dotted-quad IPv4 address that
+                // isn't 127.0.0.1 can take our connection (an IPv4-mapped one, a wildcard,
+                // another IPv6 address, a name) or isn't understood: it is judged.
+                let isDottedQuad = address.range(of: #"^[0-9]{1,3}(\.[0-9]{1,3}){3}$"#, options: .regularExpression) != nil
+                let ignored = address == "[::1]" || address == "::1" || (isDottedQuad && address != "127.0.0.1")
+                if !ignored { judged.append(uid ?? "?") }
             default: break
             }
         }
@@ -434,20 +441,31 @@ public final class AIEngineUpdater {
     /// outcome older than this is no use to it.
     public static let pendingFor: Double = 40 * 60
 
+    /// Writes what `pollOnce` owns of a state it loaded earlier (the request
+    /// ids, back-off, pin, swaps of the day, the claim), under the state
+    /// file's lock and onto the file as it is now: a `pending` note or a
+    /// journal another writer (a repair's `supersede`) left meanwhile stays.
+    @discardableResult
+    func commit(_ g: AIEngineGuardState, active: AIEngineClaim? = nil) -> Bool {
+        guardStore.modify { s in
+            s.handled = g.handled
+            s.failures = g.failures
+            s.backoffUntil = g.backoffUntil
+            s.lastFailure = g.lastFailure
+            s.pin = g.pin
+            s.swaps = g.swaps
+            if let active { s.active = active }
+        }
+    }
+
     func setPending(_ id: String, _ claim: String, _ outcome: AIEngineOutcome) {
-        var g = guardStore.load()
         var p = AIEnginePending(id: id, claim: claim, ok: true, reason: nil, at: sleeper.now())
         if case .failed(let why) = outcome { p.ok = false; p.reason = why }
-        g.pending = p
-        g.active = nil
-        _ = guardStore.save(g)
+        _ = guardStore.modify { $0.pending = p; $0.active = nil }
     }
 
     func clearPending(_ id: String) {
-        var g = guardStore.load()
-        guard g.pending?.id == id else { return }
-        g.pending = nil
-        _ = guardStore.save(g)
+        _ = guardStore.modify { if $0.pending?.id == id { $0.pending = nil } }
     }
 
     /// An outcome the core hasn't heard: one try per poll, until it takes it
@@ -765,16 +783,11 @@ public final class AIEngineUpdater {
     // ─── a swap a restart cut off ──────────────────────────────────────
 
     func saveSwap(_ swap: AIEngineSwap) -> Bool {
-        var g = guardStore.load()
-        g.swap = swap
-        return guardStore.save(g)
+        guardStore.modify { $0.swap = swap }
     }
 
     func clearSwap() {
-        var g = guardStore.load()
-        guard g.swap != nil else { return }
-        g.swap = nil
-        _ = guardStore.save(g)
+        _ = guardStore.modify { $0.swap = nil }
     }
 
     /// At the helper's start: what a restart or a power cut left, settled
@@ -1136,14 +1149,31 @@ final class AIEngineGuard {
     /// the helper hadn't finished is over, and what the core is to be told
     /// is kept for the helper to say later.
     func supersede(by who: String, now: Date) {
+        modify { g in
+            let id = g.swap.map { ($0.id, $0.claim) } ?? g.active.map { ($0.id, $0.claim) }
+            guard let (rid, claim) = id else { return }
+            g.pending = AIEnginePending(id: rid, claim: claim, ok: false,
+                                        reason: "The AI engine update was cut off by \(who), so nothing more was done.", at: now)
+            g.swap = nil
+            g.active = nil
+        }
+    }
+
+    /// Load, change and save, as one step under an flock on the sibling
+    /// `ai-engine.lock` (root's, 0600): the helper and a repair's
+    /// `supersede` both write this file, and neither may overwrite the other
+    /// with what it loaded earlier. false: the lock or the write failed.
+    @discardableResult
+    func modify(_ body: (inout AIEngineGuardState) -> Void) -> Bool {
+        let lockURL = url.deletingPathExtension().appendingPathExtension("lock")
+        let fd = open(lockURL.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { return false }
+        defer { flock(fd, LOCK_UN) }
         var g = load()
-        let id = g.swap.map { ($0.id, $0.claim) } ?? g.active.map { ($0.id, $0.claim) }
-        guard let (rid, claim) = id else { return }
-        g.pending = AIEnginePending(id: rid, claim: claim, ok: false,
-                                    reason: "The AI engine update was cut off by \(who), so nothing more was done.", at: now)
-        g.swap = nil
-        g.active = nil
-        save(g)
+        body(&g)
+        return save(g)
     }
 
     /// Whether it was written (a full disk says no).
