@@ -1519,4 +1519,64 @@ extension InstallerTests {
         XCTAssertEqual(stat(layout.aiEngineLock.path, &st), 0)
         XCTAssertEqual(st.st_mode & 0o777, 0o600)
     }
+
+    func testAHelperKilledJustAfterTheSwitchStillReportsWhatHappened() throws {
+        let (u, core) = try aiEngineHouse()
+        try #"{"schema":1,"version":"1.2.0","commit":"\#(String(repeating: "b", count: 40))","repo_url":"https://example.org/d.git","tag":"v1.2.0"}"#
+            .write(to: layout.share.appendingPathComponent("build.json"), atomically: true, encoding: .utf8)
+        core.stateBody = Self.waiting
+        // When side.json is written (the last step), the state file already says how it ended.
+        var atSide: AIEngineGuardState?
+        runner.on { [unowned self] c in
+            if (c.executable + c.arguments.joined(separator: " ")).contains("limactl"), c.arguments.contains("shell"), c.stdin != nil, atSide == nil {
+                atSide = self.guardStore.load()
+            }
+            return nil
+        }
+        XCTAssertEqual(run(u, core), .ok)
+        let snap = try XCTUnwrap(atSide)
+        XCTAssertNil(snap.swap, "the journal is cleared")
+        XCTAssertEqual(snap.pending?.ok, true, "in the same step the outcome is written")
+        // The helper was killed right there: the state is that snapshot, the core heard nothing.
+        XCTAssertTrue(guardStore.save(snap))
+        let core2 = try coreFake()
+        core2.stateBody = Self.idle
+        let h = settled(core2)
+        h.trust = { _ in true }
+        XCTAssertNil(h.pollOnce())
+        XCTAssertEqual(core2.result?["outcome"] as? String, "ok", "the real outcome, not \"nothing changed\"")
+    }
+
+    func testNothingListeningIsSaidAsThatAndRejectedOutcomesAreLoggedOnce() throws {
+        let (u, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        aiListenerUIDs = []
+        XCTAssertNil(run(u, core))
+        XCTAssertTrue(progress.lines.contains { $0.contains("nothing listens on the core's port") }, progress.lines.joined(separator: "\n"))
+        XCTAssertFalse(progress.lines.contains { $0.contains("couldn't see who listens") })
+        aiListenerUIDs = nil
+        XCTAssertNil(run(try updater(), core))
+        XCTAssertTrue(progress.lines.contains { $0.contains("couldn't see who listens") })
+        // An outcome the core won't take: said once across polls.
+        aiListenerUIDs = [4242]
+        var g = AIEngineGuardState()
+        g.pending = AIEnginePending(id: Self.requestID, claim: "tok-1", ok: true, reason: nil, at: sleeper.now())
+        XCTAssertTrue(guardStore.save(g))
+        let rejecting = AIEngineUpdater(layout: layout, runner: runner, fileOps: fileOps, http: RejectingHTTP(inner: core), sleeper: sleeper, corePort: Ports.real.core,
+                                        log: { [unowned self] in self.progress.log($0) })
+        rejecting.trust = { _ in true }
+        for _ in 0..<3 { _ = rejecting.pollOnce() }
+        XCTAssertEqual(progress.lines.filter { $0.contains("hasn't taken the outcome") }.count, 1)
+        XCTAssertNotNil(guardStore.load().pending, "kept for the next poll")
+    }
+}
+
+/// A core that answers state but refuses every report.
+final class RejectingHTTP: HTTPClient {
+    let inner: CoreFake
+    init(inner: CoreFake) { self.inner = inner }
+    func get(_ url: String, timeout: TimeInterval) -> HTTPResponse? { inner.get(url, timeout: timeout) }
+    func post(_ url: String, json: Data, headers: [String: String], timeout: TimeInterval) -> HTTPResponse? {
+        HTTPResponse(status: 409)
+    }
 }
