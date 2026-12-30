@@ -4913,37 +4913,54 @@ fetch_pinned() {
   emit_bytes "$(path_bytes "$dest")" "$(path_bytes "$dest")" "Downloaded $label"
 }
 
-# With --keep-ollama: the version of an Ollama Domovoi installed here that is
-# worth keeping (its stamp names it, its binary runs, it is new enough), else
-# nothing (the pin is installed).
+# With --keep-ollama: the version of an Ollama here that is worth keeping (its
+# binary runs and is new enough), else nothing (the pin is installed). What the
+# binary says of itself counts, so one changed by hand is kept too; the stamp
+# only where it says nothing.
 ollama_kept_version() {
-  local v
+  local v out
   [ "$KEEP_OLLAMA" = 1 ] && [ -x "$OLLAMA_BIN" ] && [ -d "$OLLAMA_PREFIX/lib/ollama" ] || return 0
-  v=$(cut -d' ' -f1 "$OLLAMA_STAMP" 2>/dev/null) || return 0
+  out=$("$OLLAMA_BIN" --version 2>&1) || return 0
+  # "client version is" when the running server is another; else the server's.
+  v=$(printf '%s\n' "$out" | sed -n 's/.*client version is \([0-9][0-9.]*\).*/\1/p' | tail -n 1)
+  [ -n "$v" ] || v=$(printf '%s\n' "$out" | sed -n 's/^ollama version is \([0-9][0-9.]*\).*/\1/p' | tail -n 1)
+  [ -n "$v" ] || v=$(cut -d' ' -f1 "$OLLAMA_STAMP" 2>/dev/null) || return 0
   [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
   version_at_least "$v" "$OLLAMA_MIN_VERSION" || return 0
-  "$OLLAMA_BIN" --version >/dev/null 2>&1 || return 0
   echo "$v"
+}
+
+# The dashboard's Update button may be switching Ollama: wait, and keep it
+# from switching while this run goes (the lock apply-update.sh takes too).
+hold_ollama_swap() {
+  local work=$ROOT/var/lib/domovoi-ollama-upgrade
+  [ "$KEEP_OLLAMA" = 1 ] && [ -d "$work" ] && command -v flock >/dev/null 2>&1 || return 0
+  exec 6>"$work/swap.lock"
+  flock -w 900 6 || warn "the AI engine's update is still switching; going on"
 }
 
 # A kept Ollama: the Models page's Update button set up as a Domovoi update
 # does it (apply-update.sh --ollama-button), with an offline kit's newer
 # release left where the button finds it. Never fatal.
 set_up_ollama_button() {
-  local script stage="" kept
+  local script stage="" kept manage
   script=$(src_file scripts/linux/apply-update.sh)
   grep -q -- '--ollama-button' "$script" 2>/dev/null || return 0
   load_ollama_pin
   kept=$(ollama_kept_version)
   if kit && [ -n "$kept" ] && [ "$kept" != "$OLLAMA_VERSION" ] && version_at_least "$OLLAMA_VERSION" "$kept" \
       && kit_has "ollama/$OLLAMA_ASSET"; then
-    install -d -m 0755 "$CACHE_DIR"
-    stage=$(mktemp -d "$CACHE_DIR/.button.XXXXXX") || stage=""
+    rm -rf -- "${CACHE_DIR:?}"/.button.* 2>/dev/null || true
+    install -d -m 0755 "$CACHE_DIR" 2>/dev/null || true
+    stage=$(mktemp -d "$CACHE_DIR/.button.XXXXXX" 2>/dev/null) || stage=""
     if [ -n "$stage" ] && ! { install -d -m 0755 "$stage/ollama" && kit_py copy "ollama/$OLLAMA_ASSET" "$stage/ollama/$OLLAMA_ASSET"; }; then
       warn "the offline kit's Ollama could not be copied for the Models page's Update button"
     fi
   fi
-  DOMOVOI_USER=$SVC_USER DOMOVOI_REPO_DIR=$CHECKOUT DOMOVOI_OLLAMA_BUTTON_STAGE=$stage bash "$script" --ollama-button \
+  # The household's opt-out, which the update unit reads from the same file.
+  manage=$(update_default DOMOVOI_MANAGE_OLLAMA_RELEASE)
+  DOMOVOI_USER=$SVC_USER DOMOVOI_REPO_DIR=$CHECKOUT DOMOVOI_OLLAMA_BUTTON_STAGE=$stage \
+    DOMOVOI_MANAGE_OLLAMA_RELEASE=${manage:-1} bash "$script" --ollama-button \
     || warn "the Models page's AI engine Update button could not be set up; the next Domovoi update or Restart does"
   if [ -n "$stage" ]; then rm -rf -- "${stage:?}"; fi
 }
@@ -7888,6 +7905,7 @@ for step in "${STEP_IDS[@]:1}"; do
     exit 0
   fi
   if [ "$step" = start ] && [ -n "$RESTORE_IDENTITY" ]; then restore_identity; fi
+  if [ "$step" = ollama ] && ! dry; then hold_ollama_swap; fi
   run_step "$step"
   case $step in
     user) SVC_HOME=$(svc_home) || true; [ -n "$SVC_HOME" ] || SVC_HOME=/home/$SVC_USER ;;
