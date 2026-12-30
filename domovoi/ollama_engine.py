@@ -201,7 +201,14 @@ def _host_state(running: str | None, ships: str) -> tuple[str | None, str | None
     now = ai_engine_host.current()
     if now is not None and now[0] == INSTALLING:
         return INSTALLING, now[1], None
-    if not running or _numbers(running) == _numbers(ships):
+    if not running:
+        # Ollama isn't answering (a failed switch can leave it so): the
+        # reason is the one thing worth saying.
+        if now is None:
+            return None, None, None
+        # A failed outcome is a button state: under "never" no press may download.
+        return (NEEDS_INTERNET if egress.policy() == "never" else FAILED), None, now[1]
+    if _numbers(running) == _numbers(ships):
         return None, None, None
     if _numbers(running) > _numbers(ships):
         return KEPT, None, None

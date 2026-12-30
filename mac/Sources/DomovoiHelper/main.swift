@@ -40,6 +40,11 @@ the menu-bar icon's actions (root, the system install):
                                                      works while its feature gate is off
 
   --repair     run every step again with the answers this install saved
+  --ai-engine pin
+               with --repair: install the AI engine (Ollama) this package pins.
+               Without it a repair keeps Domovoi's own Ollama as it is while it
+               answers at or above the minimum; the dashboard's Update button
+               on the Models page is what updates it
   --for-uid    the account that ran Setup: it owns the media folders Setup
                makes, and gets the setup code
   --code-to    a new file (in that account's own temporary folder) for the
@@ -259,7 +264,7 @@ func main() -> Int32 {
             do {
                 if layout.mode == .system {
                     guard Machine.isRoot else { throw HelperError("the system install changes this Mac: run it with sudo, or through Domovoi's setup pages") }
-                    lock = try BusyLock(layout.busyLock, what: FileManager.default.fileExists(atPath: layout.installRecord.path) ? "repair" : "install")
+                    lock = try BusyLock.waiting(layout.busyLock, what: FileManager.default.fileExists(atPath: layout.installRecord.path) ? "repair" : "install", say: { progress.log($0) })
                     // As root too: root sees every port's owner. A repair
                     // finds Domovoi's own there and lets them be.
                     let pre = Preflight(layout: layout, runner: ProcessRunner(), http: URLSessionHTTP())

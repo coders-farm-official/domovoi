@@ -183,21 +183,31 @@ public final class HelperUpdate {
         log("the copy checks out: DomovoiSetup-mac.pkg \(version ?? "?") for \(tag), signed by the pinned key; installed \(build?.version ?? "?")")
         // 2. The package, as a command-line install (one at a time with any
         // install, repair or uninstall).
-        do {
-            let lock = try BusyLock(layout.busyLock, what: "update")
-            defer { _ = lock }
-            let r = try runner.run(Command(installer, ["-pkg", pkg.path, "-target", "/"], timeout: 1800, currentDirectory: "/")) { [weak self] line in
-                self?.log("installer: \(line)")
-            }
-            guard r.ok else {
-                restoreJobs()
-                return MacRunResult(ok: false, outcome: MacOutcome.repairFailed,
-                                    error: "the package didn't install (installer: \(r.timedOut ? "timed out" : "exit \(r.status)"): \(r.tail))", version: build?.version, linux: linux)
-            }
-        } catch {
-            restoreJobs()
+        // A swap of the AI engine holds the same lock for a few minutes: wait
+        // for it. Without the lock nothing was changed, so no job is
+        // restored either: restoring would restart the swap's own jobs.
+        let lock: BusyLock
+        do { lock = try BusyLock.waiting(layout.busyLock, what: "update", sleeper: sleeper, say: { [weak self] in self?.log($0) }) } catch {
             return MacRunResult(ok: false, outcome: MacOutcome.repairFailed, error: "the package didn't install: \(error)", linux: linux)
         }
+        let installed: CommandResult
+        do {
+            installed = try runner.run(Command(installer, ["-pkg", pkg.path, "-target", "/"], timeout: 1800, currentDirectory: "/")) { [weak self] line in
+                self?.log("installer: \(line)")
+            }
+        } catch {
+            // Restored while the lock is still held, so no swap starts in between.
+            restoreJobs()
+            lock.release()
+            return MacRunResult(ok: false, outcome: MacOutcome.repairFailed, error: "the package didn't install: \(error)", linux: linux)
+        }
+        guard installed.ok else {
+            restoreJobs()
+            lock.release()
+            return MacRunResult(ok: false, outcome: MacOutcome.repairFailed,
+                                error: "the package didn't install (installer: \(installed.timedOut ? "timed out" : "exit \(installed.status)"): \(installed.tail))", version: build?.version, linux: linux)
+        }
+        lock.release()
         let after = PinnedRelease.build(share: layout.share, trust: trust)
         guard after?.version == version else {
             restoreJobs()

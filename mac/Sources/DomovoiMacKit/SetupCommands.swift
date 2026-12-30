@@ -10,9 +10,17 @@ public enum SetupCommands {
     /// pages checked and showed (`--kit DIR`), or nil, `--no-kit`: the
     /// helper then never takes a stick plugged in since, so what it does is
     /// what the pages said.
-    public static func install(forUID uid: uid_t, codeTo: String, answersFile: String?, kit: String? = nil) -> [String] {
+    ///
+    /// `pinAIEngine`: a repair the person asked for installs the AI engine
+    /// (Ollama) this package pins; without it a repair keeps Domovoi's own
+    /// Ollama as it is while it answers at or above the minimum (an update's
+    /// repair, run by the old helper, never passes it).
+    public static func install(forUID uid: uid_t, codeTo: String, answersFile: String?, kit: String? = nil, pinAIEngine: Bool = false) -> [String] {
         var a = ["install", "--system", "--for-uid", String(uid), "--code-to", codeTo]
-        if let f = answersFile { a += ["--answers", f] } else { a.append("--repair") }
+        if let f = answersFile { a += ["--answers", f] } else {
+            a.append("--repair")
+            if pinAIEngine { a += ["--ai-engine", "pin"] }
+        }
         if let k = kit { a += ["--kit", k] } else { a.append("--no-kit") }
         return a
     }
@@ -173,6 +181,8 @@ public enum SetupCommands {
         }
         var media = MediaMount.defaultNames
         let repair = a.flag("repair")
+        let aiEngine = a.value("ai-engine")
+        if let e = aiEngine, e != "pin" { throw HelperError("--ai-engine takes pin (install the Ollama this package pins), not \(e)") }
         if repair {
             guard let rec = try RecordStore.load(layout.installRecord) else { throw HelperError("--repair: Domovoi isn't installed (no install record)") }
             answers = SetupAnswers(internet: rec.answers.internet, mediaRoot: rec.answers.mediaRoot,
@@ -212,6 +222,9 @@ public enum SetupCommands {
         o.stopAfter = a.value("stop-after")
         if let s = o.stopAfter, !Installer.steps.contains(s) { throw HelperError("--stop-after: no step \(s)") }
         o.isRepair = repair
+        // A plain repair (the old helper's after an update) keeps Domovoi's
+        // own Ollama; `--ai-engine pin` installs the pin.
+        o.keepOllama = repair && aiEngine == nil
         // An update's repair runs with no account (HelperUpdate): it warns
         // about a refused media folder instead of stopping (R7F-HOSTS-4).
         o.mediaRefusalWarns = repair && forUID == nil
