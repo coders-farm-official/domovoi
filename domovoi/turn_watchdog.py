@@ -40,7 +40,7 @@ question (domovoi/loop_watchdog.py): stuck for
 ``voice_speech_restart_after_sec`` (600 s) — every worker stuck, or one
 stuck with no speech call finishing since and a request timed out on it
 meanwhile (also what one wedged room in a quiet house looks like), or a
-background transcript stuck that long with no live decode finishing since
+background transcript stuck that long with nothing recognised lately
 (it holds the one speech model, so the next request would hang) — and only
 then does the core restart: the dashboard's graceful restart, else
 the exit for systemd to start it again, with every thread's stack in the
@@ -243,11 +243,13 @@ def restart_reason(*, now: float | None = None) -> str | None:
     t = time.monotonic() if now is None else now
     behind = [a for a in executors.running_ages(BACKGROUND_POOL, now=t) if a >= after]
     if behind:
-        done = executors.last_finished(SPEECH_POOL)
-        # A live decode finished since it began: the model still answers.
-        if done is None or done <= t - behind[0]:
+        decoded = executors.last_decode()
+        # A decode answered lately (a room is being understood): no restart.
+        # "Lately", not "since it began": one queued ahead of the stuck call
+        # still finishes just after it starts.
+        if decoded is None or t - decoded >= after / 2:
             return (f"speech recognition is stuck: a background transcript has been on one call for "
-                    f"{behind[0]:.0f} s and no speech recognition has finished since")
+                    f"{behind[0]:.0f} s and nothing has been recognised for a while")
     ages = executors.running_ages(SPEECH_POOL, now=t)
     stuck = [a for a in ages if a >= after]
     if not stuck:

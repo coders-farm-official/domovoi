@@ -440,8 +440,9 @@ class Runner(VoiceFirst):
         #: Daytime duty cycle: no trickle item before this (monotonic).
         self.rest_until = 0.0
         self.vision_used = False
-        #: The last item was put back untouched (speech recognition stuck).
-        self.deferred = False
+        #: Items whose transcript waits for stuck speech recognition: not
+        #: claimed again until it is free.
+        self.speech_waiting: set[int] = set()
         self.memory_waits = 0
         self._last_notify = 0.0
         self._last_pause_check = 0.0
@@ -683,7 +684,6 @@ class Runner(VoiceFirst):
             return False
         t0 = self.clock()
         self.current = item.id
-        self.deferred = False
         try:
             await self.set_phase("working", item.id)
             await self.run_item(item)
@@ -694,8 +694,7 @@ class Runner(VoiceFirst):
         if mode == "day":
             # 1:1 duty cycle: rest as long as the item took.
             self.rest_until = self.clock() + (self.clock() - t0)
-        # An item put back to wait: nothing was done, so don't spin on it.
-        return not self.deferred
+        return True
 
     # ── off: the basics only ────────────────────────────────────────────
     def _basic(self) -> list[Analyser]:
@@ -848,12 +847,16 @@ class Runner(VoiceFirst):
         cond = f"state IN ('pending', 'running') AND {SHOWN_ONLY}"
         if mode == "day":
             cond += " AND new_arrival AND first_seen_at > now() - make_interval(secs => :new_s)"
+        if not background_speech.stuck():
+            self.speech_waiting.clear()
+        cond += " AND NOT (id = ANY(CAST(:waiting AS bigint[])))"
         async with session_scope() as s:
             row = (await s.execute(text(
                 "UPDATE media_items SET state = 'running', attempts = attempts + 1, updated_at = now() "
                 f"WHERE id = (SELECT id FROM media_items WHERE {cond} "
                 "ORDER BY (state = 'running') DESC, mtime DESC, id DESC LIMIT 1 FOR UPDATE SKIP LOCKED) "
-                "RETURNING *"), {"new_s": TRICKLE_NEW_S})).mappings().first()
+                "RETURNING *"), {"new_s": TRICKLE_NEW_S, "waiting": sorted(self.speech_waiting)}
+                )).mappings().first()
         if row is None and mode == "night" and await self.unpassed_videos() == 0:
             row = await self._claim_deepen()
         return await self._with_path(Item.from_row(row)) if row is not None else None
@@ -919,8 +922,13 @@ class Runner(VoiceFirst):
         # analyser ran again now (a faces-only pass mustn't mark a quick
         # video deep).
         ran_frames = False
+        # The transcript couldn't be tried (speech recognition is stuck):
+        # the other steps run, and the item comes back for it.
+        waiting = False
         for a in analysers():
             if item.kind not in a.kinds or not a.wanted(item, self.sw):
+                continue
+            if waiting and getattr(a, "needs_transcript", False):
                 continue
             row = stages.get(a.name)
             if row is not None and row["state"] in ("done", "skipped", "failed"):
@@ -929,7 +937,10 @@ class Runner(VoiceFirst):
                               progress=dict(row["progress"] or {}) if row else {},
                               spent_s=spent, time_budget_s=time_budget)
             await self._stage_start(item, a.name, pass_kind)
-            ran_frames = ran_frames or bool(getattr(a, "deepens", False))
+            # A summary alone (after waiting for its transcript) says nothing
+            # about how the frames were looked at.
+            ran_frames = ran_frames or bool(getattr(a, "deepens", False)
+                                            and not getattr(a, "needs_transcript", False))
             before = ctx.spent_s
             try:
                 await a.run(item, ctx)
@@ -951,10 +962,7 @@ class Runner(VoiceFirst):
                 # speech recognition, and no try is counted against it.
                 await ctx.save()
                 await self._stage_wait(item, a.name)
-                await self._end_item(item, "pending", None, attempts_back=True)
-                self.deferred = True
-                failed = True
-                break
+                waiting = True
             except Exception as e:  # noqa: BLE001
                 log.warning("media understanding: %s on item %d failed: %s", a.name, item.id, type(e).__name__)
                 tries = await self._stage_fail(item, a.name, ctx)
@@ -967,7 +975,11 @@ class Runner(VoiceFirst):
             finally:
                 shutil.rmtree(ctx.work_dir, ignore_errors=True)
             spent += ctx.spent_s - before
-        if not failed:
+        if not failed and waiting:
+            self.speech_waiting.add(item.id)
+            await self._end_item(item, "pending", None, attempts_back=True,
+                                 frame_pass=pass_kind if ran_frames else None)
+        elif not failed:
             keep = item.frame_pass is not None and not ran_frames
             await self._end_item(item, "done", None, frame_pass=None if keep else pass_kind)
         await self.notify()

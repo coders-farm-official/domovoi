@@ -539,9 +539,8 @@ class VideoTranscriptAnalyser:
         slow = int(p.get("slow_tries") or 0)
         if slow >= STT_SLOW_TRIES:
             raise Skip(CODE_STT_SLOW)
-        if not slow:
-            # Nothing is read while speech recognition is stuck on another.
-            background_speech.check_free()
+        # Nothing is read while speech recognition is stuck.
+        background_speech.check_free()
         while a < end:
             if spent >= allowed:
                 # Its own time cap (security review 2026-11-23, L52).
@@ -723,6 +722,8 @@ class VideoSummaryAnalyser:
     """A summary of the whole video and a suggested title."""
 
     name = SUMMARY
+    #: Not run while the transcript waits: the summary would be without it.
+    needs_transcript = True
     kinds = frozenset({"video"})
     order = 40
     deepens = True

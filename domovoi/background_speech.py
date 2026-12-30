@@ -46,6 +46,11 @@ def _tag(pcm: bytes) -> str:
     return hashlib.blake2b(pcm, digest_size=16).hexdigest()
 
 
+def stuck() -> bool:
+    """Whether the background thread has been on one call too long."""
+    return any(age >= CAP_SEC for age, _ in executors.running_tagged("speech-background"))
+
+
 def check_free(tag: str | None = None) -> None:
     """Raise when the background thread has been on one call too long:
     :class:`SpeechTooSlow` if that call is for ``tag``, else
@@ -58,9 +63,14 @@ def check_free(tag: str | None = None) -> None:
 async def transcribe(pcm: bytes, make: Callable[[], Awaitable[str]]) -> str:
     """``await make()`` (a speech client's transcription of ``pcm``) as
     background work, for at most :data:`CAP_SEC` of decoding. Time spent
-    waiting for the background thread doesn't count."""
+    waiting for the background thread doesn't count.
+
+    :class:`SpeechTooSlow` means a decode of this piece was sent and waited
+    on for that long. While an earlier call is still stuck nothing is sent,
+    and that is :class:`SpeechBusyStuck` even for its own piece: a try that
+    never ran is not a try."""
     tag = _tag(pcm)
-    check_free(tag)
+    check_free()
     with executors.background_speech(tag):
         task = asyncio.ensure_future(make())  # the task carries the variable
     try:

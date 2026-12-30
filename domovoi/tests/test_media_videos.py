@@ -484,18 +484,31 @@ async def test_a_piece_speech_cannot_finish_is_tried_twice_then_left_out(house, 
 
 @requires_db
 @needs_ffmpeg
-async def test_a_video_waits_without_losing_a_try_while_speech_is_stuck(house, fakes) -> None:
+async def test_a_video_waits_without_losing_a_try_while_speech_is_stuck(house, fakes, monkeypatch) -> None:
     from domovoi import background_speech
 
-    async def busy(pcm: bytes) -> str:
-        raise background_speech.SpeechBusyStuck()
+    stuck = {"yes": True}
 
+    async def busy(pcm: bytes) -> str:
+        if stuck["yes"]:
+            raise background_speech.SpeechBusyStuck()
+        return "the words"
+
+    monkeypatch.setattr(background_speech, "stuck", lambda: stuck["yes"])
     videos.install(vision=fakes.vision, transcribe=busy, write=fakes.write)
     make_clip(house.root / "talk.mp4", COLORS[:2], scene_s=3.0)
     await _sync(house)
     r = _runner(now=lambda: NIGHT)
-    for _ in range(4):
-        assert await r.step() is False   # nothing done: the loop rests
+    assert await r.step()
     item = (await _items())["talk.mp4"]
     assert (item["state"], item["attempts"]) == ("pending", 0)
     assert (await _stage(item["id"], videos.TRANSCRIPT))["state"] == "pending"
+    # Its pictures were looked at; the summary waits for the words.
+    assert fakes.vision_calls and not fakes.written
+    # Left alone while speech is stuck (nothing to spin on), taken up after.
+    assert await r.step() is False
+    stuck["yes"] = False
+    assert await r.step()
+    assert (await _items())["talk.mp4"]["state"] == "done"
+    assert (await _stage(item["id"], videos.TRANSCRIPT))["state"] == "done"
+    assert fakes.written

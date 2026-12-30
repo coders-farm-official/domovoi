@@ -210,5 +210,7 @@ def failure_text(code: str) -> str:
     return FAILURES.get(code) or FAILURES[limits.CODE_FAILED]
 
 
+STT_PART_NOTE = ("Speech recognition couldn't finish part of the sound, so some of what was said "
+                 "is missing.")
 STT_OFF_NOTE = ("Speech recognition isn't working on this server, so I only looked at the pictures, "
                 "not what was said.")

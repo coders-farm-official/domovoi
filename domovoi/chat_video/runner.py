@@ -71,6 +71,13 @@ log = logging.getLogger(__name__)
 CANCEL_CHECK_SEC = 1.0
 #: How often the runner looks for a new job when it has none.
 IDLE_POLL_SEC = 2.0
+#: Speech recognition stuck on an earlier piece: how often a job looks
+#: again, and the longest it waits before it goes on without the rest of
+#: the sound (the restart that frees it comes after ten minutes).
+SPEECH_POLL_SEC = 5.0
+SPEECH_WAIT_SEC = 900.0
+#: How often one piece may run too long before it is left out.
+SPEECH_SLOW_TRIES = 2
 
 
 class Brains(Protocol):
@@ -536,15 +543,20 @@ class Runner(VoiceFirst):
             self._check_ai()
             t0 = time.monotonic()
             try:
-                said = await self.brains.transcribe(media.pcm_slice(pcm, a, b))
+                said = await self._hear(job, i, media.pcm_slice(pcm, a, b))
+            except background_speech.SpeechBusyStuck:
+                _add_note(job, context.STT_PART_NOTE)
+                break
             except Exception as e:  # noqa: BLE001
                 from domovoi.clients.whisper import SttUnavailableError
 
-                if isinstance(e, (SttUnavailableError, background_speech.SpeechTooSlow,
-                                  background_speech.SpeechBusyStuck)):
+                if isinstance(e, SttUnavailableError):
                     _add_note(job, context.STT_OFF_NOTE)
                     break
                 raise
+            if said is None:  # this piece ran too long twice
+                _add_note(job, context.STT_PART_NOTE)
+                continue
             job.note_time("stt_per_speech_s", time.monotonic() - t0, max(0.1, b - a))
             await _save_row(job, "chat_video_segments", i,
                             {"start_s": a, "end_s": b, "text": _clean_said(said)})
@@ -554,6 +566,27 @@ class Runner(VoiceFirst):
         await _save_progress(job)
         if (work / "audio.pcm").is_file():
             (work / "audio.pcm").unlink(missing_ok=True)
+
+    async def _hear(self, job: Job, i: int, sound: bytes) -> str | None:
+        """Piece ``i``'s words. While speech recognition is stuck on an
+        earlier piece the job waits (:class:`background_speech.SpeechBusyStuck`
+        after :data:`SPEECH_WAIT_SEC`). None for a piece that twice ran too
+        long; the count is saved with the job, so a restart keeps it."""
+        slow = job.progress.setdefault("slow", {})
+        since = time.monotonic()
+        while int(slow.get(str(i)) or 0) < SPEECH_SLOW_TRIES:
+            try:
+                return await self.brains.transcribe(sound)
+            except background_speech.SpeechTooSlow:
+                slow[str(i)] = int(slow.get(str(i)) or 0) + 1
+                await _save_progress(job)
+                since = time.monotonic()
+            except background_speech.SpeechBusyStuck:
+                if time.monotonic() - since >= SPEECH_WAIT_SEC:
+                    raise
+                await asyncio.sleep(SPEECH_POLL_SEC)
+                await self.wait_for_quiet(job)  # and a look at stop
+        return None
 
     async def _pass2(self, job: Job, work: Path) -> None:
         """Frames at scene changes, near-duplicates dropped, each described

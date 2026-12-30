@@ -67,19 +67,44 @@ async def test_a_decode_that_never_returns_is_given_up_and_not_sent_again(gate, 
     seen: list[str] = []
     with pytest.raises(background_speech.SpeechTooSlow):
         await background_speech.transcribe(b"a", _decode(gate, seen))
-    # The same piece again: still "too slow", and nothing new is sent.
-    with pytest.raises(background_speech.SpeechTooSlow):
+    # The same piece again, the first call still running: nothing is sent,
+    # so it isn't a second try.
+    with pytest.raises(background_speech.SpeechBusyStuck):
         await background_speech.transcribe(b"a", _decode(gate, seen))
+    assert background_speech.stuck()
     # Another piece: the engine is busy, which isn't that piece's fault.
     with pytest.raises(background_speech.SpeechBusyStuck):
         await background_speech.transcribe(b"b", _decode(gate, seen))
     assert len(seen) == 1
 
 
+async def test_a_chat_video_tries_a_slow_piece_twice(monkeypatch) -> None:
+    from domovoi.chat_video import runner as chat
+
+    answers: list[object] = [background_speech.SpeechTooSlow(), background_speech.SpeechBusyStuck(),
+                             background_speech.SpeechTooSlow()]
+
+    class Brains:
+        async def transcribe(self, pcm: bytes) -> str:
+            raise answers.pop(0)
+
+    async def nothing(*a, **k) -> None:
+        return None
+
+    monkeypatch.setattr(chat, "_save_progress", nothing)
+    monkeypatch.setattr(chat, "SPEECH_POLL_SEC", 0.0)
+    r = chat.Runner(brains=Brains())
+    monkeypatch.setattr(r, "wait_for_quiet", nothing)
+    job = type("Job", (), {"progress": {}})()
+    assert await r._hear(job, 3, b"sound") is None
+    assert job.progress["slow"] == {"3": 2} and not answers
+
+
 async def test_a_stuck_transcript_is_seen_by_health_and_the_restart_rule(gate, monkeypatch) -> None:
     monkeypatch.setattr(settings, "voice_speech_stuck_after_sec", 120.0)
     monkeypatch.setattr(settings, "voice_speech_restart_after_sec", 600.0)
     turn_watchdog.reset()
+    monkeypatch.setattr(executors, "_last_decode", None)
     seen: list[str] = []
     task = asyncio.ensure_future(background_speech.transcribe(b"a", _decode(gate, seen)))
     while not seen:
@@ -89,8 +114,14 @@ async def test_a_stuck_transcript_is_seen_by_health_and_the_restart_rule(gate, m
     assert (health["state"], health["stuck_workers"]) == ("stalled", 1)
     assert "background transcript" in (turn_watchdog.restart_reason(now=later) or "")
     assert turn_watchdog.restart_reason() is None      # not old yet
-    # A live decode finishing since then: the model still answers, no restart.
+    # Voice identification finishing says nothing about the speech model.
     await executors.run("speech", lambda: None)
+    assert turn_watchdog.restart_reason(now=later)
+    # A decode just before the look: the model still answers, no restart.
+    executors.note_decode(now=later - 10)
     assert turn_watchdog.restart_reason(now=later) is None
+    # One that finished just after the stuck call began doesn't count for good.
+    executors.note_decode(now=later - 650)
+    assert turn_watchdog.restart_reason(now=later)
     gate.set()
     await task

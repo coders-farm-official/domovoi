@@ -9,21 +9,23 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
-* **The house should stop freezing when the server's disk is slow.** <!-- manual: none (the server's own workings; nothing to set or press) -->
-  Starting a helper program (Docker for the music player or a plugin, the
-  graphics card reading a dashboard page asks for) used to stop everything the
-  server did until the disk answered. A house could stop answering long enough
-  to restart itself, with every satellite showing its can't-reach-the-house
-  light. Those programs now start off to the side. A disk that stalls still
-  makes things slow, but no longer through these.
-* **A video's transcript can no longer use up speech recognition.** <!-- manual: videos -->
-  What is said in your videos is written down on its own single lane, apart
-  from what your rooms use. A piece that is still not done after three minutes
-  is given up; after the second time, that video's words are left out and the
-  rest of it is still looked at. If speech recognition itself stays stuck on
-  such a piece for 10 minutes, Domovoi restarts itself, without waiting for a
-  room's request to fail first.
-
+* **Starting a helper program no longer freezes the house.** <!-- manual: none (the server's own workings; nothing to set or press) -->
+  Starting one (Docker for the music player or a plugin, reading the graphics
+  card for a dashboard page) used to stop everything the server did until the
+  disk answered. On a slow disk a house could stop answering long enough to
+  restart itself, with every satellite showing its can't-reach-the-house light.
+  Those programs now start off to the side. A disk that stalls still makes
+  things slow, and other work can still be caught by it.
+* **A video's transcript holds back voice requests less.** <!-- manual: videos -->
+  What is said in your videos is written down one short piece at a time, on a
+  lane of its own, so it can't fill up the lanes your rooms use. It is still the
+  same speech recognition, so a room can wait a moment behind a piece. A piece
+  not done after three minutes is given up on; if that happens to the same piece
+  again after a restart, it is left out (in a video attached to a chat, the
+  answer says part of the sound is missing). If speech recognition stays stuck
+  on such a piece for 10 minutes and nothing else has been recognised for 5,
+  Domovoi restarts itself (where it can restart itself, at most once an hour,
+  and not while the disk is stalled).
 * **Upgrade all satellites no longer leaves one out over a short drop.** <!-- manual: updates -->
   A satellite that wasn't connected at the moment its turn came was skipped at
   once, with "couldn't be reached" even while its room showed online. It is now

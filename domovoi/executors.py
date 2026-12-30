@@ -144,6 +144,21 @@ def background_speech(tag: str) -> Iterator[None]:
         _background.reset(token)
 
 
+# When (time.monotonic) the speech model last answered, here or on the
+# speech service. Voice identification and noise clean-up share the pool but
+# not the model, so ``last_finished`` can't say this.
+_last_decode: float | None = None
+
+
+def note_decode(*, now: float | None = None) -> None:
+    global _last_decode
+    _last_decode = time.monotonic() if now is None else now
+
+
+def last_decode() -> float | None:
+    return _last_decode
+
+
 def running_tagged(name: str, *, now: float | None = None) -> list[tuple[float, str]]:
     """``(age in seconds, tag)`` for each tagged call pool ``name`` is
     running."""

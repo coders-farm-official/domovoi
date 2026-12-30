@@ -1004,9 +1004,9 @@ to the server.
 Every video in your libraries, played in the browser or the app, resuming
 where you stopped. [Videos](#videos)
 
-Writing down what is said in your videos never takes the speech recognition
-your rooms use. If it can't finish a piece of a video's sound, it tries once
-more, then leaves the rest of that video's words out and carries on.
+What is said in your videos is written down by the same speech recognition
+your rooms use, one short piece at a time. A piece it can't finish is tried
+once more after Domovoi has restarted, and then left out.
 
 ### Radio *(plugin)*
 

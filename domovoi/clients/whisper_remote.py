@@ -61,7 +61,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 
-from domovoi import egress
+from domovoi import egress, executors
 from domovoi.clients.whisper import (
     FULL_WINDOW_SEC,
     SAMPLE_RATE,
@@ -274,7 +274,9 @@ class RemoteWhisperClient:
             doc = r.json()
         except ValueError as e:
             raise RemoteSttError("the answer isn't JSON") from e
-        return parse_reply(doc)
+        reply = parse_reply(doc)
+        executors.note_decode()
+        return reply
 
     def fits_short(self, pcm_bytes: bytes) -> bool:
         return (

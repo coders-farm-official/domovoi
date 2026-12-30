@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import asyncio.base_subprocess
 import asyncio.subprocess
+import concurrent.futures
 import functools
 import logging
 import subprocess
@@ -73,12 +74,17 @@ def _discard(popen: subprocess.Popen) -> None:
     threading.Thread(target=end, name="domovoi-spawn-discard", daemon=True).start()
 
 
-def _discard_when_started(started: "asyncio.Future[subprocess.Popen]") -> None:
-    def done(f: "asyncio.Future[subprocess.Popen]") -> None:
-        if not f.cancelled() and f.exception() is None:
+def _give_up(starting: "concurrent.futures.Future[subprocess.Popen]") -> None:
+    """Nobody waits for this start any more: a start still queued never
+    happens; one under way is ended as soon as it has started."""
+    if starting.cancel():
+        return
+
+    def done(f: "concurrent.futures.Future[subprocess.Popen]") -> None:
+        if f.exception() is None:
             _discard(f.result())
 
-    started.add_done_callback(done)
+    starting.add_done_callback(done)
 
 
 async def create_subprocess_exec(program: Any, *args: Any, stdin: Any = None, stdout: Any = None,
@@ -100,11 +106,14 @@ async def create_subprocess_exec(program: Any, *args: Any, stdin: Any = None, st
     loop = asyncio.get_running_loop()
     start = functools.partial(subprocess.Popen, [program, *args], stdin=stdin, stdout=stdout,
                               stderr=stderr, bufsize=0, **kwds)
-    started = loop.run_in_executor(executors.pool("spawn"), start)
+    starting = executors.pool("spawn").submit(start)
+    started = asyncio.wrap_future(starting)
+    # Its error is read even when nobody is left to wait for it.
+    started.add_done_callback(lambda f: f.cancelled() or f.exception())
     try:
         popen = await asyncio.wait_for(asyncio.shield(started), SPAWN_TIMEOUT_SEC)
     except (asyncio.CancelledError, asyncio.TimeoutError):
-        _discard_when_started(started)
+        _give_up(starting)
         raise
 
     protocol = asyncio.subprocess.SubprocessStreamProtocol(limit=limit, loop=loop)
