@@ -46,6 +46,9 @@ public final class AIEngineCore {
     let http: HTTPClient
     let base: String
     let port: Int
+    /// Asked before every POST (claim, report, heartbeat, outcome): nothing
+    /// goes to a listener that isn't known to be the VM's core.
+    var allowed: () -> Bool = { true }
 
     public init(http: HTTPClient, port: Int) {
         self.http = http
@@ -60,7 +63,7 @@ public final class AIEngineCore {
 
     /// The token, or nil: someone else took it, it is gone, or nothing answered.
     public func claim(_ id: String) -> String? {
-        guard let body = try? JSONSerialization.data(withJSONObject: ["request_id": id]),
+        guard allowed(), let body = try? JSONSerialization.data(withJSONObject: ["request_id": id]),
               let r = http.post(base + "/claim", json: body, headers: [:], timeout: 10), r.status == 200,
               let o = (try? JSONSerialization.jsonObject(with: r.body)) as? [String: Any],
               let token = o["claim"] as? String, !token.isEmpty else { return nil }
@@ -73,7 +76,7 @@ public final class AIEngineCore {
         if let phase { obj["phase"] = phase }
         if let outcome { obj["outcome"] = outcome }
         if let reason { obj["reason"] = reason }
-        guard let body = try? JSONSerialization.data(withJSONObject: obj) else { return false }
+        guard allowed(), let body = try? JSONSerialization.data(withJSONObject: obj) else { return false }
         return http.post(base + "/report", json: body, headers: [:], timeout: 10)?.status == 200
     }
 }
@@ -129,6 +132,7 @@ public final class AIEngineUpdater {
     let guardStore: AIEngineGuard
     /// The last line `logOnce` said.
     var lastNote: String?
+    let noteLock = NSLock()
     /// Whether a swap a restart cut off has been settled since this helper started.
     var reconciled = false
     /// Free bytes where the update goes (tests: their own).
@@ -149,6 +153,7 @@ public final class AIEngineUpdater {
         freeBytes = { (try? support.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage }
         let record = layout.installRecord
         loadRecord = { try? RecordStore.load(record) }
+        core.allowed = { [unowned self] in self.coreIsTheVMs() }
     }
 
     /// Whether a failed swap's back-off is still running. The service still
@@ -173,8 +178,11 @@ public final class AIEngineUpdater {
     /// Says a line unless it is the one said last: a poll every 30 seconds
     /// must not write the same sentence all day.
     func logOnce(_ line: String) {
-        guard lastNote != line else { return }
+        noteLock.lock()
+        let same = lastNote == line
         lastNote = line
+        noteLock.unlock()
+        guard !same else { return }
         log(line)
     }
 
@@ -299,8 +307,7 @@ public final class AIEngineUpdater {
     /// The claim, after looking once more at who listens on the core's port
     /// (it can change between the poll and now).
     func claimed(_ id: String) -> String? {
-        guard coreIsTheVMs() else { return nil }
-        return core.claim(id)
+        core.claim(id)    // gated inside, by the same look at the listener
     }
 
     /// Looks up an account's uid (tests: their own).

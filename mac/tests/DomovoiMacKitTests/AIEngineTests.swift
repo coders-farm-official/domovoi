@@ -1296,4 +1296,22 @@ extension InstallerTests {
         for n in keep { XCTAssertTrue(FileManager.default.fileExists(atPath: layout.cache.appendingPathComponent(n).path), n) }
         for n in go { XCTAssertFalse(FileManager.default.fileExists(atPath: layout.cache.appendingPathComponent(n).path), n) }
     }
+
+    func testNothingIsPostedToAListenerThatIsNotTheVMs() throws {
+        let (_, core) = try aiEngineHouse()
+        let u = settled(core)
+        u.trust = { _ in true }
+        aiListenerUIDs = [501]
+        XCTAssertNil(u.core.claim(Self.requestID))
+        XCTAssertFalse(u.core.report(Self.requestID, "tok-1", phase: "downloading"))
+        u.sendOutcome(Self.requestID, "tok-1", .failed("x"))
+        let beat = Heartbeat(core: u.core, id: Self.requestID, claim: "tok-1", every: 3600)
+        beat.set(AIEnginePhase.switching)
+        XCTAssertTrue(core.posts.isEmpty, "\(core.posts)")
+        aiListenerUIDs = [4242]
+        XCTAssertEqual(u.core.claim(Self.requestID), "tok-1")
+        XCTAssertTrue(u.core.report(Self.requestID, "tok-1", phase: "downloading"))
+        u.sendOutcome(Self.requestID, "tok-1", .ok)
+        XCTAssertEqual(core.result?["outcome"] as? String, "ok")
+    }
 }
