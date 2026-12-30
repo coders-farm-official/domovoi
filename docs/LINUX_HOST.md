@@ -1808,6 +1808,10 @@ stopped.
 `systemctl status domovoi.slice` shows what the house uses now;
 `cat /sys/fs/cgroup/domovoi.slice/memory.events` what the kernel has done.
 
+The same drop-ins set `IOAccounting=yes`, so the kernel counts each service's
+disk reads and writes (`io.stat`). The Health page's record of a stall reads
+them (`domovoi/disk_activity.py`); it limits nothing.
+
 ### The file-cache trim
 
 Linux keeps every file it read in memory (the page cache) until a program
@@ -2127,10 +2131,6 @@ it up.
 every boot whatever the answer says, and SearXNG fetches its own rule
 lists and server lists from the internet each time it starts, before
 anyone searches ([SECURITY_PRIVACY.md](SECURITY_PRIVACY.md#what-leaves-your-network--and-how-to-turn-each-thing-off)).
-
-The same drop-ins set `IOAccounting=yes`, so the kernel counts each service's
-disk reads and writes (`io.stat`). The Health page's record of a stall reads
-them (`domovoi/disk_activity.py`); it limits nothing.
 
 ---
 
