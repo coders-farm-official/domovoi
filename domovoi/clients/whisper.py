@@ -776,6 +776,7 @@ class FasterWhisperClient:
                     type(e).__name__, e,
                 )
             else:
+                executors.note_decode()
                 verdict = result.verdict
                 if verdict == "ok":
                     return result.text, SHORT_WINDOW_SEC
@@ -826,7 +827,9 @@ class FasterWhisperClient:
                 audio, beam_size=5, without_timestamps=True,
                 suppress_tokens=self._suppress_tokens(),
             )
-        return " ".join(seg.text.strip() for seg in segments).strip()
+        text = " ".join(seg.text.strip() for seg in segments).strip()
+        executors.note_decode()
+        return text
 
     def _suppress_tokens(self) -> list[int]:
         """The library's default suppression (``-1``: its non-speech

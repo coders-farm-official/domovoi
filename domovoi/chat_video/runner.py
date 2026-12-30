@@ -59,7 +59,7 @@ from sqlalchemy import text
 
 from domovoi import model_place
 from domovoi import llm_endpoint
-from domovoi import ai_features
+from domovoi import ai_features, background_speech
 from domovoi.chat_video import context, limits, media, plan
 from domovoi.config import settings
 from domovoi.db.session import session_scope
@@ -71,6 +71,13 @@ log = logging.getLogger(__name__)
 CANCEL_CHECK_SEC = 1.0
 #: How often the runner looks for a new job when it has none.
 IDLE_POLL_SEC = 2.0
+#: Speech recognition stuck on an earlier piece: how often a job looks
+#: again, and the longest it waits before it goes on without the rest of
+#: the sound (the restart that frees it comes after ten minutes).
+SPEECH_POLL_SEC = 5.0
+SPEECH_WAIT_SEC = 900.0
+#: How often one piece may run too long before it is left out.
+SPEECH_SLOW_TRIES = 2
 
 
 class Brains(Protocol):
@@ -92,7 +99,10 @@ class RealBrains:
     async def transcribe(self, pcm: bytes) -> str:
         from domovoi.clients.whisper import get_whisper_client
 
-        return (await get_whisper_client().transcribe(pcm)).strip()
+        client = get_whisper_client()
+        # Background work: its own thread and a time limit, so it can't use
+        # up the threads a voice request needs (domovoi/background_speech.py).
+        return (await background_speech.transcribe(pcm, lambda: client.transcribe(pcm))).strip()
 
     async def describe(self, jpeg: bytes) -> str:
         from domovoi.clients import ollama
@@ -531,9 +541,11 @@ class Runner(VoiceFirst):
             # Speech recognition isn't a language model, but with AI turned
             # off the whole job stops, as everything AI does.
             self._check_ai()
-            t0 = time.monotonic()
             try:
-                said = await self.brains.transcribe(media.pcm_slice(pcm, a, b))
+                heard = await self._hear(job, i, media.pcm_slice(pcm, a, b))
+            except background_speech.SpeechBusyStuck:
+                _add_note(job, context.STT_PART_NOTE)
+                break
             except Exception as e:  # noqa: BLE001
                 from domovoi.clients.whisper import SttUnavailableError
 
@@ -541,7 +553,11 @@ class Runner(VoiceFirst):
                     _add_note(job, context.STT_OFF_NOTE)
                     break
                 raise
-            job.note_time("stt_per_speech_s", time.monotonic() - t0, max(0.1, b - a))
+            if heard is None:  # this piece ran too long twice
+                _add_note(job, context.STT_PART_NOTE)
+                continue
+            said, took = heard
+            job.note_time("stt_per_speech_s", took, max(0.1, b - a))
             await _save_row(job, "chat_video_segments", i,
                             {"start_s": a, "end_s": b, "text": _clean_said(said)})
             job.progress["pieces_done"] = len(done) + 1
@@ -550,6 +566,30 @@ class Runner(VoiceFirst):
         await _save_progress(job)
         if (work / "audio.pcm").is_file():
             (work / "audio.pcm").unlink(missing_ok=True)
+
+    async def _hear(self, job: Job, i: int, sound: bytes) -> tuple[str, float] | None:
+        """Piece ``i``'s words and the seconds that call took (waiting for a
+        stuck one is not part of the job's speed). While speech recognition is stuck on an
+        earlier piece the job waits (:class:`background_speech.SpeechBusyStuck`
+        after :data:`SPEECH_WAIT_SEC`). None for a piece that twice ran too
+        long; the count is saved with the job, so a restart keeps it."""
+        slow = job.progress.setdefault("slow", {})
+        since = time.monotonic()
+        while int(slow.get(str(i)) or 0) < SPEECH_SLOW_TRIES:
+            try:
+                t0 = time.monotonic()
+                said = await self.brains.transcribe(sound)
+                return said, time.monotonic() - t0
+            except background_speech.SpeechTooSlow:
+                slow[str(i)] = int(slow.get(str(i)) or 0) + 1
+                await _save_progress(job)
+                since = time.monotonic()
+            except background_speech.SpeechBusyStuck:
+                if time.monotonic() - since >= SPEECH_WAIT_SEC:
+                    raise
+                await asyncio.sleep(SPEECH_POLL_SEC)
+                await self.wait_for_quiet(job)  # and a look at stop
+        return None
 
     async def _pass2(self, job: Job, work: Path) -> None:
         """Frames at scene changes, near-duplicates dropped, each described

@@ -39,8 +39,10 @@ stuck · restart Domovoi"). :func:`restart_reason` is the loop watchdog's
 question (domovoi/loop_watchdog.py): stuck for
 ``voice_speech_restart_after_sec`` (600 s) — every worker stuck, or one
 stuck with no speech call finishing since and a request timed out on it
-meanwhile (also what one wedged room in a quiet house looks like) — and
-only then does the core restart: the dashboard's graceful restart, else
+meanwhile (also what one wedged room in a quiet house looks like), or a
+background transcript stuck that long with nothing recognised lately
+(it holds the one speech model, so the next request would hang) — and only
+then does the core restart: the dashboard's graceful restart, else
 the exit for systemd to start it again, with every thread's stack in the
 retained log first. Not while a restart, an update or a plugin install is
 under way, and at most once an hour.
@@ -78,6 +80,9 @@ APOLOGY_TEXT = "Sorry, that took too long and I lost track of it. Please try aga
 RECENT_STALL_SEC = 900.0
 
 SPEECH_POOL = "speech"
+# Background transcripts' own thread (domovoi/background_speech.py). It
+# shares the speech model, so a call stuck there holds up live ones too.
+BACKGROUND_POOL = "speech-background"
 
 
 class TurnStalled(Exception):
@@ -185,7 +190,8 @@ def speech_health(*, now: float | None = None) -> dict[str, Any]:
     not a speech problem, so it never makes ``state`` slow)."""
     t = time.monotonic() if now is None else now
     threshold = max(1.0, float(settings.voice_speech_stuck_after_sec))
-    ages = executors.running_ages(SPEECH_POOL, now=t)
+    ages = sorted(executors.running_ages(SPEECH_POOL, now=t)
+                  + executors.running_ages(BACKGROUND_POOL, now=t), reverse=True)
     stuck = [a for a in ages if a >= threshold]
     last = _last_where(lambda st: st in SPEECH_STAGES)
     reply = _last_where(lambda st: st not in SPEECH_STAGES)
@@ -235,6 +241,15 @@ def restart_reason(*, now: float | None = None) -> str | None:
     if after <= 0:
         return None
     t = time.monotonic() if now is None else now
+    behind = [a for a in executors.running_ages(BACKGROUND_POOL, now=t) if a >= after]
+    if behind:
+        decoded = executors.last_decode()
+        # A decode answered lately (a room is being understood): no restart.
+        # "Lately", not "since it began": one queued ahead of the stuck call
+        # still finishes just after it starts.
+        if decoded is None or t - decoded >= after / 2:
+            return (f"speech recognition is stuck: a background transcript has been on one call for "
+                    f"{behind[0]:.0f} s and nothing has been recognised for a while")
     ages = executors.running_ages(SPEECH_POOL, now=t)
     stuck = [a for a in ages if a >= after]
     if not stuck:

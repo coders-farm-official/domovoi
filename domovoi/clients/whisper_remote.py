@@ -48,6 +48,7 @@ alternate inside it. Off (every other install), nothing of this runs.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import math
@@ -60,7 +61,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 
-from domovoi import egress
+from domovoi import egress, executors
 from domovoi.clients.whisper import (
     FULL_WINDOW_SEC,
     SAMPLE_RATE,
@@ -273,7 +274,9 @@ class RemoteWhisperClient:
             doc = r.json()
         except ValueError as e:
             raise RemoteSttError("the answer isn't JSON") from e
-        return parse_reply(doc)
+        reply = parse_reply(doc)
+        executors.note_decode()
+        return reply
 
     def fits_short(self, pcm_bytes: bytes) -> bool:
         return (
@@ -304,7 +307,8 @@ class RemoteWhisperClient:
         return text
 
     async def transcribe_wav_bytes(self, wav_bytes: bytes) -> str:
-        pcm = float32_to_pcm(wav_to_float32(wav_bytes))
+        # A WAV that isn't 16 kHz mono goes through ffmpeg: off the loop.
+        pcm = float32_to_pcm(await asyncio.to_thread(wav_to_float32, wav_bytes))
         text, _window = await self.transcribe_full_window(pcm)
         return text
 

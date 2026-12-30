@@ -72,6 +72,7 @@ from domovoi import llm_endpoint
 from domovoi import ai_features
 from domovoi.chat_video import context, media, plan
 from domovoi.db.session import session_scope
+from domovoi import background_speech
 from domovoi.media_understanding import budget
 from domovoi.media_understanding.runner import Item, Skip, StepContext, register
 
@@ -112,6 +113,11 @@ CODE_NO_TOOLS = "video-no-tools"
 CODE_NO_PICTURE = "video-no-picture"
 CODE_TOO_BIG = "video-too-big"
 CODE_STT_OFF = "stt-off"
+#: Speech recognition twice failed to finish the same short piece: the rest
+#: of this video's sound is left out (its pictures are still looked at).
+CODE_STT_SLOW = "stt-too-slow"
+#: How often one piece may run past background_speech.CAP_SEC.
+STT_SLOW_TRIES = 2
 CODE_VISION_MISSING = "vision-model-missing"
 CODE_FACES_OFF = "faces-off"
 #: The model server isn't on the home network: what was said in a video, and
@@ -529,6 +535,12 @@ class VideoTranscriptAnalyser:
         free = _Uncharged(ctx)
         allowed = max(TRANSCRIPT_BUDGET_MIN_S, end * TRANSCRIPT_BUDGET_PER_S)
         spent = float(p.get("work_s") or 0.0)
+        # Times the piece we stopped at ran too long (kept across restarts).
+        slow = int(p.get("slow_tries") or 0)
+        if slow >= STT_SLOW_TRIES:
+            raise Skip(CODE_STT_SLOW)
+        # Nothing is read while speech recognition is stuck.
+        background_speech.check_free()
         while a < end:
             if spent >= allowed:
                 # Its own time cap (security review 2026-11-23, L52).
@@ -556,12 +568,22 @@ class VideoTranscriptAnalyser:
                 piece = media.pcm_slice(pcm, s0, s1)
                 try:
                     said = await free.model_step(lambda piece=piece: transcribe(piece), needs_ai=False)
+                except background_speech.SpeechTooSlow:
+                    slow += 1
+                    await ctx.save({"chunk_from": a, "pieces_done": j, "next_idx": idx,
+                                    "work_s": round(spent, 2), "slow_tries": slow})
+                    log.warning("media understanding: speech recognition did not finish a piece of "
+                                "item %d's sound in time (%d of %d)", item.id, slow, STT_SLOW_TRIES)
+                    if slow >= STT_SLOW_TRIES:
+                        raise Skip(CODE_STT_SLOW) from None
+                    raise
                 except Exception as e:  # noqa: BLE001
                     from domovoi.clients.whisper import SttUnavailableError
 
                     if isinstance(e, SttUnavailableError):
                         raise Skip(CODE_STT_OFF) from None
                     raise
+                slow = 0  # the count is one piece's
                 words = clean_text(said, SEGMENT_MAX)
                 if words:
                     async with session_scope() as s:
@@ -700,6 +722,8 @@ class VideoSummaryAnalyser:
     """A summary of the whole video and a suggested title."""
 
     name = SUMMARY
+    #: Not run while the transcript waits: the summary would be without it.
+    needs_transcript = True
     kinds = frozenset({"video"})
     order = 40
     deepens = True

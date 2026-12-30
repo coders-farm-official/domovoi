@@ -2436,6 +2436,10 @@
     {
      "type": "p",
      "text": "Every video in your libraries, played in the browser or the app, resuming where you stopped. [Videos](route:videos)"
+    },
+    {
+     "type": "p",
+     "text": "What is said in your videos is written down by the same speech recognition your rooms use, one short piece at a time. A piece it can't finish is tried once more later, and then left out."
     }
    ]
   },

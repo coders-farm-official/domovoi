@@ -453,3 +453,62 @@ async def test_a_remote_vision_model_skips_the_photo(monkeypatch) -> None:
         with pytest.raises(Skip) as e:
             await fn(b"jpeg")
         assert e.value.code == P.CODE_VISION_NOT_LOCAL
+
+
+@requires_db
+@needs_ffmpeg
+async def test_a_piece_speech_cannot_finish_is_tried_twice_then_left_out(house, fakes) -> None:
+    from domovoi import background_speech
+
+    calls: list[int] = []
+
+    async def never(pcm: bytes) -> str:
+        calls.append(len(pcm))
+        raise background_speech.SpeechTooSlow()
+
+    videos.install(vision=fakes.vision, transcribe=never, write=fakes.write)
+    make_clip(house.root / "talk.mp4", COLORS[:3], scene_s=3.0)
+    await _sync(house)
+    r = _runner(now=lambda: NIGHT)
+    assert await r.step()
+    item = (await _items())["talk.mp4"]
+    assert (item["state"], (await _stage(item["id"], videos.TRANSCRIPT))["state"]) == ("pending", "pending")
+    assert await r.step()
+    st = await _stage(item["id"], videos.TRANSCRIPT)
+    assert (st["state"], st["error_code"]) == ("skipped", videos.CODE_STT_SLOW)
+    assert len(calls) == 2
+    # The rest of the video is still looked at, and the item is finished.
+    assert (await _items())["talk.mp4"]["state"] == "done"
+    assert fakes.vision_calls
+
+
+@requires_db
+@needs_ffmpeg
+async def test_a_video_waits_without_losing_a_try_while_speech_is_stuck(house, fakes, monkeypatch) -> None:
+    from domovoi import background_speech
+
+    stuck = {"yes": True}
+
+    async def busy(pcm: bytes) -> str:
+        if stuck["yes"]:
+            raise background_speech.SpeechBusyStuck()
+        return "the words"
+
+    monkeypatch.setattr(background_speech, "stuck", lambda: stuck["yes"])
+    videos.install(vision=fakes.vision, transcribe=busy, write=fakes.write)
+    make_clip(house.root / "talk.mp4", COLORS[:2], scene_s=3.0)
+    await _sync(house)
+    r = _runner(now=lambda: NIGHT)
+    assert await r.step()
+    item = (await _items())["talk.mp4"]
+    assert (item["state"], item["attempts"]) == ("pending", 0)
+    assert (await _stage(item["id"], videos.TRANSCRIPT))["state"] == "pending"
+    # Its pictures were looked at; the summary waits for the words.
+    assert fakes.vision_calls and not fakes.written
+    # Left alone while speech is stuck (nothing to spin on), taken up after.
+    assert await r.step() is False
+    stuck["yes"] = False
+    assert await r.step()
+    assert (await _items())["talk.mp4"]["state"] == "done"
+    assert (await _stage(item["id"], videos.TRANSCRIPT))["state"] == "done"
+    assert fakes.written
