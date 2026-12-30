@@ -4948,7 +4948,7 @@ set_up_ollama_button() {
   grep -q -- '--ollama-button' "$script" 2>/dev/null || return 0
   load_ollama_pin
   kept=$(ollama_kept_version)
-  if kit && [ -n "$kept" ] && [ "$kept" != "$OLLAMA_VERSION" ] && version_at_least "$OLLAMA_VERSION" "$kept" \
+  if kit && [ -n "$kept" ] && [ "$kept" != "$OLLAMA_VERSION" ] && version_at_least "$OLLAMA_VERSION" "${kept%%[+-]*}" \
       && kit_has "ollama/$OLLAMA_ASSET"; then
     rm -rf -- "${CACHE_DIR:?}"/.button.* 2>/dev/null || true
     install -d -m 0755 "$CACHE_DIR" 2>/dev/null || true
@@ -5091,8 +5091,13 @@ check_ollama() {
   local kept
   load_ollama_pin
   kept=$(ollama_kept_version)
+  # The stamp: the pin's, or for a kept one, none or one naming it.
+  if [ -n "$kept" ]; then
+    [ ! -f "$OLLAMA_STAMP" ] || [ "$(cut -d' ' -f1 "$OLLAMA_STAMP")" = "$kept" ] || return 1
+  else
+    [ "$(cat "$OLLAMA_STAMP" 2>/dev/null)" = "$OLLAMA_VERSION $OLLAMA_SHA256" ] || return 1
+  fi
   in_group ollama && [ -x "$OLLAMA_BIN" ] \
-    && { [ -n "$kept" ] || [ "$(cat "$OLLAMA_STAMP" 2>/dev/null)" = "$OLLAMA_VERSION $OLLAMA_SHA256" ]; } \
     && ollama_unit_text | cmp -s - "$UNIT_DIR/ollama.service" \
     && systemctl is-active --quiet ollama.service \
     && [ "$(ollama_served_version)" = "${kept:-$OLLAMA_VERSION}" ] \
