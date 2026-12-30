@@ -234,7 +234,7 @@ async def get_installed() -> dict[str, Any]:
     server's: names only, nothing loaded, no version.
 
     ``ai_engine`` (null with another model server): ``{ships, remote,
-    installs, phase, reason, on_hand}``, the Ollama release this Domovoi
+    installs, phase, reason, on_hand, host_side}``, the Ollama release this Domovoi
     checked, whether the configured one is on another computer, and where an
     update of it stands
     (``domovoi.ollama_engine``)."""

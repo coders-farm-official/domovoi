@@ -3824,7 +3824,7 @@ ollama_upgrade_grant() {
 # See the header. Downloads nothing and swaps nothing. A step only when
 # something was put in place (ok) or could not be (warn).
 reconcile_ollama_button() {
-  local t0 rc=0 why="" pin env tmp dest u
+  local t0 rc=0 why="" kit_why="" pin env tmp dest u
   if [ "$(id -u)" != 0 ] && [ -z "$TEST_ROOT" ]; then return 0; fi
   restore_cut_short_ollama
   OLLAMA_BUTTON_CHANGED=0
@@ -3869,16 +3869,17 @@ reconcile_ollama_button() {
     dest=$OLLAMA_UPGRADE_WORK/$PIN_VERSION-$PIN_ASSET.part
     tmp=$OFFLINE_STAGE/ollama/$PIN_ASSET
     if [ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$PIN_SHA" ]; then
-      why="the offline kit's Ollama did not match its checksum"
+      kit_why="the offline kit's Ollama did not match its checksum, so it was not kept"
     elif ! command -v flock >/dev/null 2>&1 || ! flock -n "$OLLAMA_UPGRADE_WORK/lock" true; then
-      why="Ollama is being updated right now, so the offline kit's file was not kept"
+      kit_why="Ollama is being updated right now, so the offline kit's file was not kept"
     elif flock -n "$OLLAMA_UPGRADE_WORK/lock" mv -f -- "$tmp" "$dest" && printf '%s %s\n' "$PIN_VERSION" "$PIN_SHA" >"$OLLAMA_UPGRADE_WORK/kit-ready"; then
       add_step ollama-kit ok "$t0" "Ollama $PIN_VERSION from the offline kit is ready: an admin can update the AI engine on the Models page"
     else
       rm -f -- "$dest"
-      why="the offline kit's Ollama could not be kept (is the disk full?)"
+      kit_why="the offline kit's Ollama could not be kept (is the disk full?)"
     fi
   fi
+  if [ -n "$kit_why" ]; then add_step ollama-kit warn "$t0" "$kit_why"; fi
   if [ -n "$why" ]; then
     add_step ollama-button warn "$t0" "$why; the AI engine can't be updated from the Models page yet"
   elif [ "$OLLAMA_BUTTON_CHANGED" = 1 ]; then
