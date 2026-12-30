@@ -691,7 +691,9 @@ class UpdateAll:
             if why is not None:
                 await self._finish(run, why)
                 return
-            await self._wait_connected([i["satellite_id"] for i in run["items"] if i["state"] == WAITING], run)
+            # Not those already away: they have their own wait, at the end.
+            await self._wait_connected([i["satellite_id"] for i in run["items"]
+                                        if i["state"] == WAITING and i.get("reason") != "offline"], run)
         await self._run(run)
 
     async def _after_update(self, pending: dict[str, Any]) -> None:
@@ -923,8 +925,15 @@ class UpdateAll:
             todo = [i for i in run["items"] if i["state"] == WAITING]
             deferred: list[dict[str, Any]] = []
             retrying = False
-            busy_until = absent_until = 0.0
+            busy_until = 0.0
+            absent_until: dict[str, float] = {}
             logged: set[tuple[str, str]] = set()
+
+            def waited_for(sid: str) -> bool:
+                """In the retry: each absent one gets its own bound, from
+                when the retry first finds it away."""
+                now = time.monotonic()
+                return now >= absent_until.setdefault(sid, now + self.offline_wait_sec)
 
             def skip_or_defer(item: dict[str, Any], why_not: str, skip: bool) -> None:
                 sid = item["satellite_id"]
@@ -949,11 +958,11 @@ class UpdateAll:
                     if not retrying:
                         retrying = True
                         busy_until = now + self.retry_wait_sec
-                        absent_until = now + self.offline_wait_sec
                     blocks = [(i, self._blocked(i)) for i in deferred]
-                    todo = ([i for i, b in blocks if b is None]
-                            or [i for i, b in blocks
-                                if now >= (absent_until if b == "offline" else busy_until)])
+                    given_up = [i for i, b in blocks
+                                if (waited_for(i["satellite_id"]) if b == "offline"
+                                    else b is not None and now >= busy_until)]
+                    todo = [i for i, b in blocks if b is None] or given_up
                     if not todo:
                         await asyncio.sleep(self.poll_sec)
                         continue
@@ -991,7 +1000,7 @@ class UpdateAll:
                     if outcome == "offline":    # gone before it could be asked
                         blocked = "offline"
                 if blocked == "offline":
-                    skip = retrying and time.monotonic() >= absent_until
+                    skip = retrying and waited_for(item["satellite_id"])
                     skip_or_defer(item, blocked, skip)
                     if retrying and not skip:
                         await asyncio.sleep(self.poll_sec)
@@ -1083,7 +1092,12 @@ class UpdateAll:
             item.update(state=SKIPPED, reason="no_code_sync")
             return None
         have = synced.get(sid)
-        if have and await asyncio.to_thread(self.is_newer, have, sha):
+        # As `plan()`: one that names no version is never offered, since the
+        # house can't tell whether its code is newer.
+        if not have:
+            item.update(state=SKIPPED, reason="no_version")
+            return None
+        if await asyncio.to_thread(self.is_newer, have, sha):
             item.update(state=SKIPPED, reason="newer")
             return None
         music = self._music_of(sid)
@@ -1105,6 +1119,13 @@ class UpdateAll:
             await self._upgrade(sid, expect=sha)
         except Exception as e:  # noqa: BLE001 — one satellite never ends the run
             status = e.status_code if isinstance(e, HTTPException) else None
+            # The send failed: the socket may be dead and not yet noticed.
+            # Give it a moment to go, and then it is waited for.
+            if status == 502:
+                give_up = time.monotonic() + self.settle_wait_sec
+                while (self._live(sid) is sess and time.monotonic() < give_up
+                       and not run.get("stopping")):
+                    await asyncio.sleep(self.poll_sec)
             if status == 423:
                 item.update(state=WAITING, reason=None)
                 return "frozen"
@@ -1119,7 +1140,7 @@ class UpdateAll:
                         return "again"
                     return why or "house_changed"
                 # It left between the look and the ask: waited for, not failed.
-                if status in (404, 502, 503) and self._live(sid) is None:
+                if status in (404, 502, 503) and self._live(sid) is not sess:
                     item.update(state=WAITING, reason="offline")
                     return "offline"
                 log.warning("update all: %s refused: %s", sid, getattr(e, "detail", e))

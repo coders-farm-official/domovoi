@@ -51,6 +51,8 @@ def test_a_close_drops_the_version_it_said() -> None:
         with client.websocket_connect("/v1/stream/porch") as ws:
             _hello(ws, "porch")
             assert state.satellite_synced_sha.get("porch") == "abc1234"
+            # The hello itself took the facts: what the race fix rests on.
+            assert state.satellite_fact_owners["porch"] is state.active_satellites["porch"]
         assert _until(lambda: "porch" not in state.satellite_synced_sha)
 
 
@@ -70,3 +72,25 @@ def test_an_old_close_keeps_a_reconnects_new_version() -> None:
         assert state.satellite_synced_sha.get("loft") == "def5678"
         state.satellite_synced_sha.pop("loft", None)
         state.satellite_fact_owners.pop("loft", None)
+
+
+async def test_a_hello_that_fails_before_registering_leaves_nothing(monkeypatch) -> None:
+    state = types.SimpleNamespace(satellite_synced_sha={}, active_satellites={}, active_sessions={})
+
+    async def accept():
+        return None
+
+    sess = object.__new__(StreamSession)
+    sess.ws = types.SimpleNamespace(app=types.SimpleNamespace(state=state), accept=accept)
+    sess.satellite_id = "shed"
+
+    async def hello_then_fail(self):
+        self._hold_device_facts()
+        state.satellite_synced_sha["shed"] = "abc1234"
+        raise RuntimeError("database away")
+
+    monkeypatch.setattr(StreamSession, "_await_hello", hello_then_fail)
+    with pytest.raises(RuntimeError):
+        await sess.run()
+    assert "shed" not in state.satellite_synced_sha
+    assert "shed" not in state.satellite_fact_owners

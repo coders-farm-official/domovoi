@@ -2691,7 +2691,14 @@ class StreamSession:
         # active_sessions. A socket that sends no hello within
         # `satellite_hello_timeout_sec`, sends anything else first, or
         # fails pairing is closed here with nothing created.
-        if not await self._await_hello():
+        try:
+            accepted = await self._await_hello()
+        except BaseException:
+            # Raised after the hello had cached its facts: the teardown
+            # below is never reached, and an older one left them to us.
+            self._abandon_device_facts()
+            raise
+        if not accepted:
             return
         # Spin up the per-room MPD daemon before sending `ready` so the
         # first music command after connect doesn't race a slow first-boot
@@ -2940,32 +2947,7 @@ class StreamSession:
             if were_active:
                 log.info("ws %s disconnected; evicted from active_sessions", self.satellite_id)
             if were_active and owns_facts:
-                # Drop the cached WiFi reading too — a Pi that's been gone
-                # for any length of time is not authoritative on its
-                # current rate. Skip when we were already overwritten by
-                # a newer session, which has its own (fresher) data.
-                self.ws.app.state.wifi_status.pop(self.satellite_id, None)
-                # Same for the cached output volume — a reconnecting Pi
-                # re-reports its real level via volume_status on connect.
-                self.ws.app.state.satellite_volume.pop(self.satellite_id, None)
-                # And the reported config — re-reported via config_status on
-                # connect (so the Settings tab shows "satellite offline"
-                # rather than stale values for a disconnected Pi).
-                self.ws.app.state.satellite_config.pop(self.satellite_id, None)
-                self.ws.app.state.satellite_full_duplex.pop(self.satellite_id, None)
-                # And the reported code version — re-reported in the hello
-                # frame on reconnect.
-                self.ws.app.state.satellite_synced_sha.pop(self.satellite_id, None)
-                # And the reported satellite type / mic state — re-reported in
-                # the hello frame on reconnect (the persistent copy lives in
-                # the `satellites` table for offline display).
-                self.ws.app.state.satellite_sat_type.pop(self.satellite_id, None)
-                self.ws.app.state.satellite_mic_enabled.pop(self.satellite_id, None)
-                # And the screen/kiosk state — re-reported via display_status
-                # on reconnect (video satellites only).
-                self.ws.app.state.satellite_display.pop(self.satellite_id, None)
-                # And the mic DSP state — re-reported via mic_dsp_state.
-                getattr(self.ws.app.state, "satellite_mic_dsp", {}).pop(self.satellite_id, None)
+                self._drop_device_caches()
             # Last, with the room already let go: the turn cancelled above
             # and the writes this session started get to finish
             # (bounded), so the loop can't end under a half-written one.
@@ -9162,6 +9144,31 @@ class StreamSession:
             return False
         owners.pop(self.satellite_id, None)
         return True
+
+    def _abandon_device_facts(self) -> None:
+        """This session ends before it was registered: if its hello cached
+        facts and nothing else is connected for the device, they go."""
+        owners = getattr(self.ws.app.state, "satellite_fact_owners", None) or {}
+        if owners.get(self.satellite_id) is not self:
+            return
+        owners.pop(self.satellite_id, None)
+        if self.satellite_id not in room_devices.registry(self.ws.app).satellites:
+            self._drop_device_caches()
+
+    def _drop_device_caches(self) -> None:
+        """Forget the live facts cached under this device's id: a device
+        that's been gone for any length of time is not authoritative on
+        them, and re-reports each when it connects (its Wi-Fi rate, output
+        volume, config, code version, type, mic, screen and mic DSP state;
+        the persistent copies live in the `satellites` table). The caller
+        makes sure a newer session isn't their owner."""
+        state = self.ws.app.state
+        for name in (
+            "wifi_status", "satellite_volume", "satellite_config",
+            "satellite_full_duplex", "satellite_synced_sha", "satellite_sat_type",
+            "satellite_mic_enabled", "satellite_display", "satellite_mic_dsp",
+        ):
+            (getattr(state, name, None) or {}).pop(self.satellite_id, None)
 
     def _note_link(self, what: str) -> None:
         """For the log of a running "upgrade all satellites"."""

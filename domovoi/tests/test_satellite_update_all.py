@@ -1441,6 +1441,7 @@ async def test_one_away_when_the_run_is_made_is_upgraded_if_it_returns() -> None
     (_Sat("attic"), "newer99", ("skipped", "newer")),
     (_Sat("attic"), NEW, ("done", "already")),
     (_Sat("attic", code_sync=False), None, ("skipped", "no_code_sync")),
+    (_Sat("attic"), None, ("skipped", "no_version")),
 ])
 async def test_one_that_returns_is_looked_at_before_it_is_asked(sat, version, result) -> None:
     house = _House("kitchen")
@@ -1479,6 +1480,56 @@ async def test_one_that_leaves_between_the_look_and_the_ask_is_waited_for() -> N
             left.append(_drop(house, sid))
             asyncio.get_running_loop().call_later(0.1, _return, house, left[0])
             raise HTTPException(status_code=404, detail="not connected")
+        return await house.upgrade(sid, expect)
+
+    m._upgrade = upgrade
+    await m.start()
+    run = await _finish(m)
+    assert house.asked == ["kitchen"]
+    assert _results(run) == {"kitchen": ("done", None)}
+
+
+async def test_one_that_drops_late_in_the_retry_gets_its_own_wait() -> None:
+    """The office is busy, then goes away once the attic's own wait is long
+    over: it is still waited for."""
+    house = _House("kitchen", "office")
+    house.add("attic", connected=False)
+    office = house.live["office"]
+    office.block = "in_call"
+    m = house.manager()
+    m.retry_wait_sec, m.offline_wait_sec = 5, 0.3
+
+    def drop() -> None:
+        _drop(house, "office")
+        office.block = None
+        asyncio.get_running_loop().call_later(0.1, _return, house, office)
+
+    await m.start()
+    await asyncio.sleep(0.6)
+    drop()
+    run = await _finish(m)
+    assert house.asked == ["kitchen", "office"]
+    assert _results(run)["office"] == ("done", None)
+    assert _results(run)["attic"] == ("skipped", "offline")
+
+
+async def test_a_send_on_a_dead_socket_waits_for_the_reconnect() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    m.settle_wait_sec, m.offline_wait_sec = 2, 2
+    failed: list = []
+
+    async def upgrade(sid, expect=None):
+        if not failed:
+            failed.append(1)
+            sat = house.live[sid]
+
+            def notice() -> None:
+                _drop(house, sid)
+                asyncio.get_running_loop().call_later(0.1, _return, house, _Sat(sat.satellite_id))
+
+            asyncio.get_running_loop().call_later(0.05, notice)
+            raise HTTPException(status_code=502, detail="couldn't reach the room device")
         return await house.upgrade(sid, expect)
 
     m._upgrade = upgrade

@@ -1421,6 +1421,7 @@ const satAllBusy = (reason) => SAT_ALL_BUSY[String(reason || '').slice(5)] || 'b
 const SAT_ALL_WHY = {
   offline: 'wasn’t connected when the house tried, so it was left as it is. It is offered again when it’s back.',
   no_code_sync: 'updates itself another way, so it was left as it is.',
+  no_version: 'didn’t say which software it runs, so it was left as it is. Try Upgrade on it under Satellites.',
   newer: 'already runs newer software than the house, so it was left as it is.',
   already: 'was already up to date.',
   rolled_back: 'went back to its old software by itself: the new one didn’t start. Its Logs tab says why.',
