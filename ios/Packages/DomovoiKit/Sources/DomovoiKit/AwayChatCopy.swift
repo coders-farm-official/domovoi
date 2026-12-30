@@ -381,7 +381,9 @@ public final class AwayChatCopy: @unchecked Sendable {
         }
         guard let snap = read(house: clean, binding: binding) else { return nil }
         let live = trimmed(snap)
-        guard live.open != nil || live.archived != nil else {
+        // A chat saved before any list (a thread opened first) is a copy too:
+        // only a snapshot with no list and no chat is empty.
+        guard live.open != nil || live.archived != nil || !live.chats.isEmpty else {
             discard(ifWipesIs: seen)
             return nil
         }
@@ -483,7 +485,9 @@ public final class AwayChatCopy: @unchecked Sendable {
             if archived { snap.archived = saved } else { snap.open = saved }
             // Both lists from one refresh (the second of the pair has landed):
             // the archived read, or an open read that finds the archived one fresh.
-            var fresh = archived
+            // (An archived read with no open list saved yet is not a pair: the
+            // open list may still hold chats the archived one doesn't.)
+            var fresh = archived && snap.open != nil
             if let o = snap.open, let a = snap.archived, abs(o.savedAt - a.savedAt) <= Self.pairWindowMs { fresh = true }
             Self.pruneOrphans(&snap, now: stamp, bothListsFresh: fresh)
             return true
