@@ -59,6 +59,8 @@ from typing import Any
 
 from sqlalchemy import text
 
+from domovoi.media_understanding.budget import TRANSCRIPT_GAP_TEXT
+
 #: Each part of the document is cut to this many characters (a tsvector
 #: holds at most 1 MB).
 DOC_PART_MAX = 100_000
@@ -92,7 +94,7 @@ FROM (SELECT string_agg(array_to_string(tags, ' '), ' ') AS tags,
              string_agg(caption, ' ') AS captions,
              string_agg(ocr_text, ' ') AS ocr
         FROM media_frames WHERE item_id = :i) f,
-     (SELECT string_agg(text, ' ' ORDER BY idx) AS words FROM media_segments WHERE item_id = :i) sg,
+     (SELECT string_agg(text, ' ' ORDER BY idx) AS words FROM media_segments WHERE item_id = :i AND text <> :gap) sg,
      (SELECT max(summary) AS summary FROM media_summaries WHERE item_id = :i) sm
 WHERE m.id = :i
 """
@@ -106,7 +108,7 @@ async def refresh_doc(s: Any, item_id: int) -> None:
         return
     rel, place = row
     await s.execute(text(REFRESH_SQL), {"i": item_id, "mx": DOC_PART_MAX, "names": name_words(rel),
-                                        "place": place_words(place)})
+                                        "place": place_words(place), "gap": TRANSCRIPT_GAP_TEXT})
 
 
 def place_words(place: str | None) -> str:

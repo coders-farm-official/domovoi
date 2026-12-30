@@ -67,9 +67,9 @@ async def test_a_decode_that_never_returns_is_given_up_and_not_sent_again(gate, 
     seen: list[str] = []
     with pytest.raises(background_speech.SpeechTooSlow):
         await background_speech.transcribe(b"a", _decode(gate, seen))
-    # The same piece again, the first call still running: nothing is sent,
-    # so it isn't a second try.
-    with pytest.raises(background_speech.SpeechBusyStuck):
+    # The same piece again (its waiter may have been cancelled by a voice
+    # turn before the cap): it is known to hang, and nothing is sent.
+    with pytest.raises(background_speech.SpeechTooSlow):
         await background_speech.transcribe(b"a", _decode(gate, seen))
     assert background_speech.stuck()
     # Another piece: the engine is busy, which isn't that piece's fault.
@@ -78,11 +78,10 @@ async def test_a_decode_that_never_returns_is_given_up_and_not_sent_again(gate, 
     assert len(seen) == 1
 
 
-async def test_a_chat_video_tries_a_slow_piece_twice(monkeypatch) -> None:
+async def test_a_chat_video_never_sends_a_hung_piece_again(monkeypatch) -> None:
     from domovoi.chat_video import runner as chat
 
-    answers: list[object] = [background_speech.SpeechTooSlow(), background_speech.SpeechBusyStuck(),
-                             background_speech.SpeechTooSlow()]
+    answers: list[object] = [background_speech.SpeechTooSlow()]
 
     class Brains:
         async def transcribe(self, pcm: bytes) -> str:
@@ -92,12 +91,13 @@ async def test_a_chat_video_tries_a_slow_piece_twice(monkeypatch) -> None:
         return None
 
     monkeypatch.setattr(chat, "_save_progress", nothing)
-    monkeypatch.setattr(chat, "SPEECH_POLL_SEC", 0.0)
     r = chat.Runner(brains=Brains())
     monkeypatch.setattr(r, "wait_for_quiet", nothing)
     job = type("Job", (), {"progress": {}})()
     assert await r._hear(job, 3, b"sound") is None
-    assert job.progress["slow"] == {"3": 2} and not answers
+    assert job.progress["left_out"] == [3] and not answers
+    # After a restart the job resumes with the same progress: not sent.
+    assert await r._hear(job, 3, b"sound") is None
 
 
 async def test_a_stuck_transcript_is_seen_by_health_and_the_restart_rule(gate, monkeypatch) -> None:

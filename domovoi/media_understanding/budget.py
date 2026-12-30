@@ -76,6 +76,9 @@ FRAME_SHARE = 0.7
 MAX_VIDEO_BUDGET_S = 3 * 3600.0
 #: Transcripts: the first two hours of a video (owner, Q11).
 TRANSCRIPT_MAX_S = 2 * 3600.0
+#: Stands in a video's transcript where a piece of its sound couldn't be
+#: written down. Shown with the words; not searched as if it were said.
+TRANSCRIPT_GAP_TEXT = "[some of what was said here is missing]"
 #: Before any benchmark: the slow side of the published estimates.
 UNMEASURED_S_PER_FRAME = {"cpu": 25.0, "gpu": 3.0}
 #: Videos with no frame pass yet: at this many or more, new ones get the

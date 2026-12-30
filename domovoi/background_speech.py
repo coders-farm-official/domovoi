@@ -10,7 +10,7 @@ server's one speech model decodes one piece at a time, so a decode that
 never returns also holds up every later one until Domovoi restarts
 (:func:`domovoi.turn_watchdog.restart_reason` sees it). What this module can
 do is stop waiting after :data:`CAP_SEC`, say which piece it was (so it is
-not sent again and again), and send nothing more while that call is still
+never sent again), and send nothing more while that call is still
 running. A piece of sound is at most ten seconds long
 (``chat_video/limits.py``), so a decode this old is not merely slow.
 """
@@ -65,12 +65,12 @@ async def transcribe(pcm: bytes, make: Callable[[], Awaitable[str]]) -> str:
     background work, for at most :data:`CAP_SEC` of decoding. Time spent
     waiting for the background thread doesn't count.
 
-    :class:`SpeechTooSlow` means a decode of this piece was sent and waited
-    on for that long. While an earlier call is still stuck nothing is sent,
-    and that is :class:`SpeechBusyStuck` even for its own piece: a try that
-    never ran is not a try."""
+    :class:`SpeechTooSlow` means a decode of this piece was sent and has run
+    that long (by this call, or by an earlier one whose waiter was cancelled):
+    the caller leaves the piece out and never sends it again. While another
+    piece's call is stuck nothing is sent (:class:`SpeechBusyStuck`)."""
     tag = _tag(pcm)
-    check_free()
+    check_free(tag)
     with executors.background_speech(tag):
         task = asyncio.ensure_future(make())  # the task carries the variable
     try:

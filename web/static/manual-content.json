@@ -2439,7 +2439,7 @@
     },
     {
      "type": "p",
-     "text": "What is said in your videos is written down by the same speech recognition your rooms use, one short piece at a time. A piece it can't finish is tried once more later, and then left out."
+     "text": "What is said in your videos is written down by the same speech recognition your rooms use, one short piece at a time. A piece it can't finish is left out, the words say something is missing there, and the rest is still written down."
     }
    ]
   },
@@ -5358,16 +5358,22 @@
      "ordered": false,
      "items": [
       {
-       "text": "slow white breathing: it can't reach the house. It comes back by itself once the house is up again, for example after a restart."
+       "text": "off: resting. A turning rainbow: music."
       },
       {
-       "text": "yellow breathing: thinking. Blue with a green dot: listening. Blue breathing: speaking. A turning rainbow: music."
+       "text": "blue with a green dot: listening. Yellow breathing: thinking. Blue breathing: speaking. Dim blue for a moment: another satellite in the room took your request."
       },
       {
-       "text": "violet breathing: waiting for an admin to approve it. Teal breathing: the server at its address isn't the one it was set up for."
+       "text": "slow white breathing: it can't reach the house. It comes back by itself once the house is up again, for example after a restart. Steady white: recording a clip while you train a wake word."
       },
       {
-       "text": "solid red: a call or drop-in, or something that needs you (below). Breathing red: it couldn't join the Wi-Fi. Amber: being set up. Breathing magenta: a support session is open."
+       "text": "solid red: an error, a call or drop-in, or something that needs you (below). Breathing red: it couldn't join the Wi-Fi."
+      },
+      {
+       "text": "teal breathing: the server at its address isn't the one it was set up for. Violet breathing: waiting for an admin to approve it. Magenta: a support session is open."
+      },
+      {
+       "text": "while it is being set up: amber breathing while it starts, joins the Wi-Fi or finishes; blue breathing when it is ready for your phone, solid blue once your phone is connected; solid green when it has found the house."
       }
      ]
     },
