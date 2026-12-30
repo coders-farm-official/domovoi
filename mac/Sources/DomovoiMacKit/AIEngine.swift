@@ -134,6 +134,8 @@ public final class AIEngineUpdater {
     let guardStore: AIEngineGuard
     /// The last line `logOnce` said.
     var lastNote: String?
+    /// The outcome whose rejection is already in the log.
+    var loggedRejected: String?
     let noteLock = NSLock()
     /// Whether a swap a restart cut off has been settled since this helper started.
     var reconciled = false
@@ -341,7 +343,13 @@ public final class AIEngineUpdater {
             return false
         }
         let port = core.port
-        guard let r = try? runner.run(Command("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpun"], timeout: 20)), r.ok else {
+        let ran = try? runner.run(Command("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpun"], timeout: 20))
+        // lsof exits 1 with nothing to say when nothing listens (the VM is off or the core is down).
+        if let ran, ran.status == 1, !ran.timedOut, ran.stdout.isEmpty, ran.stderr.isEmpty {
+            logOnce("ai engine: nothing listens on the core's port; not acting")
+            return false
+        }
+        guard let r = ran, r.ok else {
             logOnce("ai engine: couldn't see who listens on the core's port; not acting")
             return false
         }
@@ -461,7 +469,9 @@ public final class AIEngineUpdater {
     func setPending(_ id: String, _ claim: String, _ outcome: AIEngineOutcome) {
         var p = AIEnginePending(id: id, claim: claim, ok: true, reason: nil, at: sleeper.now())
         if case .failed(let why) = outcome { p.ok = false; p.reason = why }
-        _ = guardStore.modify { $0.pending = p; $0.active = nil }
+        // One step: the outcome is written down as the journal is cleared, so a
+        // kill between them can't turn what happened into "nothing changed".
+        _ = guardStore.modify { $0.pending = p; $0.active = nil; $0.swap = nil }
     }
 
     func clearPending(_ id: String) {
@@ -482,7 +492,10 @@ public final class AIEngineUpdater {
         case .ok: sent = core.report(p.id, p.claim, outcome: "ok")
         case .failed(let why): sent = core.report(p.id, p.claim, outcome: "failed", reason: why)
         }
-        if sent { clearPending(p.id) }
+        if sent { clearPending(p.id) } else if loggedRejected != p.id {
+            loggedRejected = p.id
+            log("ai engine: the core hasn't taken the outcome of request \(p.id); trying again at each poll for up to 40 minutes")
+        }
     }
 
     /// One plain sentence, 200 characters at most (what the core keeps).
@@ -597,8 +610,9 @@ public final class AIEngineUpdater {
         } catch {
             try? FileManager.default.removeItem(at: layout.ollamaRoot.appendingPathComponent(".unpack"))
             discardNew()
-            clearSwap()
-            throw AIEngineRefusal(Self.plain("The AI engine couldn't be unpacked: \(error)"))
+            let said = Self.plain("The AI engine couldn't be unpacked: \(error)")
+            setPending(beat.id, beat.claim, .failed(said))
+            throw AIEngineRefusal(said)
         }
 
         // 5. The switch: the job again, for the new program; the old plist kept for the way back.
@@ -606,7 +620,7 @@ public final class AIEngineUpdater {
         swap.step = AIEngineSwap.switching
         guard saveSwap(swap) else {
             discardNew()
-            clearSwap()
+            setPending(beat.id, beat.claim, .failed(Self.notesFailed))
             throw AIEngineRefusal(Self.notesFailed)
         }
         var why: String?
@@ -639,13 +653,16 @@ public final class AIEngineUpdater {
         if let why {
             log("ai engine: \(why); putting the old one back")
             let result = putBack(swap, role: role, port: port, jobs: jobs, store: store)
-            clearSwap()
-            throw AIEngineRefusal(Self.plain(result.sentence(why)))
+            let said = Self.plain(result.sentence(why))
+            setPending(beat.id, beat.claim, .failed(said))
+            throw AIEngineRefusal(said)
         }
 
         // Done: the old folder goes.
         removeOldFolder(oldDir, keeping: newDir, store: store)
-        clearSwap()
+        // The outcome first (it clears the journal in the same step), then the
+        // side file, which a kill can leave for the next repair.
+        setPending(beat.id, beat.claim, .ok)
         writeSide(rec, pins: pins)
     }
 
@@ -786,10 +803,6 @@ public final class AIEngineUpdater {
         guardStore.modify { $0.swap = swap }
     }
 
-    func clearSwap() {
-        _ = guardStore.modify { $0.swap = nil }
-    }
-
     /// At the helper's start: what a restart or a power cut left, settled
     /// under the busy lock. A claim with no swap step (the helper was killed
     /// during the download or a wait) only has to be told "cut off, nothing
@@ -829,7 +842,6 @@ public final class AIEngineUpdater {
         let newDir = URL(fileURLWithPath: swap.newFolder)
         guard isOurs(newDir) else {
             log("ai engine: the journal names a folder that isn't Domovoi's own AI engine folder; ignoring it")
-            clearSwap()
             setPending(swap.id, swap.claim, .failed("The update was cut off, and what Domovoi had written down about it couldn't be trusted, so nothing was changed. Choose Repair in the Domovoi app."))
             return
         }
@@ -880,7 +892,6 @@ public final class AIEngineUpdater {
             dropNew(nil)
             said = .failed("The update was cut off, and Domovoi isn't set up here any more.")
         }
-        clearSwap()
         // Told to the core later, outside the lock (`flushPending`).
         setPending(swap.id, swap.claim, said)
     }

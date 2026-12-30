@@ -33,7 +33,7 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   hit its limit of 6 tries a day, pressing Update gets an answer at once, with
   when you can try again; nothing retries by itself. While Domovoi itself is
   updating or restarting the request simply waits, and can run out after 10
-  minutes (the card then says the helper didn't answer: press it again). A swap cut off by a restart is finished or undone when the Mac's helper
+  minutes (the card then says the Mac's helper didn't answer and to restart the Mac or choose Repair in the Domovoi app there, then try again). A swap cut off by a restart is finished or undone when the Mac's helper
   starts, and Repair keeps a working AI engine if the new one can't be downloaded.
   About & updates shows the version in use.
 * **Installing a model by name now shows how it's going.** <!-- manual: models -->
