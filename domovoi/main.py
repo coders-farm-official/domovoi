@@ -5014,7 +5014,7 @@ async def mac_update_result(body: _TrayResultBody, request: Request) -> JSONResp
 
 
 # The AI engine's update on a Mac (domovoi/ai_engine_host.py; docs/LINUX_HOST.md,
-# "The AI engine on a Mac host"): the app on the Mac polls, claims and reports
+# "The AI engine on a Mac host"): the Mac's background helper polls, claims and reports
 # here, loopback only, like its update routes.
 
 
@@ -5038,7 +5038,7 @@ async def mac_ai_engine_state(request: Request) -> JSONResponse:
 
 @app.post("/v1/mac/ai-engine/claim")
 async def mac_ai_engine_claim(body: _TrayClaimBody, request: Request) -> JSONResponse:
-    """The first Mac app to ask takes the request: ``{ok, claim}``; else 409."""
+    """The first Mac helper to ask takes the request: ``{ok, claim}``; else 409."""
     if not local_peer.from_this_pc(request):
         return JSONResponse(_NOT_LOCAL_MAC, status_code=403, headers={"Cache-Control": "no-store"})
     from domovoi import ai_engine_host

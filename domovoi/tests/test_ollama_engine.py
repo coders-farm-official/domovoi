@@ -190,7 +190,7 @@ def test_the_words(tmp_path):
     def engine(installs, **kw):
         return {"ollama_version": version, "ai_engine": {"ships": "0.40.26", "installs": installs, **kw}}
 
-    cases = [engine("ready"), engine("ready", on_hand=True), engine("installing", phase="waiting"),
+    cases = [engine("ready"), engine("ready", on_hand=True), engine("installing", phase="waiting"), engine("installing", phase="waiting", host_side=True),
              engine("failed", reason="It did not answer."), engine("needs-internet"), engine("not-ready"),
              engine(None), {"kind": "openai", "ai_engine": None}, {"ollama_version": version}]
     js = tmp_path / "words.js"
@@ -198,10 +198,11 @@ def test_the_words(tmp_path):
                   encoding="utf-8")
     proc = subprocess.run([node, str(js)], capture_output=True, text=True, encoding="utf-8", timeout=120)
     assert proc.returncode == 0, proc.stderr
-    ready, kit, waiting, failed, never, not_ready, current, other, older_web = json.loads(proc.stdout)
+    ready, kit, waiting, waiting_mac, failed, never, not_ready, current, other, older_web = json.loads(proc.stdout)
     assert ready["button"] == "Update" and "About 2 GB" in ready["note"]
     assert "offline kit" in kit["note"] and "2 GB" not in kit["note"]
     assert waiting["busy"] and waiting["button"] is None and "Waiting for a reply" in waiting["note"]
+    assert "then it switches" in waiting["note"] and "stops" in waiting_mac["note"] and "then it switches" not in waiting_mac["note"]
     assert failed["button"] == "Try again" and "It did not answer." in failed["note"]
     assert never["button"] is None and "internet access is turned off" in never["note"]
     assert not_ready["button"] is None and "can’t be updated from this page" in not_ready["note"]

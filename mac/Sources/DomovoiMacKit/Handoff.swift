@@ -103,9 +103,15 @@ public final class BusyLock {
 
     /// What the holder of the lock says it is doing, from its status file.
     public static func holder(status url: URL) -> String? {
-        guard let d = try? Data(contentsOf: url), d.count < 4096,
-              let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
-        return obj["what"] as? String
+        func read() -> String? {
+            guard let d = try? Data(contentsOf: url), d.count < 4096,
+                  let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+            return obj["what"] as? String
+        }
+        // A holder writes its status just after it takes the lock: look once more.
+        if let w = read() { return w }
+        usleep(150_000)
+        return read()
     }
 
     /// The lock, but a swap of the AI engine that holds it is waited for
@@ -113,11 +119,14 @@ public final class BusyLock {
     /// and an update or a repair that failed on it would go on to restart
     /// the very jobs the swap is in the middle of. Any other holder fails at
     /// once, as before.
-    public static func waiting(_ url: URL, what: String, upTo: Double = 600, sleeper: Sleeper = RealSleeper()) throws -> BusyLock {
+    public static func waiting(_ url: URL, what: String, upTo: Double = 600, sleeper: Sleeper = RealSleeper(),
+                               say: (String) -> Void = { _ in }) throws -> BusyLock {
         let start = sleeper.now()
+        var said = false
         while true {
             do { return try BusyLock(url, what: what) } catch {
                 guard holder(status: statusURL(for: url)) == aiEngineWhat, sleeper.now().timeIntervalSince(start) < upTo else { throw error }
+                if !said { said = true; say("Waiting for the AI engine update to finish...") }
                 sleeper.sleep(5)
             }
         }

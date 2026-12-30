@@ -55,6 +55,16 @@ def test_a_failed_switch_is_said_even_when_ollama_is_down(mac):
     assert (state["installs"], state["reason"]) == ("failed", "The new AI engine did not start.")
 
 
+def test_a_failed_switch_with_ollama_down_is_no_button_under_never(mac):
+    ai_engine_host.new_request()
+    rid = ai_engine_host.pending_request()["id"]
+    token = ai_engine_host.claim(rid)
+    assert ai_engine_host.report(rid, token, outcome="failed", reason="The new AI engine did not start.")
+    with egress.override_policy("never"):
+        state = ollama_engine.describe(None)
+    assert (state["installs"], state["reason"]) == ("needs-internet", "The new AI engine did not start.")
+
+
 @pytest.mark.parametrize("claimed, after", [(False, ai_engine_host.UNCLAIMED_SEC),
                                             (True, ai_engine_host.SILENT_SEC)])
 def test_a_request_nobody_finishes_fails(mac, monkeypatch, claimed, after):

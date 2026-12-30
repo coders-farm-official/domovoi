@@ -6161,7 +6161,9 @@ Object.assign(window, {
 const AI_ENGINE_PHASES = {
   downloading: (v, mac) => `Getting Ollama ${v} (about ${mac ? '200 MB' : '2 GB'})… The one in use keeps answering.`,
   unpacking: () => 'Checking and unpacking the new version…',
-  waiting: () => 'Waiting for a reply or a model download to finish (at most 10 minutes). If one is still going then, the update stops and you can try again.',
+  waiting: (v, mac) => (mac
+    ? 'Waiting for a reply or a model download to finish (at most 10 minutes). If one is still going then, the update stops and you can try again.'
+    : 'Waiting for a reply or a model download to finish (at most 10 minutes), then it switches.'),
   'waiting-update': () => 'Waiting for Domovoi’s own update to finish, then it switches.',
   switching: () => 'Switching over. Voice answers pause for about a minute.',
   'waiting-host': () => 'Waiting for the Mac’s own background helper to pick it up. It looks every 30 seconds and asks for no password.',

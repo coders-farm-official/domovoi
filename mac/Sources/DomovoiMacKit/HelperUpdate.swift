@@ -187,7 +187,7 @@ public final class HelperUpdate {
         // for it. Without the lock nothing was changed, so no job is
         // restored either: restoring would restart the swap's own jobs.
         let lock: BusyLock
-        do { lock = try BusyLock.waiting(layout.busyLock, what: "update", sleeper: sleeper) } catch {
+        do { lock = try BusyLock.waiting(layout.busyLock, what: "update", sleeper: sleeper, say: { [weak self] in self?.log($0) }) } catch {
             return MacRunResult(ok: false, outcome: MacOutcome.repairFailed, error: "the package didn't install: \(error)", linux: linux)
         }
         let installed: CommandResult

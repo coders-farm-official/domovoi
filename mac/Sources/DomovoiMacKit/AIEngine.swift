@@ -152,7 +152,7 @@ public final class AIEngineUpdater {
         core = AIEngineCore(http: http, port: corePort)
         guardStore = AIEngineGuard(url: layout.aiEngineState, fileOps: fileOps)
         let support = layout.appSupport
-        freeBytes = { (try? support.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage }
+        freeBytes = { Self.freeSpace(at: support) }
         let record = layout.installRecord
         loadRecord = { try? RecordStore.load(record) }
         core.allowed = { [unowned self] in self.coreIsTheVMs() }
@@ -194,9 +194,9 @@ public final class AIEngineUpdater {
     ///
     /// While the VM is down, or running with the core down, the core's
     /// loopback port is free for any local user to bind and answer on. So
-    /// nothing is read from it unless the VM runs and every listener on the
-    /// port belongs to the role account (`coreIsTheVMs`, again right before a
-    /// claim). That doesn't prove the answer is the core's (a process of the
+    /// nothing is read from it, claimed or sent to it unless every listener
+    /// the helper's connection could reach on the port belongs to the role
+    /// account (`coreIsTheVMs`, which every request to the core asks). That doesn't prove the answer is the core's (a process of the
     /// role account could still speak there), but a local user can't. A
     /// request can't choose what is installed in any case, and must not make
     /// the helper download, restart and roll back for ever, so before
@@ -214,10 +214,12 @@ public final class AIEngineUpdater {
             guard reconcile() else { return nil }
             reconciled = true
         }
-        // Nothing is read from the core, let alone acted on, unless the VM
-        // runs and what listens on the core's port is the role account's
-        // (Lima's host agent, which forwards the port, runs as it).
-        guard vmRunning(), coreIsTheVMs() else { return nil }
+        // Nothing is read from the core, let alone acted on, unless what
+        // listens on its port is the role account's (Lima's host agent, which
+        // forwards the port, runs as it). Then an outcome the core hasn't
+        // heard yet is told, outside any lock.
+        guard coreIsTheVMs() else { return nil }
+        flushPending()
         guard let state = core.state(), let request = state.request, !state.busy else { return nil }
         var g = guardStore.load()
         let now = sleeper.now()
@@ -242,18 +244,18 @@ public final class AIEngineUpdater {
                 log("ai engine: already \(have), the package's is \(want); told the core it is done")
                 g.handled = Array((g.handled + [request.id]).suffix(20))
                 _ = guardStore.save(g)
-                sendOutcome(request.id, token, .ok)
+                deliver(request.id, token, .ok)
                 return .ok
             }
         }
         if let until = g.backoffUntil, now < until {
             return refuse(request, g, note: "ai engine: backing off after a failed update until \(HostFiles.iso(until))",
-                          "Domovoi will try again in about \(Self.inWords(until.timeIntervalSince(now))). The last try failed: \(g.lastFailure ?? "it didn't finish").")
+                          "You can try again in about \(Self.inWords(until.timeIntervalSince(now))). The last try failed: \(g.lastFailure ?? "it didn't finish").")
         }
         g.swaps = g.swaps.filter { now.timeIntervalSince($0) < 86400 }
         if g.swaps.count >= Self.swapsPerDay, let first = g.swaps.min() {
             return refuse(request, g, note: "ai engine: \(Self.swapsPerDay) updates were tried in the last day; not another",
-                          "\(Self.swapsPerDay) updates were tried in the last day, so Domovoi waits: it can try again in about \(Self.inWords(first.addingTimeInterval(86400).timeIntervalSince(now))).")
+                          "\(Self.swapsPerDay) updates were tried in the last day, so Domovoi waits: you can try again in about \(Self.inWords(first.addingTimeInterval(86400).timeIntervalSince(now))).")
         }
         guard let token = claimed(request.id) else {
             logOnce("ai engine: request \(request.id) was taken or is gone")
@@ -262,12 +264,13 @@ public final class AIEngineUpdater {
         log("ai engine: claimed request \(request.id)")
         g.handled = Array((g.handled + [request.id]).suffix(20))
         g.swaps.append(now)
+        g.active = AIEngineClaim(id: request.id, claim: token, at: now)
         // Fail closed: if what it is about to do can't be written down
         // (the disk is full), it isn't done.
         guard guardStore.save(g) else {
             let why = Self.plain("Domovoi couldn't write its own notes on this Mac's disk (it may be full), so it didn't change the AI engine.")
             log("ai engine: not updated: \(why)")
-            sendOutcome(request.id, token, .failed(why))
+            deliver(request.id, token, .failed(why))
             return .failed(why)
         }
         let outcome = perform(request.id, claim: token)
@@ -302,7 +305,7 @@ public final class AIEngineUpdater {
         _ = guardStore.save(g)
         let text = Self.plain(why)
         logOnce(note)
-        sendOutcome(request.id, token, .failed(text))
+        deliver(request.id, token, .failed(text))
         return .failed(text)
     }
 
@@ -315,16 +318,20 @@ public final class AIEngineUpdater {
     /// Looks up an account's uid (tests: their own).
     nonisolated(unsafe) public static var lookupUID: (String) -> uid_t? = { getpwnam($0)?.pointee.pw_uid }
 
-    /// Whether what listens on the core's loopback port is Domovoi's VM's.
-    /// Lima's port forward is dynamic: while the VM runs but the core is
-    /// down (a restart, an update, a crash) the port is free, and any local
-    /// user could bind it and answer as the core. The forward is made by
-    /// Lima's host agent, which runs as the role account (the VM job's
-    /// UserName), so every listener must be that account's, and there must
-    /// be one. lsof (root, fixed arguments) failing, no listener, or any
-    /// other uid: not the core, nothing is read or claimed. (A process of
-    /// the role account itself is trusted as the role account's own: that
-    /// account is Domovoi's.)
+    /// Whether what listens where the helper connects (127.0.0.1, or a
+    /// wildcard, which also takes 127.0.0.1 traffic) on the core's port is
+    /// Domovoi's VM's. Lima's port forward is dynamic: while the core is down
+    /// (a restart, an update, a crash, or the VM down) the port is free, and
+    /// any local user could bind it and answer as the core. The forward is
+    /// made by Lima's host agent, which runs as the role account (the VM
+    /// job's UserName), so every such listener must be that account's, and
+    /// there must be one (a role-owned listener also means the host agent
+    /// runs, so the VM does: no separate `limactl` call). lsof (root, fixed
+    /// arguments) failing, no listener, or any other uid among those that
+    /// matter: not the core, nothing is read, claimed or sent. A listener
+    /// only on `[::1]` or a LAN address can't take our connection, so it
+    /// doesn't count either way. (A process of the role account itself is
+    /// trusted as Domovoi's own.)
     func coreIsTheVMs() -> Bool {
         guard layout.mode == .system else { return true }
         guard let role = loadRecord()?.roleAccount, !role.isEmpty, let want = Self.lookupUID(role) else {
@@ -332,13 +339,31 @@ public final class AIEngineUpdater {
             return false
         }
         let port = core.port
-        guard let r = try? runner.run(Command("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpu"], timeout: 20)), r.ok else {
+        guard let r = try? runner.run(Command("/usr/sbin/lsof", ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fpun"], timeout: 20)), r.ok else {
             logOnce("ai engine: couldn't see who listens on the core's port; not acting")
             return false
         }
-        var uids: [String] = []
-        for line in r.stdout.split(separator: "\n") where line.hasPrefix("u") { uids.append(String(line.dropFirst())) }
-        guard !uids.isEmpty, uids.allSatisfy({ UInt32($0) == want }) else {
+        var uid: String?
+        var judged: [String] = []
+        for line in r.stdout.split(separator: "\n") {
+            guard let tag = line.first else { continue }
+            let value = String(line.dropFirst())
+            switch tag {
+            case "p": uid = nil
+            case "u": uid = value
+            case "n":
+                // "127.0.0.1:6370", "*:6370", "[::]:6370", "[::1]:6370", "192.168.1.20:6370"
+                guard let colon = value.lastIndex(of: ":") else { continue }
+                let address = String(value[value.startIndex..<colon])
+                if ["127.0.0.1", "*", "[::]", "::"].contains(address) { judged.append(uid ?? "?") }
+            default: break
+            }
+        }
+        guard !judged.isEmpty else {
+            logOnce("ai engine: nothing listens for the core on this Mac's loopback; not acting")
+            return false
+        }
+        guard judged.allSatisfy({ UInt32($0) == want }) else {
             logOnce("ai engine: what answers on the core's port isn't run by Domovoi's VM account; not acting")
             return false
         }
@@ -351,16 +376,6 @@ public final class AIEngineUpdater {
         if minutes < 90 { return minutes == 1 ? "1 minute" : "\(minutes) minutes" }
         let hours = Int((Double(minutes) / 60).rounded(.up))
         return "\(hours) hours"
-    }
-
-    /// Whether the VM that holds Domovoi's core is running (limactl, as the
-    /// role account). Always true outside the system install, where the
-    /// swap refuses for its own reason.
-    func vmRunning() -> Bool {
-        guard layout.mode == .system else { return true }
-        guard let rec = loadRecord() else { return false }
-        let lima = Lima(limactl: layout.limactl.path, limaHome: layout.limaHome.path, home: layout.jobHome.path, runner: runner, runAs: rec.roleAccount)
-        return (try? lima.status(Names.instance)) == "Running"
     }
 
     public static let swapsPerDay = 6
@@ -387,21 +402,69 @@ public final class AIEngineUpdater {
             outcome = .failed(Self.plain("The update didn't finish: \(error)"))
         }
         beat.stop()
-        sendOutcome(id, claim, outcome)
+        deliver(id, claim, outcome)
         return outcome
     }
 
-    /// The result, said to the core (a few tries, in case it is restarting).
-    func sendOutcome(_ id: String, _ claim: String, _ outcome: AIEngineOutcome) {
+    /// The result, written down first (so a restart before the core has
+    /// heard it doesn't lose it), then said to the core (a few tries, in
+    /// case it is restarting). If it isn't heard, `flushPending` says it
+    /// from a later poll. Never called while holding the busy lock.
+    func deliver(_ id: String, _ claim: String, _ outcome: AIEngineOutcome) {
+        setPending(id, claim, outcome)
+        if sendOutcome(id, claim, outcome) { clearPending(id) }
+    }
+
+    /// One send with a few tries; whether the core took it.
+    @discardableResult
+    func sendOutcome(_ id: String, _ claim: String, _ outcome: AIEngineOutcome) -> Bool {
         for attempt in 0..<5 {
             let sent: Bool
             switch outcome {
             case .ok: sent = core.report(id, claim, outcome: "ok")
             case .failed(let why): sent = core.report(id, claim, outcome: "failed", reason: why)
             }
-            if sent { break }
+            if sent { return true }
             if attempt < 4 { sleeper.sleep(5) }
         }
+        return false
+    }
+
+    /// The core drops a claim it hears nothing from after 30 minutes, so an
+    /// outcome older than this is no use to it.
+    public static let pendingFor: Double = 40 * 60
+
+    func setPending(_ id: String, _ claim: String, _ outcome: AIEngineOutcome) {
+        var g = guardStore.load()
+        var p = AIEnginePending(id: id, claim: claim, ok: true, reason: nil, at: sleeper.now())
+        if case .failed(let why) = outcome { p.ok = false; p.reason = why }
+        g.pending = p
+        g.active = nil
+        _ = guardStore.save(g)
+    }
+
+    func clearPending(_ id: String) {
+        var g = guardStore.load()
+        guard g.pending?.id == id else { return }
+        g.pending = nil
+        _ = guardStore.save(g)
+    }
+
+    /// An outcome the core hasn't heard: one try per poll, until it takes it
+    /// or it is too old to matter.
+    func flushPending() {
+        guard let p = guardStore.load().pending else { return }
+        if sleeper.now().timeIntervalSince(p.at) > Self.pendingFor {
+            log("ai engine: dropping an outcome the core never took (it is too old to matter)")
+            clearPending(p.id)
+            return
+        }
+        let sent: Bool
+        switch p.outcome {
+        case .ok: sent = core.report(p.id, p.claim, outcome: "ok")
+        case .failed(let why): sent = core.report(p.id, p.claim, outcome: "failed", reason: why)
+        }
+        if sent { clearPending(p.id) }
     }
 
     /// One plain sentence, 200 characters at most (what the core keeps).
@@ -674,6 +737,20 @@ public final class AIEngineUpdater {
         return (try? FileManager.default.destinationOfSymbolicLink(atPath: std.path)) == nil
     }
 
+    /// The first of the three answers that isn't 0 or missing: the "important
+    /// usage" capacity answers 0 in a process with no GUI session (a root
+    /// daemon), so the plain capacity, then statfs, stand behind it.
+    static func pick(important: Int64?, plain: Int64?, statfs: Int64?) -> Int64? {
+        [important, plain, statfs].compactMap { $0 }.first { $0 > 0 }
+    }
+
+    static func freeSpace(at url: URL) -> Int64? {
+        let v = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        var fs = statfs()
+        let viaStatfs: Int64? = statfs(url.path, &fs) == 0 ? Int64(fs.f_bavail) * Int64(fs.f_bsize) : nil
+        return pick(important: v?.volumeAvailableCapacityForImportantUsage, plain: v?.volumeAvailableCapacity.map(Int64.init), statfs: viaStatfs)
+    }
+
     /// Whether `version` answers on the port within `answerWait`.
     func answers(_ version: String, port: Int) -> Bool {
         let probe = OllamaProbe(http: http, runner: runner)
@@ -701,14 +778,23 @@ public final class AIEngineUpdater {
     }
 
     /// At the helper's start: what a restart or a power cut left, settled
-    /// under the busy lock. A swap in the journal either finished (the job
-    /// runs the new folder and it answers: the record and the old folder
-    /// catch up) or is undone (the old job and folder back, the new one
-    /// removed); the record is made right first, so a later swap never
-    /// takes down a working Ollama because the record disagreed. Leftover
-    /// `.unpack` and `.part` files go. false: the lock was busy, try again.
+    /// under the busy lock. A claim with no swap step (the helper was killed
+    /// during the download or a wait) only has to be told "cut off, nothing
+    /// changed". A swap in the journal either finished (the job runs the new
+    /// folder and it answers: the record and the old folder catch up), or
+    /// never touched the job (only its new folder goes), or is undone (the old
+    /// job and folder back, the new one removed); a job that runs neither
+    /// folder was changed by someone else (a repair): nothing is touched. How
+    /// it ended is only written down here (`pending`): it is told to the core
+    /// by `flushPending`, once the listener check passes, outside the lock.
+    /// Leftover `.unpack` and `.part-*` files go. false: the lock was busy,
+    /// try again.
     func reconcile() -> Bool {
-        let g = guardStore.load()
+        var g = guardStore.load()
+        if let a = g.active, g.swap == nil {
+            setPending(a.id, a.claim, .failed("The update was cut off (the Mac or Domovoi restarted) before anything changed."))
+            g = guardStore.load()
+        }
         let fm = FileManager.default
         let unpack = layout.ollamaRoot.appendingPathComponent(".unpack")
         let cacheNames = (try? fm.contentsOfDirectory(atPath: layout.cache.path)) ?? []
@@ -731,19 +817,38 @@ public final class AIEngineUpdater {
         guard isOurs(newDir) else {
             log("ai engine: the journal names a folder that isn't Domovoi's own AI engine folder; ignoring it")
             clearSwap()
-            sendOutcome(swap.id, swap.claim, .failed("The update was cut off, and what Domovoi had written down about it couldn't be trusted, so nothing was changed. Choose Repair in the Domovoi app."))
+            setPending(swap.id, swap.claim, .failed("The update was cut off, and what Domovoi had written down about it couldn't be trusted, so nothing was changed. Choose Repair in the Domovoi app."))
             return
+        }
+        let plist = (try? String(contentsOf: layout.plist(Labels.ollama), encoding: .utf8)).flatMap { try? LaunchdPlist(text: $0) }
+        let program = plist?.programArguments.first.map { URL(fileURLWithPath: $0).deletingLastPathComponent().standardizedFileURL.path }
+        let newPath = newDir.standardizedFileURL.path
+        let oldPath = swap.oldFolder.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        let runsNew = program == newPath
+        let runsOld = oldPath != nil && program == oldPath
+        /// The new folder goes, unless the job runs it; the record forgets it.
+        func dropNew(_ store: RecordStore?) {
+            guard !runsNew else { return }
+            try? FileManager.default.removeItem(at: newDir)
+            try? store?.update { $0.created.removeAll { $0.kind == .tree && $0.path == newDir.path } }
         }
         if let rec = loadRecord(), rec.uninstalledAt == nil, layout.mode == .system, rec.answers.ollama == "own",
            let role = rec.roleAccount, !role.isEmpty {
             let port = rec.answers.ports.ollama
             let store = RecordStore(url: layout.installRecord, record: rec, fileOps: fileOps)
             let jobs = jobManager(domain: rec.launchdDomain, layout: layout, runner: runner, sleeper: sleeper, fileOps: fileOps)
-            let plist = (try? String(contentsOf: layout.plist(Labels.ollama), encoding: .utf8)).flatMap { try? LaunchdPlist(text: $0) }
-            let newProgram = newDir.appendingPathComponent("ollama").standardizedFileURL.path
-            let runsNew = plist?.programArguments.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path == newProgram } ?? false
-            let probe = OllamaProbe(http: http, runner: runner)
-            if swap.step == AIEngineSwap.switching, runsNew, answers(swap.newVersion, port: port) {
+            if program != nil, !runsNew, !runsOld {
+                // A repair (or another update) put its own Ollama in since: it is not ours to touch.
+                dropNew(store)
+                log("ai engine: an update was cut off, and the job runs another Ollama now; nothing was changed")
+                said = .failed("The update was cut off, and a repair has put its own AI engine in since, so nothing more was done.")
+            } else if swap.step == AIEngineSwap.unpacking {
+                // The job was never changed: only the new folder (and the unpack) is left.
+                dropNew(store)
+                try? FileManager.default.removeItem(at: layout.ollamaRoot.appendingPathComponent(".unpack"))
+                log("ai engine: an update was cut off before it switched; nothing changed")
+                said = .failed("The update was cut off (the Mac or Domovoi restarted) before it switched, so nothing changed.")
+            } else if runsNew, answers(swap.newVersion, port: port) {
                 // It had worked: the rest of it, then.
                 try? store.update {
                     $0.ollamaVersion = swap.newVersion
@@ -753,25 +858,18 @@ public final class AIEngineUpdater {
                 if let pins = try? loadPins() { writeSide(store.record, pins: pins) }
                 log("ai engine: finished the update to \(swap.newVersion) that a restart cut off")
                 said = .ok
-            } else if !runsNew, swap.oldVersion != nil, probe.look(port: port).versionText == swap.oldVersion {
-                // The old job was never replaced and answers: only the new folder is left.
-                try? FileManager.default.removeItem(at: newDir)
-                try? store.update { $0.created.removeAll { $0.kind == .tree && $0.path == newDir.path } }
-                try? FileManager.default.removeItem(at: layout.ollamaRoot.appendingPathComponent(".unpack"))
-                log("ai engine: an update was cut off before it switched; nothing changed")
-                said = .failed("The update was cut off (the Mac or Domovoi restarted) before it switched, so nothing changed.")
             } else {
                 let result = putBack(swap, role: role, port: port, jobs: jobs, store: store)
                 log("ai engine: an update was cut off during the switch: \(result)")
                 said = .failed(Self.plain(result.sentence("The update was cut off during the switch (the Mac or Domovoi restarted)")))
             }
         } else {
-            try? FileManager.default.removeItem(at: newDir)
+            dropNew(nil)
             said = .failed("The update was cut off, and Domovoi isn't set up here any more.")
         }
         clearSwap()
-        // The core, if it still has the request, hears how it ended.
-        sendOutcome(swap.id, swap.claim, said)
+        // Told to the core later, outside the lock (`flushPending`).
+        setPending(swap.id, swap.claim, said)
     }
 
     /// The busy lock, once Domovoi is not updating or restarting and no
@@ -976,7 +1074,29 @@ public struct AIEngineGuardState: Codable, Equatable {
     public var swaps: [Date] = []
     /// The swap under way, written before each risky step (`reconcile`).
     public var swap: AIEngineSwap?
+    /// The request this helper has claimed and not yet finished: written right
+    /// after the claim, so a helper killed during the download or a wait
+    /// (no swap step yet) still knows what to tell the core.
+    public var active: AIEngineClaim?
+    /// How a claimed request ended, kept until the core has been told
+    /// (`flushPending`): the VM may still be booting when the helper starts.
+    public var pending: AIEnginePending?
     public init() {}
+}
+
+public struct AIEngineClaim: Codable, Equatable {
+    public var id: String
+    public var claim: String
+    public var at: Date
+}
+
+public struct AIEnginePending: Codable, Equatable {
+    public var id: String
+    public var claim: String
+    public var ok: Bool
+    public var reason: String?
+    public var at: Date
+    public var outcome: AIEngineOutcome { ok ? .ok : .failed(reason ?? "The update didn't finish.") }
 }
 
 /// A swap under way: enough to finish it or undo it after a restart.
@@ -1010,6 +1130,20 @@ final class AIEngineGuard {
             return AIEngineGuardState()
         }
         return s
+    }
+
+    /// A repair or install is about to settle the Ollama: a swap or a claim
+    /// the helper hadn't finished is over, and what the core is to be told
+    /// is kept for the helper to say later.
+    func supersede(by who: String, now: Date) {
+        var g = load()
+        let id = g.swap.map { ($0.id, $0.claim) } ?? g.active.map { ($0.id, $0.claim) }
+        guard let (rid, claim) = id else { return }
+        g.pending = AIEnginePending(id: rid, claim: claim, ok: false,
+                                    reason: "The AI engine update was cut off by \(who), so nothing more was done.", at: now)
+        g.swap = nil
+        g.active = nil
+        save(g)
     }
 
     /// Whether it was written (a full disk says no).

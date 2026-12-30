@@ -1,5 +1,5 @@
 """The AI engine's update on a host side (a Mac install): the request an
-admin's press leaves for the app on the Mac, and what it reports back.
+admin's press leaves for the Mac's background helper, and what it reports back.
 The exchange: docs/LINUX_HOST.md, "The AI engine on a Mac host".
 
 Ollama runs on the Mac, outside this VM, so no unit here can upgrade it.
@@ -99,7 +99,7 @@ def _hash(token: str) -> str:
 
 
 def claim(request_id: str) -> str | None:
-    """A token for the first app that takes the waiting request, else None."""
+    """A token for the first helper that takes the waiting request, else None."""
     doc = _read()
     pending = pending_request()
     if doc is None or pending is None or request_id != pending["id"]:
@@ -116,8 +116,8 @@ def claim(request_id: str) -> str | None:
 
 def report(request_id: str, token: str, *, phase: str | None = None, outcome: str | None = None,
            reason: str | None = None) -> bool:
-    """A step or the result from the app that claimed it; False when it isn't
-    that app, or the words aren't known ones."""
+    """A step or the result from the helper that claimed it; False when it isn't
+    that helper, or the words aren't known ones."""
     doc = _read()
     if (doc is None or doc.get("outcome") or request_id != doc["id"] or not isinstance(doc.get("claim"), str)
             or not hmac.compare_digest(_hash(token), doc["claim"])):

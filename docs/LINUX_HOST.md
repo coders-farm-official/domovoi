@@ -990,23 +990,26 @@ over the loopback forward and writes `side.json` as root
    already at or above the pin, backs off after a failed swap (15 min,
    doubling, 6 h at most; a new pin resets it) and tries at most 6 swaps a
    day; a request that arrives during a back-off or after the cap is claimed and
-   answered `failed` at once with the reason and when it will try again (not
+   answered `failed` at once with the reason and when you can try again (nothing retries by itself; not
    counted toward either). Lima's port forward is dynamic, so a local user
-   could bind the core's loopback port while the VM is down or the core is
-   restarting. The helper therefore reads nothing from the core, and claims
-   nothing, unless the VM is running and every listener on the core's port
-   (`lsof`, as root, fixed arguments) belongs to the role account that runs
-   Lima's host agent; no listener, another uid, or `lsof` failing means it
-   does not act. It checks this on every poll and again right before a
-   claim. That keeps other local users out; a process of the role account
-   itself is trusted as Domovoi's own. It checks 2 GB of free space before
-   downloading, writes a journal (`state/ai-engine.json`: step, old and new
+   could bind the core's loopback port while the core is down or restarting.
+   The helper therefore reads nothing from the core, claims nothing and sends
+   nothing (reports, outcomes, heartbeat) unless every listener on the core's
+   port that its connection could reach (`127.0.0.1` or a wildcard; `lsof`, as
+   root, fixed arguments) belongs to the role account that runs Lima's host
+   agent. No such listener, another uid, or `lsof` failing means it does not
+   act; a listener only on `[::1]` or a LAN address is ignored. A role-owned
+   listener also means the host agent, so the VM, is running, so there is no
+   separate `limactl` call. The check runs before every request to the core.
+   It keeps other local users out; a process of the role account itself is
+   trusted as Domovoi's own. It checks 2 GB of free space before
+   downloading, writes the claim down right after it is made and a journal (`state/ai-engine.json`: step, old and new
    folders, old job file) before each risky step and fails closed if it
    can't, and at start finishes or undoes a swap a restart cut off (finishing
    if the job runs the new folder and it answers; otherwise the old job, from
    the saved file or rendered for the old folder, comes back; if the old
    Ollama is gone the new one stays). A Domovoi update or a repair waits up to
-   10 minutes for a swap's lock rather than failing. Leftover `.unpack` and
+   10 minutes for a swap's lock rather than failing. How a claimed request ended is kept in that file until the core has taken it (retried from each poll, dropped after 40 minutes), so a reboot while the VM boots doesn't lose it; a helper killed before any swap step reports "cut off, nothing changed". A cut-off swap that never reached the switch touches only its new folder, and one whose job now runs another Ollama (a repair's) changes nothing; a repair clears the journal and the helper tells the core a repair cut it off. Leftover `.unpack` and
    `.part-*` files go at start and in an uninstall. The helper refuses (`failed`, with the reason) when the house uses an
    Ollama the Mac already had (side.json then leaves `ai_engine` out); the
    core's live Internet setting is what turns the button off. The lock is

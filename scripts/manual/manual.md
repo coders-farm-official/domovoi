@@ -133,8 +133,9 @@ Linux and on Windows. An admin can change models in [Settings → Chat & AI
 as it is. When there is a newer version this Domovoi has checked, [Settings →
 Chat & AI → Models](#settings/models) says so and an admin presses **Update**:
 about 2 GB comes down while the old one keeps answering, it waits for a reply
-or a model download to finish (at most 10 minutes), then voice answers pause for about a minute. If
-it fails, the old one keeps running and you can try again. With "No" under
+or a model download to finish (at most 10 minutes), then voice answers pause for about a minute.
+On a Mac, one still going after 10 minutes stops the update instead, and you try
+again later. If it fails, the old one keeps running and you can try again. With "No" under
 Internet, the button appears only when an offline kit has brought the file. On
 a Mac the Mac's own helper does it, with nobody needing to be signed in; a Domovoi
 update leaves Domovoi's own Ollama as it is, and with "No" under Internet a Mac has no

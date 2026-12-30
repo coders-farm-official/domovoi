@@ -49,6 +49,8 @@ nonisolated(unsafe) var aiNewServes = true
 nonisolated(unsafe) var aiOldServes = true
 /// The uids lsof shows listening on the core's port (nil: lsof fails).
 nonisolated(unsafe) var aiListenerUIDs: [Int]? = [4242]
+/// More listeners (uid, address) lsof shows, beyond the 127.0.0.1 ones.
+nonisolated(unsafe) var aiListenerExtra: [(Int, String)] = []
 
 /// The AI engine's update (AIEngine.swift) and the repair rule that goes
 /// with it, through InstallerTests' fakes (a system install into a
@@ -64,12 +66,14 @@ extension InstallerTests {
         aiNewServes = true
         aiOldServes = true
         aiListenerUIDs = [4242]
+        aiListenerExtra = []
         AIEngineUpdater.lookupUID = { _ in 4242 }
         runner.on { c in
             guard c.executable == "/usr/sbin/lsof", c.arguments.contains("-iTCP:\(Ports.real.core)") else { return nil }
             guard let uids = aiListenerUIDs else { return CommandResult(status: 1, stderr: "lsof: WARNING") }
-            if uids.isEmpty { return CommandResult(status: 1) }
-            return CommandResult(status: 0, stdout: uids.enumerated().map { "p\(100 + $0.offset)\nu\($0.element)\n" }.joined())
+            let all = uids.map { ($0, "127.0.0.1") } + aiListenerExtra
+            if all.isEmpty { return CommandResult(status: 1) }
+            return CommandResult(status: 0, stdout: all.enumerated().map { "p\(100 + $0.offset)\nu\($0.element.0)\nn\($0.element.1):\(Ports.real.core)\n" }.joined())
         }
         // The package's own files (share/), which the installed helper reads, are the test's share.
         for d in ["installer", "launchd"] {
@@ -412,7 +416,7 @@ extension InstallerTests {
         core.posts = []
         runner.calls = []
         guard case .failed(let wait)? = run(u, core) else { return XCTFail("should be answered") }
-        XCTAssertTrue(wait.contains("will try again in about 1"), wait)
+        XCTAssertTrue(wait.contains("You can try again in about 1"), wait)
         XCTAssertTrue(wait.contains("checksum"), "the last failure is said: \(wait)")
         XCTAssertEqual(core.posts.map(\.path), ["/claim", "/report"])
         XCTAssertEqual(core.result?["outcome"] as? String, "failed")
@@ -509,7 +513,7 @@ extension InstallerTests {
         guardStore.save(g)
         runner.calls = []
         guard case .failed(let limit)? = run(u, core) else { return XCTFail("answered at once") }
-        XCTAssertTrue(limit.contains("6 updates were tried in the last day") && limit.contains("can try again in about 1"), limit)
+        XCTAssertTrue(limit.contains("6 updates were tried in the last day") && limit.contains("you can try again in about 1"), limit)
         XCTAssertEqual(core.posts.map(\.path), ["/claim", "/report"])
         XCTAssertTrue(runner.ran("curl").isEmpty)
         XCTAssertEqual(guardStore.load().swaps.count, 6, "not counted")
@@ -1153,13 +1157,13 @@ extension InstallerTests {
         // Anything on loopback can answer as the core then, and install-time "never" is no answer.
         let (u, core) = try aiEngineHouse(internet: "never")
         core.stateBody = Self.waiting
-        let vm = launchd.loaded[Labels.vm]
-        launchd.loaded[Labels.vm] = nil
+        // The VM is down: Lima's host agent (the role account's) listens for nothing.
+        aiListenerUIDs = []
         runner.calls = []
         XCTAssertNil(run(u, core))
         XCTAssertTrue(core.posts.isEmpty, "not even claimed")
         XCTAssertTrue(runner.ran("curl").isEmpty)
-        launchd.loaded[Labels.vm] = vm
+        aiListenerUIDs = [4242]
         XCTAssertEqual(run(u, core), .ok)
     }
 
@@ -1318,5 +1322,160 @@ extension InstallerTests {
         XCTAssertTrue(u.core.report(Self.requestID, "tok-1", phase: "downloading"))
         u.sendOutcome(Self.requestID, "tok-1", .ok)
         XCTAssertEqual(core.result?["outcome"] as? String, "ok")
+    }
+
+    // ─── the fourth round ──────────────────────────────────────────────
+
+    func testOnlyListenersTheHelpersConnectionCouldReachAreJudged() throws {
+        let (u, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        // Someone else's listener on [::1] or a LAN address can't take our connection.
+        aiListenerExtra = [(501, "[::1]"), (501, "192.168.1.20")]
+        XCTAssertEqual(run(u, core), .ok)
+        for bad in ["*", "[::]", "127.0.0.1"] {
+            let (u2, core2) = (try updater(), try coreFake())
+            core2.stateBody = Self.waitingBody("bbbbbbbbbbbbbbbb")
+            aiListenerExtra = [(501, bad)]
+            XCTAssertNil(run(u2, core2), bad)
+            XCTAssertEqual(core2.stateCalls, 0, bad)
+        }
+        // Nothing that matters listens (only a [::1] one): not the core.
+        aiListenerUIDs = []
+        aiListenerExtra = [(4242, "[::1]")]
+        let core3 = try coreFake()
+        core3.stateBody = Self.waiting
+        XCTAssertNil(run(try updater(), core3))
+        XCTAssertEqual(core3.stateCalls, 0)
+        // And no limactl call is made to find out.
+        XCTAssertTrue(runner.calls.suffix(5).allSatisfy { !($0.executable + $0.arguments.joined()).contains("limactl") })
+    }
+
+    func testAnOutcomeIsKeptUntilTheListenerIsTheVMsThenSaid() throws {
+        // A swap that had worked, found after a reboot while the VM is still booting.
+        let (_, core, _) = try cutOff(step: AIEngineSwap.switching, newAnswers: true)
+        aiListenerUIDs = []
+        let h = settled(core)
+        h.trust = { _ in true }
+        XCTAssertNil(h.pollOnce())
+        XCTAssertNil(guardStore.load().swap, "settled")
+        XCTAssertEqual(try record().ollamaVersion, "0.35.0")
+        XCTAssertNotNil(guardStore.load().pending, "kept")
+        XCTAssertTrue(core.posts.isEmpty)
+        aiListenerUIDs = [4242]
+        XCTAssertNil(h.pollOnce())
+        XCTAssertEqual(core.result?["outcome"] as? String, "ok")
+        XCTAssertEqual(core.result?["claim"] as? String, "tok-1")
+        XCTAssertNil(guardStore.load().pending)
+    }
+
+    func testAnOutcomeTooOldToMatterIsDropped() throws {
+        let (_, core) = try aiEngineHouse()
+        var g = AIEngineGuardState()
+        g.pending = AIEnginePending(id: Self.requestID, claim: "tok-1", ok: true, reason: nil, at: sleeper.now().addingTimeInterval(-41 * 60))
+        XCTAssertTrue(guardStore.save(g))
+        core.stateBody = Self.idle
+        XCTAssertNil(settled(core).pollOnce())
+        XCTAssertNil(guardStore.load().pending)
+        XCTAssertTrue(core.posts.isEmpty)
+    }
+
+    func testAHelperKilledDuringTheDownloadTellsTheCoreItWasCutOff() throws {
+        let (_, core) = try aiEngineHouse()
+        var g = AIEngineGuardState()
+        g.active = AIEngineClaim(id: Self.requestID, claim: "tok-9", at: sleeper.now())
+        XCTAssertTrue(guardStore.save(g))
+        core.stateBody = Self.idle
+        let before = jobRunsNew()
+        XCTAssertNil(settled(core).pollOnce())
+        XCTAssertEqual(core.result?["outcome"] as? String, "failed")
+        XCTAssertEqual(core.result?["claim"] as? String, "tok-9")
+        XCTAssertTrue((core.result?["reason"] as? String ?? "").contains("cut off"))
+        XCTAssertNil(guardStore.load().active)
+        XCTAssertEqual(jobRunsNew(), before)
+    }
+
+    func testTheClaimIsWrittenDownRightAfterItIsMade() throws {
+        let (u, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        var seen: AIEngineClaim?
+        // At the first sample of the quiet wait, mid-update, the claim is on disk.
+        runner.on { [unowned self] c in
+            if c.executable == "/usr/sbin/netstat", seen == nil { seen = self.guardStore.load().active }
+            return nil
+        }
+        XCTAssertEqual(run(u, core), .ok)
+        XCTAssertEqual(seen?.id, Self.requestID)
+        XCTAssertEqual(seen?.claim, "tok-1")
+        XCTAssertNil(guardStore.load().active, "and gone when it is done")
+    }
+
+    func testACutOffBeforeTheSwitchNeverTouchesTheJobEvenIfTheOldOneDoesntAnswerYet() throws {
+        let (_, core, oldPlist) = try cutOff(step: AIEngineSwap.unpacking, newAnswers: true)
+        try oldPlist.write(to: layout.plist(Labels.ollama), atomically: true, encoding: .utf8)
+        aiOldServes = false      // still booting
+        let boots = launchd.bootstrapped.count
+        let h = settled(core)
+        h.trust = { _ in true }
+        _ = h.pollOnce()
+        XCTAssertEqual(launchd.bootstrapped.count, boots)
+        XCTAssertNotNil(launchd.loaded[Labels.ollama], "not booted out")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: newDir.path))
+        XCTAssertEqual(try record().ollamaVersion, "0.34.4")
+    }
+
+    func testAJobThatRunsAnotherOllamaNowIsLeftAlone() throws {
+        let (_, core, _) = try cutOff(step: AIEngineSwap.switching, newAnswers: true)
+        // A repair has since put 0.36.0 in.
+        let third = layout.ollamaDir(version: "0.36.0")
+        try FileManager.default.copyItem(at: oldDir, to: third)
+        let plist = layout.plist(Labels.ollama)
+        try String(contentsOf: plist, encoding: .utf8)
+            .replacingOccurrences(of: newDir.path, with: third.path).replacingOccurrences(of: oldDir.path, with: third.path)
+            .write(to: plist, atomically: true, encoding: .utf8)
+        let boots = launchd.bootstrapped.count
+        let h = settled(core)
+        h.trust = { _ in true }
+        _ = h.pollOnce()
+        XCTAssertEqual(launchd.bootstrapped.count, boots, "the job isn't touched")
+        XCTAssertNotNil(launchd.loaded[Labels.ollama])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: third.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: newDir.path), "the new folder nobody runs goes")
+        XCTAssertNil(guardStore.load().swap)
+        XCTAssertTrue((core.result?["reason"] as? String ?? "").contains("repair"))
+    }
+
+    func testARepairClearsTheJournalAndLeavesTheOutcomeForTheHelper() throws {
+        _ = try cutOff(step: AIEngineSwap.switching, newAnswers: true)
+        try installer(repairOptions(keep: true)).run()
+        let g = guardStore.load()
+        XCTAssertNil(g.swap)
+        XCTAssertEqual(g.pending?.id, Self.requestID)
+        XCTAssertTrue((g.pending?.reason ?? "").contains("a repair"), g.pending?.reason ?? "")
+    }
+
+    func testFreeSpaceTreatsZeroAsUnknownAndFallsBack() {
+        XCTAssertEqual(AIEngineUpdater.pick(important: 0, plain: 5_000_000_000, statfs: 7), 5_000_000_000)
+        XCTAssertEqual(AIEngineUpdater.pick(important: nil, plain: 0, statfs: 7_000_000_000), 7_000_000_000)
+        XCTAssertEqual(AIEngineUpdater.pick(important: 9, plain: 5, statfs: 7), 9)
+        XCTAssertNil(AIEngineUpdater.pick(important: 0, plain: nil, statfs: 0))
+        XCTAssertNotNil(AIEngineUpdater.freeSpace(at: URL(fileURLWithPath: NSTemporaryDirectory())), "the real lookup answers")
+    }
+
+    func testARepairWaitingOnASwapSaysSoOnce() throws {
+        _ = try aiEngineHouse()
+        let swap = try BusyLock(layout.busyLock, what: BusyLock.aiEngineWhat)
+        final class Clock: Sleeper {
+            var t = Date(timeIntervalSince1970: 1_000_000)
+            var onSleep: (() -> Void)?
+            func sleep(_ seconds: Double) { t = t.addingTimeInterval(seconds); onSleep?() }
+            func now() -> Date { t }
+        }
+        let clock = Clock()
+        var n = 0
+        clock.onSleep = { n += 1; if n >= 4 { swap.release() } }
+        var said: [String] = []
+        let got = try BusyLock.waiting(layout.busyLock, what: "repair", sleeper: clock, say: { said.append($0) })
+        got.release()
+        XCTAssertEqual(said, ["Waiting for the AI engine update to finish..."])
     }
 }

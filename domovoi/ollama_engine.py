@@ -204,7 +204,10 @@ def _host_state(running: str | None, ships: str) -> tuple[str | None, str | None
     if not running:
         # Ollama isn't answering (a failed switch can leave it so): the
         # reason is the one thing worth saying.
-        return (FAILED, None, now[1]) if now is not None else (None, None, None)
+        if now is None:
+            return None, None, None
+        # A failed outcome is a button state: under "never" no press may download.
+        return (NEEDS_INTERNET if egress.policy() == "never" else FAILED), None, now[1]
     if _numbers(running) == _numbers(ships):
         return None, None, None
     if _numbers(running) > _numbers(ships):

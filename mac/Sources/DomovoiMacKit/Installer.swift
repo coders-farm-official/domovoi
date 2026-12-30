@@ -541,6 +541,10 @@ public final class Installer {
             if before.answered && !jobLoaded {
                 throw HelperError("something already answers on 127.0.0.1:\(port) (\(before.program ?? "unknown program")): close it, or choose --ollama existing:\(port)")
             }
+            // An AI engine update the helper didn't finish is over: this step is
+            // about to settle the Ollama, under the install's own lock. The
+            // helper tells the core, later, that a repair cut it off.
+            AIEngineGuard(url: layout.aiEngineState, fileOps: fileOps).supersede(by: "a repair", now: sleeper.now())
             try prepareOllamaModels()
             // A repair keeps the Ollama it finds working (its own button
             // updates it); anything wrong with it, and the pin goes in.
@@ -562,7 +566,8 @@ public final class Installer {
                     // that works is kept, and the person is told (not a failed repair).
                     if options.isRepair, let kept = keptOllama(pins: pins, answering: before, ignoreKeepOption: true) {
                         let note = try startOllama(version: kept.version, dir: kept.dir, port: port)
-                        let said = "The AI engine stays at version \(kept.version): the newer one (\(pins.ollamaVersion)) couldn't be downloaded just now, and the one Domovoi has works"
+                        let why = "\(error)".contains("SHA-256 mismatch") ? "its download didn't match the checksum this Domovoi expects" : "it couldn't be downloaded just now"
+                        let said = "The AI engine stays at version \(kept.version): the newer one (\(pins.ollamaVersion)) wasn't used (\(why)), and the one Domovoi has works"
                         progress.log("note: \(said) (\(error))")
                         return "\(said). Kept " + note
                     }
