@@ -200,10 +200,16 @@ public final class Downloader {
         return (dest, true)
     }
 
+    /// A name this class's downloads leave behind: `.part-<8 hex>` (or the
+    /// older `.part`) at the end, and nothing else that merely contains it.
+    public static func isLeftover(_ name: String) -> Bool {
+        name.hasSuffix(".part") || name.range(of: #"\.part-[0-9a-f]{8}$"#, options: .regularExpression) != nil
+    }
+
     /// Partly written downloads a cut-off left (`<name>.part-<id>`), removed.
     /// Only for a caller that holds the busy lock: nothing else is writing.
     public static func removeLeftovers(in cache: URL) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: cache.path)) ?? []
-        for n in names where n.contains(".part") { try? FileManager.default.removeItem(at: cache.appendingPathComponent(n)) }
+        for n in names where isLeftover(n) { try? FileManager.default.removeItem(at: cache.appendingPathComponent(n)) }
     }
 }

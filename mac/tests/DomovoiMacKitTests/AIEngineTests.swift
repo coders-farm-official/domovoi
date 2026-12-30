@@ -47,6 +47,8 @@ final class CoreFake: HTTPClient {
 nonisolated(unsafe) var aiNewServes = true
 /// Whether the old Ollama answers (a test turns it off).
 nonisolated(unsafe) var aiOldServes = true
+/// The uids lsof shows listening on the core's port (nil: lsof fails).
+nonisolated(unsafe) var aiListenerUIDs: [Int]? = [4242]
 
 /// The AI engine's update (AIEngine.swift) and the repair rule that goes
 /// with it, through InstallerTests' fakes (a system install into a
@@ -61,6 +63,14 @@ extension InstallerTests {
         _ = try systemRoot()
         aiNewServes = true
         aiOldServes = true
+        aiListenerUIDs = [4242]
+        AIEngineUpdater.lookupUID = { _ in 4242 }
+        runner.on { c in
+            guard c.executable == "/usr/sbin/lsof", c.arguments.contains("-iTCP:\(Ports.real.core)") else { return nil }
+            guard let uids = aiListenerUIDs else { return CommandResult(status: 1, stderr: "lsof: WARNING") }
+            if uids.isEmpty { return CommandResult(status: 1) }
+            return CommandResult(status: 0, stdout: uids.enumerated().map { "p\(100 + $0.offset)\nu\($0.element)\n" }.joined())
+        }
         // The package's own files (share/), which the installed helper reads, are the test's share.
         for d in ["installer", "launchd"] {
             try FileManager.default.createSymbolicLink(at: layout.share.appendingPathComponent(d), withDestinationURL: share.appendingPathComponent(d))
@@ -153,7 +163,7 @@ extension InstallerTests {
         let (u, core) = try aiEngineHouse()
         core.stateBody = Self.waiting
         core.claimStatus = 409
-        func others() -> Int { runner.calls.filter { !($0.executable + $0.arguments.joined()).contains("limactl") }.count }
+        func others() -> Int { runner.calls.filter { !($0.executable + $0.arguments.joined()).contains("limactl") && $0.executable != "/usr/sbin/lsof" }.count }
         let before = others()
         XCTAssertNil(run(u, core))
         XCTAssertEqual(core.posts.map(\.path), ["/claim"], "no report: it isn't ours")
@@ -347,7 +357,12 @@ extension InstallerTests {
         let store = RecordStore(url: layout.installRecord, record: try record(), fileOps: fileOps)
         try store.update { $0.roleAccount = nil }
         runner.calls = []
-        guard case .failed(let why)? = run(u, core) else { return XCTFail("should fail") }
+        XCTAssertNil(run(u, core), "without the role account's uid the core can't be told from anyone: not acting")
+        XCTAssertTrue(core.posts.isEmpty)
+        // And the update itself, were it reached, refuses too.
+        let direct = AIEngineUpdater(layout: layout, runner: runner, fileOps: fileOps, http: core, sleeper: sleeper, corePort: Ports.real.core, log: { _ in })
+        direct.trust = { _ in true }
+        guard case .failed(let why) = direct.perform(Self.requestID, claim: "tok-1") else { return XCTFail("should fail") }
         XCTAssertTrue(why.contains("as root"), why)
         XCTAssertTrue(runner.ran("tar").isEmpty)
         XCTAssertFalse(jobRunsNew())
@@ -1207,5 +1222,78 @@ extension InstallerTests {
                       "\(progress.events)")
         XCTAssertFalse(jobRunsNew())
         XCTAssertEqual(launchd.loaded[Labels.ollama]?.running, true)
+    }
+
+    // ─── the third round ───────────────────────────────────────────────
+
+    func testNothingIsReadOrClaimedUnlessTheRoleAccountOwnsTheCoresListener() throws {
+        let (u, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        for uids in [[501], [4242, 501], [], nil] as [[Int]?] {
+            aiListenerUIDs = uids
+            core.posts = []
+            let before = core.stateCalls
+            XCTAssertNil(run(u, core), "\(String(describing: uids))")
+            XCTAssertEqual(core.stateCalls, before, "not even read: \(String(describing: uids))")
+            XCTAssertTrue(core.posts.isEmpty)
+        }
+        aiListenerUIDs = [4242]
+        XCTAssertEqual(run(u, core), .ok)
+    }
+
+    func testTheListenerIsLookedAtAgainRightBeforeTheClaim() throws {
+        let (u, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        // Right when the state is read, someone else takes the port.
+        core.stateFor = { _ in aiListenerUIDs = [501]; return Self.waiting }
+        XCTAssertNil(run(u, core))
+        XCTAssertEqual(core.stateCalls, 1)
+        XCTAssertTrue(core.posts.isEmpty, "no claim")
+    }
+
+    func testAJournalNamingAFolderOutsideOllamasFolderTouchesNothing() throws {
+        let (_, core, _) = try cutOff(step: AIEngineSwap.switching, newAnswers: false)
+        let victim = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("dmk-victim-" + UUID().uuidString.prefix(6))
+        try FileManager.default.createDirectory(at: victim, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: victim.appendingPathComponent("keep").path, contents: Data("x".utf8))
+        var g = guardStore.load()
+        g.swap?.newFolder = victim.path
+        guardStore.save(g)
+        let h = settled(core)
+        h.trust = { _ in true }
+        XCTAssertNil(h.pollOnce())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.appendingPathComponent("keep").path))
+        XCTAssertNil(guardStore.load().swap)
+        XCTAssertEqual(core.result?["outcome"] as? String, "failed")
+        try? FileManager.default.removeItem(at: victim)
+    }
+
+    func testAJournalsOldFolderOutsideOllamasFolderIsNeverAJobsProgram() throws {
+        let (_, core2, oldPlist) = try cutOff(step: AIEngineSwap.switching, newAnswers: false)
+        let victim = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("dmk-victim-" + UUID().uuidString.prefix(6))
+        try FileManager.default.createDirectory(at: victim, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: victim.appendingPathComponent("keep").path, contents: Data("x".utf8))
+        var g2 = guardStore.load()
+        g2.swap?.oldFolder = victim.path
+        g2.swap?.oldPlist = oldPlist.replacingOccurrences(of: oldDir.appendingPathComponent("ollama").path, with: victim.appendingPathComponent("keep").path)
+        guardStore.save(g2)
+        let h2 = settled(core2)
+        h2.trust = { _ in true }
+        _ = h2.pollOnce()
+        XCTAssertFalse(((try? String(contentsOf: layout.plist(Labels.ollama), encoding: .utf8)) ?? "").contains(victim.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: victim.appendingPathComponent("keep").path))
+        try? FileManager.default.removeItem(at: victim)
+    }
+
+    func testOnlyOurOwnPartFilesAreLeftoversNotOtherNamesContainingPart() throws {
+        let (_, core) = try aiEngineHouse()
+        try FileManager.default.createDirectory(at: layout.cache, withIntermediateDirectories: true)
+        let keep = ["notes.partial", "a.part2.tgz", "x.part-zzzzzzzz", "x.part-1a2b3c4d5"]
+        let go = ["ollama-darwin.tgz.part-1a2b3c4d", "old.tgz.part"]
+        for n in keep + go { FileManager.default.createFile(atPath: layout.cache.appendingPathComponent(n).path, contents: Data("x".utf8)) }
+        core.stateBody = Self.idle
+        XCTAssertNil(settled(core).pollOnce())
+        for n in keep { XCTAssertTrue(FileManager.default.fileExists(atPath: layout.cache.appendingPathComponent(n).path), n) }
+        for n in go { XCTAssertFalse(FileManager.default.fileExists(atPath: layout.cache.appendingPathComponent(n).path), n) }
     }
 }

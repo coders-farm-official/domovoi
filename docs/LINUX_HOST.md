@@ -991,8 +991,15 @@ over the loopback forward and writes `side.json` as root
    doubling, 6 h at most; a new pin resets it) and tries at most 6 swaps a
    day; a request that arrives during a back-off or after the cap is claimed and
    answered `failed` at once with the reason and when it will try again (not
-   counted toward either). It acts only while the Lima VM runs (otherwise
-   what answers on loopback is not the core), checks 2 GB of free space before
+   counted toward either). Lima's port forward is dynamic, so a local user
+   could bind the core's loopback port while the VM is down or the core is
+   restarting. The helper therefore reads nothing from the core, and claims
+   nothing, unless the VM is running and every listener on the core's port
+   (`lsof`, as root, fixed arguments) belongs to the role account that runs
+   Lima's host agent; no listener, another uid, or `lsof` failing means it
+   does not act. It checks this on every poll and again right before a
+   claim. That keeps other local users out; a process of the role account
+   itself is trusted as Domovoi's own. It checks 2 GB of free space before
    downloading, writes a journal (`state/ai-engine.json`: step, old and new
    folders, old job file) before each risky step and fails closed if it
    can't, and at start finishes or undoes a swap a restart cut off (finishing

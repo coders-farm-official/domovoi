@@ -196,16 +196,18 @@ public final class HelperUpdate {
                 self?.log("installer: \(line)")
             }
         } catch {
-            lock.release()
+            // Restored while the lock is still held, so no swap starts in between.
             restoreJobs()
+            lock.release()
             return MacRunResult(ok: false, outcome: MacOutcome.repairFailed, error: "the package didn't install: \(error)", linux: linux)
         }
-        lock.release()
         guard installed.ok else {
             restoreJobs()
+            lock.release()
             return MacRunResult(ok: false, outcome: MacOutcome.repairFailed,
                                 error: "the package didn't install (installer: \(installed.timedOut ? "timed out" : "exit \(installed.status)"): \(installed.tail))", version: build?.version, linux: linux)
         }
+        lock.release()
         let after = PinnedRelease.build(share: layout.share, trust: trust)
         guard after?.version == version else {
             restoreJobs()
