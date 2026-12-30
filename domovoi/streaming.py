@@ -2728,6 +2728,7 @@ class StreamSession:
         # Before anything can find this session: a call waits for its Mute.
         mic_state.expect_report(self)
         existing = room_devices.registry(self.ws.app).register(self)
+        self._note_link("connected")
         # CORE-43: the address of a room that passed pairing may fetch the
         # household's own wake models (domovoi/wake_model_access.py).
         from domovoi import wake_model_access
@@ -2915,6 +2916,11 @@ class StreamSession:
             # entry yanked when the stale instance unwinds.
             was_room_speaker = self.ws.app.state.active_sessions.get(self.room_id) is self
             were_active = room_devices.registry(self.ws.app).unregister(self)
+            if were_active:
+                self._note_link(f"disconnected (code {close_code})")
+            # False when a reconnect has said hello and isn't registered yet:
+            # what is cached under this id is then already the new one's.
+            owns_facts = self._release_device_facts()
             if was_room_speaker and self.room_id not in self.ws.app.state.active_sessions:
                 # Nobody is left speaking for the room: its reported voice
                 # goes too (re-reported via voice_status on connect; until
@@ -2933,6 +2939,7 @@ class StreamSession:
             self._release_wake_facts()
             if were_active:
                 log.info("ws %s disconnected; evicted from active_sessions", self.satellite_id)
+            if were_active and owns_facts:
                 # Drop the cached WiFi reading too — a Pi that's been gone
                 # for any length of time is not authoritative on its
                 # current rate. Skip when we were already overwritten by
@@ -4970,6 +4977,8 @@ class StreamSession:
             # than let it howl. Cleared on disconnect.
             # Its Mute first: from the next line on a call may pick it.
             await mic_state.recall(self)
+            # From here the facts cached under this id are this session's.
+            self._hold_device_facts()
             self.ws.app.state.satellite_full_duplex[self.satellite_id] = (
                 self.abilities.allows("full_duplex")
             )
@@ -9134,6 +9143,31 @@ class StreamSession:
             self._release_wake_facts()
         holders.setdefault(self.room_id, set()).add(self._wake_token)
         self._wake_room = self.room_id
+
+    def _hold_device_facts(self) -> None:
+        """This session's hello is the newest for its device: what an older
+        connection's teardown finds cached under the id is no longer its
+        own to drop."""
+        state = self.ws.app.state
+        owners = getattr(state, "satellite_fact_owners", None)
+        if owners is None:
+            owners = state.satellite_fact_owners = {}
+        owners[self.satellite_id] = self
+
+    def _release_device_facts(self) -> bool:
+        """Whether the facts cached under this device's id are still this
+        session's to drop; lets them go if so."""
+        owners = getattr(self.ws.app.state, "satellite_fact_owners", None) or {}
+        if owners.get(self.satellite_id, self) is not self:
+            return False
+        owners.pop(self.satellite_id, None)
+        return True
+
+    def _note_link(self, what: str) -> None:
+        """For the log of a running "upgrade all satellites"."""
+        manager = getattr(self.ws.app.state, "satellite_update_all", None)
+        if manager is not None:
+            manager.note_link(self.satellite_id, what)
 
     def _release_wake_facts(self) -> None:
         """This session no longer holds its room's wake facts; the last

@@ -9,6 +9,13 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Upgrade all satellites no longer leaves one out over a short drop.** <!-- manual: updates -->
+  A satellite that wasn't connected at the moment its turn came was skipped at
+  once, with "couldn't be reached" even while its room showed online. It is now
+  tried again after the others, with up to a minute and a half to come back
+  (also one that was already away when you pressed). If it still isn't there,
+  the card says it wasn't connected when the house tried and offers it again.
+
 * **A newer AI engine, so newer models can be installed.** <!-- manual: models, updates -->
   Domovoi now uses a newer Ollama (0.40.26), which some newer models need. A
   house that already runs Domovoi gets it with this update: about 2 GB comes

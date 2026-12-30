@@ -1419,7 +1419,8 @@ const SAT_ALL_BUSY = {
 };
 const satAllBusy = (reason) => SAT_ALL_BUSY[String(reason || '').slice(5)] || 'busy talking';
 const SAT_ALL_WHY = {
-  offline: 'couldn’t be reached. Check it has power and is on the network; it is offered again when it’s back.',
+  offline: 'wasn’t connected when the house tried, so it was left as it is. It is offered again when it’s back.',
+  no_code_sync: 'updates itself another way, so it was left as it is.',
   newer: 'already runs newer software than the house, so it was left as it is.',
   already: 'was already up to date.',
   rolled_back: 'went back to its old software by itself: the new one didn’t start. Its Logs tab says why.',
@@ -1451,6 +1452,7 @@ const satAllLine = (item) => {
   if (item.state === 'done') return why === 'already' ? SAT_ALL_WHY.already : 'upgraded.';
   if (item.state === 'upgrading') return 'upgrading now…';
   if (item.state === 'waiting') {
+    if (why === 'offline') return 'waiting: it isn’t connected just now. It will be tried again.';
     return why.startsWith('busy_') ? `waiting: it is ${satAllBusy(why)}. It will be tried again.` : 'waiting its turn.';
   }
   if (why.startsWith('busy_')) return `was skipped: it was ${satAllBusy(why)}. Press Upgrade all satellites to try again.`;
@@ -1535,6 +1537,8 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
       `Upgrade ${satAllCount(behind.length)}?\n\n${behind.map(satAllName).join('\n')}\n\n`
       + `One at a time, so the others keep listening. ${SAT_UPGRADE_EFFECT} `
       + 'Music playing there stops and starts again. One that is in a call or talking waits its turn.'
+      + (offline.length
+        ? `\n\nNot connected just now: ${satAllNames(offline)}. Tried at the end, and upgraded if it’s back.` : '')
     )) return;
     setAsking(true);
     try {

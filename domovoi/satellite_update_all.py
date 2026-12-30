@@ -15,6 +15,10 @@ only decides *which* and *when*:
   someone talking to it, a reply being spoken, chat mode, a wake-word
   recording, speaker tuning, a support session). They are tried once more
   after the others; still busy, they are skipped with the reason.
+* **So do ones that aren't connected** at their turn, or weren't when the run
+  was made: a blip, or a satellite slow to redial, is no reason to leave it
+  out. After the others, one that is still not connected is waited for up to
+  :data:`OFFLINE_WAIT_SEC`, then skipped.
 * **Two in a row that don't come back** stop the run, so a bad version
   can't go round every room. One that couldn't be asked doesn't count, and
   one that failed last time is tried last and doesn't count, so the same
@@ -87,6 +91,9 @@ HOUSE_WAIT_SEC = 40 * 60
 RECONNECT_WAIT_SEC = 180.0
 #: How long busy rooms are waited for before the one retry gives up.
 RETRY_WAIT_SEC = 300.0
+#: How long the one retry waits for one that isn't connected. A satellite's
+#: redial backoff reaches 60 s, and its handshake can take 30 s more.
+OFFLINE_WAIT_SEC = 90.0
 #: Busy only because a turn just ended or it just connected: seconds.
 SETTLE_WAIT_SEC = 30.0
 POLL_SEC = 2.0
@@ -417,6 +424,7 @@ class UpdateAll:
         self.save = _db_save
         self.poll_sec = POLL_SEC
         self.retry_wait_sec = RETRY_WAIT_SEC
+        self.offline_wait_sec = OFFLINE_WAIT_SEC
         self.reconnect_wait_sec = RECONNECT_WAIT_SEC
         self.house_wait_sec = HOUSE_WAIT_SEC
         self.settle_wait_sec = SETTLE_WAIT_SEC
@@ -490,6 +498,47 @@ class UpdateAll:
 
         asked = self_restart._REQUEST
         return bool(self._moving) or (asked is not None and asked[0] >= since)
+
+    # ── what the log says ──────────────────────────────────────────────
+
+    def _seen(self, sid: str) -> str:
+        """What the lookup sees of this satellite now, for the log."""
+        state = self.app.state
+        synced = getattr(state, "satellite_synced_sha", None) or {}
+        closed = (getattr(state, "satellite_last_close", None) or {}).get(sid)
+        last = (f"{closed.get('at')} code={closed.get('code')} ({closed.get('label')})"
+                if isinstance(closed, dict) else "none since the house started")
+        return (f"{'connected' if self._live(sid) is not None else 'not connected'}, "
+                f"version={synced.get(sid)}, last close: {last}")
+
+    def note_link(self, sid: str, what: str) -> None:
+        """A satellite connected or disconnected (domovoi/streaming.py).
+        Logged while a run that lists it is going. Never raises."""
+        try:
+            run = (self._state or {}).get("run") or {}
+            if run.get("state") != "running":
+                return
+            item = next((i for i in run.get("items", []) if i.get("satellite_id") == sid), None)
+            if item is not None:
+                log.info("update all: run %s: %s %s (its turn: %s %s)", run.get("id"), sid,
+                         what, item.get("state"), item.get("reason") or "")
+        except Exception as e:  # noqa: BLE001 — a log line never ends a session
+            log.debug("update all: link change not logged: %s", type(e).__name__)
+
+    def _log_start(self, run: dict[str, Any], how: str) -> None:
+        items = run["items"]
+
+        def ids(*reasons: str | None) -> str:
+            return ",".join(i["satellite_id"] for i in items
+                            if i["state"] in (WAITING, SKIPPED) and i.get("reason") in reasons) or "-"
+
+        log.info("update all: run %s %s (%s, house %s): behind=%s not connected=%s newer=%s",
+                 run.get("id"), how, run.get("source"), run.get("sha"), ids(None),
+                 ids("offline"), ids("newer"))
+        for item in items:
+            if item.get("reason") == "offline":
+                log.info("update all: run %s: %s: %s", run.get("id"), item["satellite_id"],
+                         self._seen(item["satellite_id"]))
 
     # ── what needs doing ───────────────────────────────────────────────
 
@@ -630,6 +679,7 @@ class UpdateAll:
         for item in run["items"]:
             if item["state"] == UPGRADING:
                 item.update(state=FAILED, reason="interrupted")
+        self._log_start(run, "resumes after a restart")
         # The update unit may still be checking the restart: wait for it.
         give_up = time.monotonic() + self.house_wait_sec
         sha = await self.house_sha()
@@ -752,7 +802,8 @@ class UpdateAll:
 
     async def _new_run(self, sha: str, source: str) -> dict[str, Any] | None:
         """A new run over what is behind now, saved; None with nothing
-        behind. Offline and newer ones are listed as skipped."""
+        behind. Offline ones wait at the end for their one chance; newer
+        ones are listed as skipped."""
         plan = await self.plan(sha)
         if not plan["behind"] and not (source == "after_update" and plan["offline"]):
             return None
@@ -762,13 +813,16 @@ class UpdateAll:
         items = [{**i, "state": WAITING, "reason": None,
                   **({"failed_before": True} if i["satellite_id"] in known else {})}
                  for i in sorted(plan["behind"], key=lambda i: i["satellite_id"] in known)]
-        items += [{**i, "state": SKIPPED, "reason": "offline"} for i in plan["offline"]]
+        items += [{**i, "state": WAITING, "reason": "offline",
+                   **({"failed_before": True} if i["satellite_id"] in known else {})}
+                  for i in plan["offline"]]
         items += [{**i, "state": SKIPPED, "reason": "newer"} for i in plan["newer"]]
         run = {"id": secrets.token_hex(8), "state": "running", "stop_reason": None,
                "items": items, "started_at": _now_iso(), "finished_at": None,
                "source": source, "sha": sha}
         state["run"] = run
         await self._write()
+        self._log_start(run, "starts")
         return run
 
     async def start(self) -> dict[str, Any]:
@@ -848,6 +902,10 @@ class UpdateAll:
             elif item["state"] == FAILED and item.get("reason") in ("not_back", "rolled_back"):
                 failed.add(item["satellite_id"])
         state["failed"] = sorted(failed)
+        log.info("update all: run %s ended (%s): %s", run.get("id"), why or "done",
+                 ", ".join(f"{i['satellite_id']}={i['state']}"
+                           + (f"/{i['reason']}" if i.get("reason") else "")
+                           for i in run["items"]) or "-")
         await self._write()
 
     def _late_rollbacks(self, run: dict[str, Any]) -> None:
@@ -865,20 +923,40 @@ class UpdateAll:
             todo = [i for i in run["items"] if i["state"] == WAITING]
             deferred: list[dict[str, Any]] = []
             retrying = False
-            give_up = 0.0
+            busy_until = absent_until = 0.0
+            logged: set[tuple[str, str]] = set()
+
+            def skip_or_defer(item: dict[str, Any], why_not: str, skip: bool) -> None:
+                sid = item["satellite_id"]
+                reason = why_not if why_not == "offline" else f"busy_{why_not}"
+                item.update(state=SKIPPED if skip else WAITING, reason=reason)
+                if not skip:
+                    deferred.append(item)
+                said = (sid, "skipped" if skip else "waits")
+                if said not in logged:      # a flapping one says it once
+                    logged.add(said)
+                    log.info("update all: run %s: %s %s (%s): %s", run.get("id"), sid,
+                             said[1], reason, self._seen(sid))
+
             while todo or deferred:
                 if run.get("stopping"):
                     why = "stopped_by_admin"
                     break
                 if not todo:
-                    # The one retry: each busy one as soon as it is free.
+                    # The one retry: each busy or absent one as soon as it
+                    # is free, and each given up on at its own bound.
+                    now = time.monotonic()
                     if not retrying:
-                        retrying, give_up = True, time.monotonic() + self.retry_wait_sec
-                    free = [i for i in deferred if self._blocked(i) is None]
-                    if not free and time.monotonic() < give_up:
+                        retrying = True
+                        busy_until = now + self.retry_wait_sec
+                        absent_until = now + self.offline_wait_sec
+                    blocks = [(i, self._blocked(i)) for i in deferred]
+                    todo = ([i for i, b in blocks if b is None]
+                            or [i for i, b in blocks
+                                if now >= (absent_until if b == "offline" else busy_until)])
+                    if not todo:
                         await asyncio.sleep(self.poll_sec)
                         continue
-                    todo = free or list(deferred)
                     deferred = [i for i in deferred if i not in todo]
                 self._late_rollbacks(run)
                 if sum(i.get("reason") == "rolled_back" and not self._known_broken(i, run)
@@ -907,16 +985,19 @@ class UpdateAll:
                     # Stopped, or an update began while it settled: look again.
                     todo.insert(0, item)
                     continue
-                if blocked == "offline":
-                    item.update(state=SKIPPED, reason="offline")
-                elif blocked is not None:
-                    if retrying:
-                        item.update(state=SKIPPED, reason=f"busy_{blocked}")
-                    else:
-                        item.update(state=WAITING, reason=f"busy_{blocked}")
-                        deferred.append(item)
-                else:
+                outcome = None
+                if blocked is None:
                     outcome = await self._one(item, run)
+                    if outcome == "offline":    # gone before it could be asked
+                        blocked = "offline"
+                if blocked == "offline":
+                    skip = retrying and time.monotonic() >= absent_until
+                    skip_or_defer(item, blocked, skip)
+                    if retrying and not skip:
+                        await asyncio.sleep(self.poll_sec)
+                elif blocked is not None:
+                    skip_or_defer(item, blocked, retrying)
+                else:
                     if outcome == "again":
                         todo.insert(0, item)
                         continue
@@ -926,8 +1007,9 @@ class UpdateAll:
                     if item["state"] == DONE:
                         failures = 0
                     # One that couldn't be asked, or failed last time too,
-                    # says nothing about the new version.
-                    elif item["reason"] != "refused" and not self._known_broken(item, run):
+                    # says nothing about the new version. Nor one left alone.
+                    elif (item["state"] == FAILED and item["reason"] != "refused"
+                          and not self._known_broken(item, run)):
                         failures += 1
                     if failures >= MAX_FAILURES_IN_A_ROW and (todo or deferred):
                         why = "stopped_after_failures"
@@ -993,6 +1075,17 @@ class UpdateAll:
         if synced.get(sid) == sha:
             item.update(state=DONE, reason="already")
             return None
+        # One that was away when the run was made was never looked at.
+        sess = self._live(sid)
+        if sess is None:
+            return "offline"
+        if not sess.abilities.allows("code_sync"):
+            item.update(state=SKIPPED, reason="no_code_sync")
+            return None
+        have = synced.get(sid)
+        if have and await asyncio.to_thread(self.is_newer, have, sha):
+            item.update(state=SKIPPED, reason="newer")
+            return None
         music = self._music_of(sid)
         item.update(state=UPGRADING, reason=None)
         await self._write()
@@ -1025,6 +1118,10 @@ class UpdateAll:
                         item["asked_again"] = True
                         return "again"
                     return why or "house_changed"
+                # It left between the look and the ask: waited for, not failed.
+                if status in (404, 502, 503) and self._live(sid) is None:
+                    item.update(state=WAITING, reason="offline")
+                    return "offline"
                 log.warning("update all: %s refused: %s", sid, getattr(e, "detail", e))
                 item.update(state=FAILED, reason="refused")
                 return None
