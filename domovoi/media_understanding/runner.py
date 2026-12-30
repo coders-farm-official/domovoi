@@ -925,6 +925,7 @@ class Runner(VoiceFirst):
         # The transcript couldn't be tried (speech recognition is stuck):
         # the other steps run, and the item comes back for it.
         waiting = False
+        frames_pass: str | None = None
         for a in analysers():
             if item.kind not in a.kinds or not a.wanted(item, self.sw):
                 continue
@@ -932,15 +933,17 @@ class Runner(VoiceFirst):
                 continue
             row = stages.get(a.name)
             if row is not None and row["state"] in ("done", "skipped", "failed"):
+                # The frames were looked at on an earlier claim: that pass is
+                # the video's, whatever runs now (a summary tried again).
+                if (row["state"] == "done" and getattr(a, "deepens", False)
+                        and not getattr(a, "needs_transcript", False)):
+                    frames_pass = row["pass_kind"] or frames_pass
                 continue
             ctx = StepContext(self, item, a.name, pass_kind=pass_kind,
                               progress=dict(row["progress"] or {}) if row else {},
                               spent_s=spent, time_budget_s=time_budget)
             await self._stage_start(item, a.name, pass_kind)
-            # A summary alone (after waiting for its transcript) says nothing
-            # about how the frames were looked at.
-            ran_frames = ran_frames or bool(getattr(a, "deepens", False)
-                                            and not getattr(a, "needs_transcript", False))
+            ran_frames = ran_frames or bool(getattr(a, "deepens", False))
             before = ctx.spent_s
             try:
                 await a.run(item, ctx)
@@ -978,10 +981,11 @@ class Runner(VoiceFirst):
         if not failed and waiting:
             self.speech_waiting.add(item.id)
             await self._end_item(item, "pending", None, attempts_back=True,
-                                 frame_pass=pass_kind if ran_frames else None)
+                                 frame_pass=frames_pass or (pass_kind if ran_frames else None))
         elif not failed:
             keep = item.frame_pass is not None and not ran_frames
-            await self._end_item(item, "done", None, frame_pass=None if keep else pass_kind)
+            await self._end_item(item, "done", None,
+                                 frame_pass=frames_pass or (None if keep else pass_kind))
         await self.notify()
 
     async def _stage_start(self, item: Item, name: str, pass_kind: str | None) -> None:

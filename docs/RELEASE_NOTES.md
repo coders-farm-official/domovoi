@@ -21,11 +21,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   lane of its own, so it can't fill up the lanes your rooms use. It is still the
   same speech recognition, so a room can wait a moment behind a piece. A piece
   not done after three minutes is given up on; if that happens to the same piece
-  again after a restart, it is left out (in a video attached to a chat, the
-  answer says part of the sound is missing). If speech recognition stays stuck
+  a second time, later, it is left out (in a video attached to a chat, the
+  answer says some of what was said is missing). If speech recognition stays stuck
   on such a piece for 10 minutes and nothing else has been recognised for 5,
   Domovoi restarts itself (where it can restart itself, at most once an hour,
   and not while the disk is stalled).
+
 * **Upgrade all satellites no longer leaves one out over a short drop.** <!-- manual: updates -->
   A satellite that wasn't connected at the moment its turn came was skipped at
   once, with "couldn't be reached" even while its room showed online. It is now

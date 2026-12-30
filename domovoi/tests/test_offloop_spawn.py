@@ -248,5 +248,30 @@ def test_a_program_nobody_waits_for_any_more_is_ended(how: str, monkeypatch) -> 
         os.kill(started[0].pid, 0)
 
 
+@posix
+def test_a_start_still_waiting_its_turn_never_happens(monkeypatch) -> None:
+    release = threading.Event()
+    threads = executors.POOL_SIZES["spawn"]
+    blockers = [executors.pool("spawn").submit(release.wait, 30) for _ in range(threads)]
+    calls: list[object] = []
+    monkeypatch.setattr(offloop_spawn.subprocess, "Popen", lambda *a, **k: calls.append(a))
+
+    async def go():
+        task = asyncio.ensure_future(offloop_spawn.create_subprocess_exec(*_python("pass")))
+        await asyncio.sleep(0.1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    try:
+        asyncio.run(go())
+    finally:
+        release.set()
+        for blocker in blockers:
+            blocker.result(30)
+    executors.pool("spawn").submit(lambda: None).result(30)
+    assert calls == []
+
+
 def test_starting_programs_has_its_own_pool() -> None:
     assert executors.POOL_SIZES["spawn"] >= 2

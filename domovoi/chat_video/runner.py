@@ -541,9 +541,8 @@ class Runner(VoiceFirst):
             # Speech recognition isn't a language model, but with AI turned
             # off the whole job stops, as everything AI does.
             self._check_ai()
-            t0 = time.monotonic()
             try:
-                said = await self._hear(job, i, media.pcm_slice(pcm, a, b))
+                heard = await self._hear(job, i, media.pcm_slice(pcm, a, b))
             except background_speech.SpeechBusyStuck:
                 _add_note(job, context.STT_PART_NOTE)
                 break
@@ -554,10 +553,11 @@ class Runner(VoiceFirst):
                     _add_note(job, context.STT_OFF_NOTE)
                     break
                 raise
-            if said is None:  # this piece ran too long twice
+            if heard is None:  # this piece ran too long twice
                 _add_note(job, context.STT_PART_NOTE)
                 continue
-            job.note_time("stt_per_speech_s", time.monotonic() - t0, max(0.1, b - a))
+            said, took = heard
+            job.note_time("stt_per_speech_s", took, max(0.1, b - a))
             await _save_row(job, "chat_video_segments", i,
                             {"start_s": a, "end_s": b, "text": _clean_said(said)})
             job.progress["pieces_done"] = len(done) + 1
@@ -567,8 +567,9 @@ class Runner(VoiceFirst):
         if (work / "audio.pcm").is_file():
             (work / "audio.pcm").unlink(missing_ok=True)
 
-    async def _hear(self, job: Job, i: int, sound: bytes) -> str | None:
-        """Piece ``i``'s words. While speech recognition is stuck on an
+    async def _hear(self, job: Job, i: int, sound: bytes) -> tuple[str, float] | None:
+        """Piece ``i``'s words and the seconds that call took (waiting for a
+        stuck one is not part of the job's speed). While speech recognition is stuck on an
         earlier piece the job waits (:class:`background_speech.SpeechBusyStuck`
         after :data:`SPEECH_WAIT_SEC`). None for a piece that twice ran too
         long; the count is saved with the job, so a restart keeps it."""
@@ -576,7 +577,9 @@ class Runner(VoiceFirst):
         since = time.monotonic()
         while int(slow.get(str(i)) or 0) < SPEECH_SLOW_TRIES:
             try:
-                return await self.brains.transcribe(sound)
+                t0 = time.monotonic()
+                said = await self.brains.transcribe(sound)
+                return said, time.monotonic() - t0
             except background_speech.SpeechTooSlow:
                 slow[str(i)] = int(slow.get(str(i)) or 0) + 1
                 await _save_progress(job)

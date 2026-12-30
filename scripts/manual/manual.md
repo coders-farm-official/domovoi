@@ -1006,7 +1006,7 @@ where you stopped. [Videos](#videos)
 
 What is said in your videos is written down by the same speech recognition
 your rooms use, one short piece at a time. A piece it can't finish is tried
-once more after Domovoi has restarted, and then left out.
+once more later, and then left out.
 
 ### Radio *(plugin)*
 
