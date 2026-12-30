@@ -488,6 +488,29 @@ async def test_a_piece_speech_cannot_finish_is_left_out_and_the_rest_written_dow
 
 @requires_db
 @needs_ffmpeg
+async def test_two_hung_pieces_end_a_videos_transcript(house, fakes) -> None:
+    from domovoi import background_speech
+
+    calls: list[int] = []
+
+    async def always_hangs(pcm: bytes) -> str:
+        calls.append(len(pcm))
+        raise background_speech.SpeechTooSlow()
+
+    videos.install(vision=fakes.vision, transcribe=always_hangs, write=fakes.write)
+    make_clip(house.root / "talk.mp4", COLORS[:6], scene_s=3.0)   # several bursts of sound
+    await _sync(house)
+    r = _runner(now=lambda: NIGHT)
+    assert await r.step()
+    item = (await _items())["talk.mp4"]
+    st = await _stage(item["id"], videos.TRANSCRIPT)
+    assert len(calls) == background_speech.MAX_LEFT_OUT
+    assert (st["state"], st["progress"]["left_out"], item["state"]) == ("done", 2, "done")
+    assert "stopped_at_s" in st["progress"]
+
+
+@requires_db
+@needs_ffmpeg
 async def test_a_video_waits_without_losing_a_try_while_speech_is_stuck(house, fakes, monkeypatch) -> None:
     from domovoi import background_speech
 

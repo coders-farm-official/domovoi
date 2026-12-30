@@ -26,6 +26,9 @@ from domovoi import executors
 #: The longest one piece's decode may take.
 CAP_SEC = 180.0
 _POLL_SEC = 0.5
+#: After this many pieces of one video have hung, the rest of its sound is
+#: not sent: each one holds the speech model until the house restarts.
+MAX_LEFT_OUT = 2
 
 
 class SpeechTooSlow(Exception):

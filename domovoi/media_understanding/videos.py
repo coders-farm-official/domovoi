@@ -532,6 +532,9 @@ class VideoTranscriptAnalyser:
         spent = float(p.get("work_s") or 0.0)
         # Pieces left out because speech recognition never finished them.
         left_out = int(p.get("left_out") or 0)
+        if left_out >= background_speech.MAX_LEFT_OUT:
+            await ctx.save({**p, "stopped_at_s": p.get("chunk_from") or 0.0})
+            return
         # Nothing is read while speech recognition is stuck.
         background_speech.check_free()
         while a < end:
@@ -587,6 +590,11 @@ class VideoTranscriptAnalyser:
                     idx += 1
                 await ctx.save({"chunk_from": a, "pieces_done": j + 1, "next_idx": idx, "left_out": left_out,
                                 "work_s": round(spent + time.monotonic() - t0, 2)})
+                if left_out >= background_speech.MAX_LEFT_OUT:
+                    async with session_scope() as s:
+                        await _refresh_doc(s, item.id)
+                    await ctx.save({**ctx.progress, "lines": idx, "stopped_at_s": round(a + s1, 2)})
+                    return
             async with session_scope() as s:
                 await _refresh_doc(s, item.id)
             a, skip = b, 0
@@ -741,8 +749,9 @@ class VideoSummaryAnalyser:
         scan = await _scan(item)
         async with session_scope() as s:
             segs = (await s.execute(text(
-                "SELECT start_s, end_s, text FROM media_segments WHERE item_id = :i ORDER BY idx"),
-                {"i": item.id})).mappings().all()
+                "SELECT start_s, end_s, text FROM media_segments WHERE item_id = :i AND text <> :gap "
+                "ORDER BY idx"),
+                {"i": item.id, "gap": budget.TRANSCRIPT_GAP_TEXT})).mappings().all()
             frames = (await s.execute(text(
                 "SELECT at_s, caption FROM media_frames WHERE item_id = :i AND at_s IS NOT NULL ORDER BY at_s"),
                 {"i": item.id})).mappings().all()

@@ -35,7 +35,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   same speech recognition, so a room can wait a moment behind a piece. A piece
   not done after three minutes is left out and not tried again; the video's
   words are marked where it was (in a video attached to a chat, the answer says
-  some of what was said is missing), and the rest is still written down. If
+  some of what was said is missing), and the rest is still written down. After
+  two such pieces in one video, the rest of its words are left out. If
   speech recognition stays stuck
   on such a piece for 10 minutes and nothing else has been recognised for 5,
   Domovoi restarts itself (where it can restart itself, at most once an hour,

@@ -553,6 +553,8 @@ class Runner(VoiceFirst):
                 raise
             if heard is None:  # this piece never finished
                 _add_note(job, context.STT_PART_NOTE)
+                if len(job.progress["left_out"]) >= background_speech.MAX_LEFT_OUT:
+                    break
                 continue
             said, took = heard
             job.note_time("stt_per_speech_s", took, max(0.1, b - a))

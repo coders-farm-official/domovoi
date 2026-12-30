@@ -1007,7 +1007,8 @@ where you stopped. [Videos](#videos)
 What is said in your videos is written down by the same speech recognition
 your rooms use, one short piece at a time. A piece it can't finish is left
 out, the words say something is missing there, and the rest is still written
-down.
+down. After two such pieces in one video, the rest of its words are left
+out.
 
 ### Radio *(plugin)*
 

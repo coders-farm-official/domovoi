@@ -78,6 +78,20 @@ async def test_a_decode_that_never_returns_is_given_up_and_not_sent_again(gate, 
     assert len(seen) == 1
 
 
+async def test_a_short_restart_setting_still_lets_the_wait_give_up_first(gate, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "voice_speech_restart_after_sec", 30.0)
+    monkeypatch.setattr(executors, "_last_decode", None)
+    turn_watchdog.reset()
+    seen: list[str] = []
+    task = asyncio.ensure_future(background_speech.transcribe(b"a", _decode(gate, seen)))
+    while not seen:
+        await asyncio.sleep(0.01)
+    assert turn_watchdog.restart_reason(now=time.monotonic() + 100) is None
+    assert turn_watchdog.restart_reason(now=time.monotonic() + background_speech.CAP_SEC + 90)
+    gate.set()
+    await task
+
+
 async def test_a_chat_video_never_sends_a_hung_piece_again(monkeypatch) -> None:
     from domovoi.chat_video import runner as chat
 
