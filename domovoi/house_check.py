@@ -96,6 +96,7 @@ FIX = {
     "backup": "#settings/backup",
     "docker_names": "#settings/health/containers",
     "voice_models": "#settings/models",
+    "ai_engine": "#settings/models",
 }
 FIX_LABEL = {
     "server": "about & updates",
@@ -108,6 +109,7 @@ FIX_LABEL = {
     "backup": "backup & move",
     "docker_names": "containers",
     "voice_models": "models",
+    "ai_engine": "models",
 }
 
 
@@ -481,6 +483,23 @@ async def check_memory(*, admin: bool, now: float | None = None) -> Check | None
     return None
 
 
+async def check_ai_engine(*, admin: bool) -> Check | None:
+    """An update of the AI engine is ready to install (the Models page's
+    button): a note, never a problem. None otherwise."""
+    from domovoi import ollama_engine
+    from domovoi.clients import ollama as ollama_client
+
+    if not ollama_engine.managed():
+        return None
+    version = (await ollama_client.server_version()).get("version")
+    state = await asyncio.to_thread(ollama_engine.describe, version)
+    if state["installs"] not in ollama_engine.BUTTON:
+        return None
+    text = "A newer AI engine is ready" if admin else "A newer AI engine is ready; an admin can update it"
+    return Check("ai_engine", "AI engine", INFO, text, say="A newer AI engine is ready. An admin can update it "
+                 "on the Models page.", fix=None if admin else ("", ""))
+
+
 async def check_voice_models(*, admin: bool) -> Check | None:
     """The two voice models push each other off the graphics card, and there
     is something to do about it (domovoi/model_fit.py): None otherwise."""
@@ -667,6 +686,7 @@ async def gather_checks(app: Any, *, admin: bool = False) -> list[Check]:
         _bounded("docker_names", "Domovoi's Docker names", check_docker_names(admin=admin)),
         _bounded("memory_limit", "memory", check_memory(admin=admin)),
         _bounded("voice_models", "voice models", check_voice_models(admin=admin)),
+        _bounded("ai_engine", "AI engine", check_ai_engine(admin=admin)),
         _bounded("unsaved_settings", "settings", check_unsaved_settings(admin=admin)),
         _bounded("lost_settings", "settings", check_lost_settings(admin=admin)),
         _bounded("held_copy", "settings", check_held_copy(admin=admin)),

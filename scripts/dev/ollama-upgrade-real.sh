@@ -5,9 +5,10 @@
 #
 # An Ollama as a house has it from the last release (the same release file,
 # layout, unit, account and stamp as provision.sh's ollama step), a model
-# pulled on it, then scripts/linux/ollama-upgrade.sh against the release
-# docs/LINUX_HOST.md pins: real download, real checksum, real swap. First
-# once with a wrong checksum: the old Ollama must go on serving.
+# pulled on it, then domovoi-ollama-upgrade.service, as the Models page's
+# Update button starts it, against the release docs/LINUX_HOST.md pins: real
+# download, real checksum, real swap. First once with a wrong checksum in the
+# pin: the old Ollama must go on serving.
 #
 # What it can't show: a graphics card (the runner has none), WSL, a Mac, a
 # power cut, or a release that fails to serve.
@@ -64,27 +65,42 @@ wait_served "$OLD_VERSION"
 OLLAMA_HOST=127.0.0.1:11434 /usr/local/bin/ollama pull "$MODEL"
 python3 "$REPO/scripts/dev/ollama_upgrade_probe.py" digest "$MODEL" "$MODEL_DIGEST"
 
+# What a Domovoi update puts in place for the button.
+install -d -m 0755 /usr/local/lib/domovoi-ollama-upgrade
+install -m 0755 "$REPO/scripts/linux/ollama-upgrade.sh" /usr/local/lib/domovoi-ollama-upgrade/
+install -m 0644 "$REPO/scripts/linux/units/domovoi-ollama-upgrade.service" /etc/systemd/system/
+systemctl daemon-reload
+pin() { printf '%s %s %s %s\n' "$NEW_VERSION" "$1" "$ASSET" /nonexistent/.env >/usr/local/lib/domovoi-ollama-upgrade/pin; }
+press() {
+  systemctl start domovoi-ollama-upgrade.service || {
+    local rc=$?
+    journalctl -u domovoi-ollama-upgrade --no-pager -n 40 || true
+    return "$rc"
+  }
+}
+
 step "a wrong checksum: the old Ollama goes on serving"
 wrong=$(printf '0%.0s' $(seq 64))
 pid_before=$(systemctl show -p MainPID --value ollama.service)
+pin "$wrong"
 rc=0
-bash "$REPO/scripts/linux/ollama-upgrade.sh" "$NEW_VERSION" "$wrong" "$ASSET" || rc=$?
-check "the upgrade fails" test "$rc" = 1
+press || rc=$?
+check "the upgrade fails" test "$rc" != 0
 check "still $OLD_VERSION" test "$(served)" = "$OLD_VERSION"
 check "never restarted" test "$(systemctl show -p MainPID --value ollama.service)" = "$pid_before"
 check "the stamp is the old one" test "$(cat "$STAMP")" = "$OLD_VERSION $OLD_SHA"
-check "the pin is written down as failed" grep -q "^$NEW_VERSION $wrong " "$WORK/failed"
 check "and why" grep -q "did not match its checksum" "$WORK/status"
 check "the wrong file is gone" test -z "$(find "$WORK" -name '*.part')"
 
 step "the upgrade to $NEW_VERSION"
-bash "$REPO/scripts/linux/ollama-upgrade.sh" "$NEW_VERSION" "$NEW_SHA" "$ASSET"
+pin "$NEW_SHA"
+press
+journalctl -u domovoi-ollama-upgrade --no-pager -n 12 || true
 check "serves $NEW_VERSION" test "$(served)" = "$NEW_VERSION"
 check "the service is active" systemctl is-active --quiet ollama.service
 check "the binary is the new one" grep -q "$NEW_VERSION" <(/usr/local/bin/ollama --version 2>&1)
 check "the stamp is the pin" test "$(cat "$STAMP")" = "$NEW_VERSION $NEW_SHA"
 check "nothing of the old one is left" test ! -e /usr/local/lib/.domovoi-ollama-upgrade
-check "no failure record" test ! -e "$WORK/failed"
 check "no status" test ! -e "$WORK/status"
 check "no download left" test -z "$(find "$WORK" -name '*.part')"
 

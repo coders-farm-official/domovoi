@@ -79,8 +79,6 @@ release_key = RELEASE_KEY
 CHUNK_MAX = 16 * 1024 * 1024
 #: What the disk check keeps free beyond what the update needs.
 HEADROOM = 512 * 1024 * 1024
-#: What ollama-upgrade.sh asks for free (its NEED_WORK_KB + NEED_PREFIX_KB).
-OLLAMA_UPGRADE_ROOM = 10 * 1024 ** 3
 #: Ubuntu packages apply-update.sh installs when a box lacks them
 #: (ADDED_PACKAGES there; a test holds the two together): when one is
 #: missing, the kit's Ubuntu packages are sent too.
@@ -384,13 +382,12 @@ def _received(path: str, size: int, joined: str | None = None) -> int:
 def _disk_needed(need: list[dict[str, Any]]) -> int:
     """What the update takes on this disk: the files still to come, the
     copy the update unit makes of the packages and images it installs, and
-    a copy of the venv when the Python packages change, and the room an
-    Ollama upgrade asks for (ollama-upgrade.sh, about 10 GB)."""
+    a copy of the venv when the Python packages change. A kit's Ollama is
+    copied, not installed (the Models page's button does that)."""
     to_come = sum(n["size"] - _received(n["path"], n["size"], n.get("file")) for n in need)
     staged = sum(n["size"] for n in need if n["why"] in ("python", "images", "packages", "rooms", "ollama"))
     venv = _venv_bytes() if any(n["why"] == "python" for n in need) else 0
-    ollama = OLLAMA_UPGRADE_ROOM if any(n["why"] == "ollama" for n in need) else 0
-    return to_come + staged + venv + ollama + HEADROOM
+    return to_come + staged + venv + HEADROOM
 
 
 # ─── The view ────────────────────────────────────────────────────────────
@@ -500,7 +497,7 @@ def begin(raw: bytes) -> dict[str, Any]:
                 if n["path"] not in keep:
                     for p in (files_dir() / n["path"], files_dir() / (n["path"] + ".partial")):
                         p.unlink(missing_ok=True)
-        # The kit's Ollama is optional: without room for its upgrade it is
+        # The kit's Ollama is optional: without room for it, it is
         # left out, and the rest of the update goes on. Decided after an
         # earlier upload's files are cleared.
         without = [n for n in need if n["why"] != "ollama"]

@@ -156,6 +156,16 @@ async def get_endpoint(request: Request):
     )
 
 
+@router.post("/ai-engine/update", dependencies=[Depends(require_admin_security)])
+async def update_ai_engine(request: Request):
+    """The AI engine card's "Update" button: the core starts this server's own
+    update of its Ollama. The request carries nothing. Proxy of the core's
+    ``POST /v1/admin/ai-engine/update``: ``{ok, error, in_progress}``."""
+    return bridge_response(
+        *await post_admin("/v1/admin/ai-engine/update", {}, headers=auth_forward_headers(request))
+    )
+
+
 @router.post("/endpoint/test", dependencies=[Depends(require_admin_security)])
 async def test_endpoint(body: EndpointBody, request: Request):
     return bridge_response(
@@ -224,9 +234,9 @@ async def get_installed() -> dict[str, Any]:
     server's: names only, nothing loaded, no version.
 
     ``ai_engine`` (null with another model server): ``{ships, remote,
-    installs, reason, retry_at}``, the Ollama release this Domovoi pins,
-    whether the configured one is on another computer, and what becomes of one
-    that differs
+    installs, phase, reason, on_hand, host_side}``, the Ollama release this Domovoi
+    checked, whether the configured one is on another computer, and where an
+    update of it stands
     (``domovoi.ollama_engine``)."""
     if llm_endpoint.active():
         rows = await ollama_client.tags_or_none()
@@ -1001,18 +1011,13 @@ def _pull_error_words(raw: str) -> str:
         if ai_memory.models_elsewhere(url):
             return (head + "the model server Domovoi uses has. Whoever runs that server needs to "
                     "update it.")
-        # Only an Ollama Domovoi's own updates move (apply-update.sh), and
-        # what is true of that move now.
+        # Only an Ollama Domovoi installed, and what is true of its update now.
         if ollama_engine.managed():
-            state = ollama_engine.pending_upgrade()
             then = {
-                None: "a later Domovoi update can bring a newer Ollama",
-                "installing": "Domovoi is installing a newer one now, so try again in a few minutes",
-                "next-update": "press Restart Domovoi (Settings → System → About & updates) to install "
-                               "the newer one",
-                "needs-internet": "the newer one needs internet access or a later offline kit",
-            }.get(state and state["installs"], "the newer one didn't install last time (the Models "
-                                               "page says why)")
+                "installing": "the AI engine is being updated now, so try again in a few minutes",
+                "ready": "update the AI engine on this page, then try again",
+                "failed": "update the AI engine on this page, then try again",
+            }.get(ollama_engine.pending(), "please choose a different model for now")
             return f"{head}this Domovoi uses: {then}, and don't install it by hand."
     return head + "the one this Domovoi uses. Please choose a different model for now."
 

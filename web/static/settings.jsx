@@ -2226,6 +2226,7 @@ const VersionSection = () => {
             </span>
           )}
         </div>
+        <AiEngineLine/>
         {win && (
           <React.Fragment>
             <div className="label">Windows side</div>
@@ -5784,15 +5785,17 @@ const ShortAddressCard = () => {
   );
 };
 
-/* The AI engine's version, beside Domovoi's own. */
-const AiEngineCard = () => {
+/* The AI engine's version, the line under Domovoi's own (the card with its
+ * update is on Models). */
+const AiEngineLine = () => {
   const { data } = useApiObject('/api/models/installed', { quiet: true, refetchOnAuth: true });
-  const Version = window.AiEngineVersion;
-  if (!Version || !data || (data.kind !== 'openai' && !data.ai_engine)) return null;
+  const words = window.aiEngineWords ? window.aiEngineWords(data) : null;
+  if (!words) return null;
   return (
-    <Card title="AI engine" sub="The program that runs the AI models." padded>
-      <Version data={data}/>
-    </Card>
+    <React.Fragment>
+      <div className="label">AI engine</div>
+      <div className="version-ai-engine mono">{words.value}</div>
+    </React.Fragment>
   );
 };
 
@@ -5817,7 +5820,7 @@ const AboutPanel = () => {
       <div data-settings-mark="updates">
         {/* Home's Update lands on the card itself (VersionSection runs its one update action). */}
         <div data-settings-mark="update-now"/>
-        {household ? <><VersionSection/><AiEngineCard/></> : (
+        {household ? <VersionSection/> : (
           <Card title="Version and updates" padded>
             <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>
               Pair this browser or sign in as the admin to see the version Domovoi runs and its updates.

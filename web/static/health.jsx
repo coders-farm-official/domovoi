@@ -1211,7 +1211,7 @@ const HealthRecentProblems = () => {
  * The server follows "Who sees problems" itself; this card only shows on
  * the page's full view (an admin, or "everyone"). */
 const HEALTH_HOUSE_ONLY = ['server', 'update', 'friend_houses', 'backup', 'docker_names',
-  'memory_limit', 'unsaved_settings', 'lost_settings', 'held_copy'];
+  'memory_limit', 'unsaved_settings', 'lost_settings', 'held_copy', 'ai_engine'];
 /* The page's own rows that say the same thing as a server check. */
 const HEALTH_HOUSE_SAME_AS = {
   speech: ['stt'], disk: ['disk'], rooms: ['offline', 'waiting'],
