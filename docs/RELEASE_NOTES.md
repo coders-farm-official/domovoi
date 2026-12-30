@@ -18,8 +18,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   a minute. If it fails, the old one keeps running and you can try again. It
   needs about 10 GB of free disk. With "No" under Internet, an update of
   Domovoi from an offline kit can bring the file, and the button installs it.
-  There is no button for a model server or an Ollama you installed yourself. A
-  Mac still gets it with the Mac part of a Domovoi update. About & updates shows
+  There is no button for a model server or an Ollama you installed yourself. On
+  a Mac the Mac's own helper does it, so nobody has to be signed in, and a
+  Domovoi update leaves Domovoi's own Ollama as it is (only Repair in the
+  Domovoi app installs the version this Domovoi pins). With "No" under Internet a Mac has no button. About & updates shows
   the version in use.
 * **Installing a model by name now shows how it's going.** <!-- manual: models -->
   Under the box you now see the download's progress, a Cancel button, and

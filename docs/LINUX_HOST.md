@@ -949,12 +949,15 @@ over the loopback forward and writes `side.json` as root
    `updates: 1`: this Mac side can upgrade Domovoi's own Ollama when asked.
    `version`: the release its own installed package pins (`pins.conf`), the
    only thing it will install. Leave the object out when the house uses an
-   Ollama the Mac already had. Until a Mac says this, its card shows no
+   Ollama the Mac already had. The core's live Internet setting decides the
+   button (`needs-internet` under "never"), not the install's old answer. Until a Mac says this, its card shows no
    button.
 2. **Asking.** Poll, loopback only, as for updates:
    `GET /v1/mac/ai-engine` → `{"schema": 1, "request": {"id", "at"} | null,
    "busy": bool}`. `busy`: a Domovoi update or restart is under way; wait.
-3. **Claiming** (one app of the signed-in accounts):
+3. **Claiming** (the Mac's root helper, `DomovoiHelper serve`, which polls
+   every 30 seconds; it is already a LaunchDaemon, so no password prompt
+   and nobody has to be signed in):
    `POST /v1/mac/ai-engine/claim` `{"request_id"}` → `{"claim"}`, or `409`.
 4. **Progress**, at each step and at least every 5 minutes:
    `POST /v1/mac/ai-engine/report` `{"request_id", "claim", "phase"}`.
@@ -962,11 +965,34 @@ over the loopback forward and writes `side.json` as root
    `{"request_id", "claim", "outcome": "failed", "reason": "<one plain
    sentence>"}`.
 6. **What the Mac must hold to**, as the Linux script does: check the
-   download's SHA-256 before unpacking; keep the old Ollama answering until
-   the new one is ready; wait (bounded) for a reply or a model download; put
+   download's SHA-256 before unpacking; keep the old Ollama answering while
+   the file downloads, unpacks and the Mac waits for a quiet moment (launchd
+   boots the old job out before the new one starts, so the AI engine is
+   **down for the start-and-verify window**, up to about 75 s); wait (bounded) for a reply or a model download; put
    the old one back if the new one does not answer; never run beside a
-   Domovoi update; and take the Ollama step **out of the Mac part of a
-   Domovoi update** (a repair or a fresh install still installs the pin).
+   Domovoi update (it takes the helper's busy lock, and waits while the core
+   says `busy`); and take the Ollama step **out of the Mac part of a Domovoi
+   update**. As built: the repair after a Domovoi update is the old helper's
+   plain `install --system --repair --no-kit`, so a plain repair keeps
+   Domovoi's own Ollama while it answers at or above `OLLAMA_MIN_VERSION`
+   (and renders its job for the version actually installed); a fresh install
+   and the Setup app's Repair (`--ai-engine pin`) install the pin; a kept
+   Ollama that is missing, broken or too old gets the pin from any repair.
+   The helper never starts an Ollama as root (the job must name the role
+   account, or it refuses), clears setuid, setgid and group/other write bits
+   in what it unpacks, and caps what it reads from the core at 64 KB.
+   Anything on loopback can pose as the core while the VM is down, so it
+   handles a request id once, skips a request when the installed Ollama is
+   already at or above the pin, backs off after a failed swap (15 min,
+   doubling, 6 h at most; a new pin resets it) and tries at most 6 swaps a
+   day. The helper refuses (`failed`, with the reason) when the house uses an
+   Ollama the Mac already had (side.json then leaves `ai_engine` out); the
+   core's live Internet setting is what turns the button off. The lock is
+   held only while it unpacks and switches: the download and the wait for a
+   quiet Ollama are outside it, and a record that changed meanwhile (a
+   repair) stops the swap with a plain reason. It takes the pin,
+   URL and SHA-256 from the installed package's root-owned `pins.conf` and
+   nothing from the request.
 
 A request nobody picks up shows as `installing` / `waiting-host` for 10
 minutes, then `failed` ("The Mac did not pick it up..."). A claimed one with
