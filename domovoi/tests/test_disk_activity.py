@@ -163,3 +163,20 @@ def test_services_that_are_not_counted_are_named(tmp_path: Path) -> None:
 def test_the_services_are_counted_on_an_installed_house() -> None:
     script = Path(disk_activity.__file__).resolve().parents[1] / "scripts" / "linux" / "memory-limits.sh"
     assert "IOAccounting=yes" in script.read_text(encoding="utf-8")
+
+
+def test_a_short_spike_leaves_no_record(tmp_path: Path) -> None:
+    clock, age = {"t": 1000.0}, {"s": 0.5}
+    _machine(tmp_path, full10=0.0, sectors=0, rbytes=0, refaults=0, state="S")
+    rec = _recorder(tmp_path, clock, age)
+    rec.tick()
+    _machine(tmp_path, full10=80.0, sectors=0, rbytes=0, refaults=0, state="D")
+    for _ in range(2):
+        clock["t"] += 2.0
+        rec.tick()
+    assert rec._episode is not None
+    _machine(tmp_path, full10=0.0, sectors=0, rbytes=0, refaults=0, state="S")
+    for _ in range(10):
+        clock["t"] += 2.0
+        rec.tick()
+    assert rec._episode is None and _finish(rec) == []

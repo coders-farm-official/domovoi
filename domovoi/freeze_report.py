@@ -286,7 +286,8 @@ def _disk(found: list[dict[str, Any]], path: Path | None) -> list[dict[str, Any]
                 continue
             title = "The disk was busy when Domovoi restarted."
         elif record.get("open"):
-            title = "The disk was very busy. The record of it wasn't finished."
+            title = ("Domovoi stopped answering for a while. This record isn't finished." if froze
+                     else "The disk was very busy. This record isn't finished.")
         elif froze:
             title = f"Domovoi stopped answering for about {froze} seconds, then carried on."
         elif record.get("watched") is False:

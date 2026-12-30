@@ -415,7 +415,8 @@ class Recorder:
             if ((e["clear_at"] is not None and now - e["clear_at"] >= CLEAR_SEC)
                     or now - e["began"] >= MAX_EPISODE_SEC):
                 self._close(now, None)
-            elif not e["saved"] and (e["froze_sec"] or now - e["began"] >= MIN_BUSY_SEC):
+            elif not e["saved"] and (e["froze_sec"] or (
+                    (e["clear_at"] if e["clear_at"] is not None else now) - e["began"] >= MIN_BUSY_SEC)):
                 # On file while it lasts: a kill or a dashboard restart
                 # would otherwise lose it.
                 e["saved"] = True
