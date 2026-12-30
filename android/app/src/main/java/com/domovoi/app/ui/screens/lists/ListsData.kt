@@ -42,15 +42,34 @@ internal class ListsData(
  * the lists, and the open one (what [select] picks of them) with its items. [paired]
  * false reads nothing: an unpaired phone is refused both, and is shown the
  * paired-only state instead.
+ *
+ * [saved] is this phone's remembered pick. An answer that lacks it calls
+ * [forget]: the list was deleted, and this answer can land before the open
+ * list's own 404 does, which then never comes. Only the pick held when the
+ * lists were asked for is judged (one made while the answer was on its way,
+ * a list just made here, stays), and a failed read judges nothing.
  */
 @Composable
-internal fun rememberListsData(paired: Boolean, select: (List<HouseholdList>) -> Long?): ListsData {
+internal fun rememberListsData(
+    paired: Boolean,
+    saved: () -> Long? = { null },
+    forget: () -> Unit = {},
+    select: (List<HouseholdList>) -> Long?,
+): ListsData {
     val lists = rememberApi(paired, eventTypes = LISTS_EVENTS) { a ->
         if (!paired) {
             ListsRead.Refused
         } else {
+            val server = a.prefs.serverUrl.value
+            val asked = saved()
             try {
-                ListsRead.Loaded(a.api.get("/api/lists").decode<List<HouseholdList>>())
+                val read = a.api.get("/api/lists").decode<List<HouseholdList>>()
+                if (asked != null && read.none { it.id == asked } &&
+                    saved() == asked && a.prefs.serverUrl.value == server
+                ) {
+                    forget()
+                }
+                ListsRead.Loaded(read)
             } catch (e: ApiException) {
                 if (listsRefused(e)) ListsRead.Refused else throw e
             }
