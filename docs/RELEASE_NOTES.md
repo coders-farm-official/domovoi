@@ -9,6 +9,38 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A newer AI engine, so newer models can be installed.** <!-- manual: models, updates -->
+  Domovoi now uses a newer Ollama (0.40.26), which some newer models need. A
+  house that already runs Domovoi gets it with this update: about 2 GB comes
+  down in the background while everything keeps working, then the AI service
+  restarts once (voice answers pause for a minute or so). If the download or
+  its check fails, the old one keeps running and a later update or Restart
+  tries again (a release that did not work is left alone for a day). It needs
+  about 10 GB of free disk while it installs: a server with less keeps the old
+  Ollama, and the Version card says why. This first time it needs internet access: with "No" under
+  Internet, a later update from an offline kit installs it. An
+  Ollama you installed yourself is left alone, and a Mac gets it with the Mac
+  part of the update. Settings → About & updates and → Models show which version the house
+  uses.
+* **Installing a model by name now shows how it's going.** <!-- manual: models -->
+  Under the box you now see the download's progress, a Cancel button, and
+  then whether it installed, until you dismiss it. Before, the only sign
+  was a message that faded.
+* **A model that needs a newer Ollama now says so in plain words.** <!-- manual: none (wording only, installing a model works as before) -->
+  Install showed Ollama's own error, which told you to download Ollama by
+  hand. It now says what applies to your house instead.
+* **Health no longer sounds as if rooms are waiting when you're signed out.** <!-- manual: none (wording only, the manual already lists these checks) -->
+  The line now says signing in as the admin also checks that. Each thing the
+  page counts as needing attention has its own row, and rows a signed-out
+  browser can't read say "sign in to check".
+* **"Just a moment, I'm getting ready" before every answer.** <!-- manual: health -->
+  Some houses with a mid-size graphics card (12 GB, say) heard it on nearly
+  every question: the two voice models didn't both fit, so one was loaded
+  again each time. Domovoi now notices, answers one request at a time where
+  that makes them fit, and otherwise offers an admin the smaller routing
+  model on the Models page. A room also says "getting ready" at most once in
+  five minutes. A new install picks its starting settings from the card.
+
 * **iPhone: a fresh install asks for the household token on its own, and says what it is doing** <!-- manual: connect -->
   (next iPhone app release). Once the house answers and proves itself, a phone
   with no token goes straight to the pairing screen; nobody has to find the

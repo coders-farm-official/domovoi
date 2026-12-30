@@ -904,6 +904,10 @@
     },
     {
      "type": "p",
+     "text": "**The AI engine's version.** [Settings → Chat & AI → Models](route:settings/models) and [Settings → System → About & updates](route:settings/about) say which Ollama the house uses. Where Domovoi installed it, an update moves it to the one Domovoi ships: about 2 GB in the background, then the AI service restarts once. If that fails, the old one keeps answering and the next update or Restart Domovoi tries again. It is a download, so with \"No\" under Internet it waits for a later offline kit; on a Mac it comes with the Mac part of an update."
+    },
+    {
+     "type": "p",
      "text": "**Your own model server.** Domovoi normally runs its models with Ollama. An admin can point it at another server instead, one that speaks the OpenAI API, under **Where the AI runs** on the same page: type its address (and key, if it has one), press **test connection**, pick the models and save. What you say and type then goes to that server; for a server on another computer or on the internet the page says so and asks before it saves (one on this computer asks nothing). A model that isn't Ollama on this computer can only start simple things (timers, reminders, lists, music and the like); say the usual phrases for everything else. Domovoi believes what a server says about where its models run: a gateway or relay at home that passes requests on to the internet counts as at home, photos included, even with your internet answer No. A name with a dot in it counts as the internet, even for a computer in your house, unless it ends in `.local`, `.lan` or the like. So does a name with accented or other non-English letters."
     },
     {
@@ -6551,6 +6555,10 @@
      "text": "**Is my house OK?** Home's card and the top of Health say it in one sentence: \"Everything looks fine\", or \"Two things need attention: …\". It covers the server (and whether it froze and restarted itself lately), speech recognition, disk space, the rooms, the containers, an update waiting, Friend Houses when it's on, and the last backup. Ask out loud or in the chat too: Domovoi answers with that sentence, then offers to go through the details. Who sees the problems follows the same setting as Home's rows."
     },
     {
+     "type": "p",
+     "text": "If your graphics card can't hold both voice models at once, some answers start slowly. Domovoi fixes what it safely can by itself; if there is something left to choose, the house check says so, and an admin finds one button for it on [Settings → Chat & AI → Models](route:settings/models)."
+    },
+    {
      "type": "label",
      "role": "say",
      "text": "Try saying"
@@ -6833,6 +6841,10 @@
     {
      "type": "p",
      "text": "{admin} **Install** or **Switch** one. With an NVIDIA card, Qwen2.5-VL 7B reads pictures faster."
+    },
+    {
+     "type": "p",
+     "text": "{admin} Under **Browse & install** you can also install a model by typing its name. A progress bar under the box shows the download, with **Cancel**, and it carries on if you leave the page. When it ends the box says so: pick the new model under **Active models** to use it."
     },
     {
      "type": "p",

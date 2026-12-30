@@ -716,6 +716,10 @@ public final class Installer {
         guard let role = options.role else {
             // The user mode: the signed-in user's own folder.
             let done = try KitModels.install(kit.models, from: kit, into: layout.ollamaModels, log: progress.log)
+            for m in kit.models {
+                let rel = m.manifestRelative.replacingOccurrences(of: "manifests/registry.ollama.ai/", with: "manifests-v2/ollama.com/")
+                try? FileManager.default.removeItem(at: layout.ollamaModels.appendingPathComponent(rel))
+            }
             progress.log("AI models from the offline kit: \(done.joined(separator: ", "))")
             return
         }
@@ -735,6 +739,13 @@ public final class Installer {
             try runner.check(asRole(role, "/bin/cp", ["-c", "-R", "--", staging.appendingPathComponent(sub).path + "/",
                                                       layout.ollamaModels.appendingPathComponent(sub).path], timeout: 3600),
                              "copying the AI models' \(sub) in as \(role)")
+        }
+        // An Ollama that pulled a tag itself keeps its own record under
+        // manifests-v2/ollama.com, which it reads before the one just copied.
+        for m in kit.models {
+            let rel = m.manifestRelative.replacingOccurrences(of: "manifests/registry.ollama.ai/", with: "manifests-v2/ollama.com/")
+            try runner.check(asRole(role, "/bin/rm", ["-f", "--", layout.ollamaModels.appendingPathComponent(rel).path]),
+                             "replacing Ollama's own record of an AI model as \(role)")
         }
         progress.log("AI models from the offline kit: \(done.joined(separator: ", "))")
     }

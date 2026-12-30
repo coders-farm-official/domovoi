@@ -582,6 +582,8 @@ UNITS_CHANGED_FILE=$STATE_DIR/units-changed
 ENV_RECORD=$STATE_DIR/env-written
 ENV_STAMP=$STATE_DIR/env-stamp
 ENV_CREATING=$STATE_DIR/env-creating
+# A new install took the smaller routing model for its card (router_small).
+ROUTER_SMALL_MARK=$STATE_DIR/router-small
 # Present while the podcast episodes could not be moved into their Windows
 # folder (move_podcasts): the env step then runs again on the next run.
 PODCASTS_HELD=$STATE_DIR/podcasts-move-held
@@ -1810,8 +1812,30 @@ resolve_tier() {
     fi
   fi
 }
-tier_tool() { printf '%s' "${M[tier_${TIER_EFF}_tool_model]}"; }
-tier_tool_digest() { printf '%s' "${M[tier_${TIER_EFF}_tool_digest]}"; }
+# Whether this install takes the floor tier's smaller routing model on the
+# standard tier: its NVIDIA card can't hold the standard one beside the Q&A
+# model, so the two would reload on every turn. The card is asked only for a
+# new install; do_env writes the answer down once (ROUTER_SMALL_MARK) when it
+# creates .env, and later runs keep it, whatever nvidia-smi or an offline kit
+# say then, while the house still has that model. A house without the mark is
+# never touched, and --tier standard is left as asked.
+router_small() {
+  [ "$TIER" != standard ] && [ "$TIER_EFF" = standard ] || return 1
+  if [ -f "$ENV_CREATING" ]; then [ -f "$ROUTER_SMALL_MARK" ]; return; fi
+  if [ ! -f "$CHECKOUT/domovoi/.env" ]; then card_wants_small; return; fi
+  [ -f "$ROUTER_SMALL_MARK" ] \
+    && [ "$(dotenv_get OLLAMA_TOOL_MODEL)" = "${M[tier_floor_tool_model]}" ]
+}
+card_wants_small() {
+  local card
+  [ "$TIER" = auto ] && [ "$TIER_EFF" = standard ] && ! kit || return 1
+  card=$(ollama_smi_usable_mib)
+  [ -n "$card" ] && [ "$card" -ge "$OLLAMA_GPU_USED_MIN_MIB" ] \
+    && [ "$card" -lt $(( OLLAMA_GPU_VOICE_WEIGHTS_MIB + $(ollama_slot_mib) )) ]
+}
+tool_tier() { if router_small; then echo floor; else echo "$TIER_EFF"; fi; }
+tier_tool() { printf '%s' "${M[tier_$(tool_tier)_tool_model]}"; }
+tier_tool_digest() { printf '%s' "${M[tier_$(tool_tier)_tool_digest]}"; }
 tier_qa() { printf '%s' "${M[tier_${TIER_EFF}_qa_model]}"; }
 tier_qa_digest() { printf '%s' "${M[tier_${TIER_EFF}_qa_digest]}"; }
 tier_vision() { printf '%s' "${M[tier_${TIER_EFF}_vision_model]}"; }
@@ -4481,6 +4505,8 @@ do_env() {
   # internet answer; an existing one is never rewritten (env_bootstrap's
   # contract), and --repair only appends secrets it lacks.
   if [ "$existed" = 0 ]; then
+    # Before .env-creating: router_small reads the mark once that exists.
+    if card_wants_small; then : >"$ROUTER_SMALL_MARK"; else rm -f "$ROUTER_SMALL_MARK"; fi
     : >"$ENV_CREATING"
     printf 'pending\n' >"$ENV_STAMP"
   fi
@@ -4670,6 +4696,12 @@ OLLAMA_DEFAULT_CTX=8192
 OLLAMA_GPU_WEIGHTS_MIB=9400
 # Kept back on every card, whatever else it runs.
 OLLAMA_GPU_RESERVE_MIB=1536
+# The two voice models' weights as loaded (router, Q&A), without windows:
+# the standard tier's, and the floor tier's smaller router.
+OLLAMA_GPU_VOICE_WEIGHTS_MIB=7400
+OLLAMA_GPU_FLOOR_VOICE_WEIGHTS_MIB=5000
+# A card under this is not counted on: the models run on the processor.
+OLLAMA_GPU_USED_MIN_MIB=4096
 
 # The NVIDIA GPUs' memory, in MiB, that Ollama may count on: each card's
 # total at Ollama's last start this boot less OLLAMA_GPU_RESERVE_MIB,
@@ -4695,6 +4727,22 @@ END {
   for (k in card) sum += card[k]
   printf "%d\n", sum
 }' || true
+}
+
+# The same figure from nvidia-smi, for before Ollama has ever started.
+# Nothing without an NVIDIA card; inside WSL only where the card's libcuda
+# is there (as scripts/linux/gpu-runtime.sh judges it).
+ollama_smi_usable_mib() {
+  local smi=nvidia-smi
+  if [ "${WSL:-0}" = 1 ]; then
+    [ -e "${ROOT:-}/usr/lib/wsl/lib/libcuda.so.1" ] || return 0
+    command -v "$smi" >/dev/null 2>&1 || smi=/usr/lib/wsl/lib/nvidia-smi
+  fi
+  command -v "$smi" >/dev/null 2>&1 || return 0
+  timeout 30 "$smi" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null \
+    | awk -v reserve="$OLLAMA_GPU_RESERVE_MIB" '
+$1 ~ /^[0-9]+$/ { seen = 1; if ($1 > reserve) sum += $1 - reserve }
+END { if (seen) printf "%d\n", sum }' || true
 }
 
 # A whole number from the manifest or .env, read in base 10 (a leading
@@ -4725,7 +4773,7 @@ ollama_parallel_owned() {
 
 # The OLLAMA_NUM_PARALLEL for this box.
 ollama_parallel() {
-  local n=1 slot gpu had line mem
+  local n=1 slot gpu had line mem card weights
   had=$(sed -n 's/^Environment=OLLAMA_NUM_PARALLEL=\([0-9]*\)$/\1/p' "$UNIT_DIR/ollama.service" 2>/dev/null) || had=""
   if ollama_parallel_owned; then
     # The core's number, as the helper wrote it into the unit.
@@ -4745,6 +4793,14 @@ ollama_parallel() {
     elif [ "$TIER_EFF" = standard ]; then n=2
     fi
     while [ "$n" -gt 1 ] && [ "$mem" -lt $(( line + (n - 1) * slot )) ]; do n=$((n - 1)); done
+    # A card that can't hold both voice models with n windows each: they
+    # would push each other off it on every turn.
+    card=${gpu:-$(ollama_smi_usable_mib)}
+    if [ -n "$card" ] && [ "$card" -ge "$OLLAMA_GPU_USED_MIN_MIB" ]; then
+      weights=$OLLAMA_GPU_VOICE_WEIGHTS_MIB
+      if [ "$(tool_tier)" = floor ]; then weights=$OLLAMA_GPU_FLOOR_VOICE_WEIGHTS_MIB; fi
+      while [ "$n" -gt 1 ] && [ "$card" -lt $(( weights + n * slot )) ]; do n=$((n - 1)); done
+    fi
   fi
   echo "$n"
 }
@@ -5011,6 +5067,8 @@ do_ollama() {
     tar --zstd -xf "$tarball" -C "$OLLAMA_PREFIX" || die "unpacking $tarball failed"
     [ -x "$OLLAMA_BIN" ] || die "$tarball did not contain bin/ollama"
     printf '%s %s\n' "$OLLAMA_VERSION" "$OLLAMA_SHA256" >"$OLLAMA_STAMP"
+    # A half-done switch the update left is past: this install replaces it.
+    rm -rf -- "${OLLAMA_PREFIX:?}/lib/.domovoi-ollama-upgrade"
     [ "$KEEP_DOWNLOADS" = 1 ] || rm -f "$tarball"
     changed=1
   fi
@@ -5281,6 +5339,10 @@ kit_install_model() {
   done
   as_ollama cp "$man" "$dir/manifests/$name.part" && as_ollama mv -f "$dir/manifests/$name.part" "$dir/manifests/$name" \
     || die "can't write $tag's manifest into $dir as the ollama user"
+  # An Ollama that pulled this tag itself keeps its own copy under
+  # manifests-v2/ollama.com, which it reads before the one just written.
+  as_ollama rm -f -- "$dir/manifests-v2/ollama.com/${name#registry.ollama.ai/}" \
+    || die "can't replace Ollama's own record of $tag in $dir"
   kit_stage_clear
   log "$tag copied from the offline kit (manifest ${want:0:12}, $nblobs blobs, each checked)"
 }

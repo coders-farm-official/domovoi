@@ -129,6 +129,15 @@ An NVIDIA graphics card makes them faster: Ollama uses it by itself, on
 Linux and on Windows. An admin can change models in [Settings → Chat & AI
 → Models](#settings/models). [More detail](docs/CPU_HOST.md)
 
+**The AI engine's version.** [Settings → Chat & AI →
+Models](#settings/models) and [Settings → System → About &
+updates](#settings/about) say which Ollama the house uses. Where Domovoi
+installed it, an update moves it to the one Domovoi ships: about 2 GB in the
+background, then the AI service restarts once. If that fails, the old one
+keeps answering and the next update or Restart Domovoi tries again. It is a
+download, so with "No" under Internet it waits for a later offline kit; on a
+Mac it comes with the Mac part of an update.
+
 **Your own model server.** Domovoi normally runs its models with Ollama.
 An admin can point it at another server instead, one that speaks the
 OpenAI API, under **Where the AI runs** on the same page: type its
@@ -3203,6 +3212,11 @@ Friend Houses when it's on, and the last backup. Ask out loud or in the
 chat too: Domovoi answers with that sentence, then offers to go through the
 details. Who sees the problems follows the same setting as Home's rows.
 
+If your graphics card can't hold both voice models at once, some answers
+start slowly. Domovoi fixes what it safely can by itself; if there is
+something left to choose, the house check says so, and an admin finds one
+button for it on [Settings → Chat & AI → Models](#settings/models).
+
 **Try saying**
 
 - "is my house OK"
@@ -3368,6 +3382,11 @@ an admin.
 
 *(admin)* **Install** or **Switch** one. With an NVIDIA card, Qwen2.5-VL
 7B reads pictures faster.
+
+*(admin)* Under **Browse & install** you can also install a model by
+typing its name. A progress bar under the box shows the download, with
+**Cancel**, and it carries on if you leave the page. When it ends the box
+says so: pick the new model under **Active models** to use it.
 
 *(admin)* **AI chat and questions** at the top turns the AI models off or
 on for the whole home. Off keeps speech-to-text and hides the rest of the

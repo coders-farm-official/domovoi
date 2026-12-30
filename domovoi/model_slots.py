@@ -75,6 +75,12 @@ where Ollama runs:
   check that finds the voice models unloaded can't tell where they live and
   never lowers the number.
 
+When the two voice models are seen pushing each other off the card
+(domovoi/model_fit.py), Auto goes to 1 at once, where the core restarts
+Ollama, and stays there until a voice model or a window changes, or for
+:data:`NO_FIT_SEC` (after that the ordinary rules apply, which only go up
+where both fit: whatever filled the card may have gone).
+
 A new number waits for :data:`CONFIRM_CHECKS` checks in a row that agree
 (no flip-flop), and Ollama is restarted at most once every
 :data:`MIN_APPLY_INTERVAL_SEC` (memory running low, or the setting changed
@@ -119,7 +125,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from domovoi import llm_endpoint
-from domovoi import llm_activity, voice_activity
+from domovoi import llm_activity, model_fit, voice_activity
 from domovoi.config import settings
 
 log = logging.getLogger(__name__)
@@ -653,6 +659,8 @@ UNMANAGED_SLOTS = 4
 #: Re-check every this often; look for a changed setting or model this often.
 CHECK_SEC = 300.0
 WATCH_SEC = 15.0
+#: How long "the voice models don't fit" holds Auto at 1.
+NO_FIT_SEC = 24 * 3600.0
 #: A new number is applied after this many checks in a row agree.
 CONFIRM_CHECKS = 2
 #: How long the apply waits for a quiet moment before trying again later;
@@ -987,6 +995,14 @@ class Headroom:
         self._apply_task: asyncio.Task | None = None
         self._task: asyncio.Task | None = None
         self._wake = asyncio.Event()
+        #: The models and windows that were seen not to fit (model_fit).
+        self._no_fit: tuple[tuple[Any, ...], float] | None = None
+        self._recheck = False
+
+    def recheck(self) -> None:
+        """Check now (the voice models were just seen not to fit)."""
+        self._recheck = True
+        self._wake.set()
 
     @staticmethod
     def signature() -> tuple[Any, ...]:
@@ -1019,6 +1035,28 @@ class Headroom:
                          "Ollama runs outside Domovoi: its own setting decides how many at once")
         else:
             d = decide(m)
+            if not m.loaded and d.slots > known:
+                from domovoi import smart_memory
+
+                # Nothing loaded says nothing about the card: never raise
+                # on such a check there (it brought back the swapping).
+                if smart_memory.router_on_gpu():
+                    d = Decision(known, "ok", _plural(known))
+        if md == "auto" and known is not None and self.managed:
+            fit_sig = sig[1:5]  # both models and both windows
+            if await model_fit.confirmed():
+                self._no_fit = (fit_sig, time.monotonic())
+            held = self._no_fit
+            if held and held[0] == fit_sig:
+                both_on_card = len(m.loaded) == 2 and all(
+                    s > 0 and v >= GPU_RESIDENT_SHARE * s for s, v in m.loaded.values())
+                if time.monotonic() - held[1] < NO_FIT_SEC:
+                    d = Decision(1, "models_dont_fit",
+                                 "1 at a time: the graphics card can't hold both voice models with more")
+                elif d.slots > known and not both_on_card:
+                    # Once they didn't fit, only seeing both on the card
+                    # raises the number again.
+                    d = Decision(known, "ok", _plural(known))
         self.decision = d
         self.checked_at = _now_iso()
         if first and known is not None:
@@ -1037,14 +1075,14 @@ class Headroom:
                 self._pending_count += 1
             else:
                 self.pending, self._pending_count = d.slots, 1
-            if changed or d.reason in ("override", "unmanaged") or self._pending_count >= CONFIRM_CHECKS:
+            if changed or d.reason in ("override", "unmanaged", "models_dont_fit") or self._pending_count >= CONFIRM_CHECKS:
                 self.target = d.slots
                 self.pending, self._pending_count = None, 0
         self._sync_capacity()
         now = time.monotonic()
         # Memory running low, or a number set by hand, restarts at once;
         # anything else at most once every MIN_APPLY_INTERVAL_SEC.
-        urgent = (d.reason == "override" or (d.reason == "low_memory" and known is not None
+        urgent = (d.reason in ("override", "models_dont_fit") or (d.reason == "low_memory" and known is not None
                                              and self.target < known))
         spaced = self._last_apply is None or now - self._last_apply >= MIN_APPLY_INTERVAL_SEC
         if (self.managed and known is not None and self.target != known
@@ -1150,6 +1188,7 @@ class Headroom:
             if ok:
                 self.error = None
                 self.applied_at = _now_iso()
+                model_fit.restarted()
                 self._failed.pop(n, None)
             else:
                 self._failed[n] = time.monotonic() + APPLY_BACKOFF_SEC
@@ -1198,8 +1237,8 @@ class Headroom:
 
                 if ai_features.turned_off():
                     pass  # nothing asks the models; Ollama may not even run
-                elif now - last >= CHECK_SEC or self.signature() != self._signature:
-                    last = now
+                elif now - last >= CHECK_SEC or self._recheck or self.signature() != self._signature:
+                    last, self._recheck = now, False
                     await self.check()
             except asyncio.CancelledError:
                 raise

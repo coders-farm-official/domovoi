@@ -57,6 +57,26 @@ def test_scripts_are_lf_only():
         assert b"\r\n" not in path.read_bytes(), f"{path.name} has CRLF line endings"
 
 
+def test_the_ollama_pin_is_read_as_provision_reads_it():
+    """apply-update.sh's ollama_pin and provision.sh's load_ollama_pin take
+    the same lines of docs/LINUX_HOST.md, and each pins one of each."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert "s/^OLLAMA_VERSION=\\([0-9][0-9.]*\\)$/\\1/p" in text
+    doc = (REPO_ROOT / "docs" / "LINUX_HOST.md").read_text(encoding="utf-8")
+    for key, form in (("OLLAMA_VERSION", r"[0-9]+\.[0-9]+\.[0-9]+"), ("OLLAMA_SHA256", r"[0-9a-f]{64}"),
+                      ("OLLAMA_SHA256_ARM64", r"[0-9a-f]{64}")):
+        assert len(re.findall(rf"^{key}={form}$", doc, re.M)) == 1, key
+
+
+@requires_bash
+@pytest.mark.parametrize("name", ["ollama-upgrade.sh"])
+def test_the_upgrade_helper_parses(name):
+    path = SCRIPT.parent / name
+    assert b"\r\n" not in path.read_bytes()
+    proc = subprocess.run([BASH, "-n", str(path)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
 @requires_bash
 def test_script_parses():
     proc = subprocess.run([BASH, "-n", str(SCRIPT)], capture_output=True, text=True)

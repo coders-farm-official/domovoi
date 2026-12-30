@@ -12,6 +12,8 @@ during a slow online search, and a plugin's ``sdk.speech.interim`` (SDK
   done (and hasn't started answering) by then.
 * **Once per turn.** The first line that goes out takes the turn's one
   slot; every later one is refused.
+* **"Getting ready" once in a while.** A room that heard it in the last
+  :data:`COLD_AGAIN_SEC` hears "One moment." instead.
 * **Plain words.** The core's own lines name no machinery: a model that is
   really loading is "getting ready", a slow one is just "one moment".
 * **Voice turns only.** The streaming layer stamps
@@ -63,6 +65,21 @@ WARM = "warm"
 UNKNOWN = "unknown"
 
 
+#: A room hears :data:`COLD_TEXT` at most once in this long (follow-ups and
+#: the next questions of one conversation).
+COLD_AGAIN_SEC = 300.0
+_cold_said: dict[str, float] = {}
+
+
+def reset_said() -> None:
+    _cold_said.clear()
+
+
+def _said_cold_lately(room_id: Any) -> bool:
+    at = _cold_said.get(str(room_id))
+    return at is not None and time.monotonic() - at < COLD_AGAIN_SEC
+
+
 def line_for(warmth: str | None) -> str:
     """The line for a turn waiting on a model: :data:`COLD_TEXT` only when
     the model was known not to be loaded; :data:`SLOW_TEXT` when it was,
@@ -110,11 +127,16 @@ async def say(ctx: Any, text: Any, *, handler: str | None = None) -> bool:
             log.debug("interim line refused: the turn is only %.1f s old", age)
             return False
         line = short_line(text)
+        room = getattr(ctx, "room_id", None)
+        if line == COLD_TEXT and room and _said_cold_lately(room):
+            line = SLOW_TEXT
         if not line:
             return False
         spoke = await (speak(line, handler=handler) if handler else speak(line))
         if spoke is not True:
             return False
+        if line == COLD_TEXT and room:
+            _cold_said[str(room)] = time.monotonic()
         said = getattr(ctx, "interim_said", None)
         if isinstance(said, list):
             said.append(line)

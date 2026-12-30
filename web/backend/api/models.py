@@ -52,14 +52,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from domovoi import admin_auth, ai_features, ai_memory, egress, llm_endpoint, net_safety, off_switches, whisper_cache
+from domovoi import ollama_engine
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -70,6 +73,7 @@ from domovoi.admin_auth import (
 from domovoi.clients import ollama as ollama_client
 from domovoi.config import settings as core_settings
 from domovoi.config_schema import EDITABLE_FIELDS
+from domovoi.ollama_address import dialled
 from web.backend.db import session_scope
 from web.backend.domovoi_client import (
     auth_forward_headers,
@@ -217,7 +221,13 @@ async def get_installed() -> dict[str, Any]:
     so in words, for an Ollama the household brings itself.
 
     With another model server (``kind: "openai"``) the list is that
-    server's: names only, nothing loaded, no version."""
+    server's: names only, nothing loaded, no version.
+
+    ``ai_engine`` (null with another model server): ``{ships, remote,
+    installs, reason, retry_at}``, the Ollama release this Domovoi pins,
+    whether the configured one is on another computer, and what becomes of one
+    that differs
+    (``domovoi.ollama_engine``)."""
     if llm_endpoint.active():
         rows = await ollama_client.tags_or_none()
         return {
@@ -226,6 +236,7 @@ async def get_installed() -> dict[str, Any]:
             "installed": [{"name": m["name"], "size_bytes": None, "modified_at": None, "quant": None,
                            "family": None, "param_size": None, "loaded": False} for m in rows or []],
             "ollama_version": {"version": None, "ok": None, "min": None},
+            "ai_engine": None,
         }
     tags, loaded, version = await asyncio.gather(
         ollama_client.list_models(), ollama_client.ps(), ollama_client.server_version()
@@ -251,7 +262,9 @@ async def get_installed() -> dict[str, Any]:
             }
         )
     installed.sort(key=lambda x: (x["name"] or "").lower())
-    return {"ollama_reachable": reachable, "installed": installed, "ollama_version": version}
+    engine = await asyncio.to_thread(ollama_engine.describe, version.get("version"))
+    return {"ollama_reachable": reachable, "installed": installed, "ollama_version": version,
+            "ai_engine": engine}
 
 
 # ─── Active role slots ───────────────────────────────────────────────────────
@@ -966,6 +979,44 @@ async def _confirm_installed(model: str) -> bool | None:
     return _normalize_model_name(model) in names
 
 
+#: Ollama's refusal of a model made for a later release (HTTP 412 on the
+#: manifest, as an error line on the pull stream). Its own words send the
+#: household to ollama.com, but Domovoi pins and verifies the Ollama it
+#: installs (docs/LINUX_HOST.md ``OLLAMA_VERSION``).
+_OLLAMA_TOO_OLD = re.compile(r"requires\s+a\s+newer\s+version\s+of\s+ollama", re.IGNORECASE)
+def _pull_error_words(raw: str) -> str:
+    """``raw`` as the job keeps it: plain words for "needs a newer Ollama",
+    which depend on whose Ollama was asked; anything else as it is."""
+    if not _OLLAMA_TOO_OLD.search(raw):
+        return raw
+    head = "This model needs a newer Ollama than "
+    url = dialled(core_settings.ollama_url)
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    # A Mac host's address from inside its VM: its Ollama may be Domovoi's
+    # or one the household already had, so neither is claimed.
+    if host not in ("host.lima.internal", "host.docker.internal"):
+        if ai_memory.models_elsewhere(url):
+            return (head + "the model server Domovoi uses has. Whoever runs that server needs to "
+                    "update it.")
+        # Only an Ollama Domovoi's own updates move (apply-update.sh), and
+        # what is true of that move now.
+        if ollama_engine.managed():
+            state = ollama_engine.pending_upgrade()
+            then = {
+                None: "a later Domovoi update can bring a newer Ollama",
+                "installing": "Domovoi is installing a newer one now, so try again in a few minutes",
+                "next-update": "press Restart Domovoi (Settings → System → About & updates) to install "
+                               "the newer one",
+                "needs-internet": "the newer one needs internet access or a later offline kit",
+            }.get(state and state["installs"], "the newer one didn't install last time (the Models "
+                                               "page says why)")
+            return f"{head}this Domovoi uses: {then}, and don't install it by hand."
+    return head + "the one this Domovoi uses. Please choose a different model for now."
+
+
 async def _run_pull(job_id: int, model: str) -> None:
     """Stream the Ollama pull and persist throttled progress to ``model_jobs``,
     pg_notify-ing each write so the browser's progress bar tracks live. Marks
@@ -1017,7 +1068,8 @@ async def _run_pull(job_id: int, model: str) -> None:
         await _finish(job_id, "cancelled")
     except Exception as e:
         log.warning("model pull %s (%s) failed: %s", job_id, model, e)
-        await _finish(job_id, "failed", error=str(e)[:500])
+        # The log keeps Ollama's own words; the job says ours.
+        await _finish(job_id, "failed", error=_pull_error_words(str(e))[:500])
     finally:
         if stream is not None and hasattr(stream, "aclose"):
             try:

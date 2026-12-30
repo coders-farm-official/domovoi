@@ -328,6 +328,7 @@ _MAY = {
     "domovoi/plugins_runtime/git_source.py": "plugin downloads",
     "domovoi/plugins_runtime/update_check.py": "plugin downloads",
     "domovoi/ai_memory.py": "how much memory AI needs here (no words are sent)",
+    "domovoi/ollama_engine.py": "what Settings says about Ollama's version (no words are sent)",
 }
 #: Ways of judging "is it a cloud model?" or "is that server here?" by hand:
 #: refused anywhere.

@@ -415,6 +415,17 @@ _FH_BASELINE: list = []
 
 
 @pytest.fixture(autouse=True)
+def _forget_voice_model_fit():
+    """What was seen about the voice models fitting, and which rooms heard
+    "getting ready", never carries from one test to the next."""
+    from domovoi import interim, model_fit
+
+    model_fit.reset()
+    interim.reset_said()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _test_client_is_at_home(monkeypatch):
     """Starlette's TestClient gives its peer as a word, not an address, which
     the outside gate rightly treats as outside (domovoi/outside_gate.py).

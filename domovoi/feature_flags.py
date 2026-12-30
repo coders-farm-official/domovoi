@@ -55,6 +55,10 @@ FLAGS: tuple[Flag, ...] = (
          "GET /api/house-check carries the speech watchdog's timeouts; the open "
          "health answer no longer does.",
          code=(("domovoi/house_check.py", '"speech": _speech_detail()'),)),
+    Flag("voice_models_fit",
+         "GET /api/models/slots carries `fit` (null unless the two voice models "
+         "don't fit on the card together).",
+         code=(("domovoi/model_slots_routes.py", 'out["fit"]'),)),
     # ── Sign-in from outside the home ───────────────────────────────
     Flag("outside_signin",
          "A caller from outside the home network must be paired or signed in; "
@@ -149,6 +153,9 @@ FLAGS: tuple[Flag, ...] = (
     Flag("model_agreement_keys", "An agreement names the model and server its card showed.",
          code=(("domovoi/main.py", "model_agreement_give_keys"),
                (_WEB + "models.py", "model_agreement_keys"))),
+    Flag("ai_engine_version", "GET /api/models/installed carries `ai_engine`: the Ollama release this "
+         "Domovoi ships, whether the configured one is remote, and what becomes of one that differs.",
+         code=((_WEB + "models.py", '"ai_engine"'),)),
     # ── Room socket (ready.features) ────────────────────────────────
     Flag("hang_up_while_opening",
          "A wake while a call is still opening is heard, and only \"hang up\" is acted on.",

@@ -5784,6 +5784,18 @@ const ShortAddressCard = () => {
   );
 };
 
+/* The AI engine's version, beside Domovoi's own. */
+const AiEngineCard = () => {
+  const { data } = useApiObject('/api/models/installed', { quiet: true, refetchOnAuth: true });
+  const Version = window.AiEngineVersion;
+  if (!Version || !data || (data.kind !== 'openai' && !data.ai_engine)) return null;
+  return (
+    <Card title="AI engine" sub="The program that runs the AI models." padded>
+      <Version data={data}/>
+    </Card>
+  );
+};
+
 /* About & updates (Settings → System): what Domovoi is, then the version
  * it runs and its updates (VersionSection, Configuration's until
  * 2026-10-21). The version answers a paired device or an admin; anyone
@@ -5805,7 +5817,7 @@ const AboutPanel = () => {
       <div data-settings-mark="updates">
         {/* Home's Update lands on the card itself (VersionSection runs its one update action). */}
         <div data-settings-mark="update-now"/>
-        {household ? <VersionSection/> : (
+        {household ? <><VersionSection/><AiEngineCard/></> : (
           <Card title="Version and updates" padded>
             <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>
               Pair this browser or sign in as the admin to see the version Domovoi runs and its updates.
