@@ -789,7 +789,7 @@ def test_only_setup_s_update_mode_keeps_ollama():
     assert "if UpdateMode then" in block and "' --keep-ollama'" in block
     assert "MemoryJobArg + KeepOllamaArg" in iss
     assert "\n  --keep-ollama " in SCRIPT.read_text(encoding="utf-8")
-    for other in ("scripts/linux/install.sh", "mac/build.sh"):
+    for other in ("mac/build.sh",):
         path = REPO_ROOT / other
         assert not path.is_file() or "--keep-ollama" not in path.read_text(encoding="utf-8"), other
 
