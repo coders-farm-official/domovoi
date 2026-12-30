@@ -486,10 +486,11 @@ async def check_memory(*, admin: bool, now: float | None = None) -> Check | None
 async def check_ai_engine(*, admin: bool) -> Check | None:
     """An update of the AI engine is ready to install (the Models page's
     button): a note, never a problem. None otherwise."""
-    from domovoi import ollama_engine
+    from domovoi import ai_engine_host, ollama_engine
     from domovoi.clients import ollama as ollama_client
 
-    if not ollama_engine.managed():
+    # A Mac's VM has no Ollama of its own: its host side says it can update.
+    if not (ollama_engine.managed() or await asyncio.to_thread(ai_engine_host.host_engine) is not None):
         return None
     version = (await ollama_client.server_version()).get("version")
     state = await asyncio.to_thread(ollama_engine.describe, version)

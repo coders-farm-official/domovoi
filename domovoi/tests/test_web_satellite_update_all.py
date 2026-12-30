@@ -208,7 +208,7 @@ def test_the_update_question_offers_them_ticked_and_says_the_order(driven) -> No
     assert check["label"] == "Also upgrade the 3 room satellites"
     assert check["checked"] is True
     assert check["note"].startswith("The house updates first, then each room, one at a time")
-    assert "Can’t be reached now: Attic" in check["note"]
+    assert "Not connected just now: Attic" in check["note"]
 
 
 @pytest.mark.parametrize(("name", "enabled"), [("update_ticked", "true"), ("update_unticked", "false")])

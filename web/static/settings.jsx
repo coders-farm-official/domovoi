@@ -1484,7 +1484,7 @@ const satAllOffer = (admin, plan) => {
     note: 'The house updates first, then each room, one at a time, so the others keep listening. '
       + `Each: ${SAT_UPGRADE_EFFECT} Music playing there stops and starts again.`
       + (behind.length ? ` Already behind now: ${satAllNames(behind)}.` : '')
-      + (offline.length ? ` Can’t be reached now: ${satAllNames(offline)} (offered again when back).` : ''),
+      + (offline.length ? ` Not connected just now: ${satAllNames(offline)}. Tried at the end, and upgraded if back.` : ''),
     checked: true,
   };
   offer.wanted = offer.checked;

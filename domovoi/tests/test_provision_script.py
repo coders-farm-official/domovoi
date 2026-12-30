@@ -778,3 +778,18 @@ def test_the_shared_gpu_line_is_written_only_with_the_host_speech_service() -> N
         m = re.search(rf"^{name}=\(([^)]*)\)", text, re.M)
         assert m and "WHISPER_REMOTE_SHARES_GPU" in m.group(1).split(), name
     assert 'usage_error "--host-stt-shares-gpu goes with --host-stt-url"' in text
+
+
+def test_only_setup_s_update_mode_keeps_ollama():
+    """A Domovoi update never moves Ollama, the Windows step of one included:
+    DomovoiSetup.exe /update=1 passes --keep-ollama, provision.sh's usage
+    lists it (what the helper looks for), and nothing else does."""
+    iss = (REPO_ROOT / "windows" / "installer" / "DomovoiSetup.iss").read_text(encoding="utf-8")
+    block = iss[iss.index("function KeepOllamaArg"):iss.index("function MachineSetup")]
+    assert "if UpdateMode then" in block and "' --keep-ollama'" in block
+    assert "MemoryJobArg + KeepOllamaArg" in iss
+    assert "\n  --keep-ollama " in SCRIPT.read_text(encoding="utf-8")
+    for other in ("mac/build.sh",):
+        path = REPO_ROOT / other
+        assert not path.is_file() or "--keep-ollama" not in path.read_text(encoding="utf-8"), other
+

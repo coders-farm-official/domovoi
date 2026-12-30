@@ -509,7 +509,7 @@ namespace Domovoi.Windows.Helper
         }
 
         public static void WriteJob(Output o, string image, string imageSha, string provision, string provisionSha, string repoUrl, string commit, string trackBranch, string lanIp, string kit,
-            string restoreIdentity, bool importInPlace, string memoryGb)
+            string restoreIdentity, bool importInPlace, string memoryGb, bool keepOllama = false)
         {
             Ledger l = NeedLedger();
             // From an offline kit: the image and provision.sh are read off
@@ -530,6 +530,8 @@ namespace Domovoi.Windows.Helper
             // The copy just checked against its pin: what DomovoiHost runs.
             string scriptText = File.ReadAllText(provDest, Encoding.UTF8);
             ProvisionOptions opts = JobOptions(l, repoUrl, commit, trackBranch, scriptText);
+            opts.KeepOllama = keepOllama;
+            opts.ScriptHasKeepOllama = ProvisionScript.SupportsKeepOllama(scriptText);
             if (kitRoot != null)
             {
                 opts.OfflineKit = OfflineKit.MountPoint;

@@ -15,14 +15,15 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   tried again after the others, with up to a minute and a half to come back
   (also one that was already away when you pressed). If it still isn't there,
   the card says it wasn't connected when the house tried and offers it again.
-* **The AI engine now updates by itself, from the Models page.** <!-- manual: models, updates -->
+* **The AI engine has its own update button now, on the Models page.** <!-- manual: models, updates -->
   A Domovoi update leaves Ollama, the program that runs the AI models, as it
   is. When this Domovoi has checked a newer one (0.40.26, which some newer
   models need), Settings → Chat & AI → Models says so and an admin can press
-  **Update**: about 2 GB comes down while the old one keeps answering, it waits for a
-  reply or a model download to finish (at most 10 minutes), then voice answers pause for about
-  a minute. If it fails, the old one keeps running and you can try again. It
-  needs about 10 GB of free disk. With "No" under Internet, an update of
+  **Update**: on Linux and Windows about 2 GB comes down (a Mac about 200 MB)
+  while the old one keeps answering, it waits for a reply or a model download
+  to finish (at most 10 minutes), then voice answers pause for about a minute.
+  If it fails, the old one keeps running and you can try again. It needs about
+  10 GB of free disk (a Mac about 2 GB). With "No" under Internet, an update of
   Domovoi from an offline kit can bring the file, and the button installs it.
   There is no button for a model server or an Ollama you installed yourself. On
   a Mac the Mac's own helper does it (about 200 MB), so nobody has to be signed in or give a password, and a

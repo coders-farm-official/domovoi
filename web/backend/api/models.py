@@ -62,7 +62,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from domovoi import admin_auth, ai_features, ai_memory, egress, llm_endpoint, net_safety, off_switches, whisper_cache
-from domovoi import ollama_engine
+from domovoi import ai_engine_host, ollama_engine
 from domovoi.admin_auth import (
     require_admin_mutation,
     require_admin_read,
@@ -994,9 +994,11 @@ async def _confirm_installed(model: str) -> bool | None:
 #: household to ollama.com, but Domovoi pins and verifies the Ollama it
 #: installs (docs/LINUX_HOST.md ``OLLAMA_VERSION``).
 _OLLAMA_TOO_OLD = re.compile(r"requires\s+a\s+newer\s+version\s+of\s+ollama", re.IGNORECASE)
-def _pull_error_words(raw: str) -> str:
+def _pull_error_words(raw: str, running: str | None = None) -> str:
     """``raw`` as the job keeps it: plain words for "needs a newer Ollama",
-    which depend on whose Ollama was asked; anything else as it is."""
+    which depend on whose Ollama was asked and, for one Domovoi updates, on
+    the version it runs (``running``); anything else as it is. Blocking
+    (files, an address lookup)."""
     if not _OLLAMA_TOO_OLD.search(raw):
         return raw
     head = "This model needs a newer Ollama than "
@@ -1005,20 +1007,19 @@ def _pull_error_words(raw: str) -> str:
         host = (urlsplit(url).hostname or "").lower()
     except ValueError:
         host = ""
-    # A Mac host's address from inside its VM: its Ollama may be Domovoi's
-    # or one the household already had, so neither is claimed.
-    if host not in ("host.lima.internal", "host.docker.internal"):
-        if ai_memory.models_elsewhere(url):
-            return (head + "the model server Domovoi uses has. Whoever runs that server needs to "
-                    "update it.")
-        # Only an Ollama Domovoi installed, and what is true of its update now.
-        if ollama_engine.managed():
-            then = {
-                "installing": "the AI engine is being updated now, so try again in a few minutes",
-                "ready": "update the AI engine on this page, then try again",
-                "failed": "update the AI engine on this page, then try again",
-            }.get(ollama_engine.pending(), "please choose a different model for now")
-            return f"{head}this Domovoi uses: {then}, and don't install it by hand."
+    vm_host = host in ollama_engine.VM_HOST_NAMES
+    if not vm_host and ai_memory.models_elsewhere(url):
+        return head + "the model server Domovoi uses has. Whoever runs that server needs to update it."
+    # Only an Ollama Domovoi's button moves (its own here, or a Mac's whose
+    # side says so), and only what is true of it now. From inside a Mac's VM
+    # without that, it may be one the household already had: not claimed.
+    if ai_engine_host.host_engine() is not None if vm_host else ollama_engine.managed():
+        then = {
+            "installing": "the AI engine is being updated now, so try again in a few minutes",
+            "ready": "update the AI engine on this page, then try again",
+            "failed": "update the AI engine on this page, then try again",
+        }.get(ollama_engine.describe(running)["installs"], "please choose a different model for now")
+        return f"{head}this Domovoi uses: {then}, and don't install it by hand."
     return head + "the one this Domovoi uses. Please choose a different model for now."
 
 
@@ -1074,7 +1075,11 @@ async def _run_pull(job_id: int, model: str) -> None:
     except Exception as e:
         log.warning("model pull %s (%s) failed: %s", job_id, model, e)
         # The log keeps Ollama's own words; the job says ours.
-        await _finish(job_id, "failed", error=_pull_error_words(str(e))[:500])
+        running = None
+        if _OLLAMA_TOO_OLD.search(str(e)):
+            running = (await ollama_client.server_version()).get("version")
+        words = await asyncio.to_thread(_pull_error_words, str(e), running)
+        await _finish(job_id, "failed", error=words[:500])
     finally:
         if stream is not None and hasattr(stream, "aclose"):
             try:

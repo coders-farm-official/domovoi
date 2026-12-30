@@ -252,6 +252,13 @@ namespace Domovoi.Windows
                 && scriptText.IndexOf("\n  --no-ai-models ", StringComparison.Ordinal) >= 0;
         }
 
+        // --keep-ollama (provision.sh from 1.6.2): an update leaves Domovoi's
+        // Ollama as it is; the dashboard's button moves it.
+        public static bool SupportsKeepOllama(string scriptText)
+        {
+            return scriptText != null && scriptText.IndexOf("\n  --keep-ollama ", StringComparison.Ordinal) >= 0;
+        }
+
         // --offline-kit DIR (provision.sh from 1.5.0, docs/OFFLINE_KIT.md):
         // an older script would refuse it (exit 2), and can't install
         // without internet anyway.
@@ -501,6 +508,12 @@ namespace Domovoi.Windows
         public string RestoreIdentity;
         // The pinned provision.sh takes --restore-identity (ProvisionScript).
         public bool ScriptHasRestoreIdentity;
+        // Setup's update mode: leave an Ollama that works as it is
+        // (provision.sh --keep-ollama). A first install and a Setup run by
+        // hand leave this false and install the pinned release.
+        public bool KeepOllama;
+        // The pinned provision.sh takes --keep-ollama (ProvisionScript).
+        public bool ScriptHasKeepOllama;
     }
 
     public static class ProvisionArgs
@@ -553,6 +566,7 @@ namespace Domovoi.Windows
                 a.Add("--no-ai-models");
             }
             else if (o.ScriptHasAiChoice) a.Add("--ai-models");
+            if (o.KeepOllama && o.ScriptHasKeepOllama) a.Add("--keep-ollama");
             if (!string.IsNullOrEmpty(o.LanIp))
             {
                 if (!Lan.IsPrivateIPv4(o.LanIp)) throw new ArgumentException("LAN IP must be a private IPv4 address: " + o.LanIp);

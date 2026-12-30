@@ -132,7 +132,7 @@ Linux and on Windows. An admin can change models in [Settings → Chat & AI
 **The AI engine.** Ollama runs the AI models. Domovoi's own updates leave it
 as it is. When there is a newer version this Domovoi has checked, [Settings →
 Chat & AI → Models](#settings/models) says so and an admin presses **Update**:
-about 2 GB comes down while the old one keeps answering, it waits for a reply
+about 2 GB comes down (about 200 MB on a Mac) while the old one keeps answering, it waits for a reply
 or a model download to finish (at most 10 minutes), then voice answers pause for about a minute.
 On a Mac, one still going after 10 minutes stops the update instead, and you try
 again later. If it fails, the old one keeps running and you can try again. With "No" under

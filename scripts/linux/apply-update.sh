@@ -3741,8 +3741,6 @@ ollama_pin() {
   PIN_VERSION=$v PIN_SHA=$s
 }
 
-# Is Domovoi's own Ollama older than the pin? Sets PIN_* and
-# OLLAMA_INSTALLED (the version provision.sh's stamp names).
 ollama_domovois() {
   case "$(printf '%s' "$MANAGE_OLLAMA_RELEASE" | tr '[:upper:]' '[:lower:]')" in
     0|false|no|off) return 1 ;;
@@ -3751,6 +3749,8 @@ ollama_domovois() {
     && [ -f "$TEST_ROOT/usr/local/lib/ollama/.domovoi-provision" ]
 }
 
+# Is Domovoi's own Ollama older than the pin? Sets PIN_* and
+# OLLAMA_INSTALLED (the version provision.sh's stamp names).
 ollama_upgrade_due() {
   local stamp=$TEST_ROOT/usr/local/lib/ollama/.domovoi-provision
   OLLAMA_INSTALLED=""
@@ -4091,14 +4091,14 @@ offline_stage() {
       echo "copying ${sub[*]} out of the offline kit failed"; return 1
     fi
   fi
-  # The kit's Ollama, only when this run will install it. Without it (no
-  # room for the copy, say) the update goes on and Ollama is left as it is.
+  # The kit's Ollama, kept for the Models page's button when it is newer than
+  # the one installed. Without it (no room for the copy, say) the update goes on.
   if ollama_upgrade_due && as_src test -f "$OFFLINE_SOURCE/ollama/$PIN_ASSET"; then
     if ! { as_src tar -C "$OFFLINE_SOURCE" -cf - -- "ollama/$PIN_ASSET" \
            | tar -C "$OFFLINE_STAGE" -xf - --no-same-owner --no-same-permissions; } \
         || [ -L "$OFFLINE_STAGE/ollama/$PIN_ASSET" ] || [ ! -f "$OFFLINE_STAGE/ollama/$PIN_ASSET" ]; then
       rm -rf -- "${OFFLINE_STAGE:?}/ollama"
-      echo "the kit's Ollama could not be copied; it is left for the next update"
+      echo "the kit's Ollama could not be copied; the AI engine stays as it is"
     else
       sub+=("ollama/$PIN_ASSET")
     fi
@@ -4778,10 +4778,24 @@ rollback() {
   fi
 }
 
+# `--ollama-button` (provision.sh --keep-ollama, which runs this from its
+# verified copy): only reconcile_ollama_button, with the kit's Ollama in
+# DOMOVOI_OLLAMA_BUTTON_STAGE when there is one.
+ollama_button_only() {
+  resolve_service_user || return 1
+  OFFLINE_STAGE=${DOMOVOI_OLLAMA_BUTTON_STAGE:-}
+  reconcile_ollama_button || return 1
+  if [ "${#STEPS[@]}" -gt 0 ]; then printf 'apply-update: %s\n' "${STEPS[@]}"; fi
+}
+
 main() {
   umask 022
   STARTED_AT=$(now_iso)
   START_MS=$(now_ms)
+  if [ "${1:-}" = --ollama-button ]; then
+    ollama_button_only || exit 1
+    exit 0
+  fi
   # As root, only ever the verified copy: anything else hands over to the
   # verifier here, before this script has touched a thing.
   if [ -z "$VERIFIED_SHA" ] && [ "$(id -u)" = 0 ]; then

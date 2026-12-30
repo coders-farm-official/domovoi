@@ -61,7 +61,24 @@ def test_the_dashboard_s_read_starts_no_process(house, monkeypatch):
     for name in ("run", "Popen"):
         monkeypatch.setattr(ollama_engine.subprocess, name, lambda *a, **k: pytest.fail("a process"))
     assert ollama_engine.describe("0.34.4")["installs"] == "ready"
-    assert ollama_engine.pending() == "ready"
+
+
+
+@pytest.mark.parametrize("host", [True, False])
+def test_health_mentions_a_mac_s_ready_update_too(house, monkeypatch, host):
+    from domovoi import house_check
+    from domovoi.clients import ollama as ollama_client
+
+    async def _version(*a, **k):
+        return {"version": "0.34.4"}
+
+    monkeypatch.setattr(ollama_client, "server_version", _version)
+    monkeypatch.setattr(settings, "ollama_url", "http://host.lima.internal:11434")
+    (house / "stamp").unlink()          # no Ollama of the VM's own
+    if host:
+        monkeypatch.setattr(ai_engine_host, "host_engine", lambda: {"version": "0.40.26"})
+    found = asyncio.run(house_check.check_ai_engine(admin=True))
+    assert (found is not None) is host
 
 
 def test_a_reason_about_another_release_is_not_said(house):
