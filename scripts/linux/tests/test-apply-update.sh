@@ -7154,6 +7154,7 @@ case_ollama_grant_refused_by_visudo_is_not_installed() {
   check "status ok" eq "$(field status)" '"ok"'
   check "step warn" step_is ollama-button warn
   check "no grant" test ! -e "$OSROOT/etc/sudoers.d/domovoi-ollama-upgrade"
+  check "and no pin, so no button" test ! -e "$OSROOT/usr/local/lib/domovoi-ollama-upgrade/pin"
   check "nothing of it left" eq "$(ls -A "$OSROOT/etc/sudoers.d" | grep -c ollama)" 0
   end_case
 }
@@ -7308,6 +7309,13 @@ case_ollama_from_an_offline_kit_is_kept_for_the_button() {
   check "installed nothing" not_called "systemctl stop ollama.service"
   ollama_is_old
   check "says it is on hand" grep -q "^0.40.26 $OLLAMA_SHA$" "$OSROOT/$UPGRADE_WORK/kit-ready"
+  # A try that doesn't work keeps the kit's file for the next press.
+  : >"$STATE/ollama-new-is-mute"
+  echo "INTERNET_ACCESS=never" >>"$REPO/domovoi/.env"
+  press
+  check "fails" eq "$PRESS_RC" 1
+  check "the file is still there" eq "$(ls "$OSROOT/$UPGRADE_WORK"/*.part | wc -l | tr -d ' ')" 1
+  rm "$STATE/ollama-new-is-mute"
   echo "INTERNET_ACCESS=never" >>"$REPO/domovoi/.env"
   : >"$STATE/calls.log"
   press

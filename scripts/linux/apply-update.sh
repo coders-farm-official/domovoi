@@ -3804,7 +3804,9 @@ ollama_upgrade_grant() {
   [[ $SERVICE_USER =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
   [ "$SERVICE_USER" != root ] || return 0
   systemctl=$(command -v systemctl) || return 1
-  case $systemctl in "$TEST_ROOT"/*|/usr/bin/*|/bin/*) ;; *) [ -n "$TEST_ROOT" ] || return 1 ;; esac
+  if [ -z "$TEST_ROOT" ]; then
+    case $systemctl in /usr/bin/*|/bin/*) ;; *) return 1 ;; esac
+  fi
   rule="$SERVICE_USER ALL=(root) NOPASSWD: $systemctl --no-block start $OLLAMA_UPGRADE_SERVICE"
   [ "$(cat "$OLLAMA_UPGRADE_SUDOERS" 2>/dev/null)" != "$rule" ] || return 0
   mkdir -p "$(dirname "$OLLAMA_UPGRADE_SUDOERS")" || return 1
@@ -3848,15 +3850,18 @@ reconcile_ollama_button() {
     esac
     install_ollama_restore_unit
   fi
+  # The grant before the pin: the dashboard takes a pin to mean the button
+  # can start the upgrade.
+  if [ -z "$why" ] && ! ollama_upgrade_grant; then
+    why="the sudoers grant for the Update button could not be put in place"
+    rm -f -- "$OLLAMA_UPGRADE_LIB_DIR/pin"
+  fi
   if [ -z "$why" ]; then
     env=$REPO_DIR/domovoi/.env
     pin="$PIN_VERSION $PIN_SHA $PIN_ASSET $env"
     if [ "$(cat "$OLLAMA_UPGRADE_LIB_DIR/pin" 2>/dev/null)" != "$pin" ]; then
       write_atomic "$OLLAMA_UPGRADE_LIB_DIR/pin" "$pin"$'\n' && OLLAMA_BUTTON_CHANGED=1 || why="the pin file could not be written"
     fi
-  fi
-  if [ -z "$why" ] && ! ollama_upgrade_grant; then
-    why="the sudoers grant for the Update button could not be put in place"
   fi
   # The kit's copy, checked, where the button finds it (it goes at the end of
   # this run otherwise).
@@ -3865,7 +3870,9 @@ reconcile_ollama_button() {
     tmp=$OFFLINE_STAGE/ollama/$PIN_ASSET
     if [ "$(sha256sum "$tmp" | cut -d' ' -f1)" != "$PIN_SHA" ]; then
       why="the offline kit's Ollama did not match its checksum"
-    elif cp -- "$tmp" "$dest" && printf '%s %s\n' "$PIN_VERSION" "$PIN_SHA" >"$OLLAMA_UPGRADE_WORK/kit-ready"; then
+    elif ! command -v flock >/dev/null 2>&1 || ! flock -n "$OLLAMA_UPGRADE_WORK/lock" true; then
+      why="Ollama is being updated right now, so the offline kit's file was not kept"
+    elif flock -n "$OLLAMA_UPGRADE_WORK/lock" mv -f -- "$tmp" "$dest" && printf '%s %s\n' "$PIN_VERSION" "$PIN_SHA" >"$OLLAMA_UPGRADE_WORK/kit-ready"; then
       add_step ollama-kit ok "$t0" "Ollama $PIN_VERSION from the offline kit is ready: an admin can update the AI engine on the Models page"
     else
       rm -f -- "$dest"

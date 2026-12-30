@@ -74,23 +74,19 @@ log() { printf 'ollama-upgrade: %s\n' "$*"; }
 # fail WHY: WHY is one plain sentence, shown on the dashboard's Version card.
 fail() {
   log "failed: $*"
-  printf '%s\n' "$*" >"$STATUS" 2>/dev/null || true
+  # The second line: which release the reason is about.
+  printf '%s\n%s\n' "$*" "${version:-}" >"$STATUS" 2>/dev/null || true
   exit 1
 }
-# The release itself would not check, run or serve: its verified download is
-# kept, so another press does not fetch it again.
+# A try that got as far as the file leaves nothing unpacked behind. The
+# verified file itself (an offline kit's too) is kept: another press does not
+# fetch it again.
 fail_keep() {
   rm -rf -- "${NEW:?}"
   fail "$@"
 }
 # What the card says it is doing.
 phase() { printf '%s\n' "$1" >"$STATE" 2>/dev/null || true; }
-# A try that got as far as the download leaves nothing big behind.
-fail_clean() {
-  rm -rf -- "${NEW:?}"
-  rm -f -- "${WORK:?}"/*.part
-  fail "$@"
-}
 served() {
   curl -fsS --max-time 5 "$API/api/version" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'
 }
@@ -193,7 +189,6 @@ main() {
   v=$(served) || v=""
   if [ -n "$v" ] && [ "$v" != "$stamp_v" ]; then
     rm -rf -- "${NEW:?}"
-    rm -f -- "${WORK:?}"/*.part
     fail "Another Ollama is using Domovoi's port 11434 (it reports version $v), so Ollama was not upgraded."
   fi
   # Named by release, so a partial file is never resumed as another's.
@@ -212,7 +207,7 @@ main() {
     || fail "Not enough free disk space to upgrade Ollama (about $(( (NEED_WORK_KB + NEED_PREFIX_KB) / 1048576 )) GB is needed); Ollama $stamp_v is still running."
 
   if [ -n "$file" ]; then
-    cp -- "$file" "$dest" || fail_clean "Ollama $version could not be copied from the offline kit; Ollama $stamp_v is still running."
+    cp -- "$file" "$dest" || fail_keep "Ollama $version could not be copied from the offline kit; Ollama $stamp_v is still running."
   else
     log "downloading Ollama $version ($asset)"
     # -C - resumes what an earlier run left.
@@ -242,9 +237,9 @@ main() {
   phase unpacking
   rm -rf -- "${NEW:?}" "${OLD:?}"
   install -d -m 0755 "$NEW" "$OLD"
-  tar --no-same-owner --zstd -xf "$dest" -C "$NEW" || fail_clean "Ollama $version could not be unpacked (is the disk full?); Ollama $stamp_v is still running."
+  tar --no-same-owner --zstd -xf "$dest" -C "$NEW" || fail_keep "Ollama $version could not be unpacked (is the disk full?); Ollama $stamp_v is still running."
   [ -x "$NEW/bin/ollama" ] && [ -d "$NEW/lib/ollama" ] \
-    || fail_clean "The Ollama $version file does not hold the expected files; Ollama $stamp_v is still running."
+    || fail_keep "The Ollama $version file does not hold the expected files; Ollama $stamp_v is still running."
   # As Ollama's own account, never as root, where there is one.
   if [ -z "$ROOT" ] && id -u ollama >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then check=(runuser -u ollama --); fi
   timeout 120 ${check[@]+"${check[@]}"} "$NEW/bin/ollama" --version >/dev/null 2>&1 \
@@ -255,7 +250,7 @@ main() {
   # would answer for either one: nothing is swapped then.
   v=$(served) || v=""
   if [ -n "$v" ] && [ "$v" != "$stamp_v" ]; then
-    fail_clean "Another Ollama is using Domovoi's port 11434 (it reports version $v), so Ollama was not upgraded."
+    fail_keep "Another Ollama is using Domovoi's port 11434 (it reports version $v), so Ollama was not upgraded."
   fi
 
   wait_for_quiet
@@ -273,7 +268,7 @@ main() {
   # On disk before the old one moves, so a power cut finds whole files.
   sync
   : >"$SWAPPING"
-  systemctl stop "$UNIT" || fail_clean "Ollama could not be stopped, so it was not upgraded."
+  systemctl stop "$UNIT" || fail_keep "Ollama could not be stopped, so it was not upgraded."
   mv -- "$BIN" "$OLD/ollama"
   mv -- "$LIB" "$OLD/lib"
   mv -- "$NEW/bin/ollama" "$BIN"

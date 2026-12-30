@@ -35,7 +35,6 @@ def house(tmp_path, monkeypatch):
                         ("UPDATE_DEFAULTS", tmp_path / "defaults"), ("WORK_DIR", tmp_path / "work"),
                         ("PROC_DIR", tmp_path / "proc")):
         monkeypatch.setattr(ollama_engine, name, value)
-    monkeypatch.setattr(ollama_engine, "_can_start", lambda: True)
     monkeypatch.setattr(ollama_engine, "_pressed_at", 0.0)
     monkeypatch.setattr(ai_engine_host, "host_engine", lambda: None)
     monkeypatch.setattr(settings, "ollama_url", "http://127.0.0.1:11434")
@@ -52,7 +51,29 @@ def _running(house: Path, step: str = "downloading", what: bytes = b"/x/ollama-u
 
 def test_an_older_one_of_domovoi_s_gets_the_button(house):
     assert ollama_engine.describe("0.34.4") == {"ships": "0.40.26", "remote": False, "installs": "ready",
-                                                "phase": None, "reason": None, "on_hand": False}
+                                                "phase": None, "reason": None, "on_hand": False,
+                                                "host_side": False}
+
+
+def test_the_dashboard_s_read_starts_no_process(house, monkeypatch):
+    """The web unit sets NoNewPrivileges, so a sudo question there would
+    always say no and the button would never show."""
+    for name in ("run", "Popen"):
+        monkeypatch.setattr(ollama_engine.subprocess, name, lambda *a, **k: pytest.fail("a process"))
+    assert ollama_engine.describe("0.34.4")["installs"] == "ready"
+    assert ollama_engine.pending() == "ready"
+
+
+def test_a_reason_about_another_release_is_not_said(house):
+    (house / "work" / "status").write_text("It did not answer.\n0.39.0\n", encoding="utf-8")
+    assert ollama_engine.describe("0.34.4")["installs"] == "ready"
+    (house / "work" / "status").write_text("It did not answer.\n0.40.26\n", encoding="utf-8")
+    assert ollama_engine.describe("0.34.4")["installs"] == "failed"
+
+
+def test_the_button_names_what_it_would_install(house):
+    (house / "LINUX_HOST.md").write_text("OLLAMA_VERSION=0.41.0\n", encoding="utf-8")
+    assert ollama_engine.describe("0.34.4")["ships"] == "0.40.26"
 
 
 def test_a_try_that_did_not_work_says_why_and_can_be_tried_again(house):
@@ -88,12 +109,8 @@ def test_an_ollama_domovoi_does_not_manage_has_no_button(house, what):
     assert ollama_engine.describe("0.34.4")["installs"] == "not-managed"
 
 
-@pytest.mark.parametrize("what", ["no pin", "no grant"])
-def test_a_server_that_cannot_start_it_has_no_button(house, monkeypatch, what):
-    if what == "no pin":
-        (house / "pin").unlink()
-    else:
-        monkeypatch.setattr(ollama_engine, "_can_start", lambda: False)
+def test_a_server_that_cannot_start_it_has_no_button(house):
+    (house / "pin").unlink()
     assert ollama_engine.describe("0.34.4")["installs"] == "not-ready"
 
 

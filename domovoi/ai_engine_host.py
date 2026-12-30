@@ -76,6 +76,11 @@ def current() -> tuple[str, str | None] | None:
 
 
 def new_request() -> None:
+    for old in windows_side.state_dir().glob("ai-engine-claim-*") if windows_side.state_dir().is_dir() else ():
+        try:
+            old.unlink()
+        except OSError:
+            pass
     _write({"id": secrets.token_hex(8), "claim": None, "updated": time.time(),
             "at": windows_side._iso(time.time())})
 
@@ -100,6 +105,11 @@ def claim(request_id: str) -> str | None:
     if doc is None or pending is None or request_id != pending["id"]:
         return None
     token = secrets.token_hex(16)
+    # One app only, however close two asked (O_EXCL, as the update's claim).
+    try:
+        os.close(os.open(windows_side.state_dir() / f"ai-engine-claim-{doc['id']}", os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        return None
     _write({**doc, "claim": _hash(token), "updated": time.time()})
     return token
 

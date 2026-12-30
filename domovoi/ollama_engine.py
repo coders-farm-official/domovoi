@@ -142,36 +142,27 @@ def _systemctl() -> str | None:
     return None if sys.platform == "win32" else shutil.which("systemctl")
 
 
-def _can_start() -> bool:
-    """Whether this process may start the upgrade's unit (``sudo -n -l``:
-    asks without running it)."""
-    systemctl, sudo = _systemctl(), shutil.which("sudo")
-    if systemctl is None or sudo is None:
-        return False
-    try:
-        proc = subprocess.run([sudo, "-n", "-l", systemctl, "--no-block", "start", UPGRADE_UNIT],
-                              capture_output=True, timeout=5.0, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return proc.returncode == 0
-
-
 def _state(running: str) -> tuple[str, str | None]:
     """``(installs, reason)`` for Domovoi's own Ollama at ``running``, older
-    than this release's."""
+    than this release's. No subprocess: the dashboard's process can't run
+    sudo (``NoNewPrivileges``), and root writes the pin only once the grant
+    that starts the upgrade is in place (apply-update.sh)."""
     pin = _pin()
-    if len(pin) < 3 or _numbers(pin[0]) <= _numbers(running) or not _can_start():
+    if len(pin) < 3 or _numbers(pin[0]) <= _numbers(running):
         return NOT_READY, None
-    reason = _first(WORK_DIR / "status")[:200] or None
+    said = _lines(WORK_DIR / "status")
+    # A reason about another release says nothing about this one.
+    reason = said[0].strip()[:200] if said and said[1:2] in ([], [""], [pin[0]]) else None
     if egress.policy() == "never" and not _file_on_hand():
         return NEEDS_INTERNET, reason
     return (FAILED, reason) if reason else (READY, None)
 
 
 def describe(running: str | None) -> dict[str, Any]:
-    """``{"ships", "remote", "installs", "phase", "reason", "on_hand"}`` for
+    """``{"ships", "remote", "installs", "phase", "reason", "on_hand",
+    "host_side"}`` for
     the running ``version`` (None: not known). Never raises; blocking (files,
-    an address lookup, a sudo question)."""
+    an address lookup)."""
     ships = shipped()
     try:
         host = (urlsplit(dialled(settings.ollama_url)).hostname or "").lower()
@@ -187,6 +178,7 @@ def describe(running: str | None) -> dict[str, Any]:
         installs, phase, reason = _host_state(running, ships)
     elif not remote and host not in VM_HOST_NAMES and (phase := running_upgrade()) is not None:
         installs = INSTALLING
+        ships = (_pin() or [ships])[0]
     elif ships and running and not remote and _numbers(running) != _numbers(ships):
         if host in VM_HOST_NAMES:
             installs = ELSEWHERE
@@ -197,8 +189,11 @@ def describe(running: str | None) -> dict[str, Any]:
         else:
             installs, reason = _state(running)
             on_hand = installs in BUTTON and _file_on_hand()
+            # What the button installs, which a pull can have left behind.
+            if installs != NOT_READY:
+                ships = _pin()[0]
     return {"ships": ships, "remote": remote, "installs": installs, "phase": phase, "reason": reason,
-            "on_hand": on_hand}
+            "on_hand": on_hand, "host_side": engine is not None and host in VM_HOST_NAMES}
 
 
 def _host_state(running: str | None, ships: str) -> tuple[str | None, str | None, str | None]:
@@ -270,7 +265,8 @@ async def start(running: str | None, domovoi_updating: bool) -> dict[str, Any]:
         state = await asyncio.to_thread(describe, running)
         if state["installs"] not in BUTTON:
             return {"ok": False, "error": "There is no AI engine update to install from here.", "in_progress": False}
-        if ai_engine_host.host_engine() is not None:
+        # The same rule describe used: a host side's Ollama is a VM's host.
+        if state["host_side"]:
             await asyncio.to_thread(ai_engine_host.new_request)
             ok, why = True, None
         else:

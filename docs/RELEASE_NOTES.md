@@ -13,8 +13,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   A Domovoi update leaves Ollama, the program that runs the AI models, as it
   is. When this Domovoi has checked a newer one (0.40.26, which some newer
   models need), Settings → Chat & AI → Models says so and an admin can press
-  **Update**: about 2 GB comes down while the old one keeps answering, it waits
-  for a reply or a model download to finish, then voice answers pause for about
+  **Update**: about 2 GB comes down while the old one keeps answering, it waits for a
+  reply or a model download to finish (at most 10 minutes), then voice answers pause for about
   a minute. If it fails, the old one keeps running and you can try again. It
   needs about 10 GB of free disk. With "No" under Internet, an update of
   Domovoi from an offline kit can bring the file, and the button installs it.

@@ -6161,7 +6161,7 @@ Object.assign(window, {
 const AI_ENGINE_PHASES = {
   downloading: (v) => `Getting Ollama ${v} (about 2 GB)… The one in use keeps answering.`,
   unpacking: () => 'Checking and unpacking the new version…',
-  waiting: () => 'Waiting for a reply or a model download to finish, then it switches.',
+  waiting: () => 'Waiting for a reply or a model download to finish (at most 10 minutes), then it switches.',
   'waiting-update': () => 'Waiting for Domovoi’s own update to finish, then it switches.',
   switching: () => 'Switching over. Voice answers pause for about a minute.',
   'waiting-host': () => 'Waiting for the Mac: the Domovoi app there picks it up, and may ask for the Mac’s password.',
@@ -6217,8 +6217,20 @@ const aiEngineWords = (data) => {
 const AiEngineCard = ({ data, onRefresh, fire }) => {
   const admin = useAdminSignedIn();
   const [pressing, setPressing] = React.useState(false);
+  // A press the server took, until it says it is at work: the run takes a
+  // moment to start.
+  const [started, setStarted] = React.useState(false);
   const words = aiEngineWords(data);
-  const busy = !!(words && words.busy);
+  const atWork = !!(words && words.busy);
+  const busy = atWork || started;
+  React.useEffect(() => {
+    if (atWork) setStarted(false);
+  }, [atWork]);
+  React.useEffect(() => {
+    if (!started) return undefined;
+    const t = setTimeout(() => setStarted(false), 20000);
+    return () => clearTimeout(t);
+  }, [started]);
   React.useEffect(() => {
     if (!busy) return undefined;
     const t = setInterval(onRefresh, 3000);
@@ -6242,6 +6254,7 @@ const AiEngineCard = ({ data, onRefresh, fire }) => {
     try {
       const answer = await apiPost('/api/models/ai-engine/update', {});
       if (answer && answer.ok === false && !answer.in_progress) fire(answer.error);
+      if (answer && (answer.ok || answer.in_progress)) setStarted(true);
       await onRefresh();
     } catch (e) {
       reportMutationFailure(fire, 'AI engine update', e);
@@ -6253,12 +6266,14 @@ const AiEngineCard = ({ data, onRefresh, fire }) => {
     <Card title="AI engine" sub="The program that runs the AI models." padded>
       <div className="ai-engine" style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
         <div className="ai-engine-version">{words.value}</div>
-        {words.note && (
+        {(started && !atWork) ? (
+          <div className="ai-engine-note" role="status" style={{ color: 'var(--fg-muted)' }}>Starting…</div>
+        ) : words.note && (
           <div className="ai-engine-note" role={words.busy ? 'status' : undefined}
                style={{ color: 'var(--fg-muted)' }}>{words.note}</div>
         )}
         {updated && <div className="ai-engine-done" role="status">Updated.</div>}
-        {words.button && (admin
+        {words.button && !started && (admin
           ? <div><Button variant="primary" icon="download" disabled={pressing} onClick={update}>
               {pressing ? 'Starting…' : words.button}
             </Button></div>
