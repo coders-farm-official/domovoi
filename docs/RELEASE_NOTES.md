@@ -9,6 +9,12 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Upgrade all satellites no longer leaves one out over a short drop.** <!-- manual: updates -->
+  A satellite that wasn't connected at the moment its turn came was skipped at
+  once, with "couldn't be reached" even while its room showed online. It is now
+  tried again after the others, with up to a minute and a half to come back
+  (also one that was already away when you pressed). If it still isn't there,
+  the card says it wasn't connected when the house tried and offers it again.
 * **The AI engine now updates by itself, from the Models page.** <!-- manual: models, updates -->
   A Domovoi update leaves Ollama, the program that runs the AI models, as it
   is. When this Domovoi has checked a newer one (0.40.26, which some newer
