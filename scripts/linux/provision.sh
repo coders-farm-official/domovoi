@@ -4922,11 +4922,11 @@ ollama_kept_version() {
   [ "$KEEP_OLLAMA" = 1 ] && [ -x "$OLLAMA_BIN" ] && [ -d "$OLLAMA_PREFIX/lib/ollama" ] || return 0
   out=$("$OLLAMA_BIN" --version 2>&1) || return 0
   # "client version is" when the running server is another; else the server's.
-  v=$(printf '%s\n' "$out" | sed -n 's/.*client version is \([0-9][0-9.]*\).*/\1/p' | tail -n 1)
-  [ -n "$v" ] || v=$(printf '%s\n' "$out" | sed -n 's/^ollama version is \([0-9][0-9.]*\).*/\1/p' | tail -n 1)
+  v=$(printf '%s\n' "$out" | sed -n 's/.*client version is \([0-9][0-9A-Za-z.+-]*\).*/\1/p' | tail -n 1)
+  [ -n "$v" ] || v=$(printf '%s\n' "$out" | sed -n 's/^ollama version is \([0-9][0-9A-Za-z.+-]*\).*/\1/p' | tail -n 1)
   [ -n "$v" ] || v=$(cut -d' ' -f1 "$OLLAMA_STAMP" 2>/dev/null) || return 0
-  [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
-  version_at_least "$v" "$OLLAMA_MIN_VERSION" || return 0
+  [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.+-]+)?$ ]] || return 0
+  version_at_least "${v%%[+-]*}" "$OLLAMA_MIN_VERSION" || return 0
   echo "$v"
 }
 
@@ -5111,6 +5111,13 @@ do_ollama() {
   want=${kept:-$OLLAMA_VERSION}
   if [ -n "$kept" ]; then
     log "Ollama $kept is kept as it is (--keep-ollama): updating it is the Models page's button, not this update"
+    # Changed by hand since: the server still running the old binary is
+    # restarted, and Domovoi's stamp names what is there (the button reads it).
+    v=$(ollama_served_version) || v=""
+    if [ -n "$v" ] && [ "$v" != "$kept" ]; then changed=1; fi
+    if [ -f "$OLLAMA_STAMP" ] && [ "$(cut -d' ' -f1 "$OLLAMA_STAMP")" != "$kept" ]; then
+      printf '%s changed-by-hand\n' "$kept" >"$OLLAMA_STAMP"
+    fi
   elif [ ! -x "$OLLAMA_BIN" ] || [ "$(cat "$OLLAMA_STAMP" 2>/dev/null)" != "$OLLAMA_VERSION $OLLAMA_SHA256" ]; then
     url=https://github.com/ollama/ollama/releases/download/v$OLLAMA_VERSION/$OLLAMA_ASSET
     tarball=$CACHE_DIR/${OLLAMA_ASSET%.tar.zst}-v$OLLAMA_VERSION.tar.zst

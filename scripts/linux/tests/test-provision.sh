@@ -2308,6 +2308,18 @@ case_ollama_update_keeps_one_changed_by_hand() {
   end_case
 }
 
+case_ollama_update_names_a_replaced_binary_in_the_stamp() {
+  new_case ollama_update_names_a_replaced_binary_in_the_stamp
+  keep_box 0.33.0
+  echo 0.31.0-rc1 >"$STATE/ollama-unit-version"
+  printf '#!/bin/sh\necho "ollama version is 0.31.0-rc1"\n' >"$ROOT/usr/local/bin/ollama"
+  run_prov "${wsl_args[@]}" --keep-ollama
+  check "exit 0" eq "$RC" 0
+  check "nothing unpacked" not_called "tar --zstd"
+  check "the stamp names it" grep -q '^0.31.0-rc1 changed-by-hand$' "$ROOT/usr/local/lib/ollama/.domovoi-provision"
+  end_case
+}
+
 case_ollama_update_leaves_an_opted_out_house_without_the_button() {
   new_case ollama_update_leaves_an_opted_out_house_without_the_button
   keep_box 0.33.0
@@ -6867,7 +6879,7 @@ CASES=(
   case_ollama_foreign_listener_names_the_process
   case_ollama_update_keeps_the_one_installed case_ollama_update_replaces_one_that_is_too_old
   case_ollama_update_replaces_a_broken_one case_ollama_update_keeps_one_changed_by_hand
-  case_ollama_update_leaves_an_opted_out_house_without_the_button case_ollama_own_unit_wrong_version
+  case_ollama_update_leaves_an_opted_out_house_without_the_button case_ollama_update_names_a_replaced_binary_in_the_stamp case_ollama_own_unit_wrong_version
   case_ollama_slow_start_succeeds
   case_ollama_silent_logs_the_journal
   case_second_run_skips_everything
