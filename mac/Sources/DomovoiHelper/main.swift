@@ -264,7 +264,7 @@ func main() -> Int32 {
             do {
                 if layout.mode == .system {
                     guard Machine.isRoot else { throw HelperError("the system install changes this Mac: run it with sudo, or through Domovoi's setup pages") }
-                    lock = try BusyLock(layout.busyLock, what: FileManager.default.fileExists(atPath: layout.installRecord.path) ? "repair" : "install")
+                    lock = try BusyLock.waiting(layout.busyLock, what: FileManager.default.fileExists(atPath: layout.installRecord.path) ? "repair" : "install")
                     // As root too: root sees every port's owner. A repair
                     // finds Domovoi's own there and lets them be.
                     let pre = Preflight(layout: layout, runner: ProcessRunner(), http: URLSessionHTTP())

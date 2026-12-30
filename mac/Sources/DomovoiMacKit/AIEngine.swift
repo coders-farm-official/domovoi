@@ -125,9 +125,13 @@ public final class AIEngineUpdater {
     public var partialFresh: TimeInterval = 60
     /// Takes the busy lock the update, repair and uninstall use (tests: their own).
     let guardStore: AIEngineGuard
-    /// The back-off already said in the log (once each, not every 30 s).
-    var loggedBackoff: Date?
-    public var takeLock: (URL) throws -> BusyLock = { try BusyLock($0, what: "AI engine update") }
+    /// The last line `logOnce` said.
+    var lastNote: String?
+    /// Whether a swap a restart cut off has been settled since this helper started.
+    var reconciled = false
+    /// Free bytes where the update goes (tests: their own).
+    public var freeBytes: () -> Int64?
+    public var takeLock: (URL) throws -> BusyLock = { try BusyLock($0, what: BusyLock.aiEngineWhat) }
 
     public init(layout: Layout, runner: CommandRunner, fileOps: FileOps, http: HTTPClient, sleeper: Sleeper, corePort: Int,
                 log: @escaping (String) -> Void) {
@@ -139,13 +143,15 @@ public final class AIEngineUpdater {
         self.log = log
         core = AIEngineCore(http: http, port: corePort)
         guardStore = AIEngineGuard(url: layout.aiEngineState, fileOps: fileOps)
+        let support = layout.appSupport
+        freeBytes = { (try? support.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage }
         let record = layout.installRecord
         loadRecord = { try? RecordStore.load(record) }
     }
 
     /// Whether a failed swap's back-off is still running. The service still
-    /// asks the core during one (an at-pin request is answered at once);
-    /// only a claim that would swap is skipped.
+    /// asks the core during one: a request is answered at once (done, or
+    /// failed with the reason); only a swap is held back.
     public var inBackoff: Bool {
         guard let until = guardStore.load().backoffUntil else { return false }
         return sleeper.now() < until
@@ -162,6 +168,14 @@ public final class AIEngineUpdater {
         }
     }
 
+    /// Says a line unless it is the one said last: a poll every 30 seconds
+    /// must not write the same sentence all day.
+    func logOnce(_ line: String) {
+        guard lastNote != line else { return }
+        lastNote = line
+        log(line)
+    }
+
     /// One look at the core: with a waiting request, and Domovoi not busy,
     /// claim it and do it. nil when there was nothing to do (or the claim
     /// was lost: nothing runs).
@@ -170,15 +184,24 @@ public final class AIEngineUpdater {
     /// can't choose what is installed, but it must not make the helper
     /// download, restart and roll back for ever, so before claiming: a
     /// request id is handled once; the installed Ollama at or above the pin
-    /// is nothing to do; a failed swap backs off (15 min, doubling, 6 h at
-    /// most, reset by a new pin); and at most 6 swaps a day.
+    /// is nothing to do; the core must really be the VM's (it is running);
+    /// a failed swap backs off (15 min, doubling, 6 h at most, reset by a new
+    /// pin); and at most 6 swaps a day. A request that arrives during a
+    /// back-off or after the cap is answered at once, `failed` with that
+    /// reason (it would otherwise expire unanswered in 10 minutes), and
+    /// counts toward neither.
     @discardableResult
     public func pollOnce() -> AIEngineOutcome? {
+        // A swap a restart or a power cut left half done is settled first.
+        if !reconciled {
+            guard reconcile() else { return nil }
+            reconciled = true
+        }
         guard let state = core.state(), let request = state.request, !state.busy else { return nil }
         var g = guardStore.load()
         let now = sleeper.now()
         if g.handled.contains(request.id) {
-            log("ai engine: request \(request.id) was handled before; not again")
+            logOnce("ai engine: request \(request.id) was handled before; not again")
             return nil
         }
         if let pins = try? loadPins() {
@@ -186,45 +209,52 @@ public final class AIEngineUpdater {
                 g.pin = pins.ollamaVersion
                 g.failures = 0
                 g.backoffUntil = nil
-                g.badSHA = nil
+                g.lastFailure = nil
             }
             if let have = loadRecord()?.ollamaVersion.flatMap(OllamaVersion.init), let want = OllamaVersion(pins.ollamaVersion), have >= want {
                 // Nothing to do, so it costs nothing: claimed and said at once, even
                 // during a back-off, and counted toward neither it nor the daily cap.
                 guard let token = core.claim(request.id) else {
-                    log("ai engine: request \(request.id) was taken or is gone")
+                    logOnce("ai engine: request \(request.id) was taken or is gone")
                     return nil
                 }
                 log("ai engine: already \(have), the package's is \(want); told the core it is done")
                 g.handled = Array((g.handled + [request.id]).suffix(20))
-                guardStore.save(g)
-                for attempt in 0..<5 {
-                    if core.report(request.id, token, outcome: "ok") { break }
-                    if attempt < 4 { sleeper.sleep(5) }
-                }
+                _ = guardStore.save(g)
+                sendOutcome(request.id, token, .ok)
                 return .ok
             }
         }
-        if let until = g.backoffUntil, now < until {
-            if loggedBackoff != until {
-                loggedBackoff = until
-                log("ai engine: backing off after a failed update until \(HostFiles.iso(until))")
-            }
+        // A real swap, or a refusal that needs the real core. While the VM is
+        // down nothing that answers on the core's port is Domovoi's core.
+        guard vmRunning() else {
+            logOnce("ai engine: Domovoi's virtual machine isn't running, so what answers for the core isn't it; not acting on its request")
             return nil
+        }
+        if let until = g.backoffUntil, now < until {
+            return refuse(request, g, note: "ai engine: backing off after a failed update until \(HostFiles.iso(until))",
+                          "Domovoi will try again in about \(Self.inWords(until.timeIntervalSince(now))). The last try failed: \(g.lastFailure ?? "it didn't finish").")
         }
         g.swaps = g.swaps.filter { now.timeIntervalSince($0) < 86400 }
-        if g.swaps.count >= Self.swapsPerDay {
-            log("ai engine: \(Self.swapsPerDay) updates were tried in the last day; not another")
-            return nil
+        if g.swaps.count >= Self.swapsPerDay, let first = g.swaps.min() {
+            return refuse(request, g, note: "ai engine: \(Self.swapsPerDay) updates were tried in the last day; not another",
+                          "\(Self.swapsPerDay) updates were tried in the last day, so Domovoi waits: it can try again in about \(Self.inWords(first.addingTimeInterval(86400).timeIntervalSince(now))).")
         }
         guard let token = core.claim(request.id) else {
-            log("ai engine: request \(request.id) was taken or is gone")
+            logOnce("ai engine: request \(request.id) was taken or is gone")
             return nil
         }
         log("ai engine: claimed request \(request.id)")
         g.handled = Array((g.handled + [request.id]).suffix(20))
         g.swaps.append(now)
-        guardStore.save(g)
+        // Fail closed: if what it is about to do can't be written down
+        // (the disk is full), it isn't done.
+        guard guardStore.save(g) else {
+            let why = Self.plain("Domovoi couldn't write its own notes on this Mac's disk (it may be full), so it didn't change the AI engine.")
+            log("ai engine: not updated: \(why)")
+            sendOutcome(request.id, token, .failed(why))
+            return .failed(why)
+        }
         let outcome = perform(request.id, claim: token)
         var after = guardStore.load()
         switch outcome {
@@ -232,20 +262,59 @@ public final class AIEngineUpdater {
             log("ai engine: updated")
             after.failures = 0
             after.backoffUntil = nil
-            after.badSHA = nil
+            after.lastFailure = nil
         case .failed(let why):
             log("ai engine: not updated: \(why)")
             after.failures += 1
+            after.lastFailure = why
             let wait = min(Self.backoffFirst * pow(2, Double(after.failures - 1)), Self.backoffMax)
             after.backoffUntil = sleeper.now().addingTimeInterval(wait)
         }
-        guardStore.save(after)
+        _ = guardStore.save(after)
         return outcome
+    }
+
+    /// A request answered `failed` at once, not run: claimed (so only this
+    /// helper says anything about it), remembered as handled, and counted
+    /// toward neither the back-off nor the daily cap.
+    func refuse(_ request: AIEngineRequest, _ g: AIEngineGuardState, note: String, _ why: String) -> AIEngineOutcome? {
+        guard let token = core.claim(request.id) else {
+            logOnce("ai engine: request \(request.id) was taken or is gone")
+            return nil
+        }
+        var g = g
+        g.handled = Array((g.handled + [request.id]).suffix(20))
+        _ = guardStore.save(g)
+        let text = Self.plain(why)
+        logOnce(note)
+        sendOutcome(request.id, token, .failed(text))
+        return .failed(text)
+    }
+
+    /// "5 minutes", "2 hours": for a person, rounded up.
+    static func inWords(_ seconds: TimeInterval) -> String {
+        let minutes = max(1, Int((seconds / 60).rounded(.up)))
+        if minutes < 90 { return minutes == 1 ? "1 minute" : "\(minutes) minutes" }
+        let hours = Int((Double(minutes) / 60).rounded(.up))
+        return "\(hours) hours"
+    }
+
+    /// Whether the VM that holds Domovoi's core is running (limactl, as the
+    /// role account). Always true outside the system install, where the
+    /// swap refuses for its own reason.
+    func vmRunning() -> Bool {
+        guard layout.mode == .system else { return true }
+        guard let rec = loadRecord() else { return false }
+        let lima = Lima(limactl: layout.limactl.path, limaHome: layout.limaHome.path, home: layout.jobHome.path, runner: runner, runAs: rec.roleAccount)
+        return (try? lima.status(Names.instance)) == "Running"
     }
 
     public static let swapsPerDay = 6
     public static let backoffFirst: Double = 15 * 60
     public static let backoffMax: Double = 6 * 3600
+    /// Free space the update needs: the download (about 200 MB), its
+    /// unpacked copy, and room to spare while both Ollamas are on disk.
+    public static let spaceNeeded: Int64 = 2_000_000_000
 
     // ─── the update ────────────────────────────────────────────────────
 
@@ -264,6 +333,12 @@ public final class AIEngineUpdater {
             outcome = .failed(Self.plain("The update didn't finish: \(error)"))
         }
         beat.stop()
+        sendOutcome(id, claim, outcome)
+        return outcome
+    }
+
+    /// The result, said to the core (a few tries, in case it is restarting).
+    func sendOutcome(_ id: String, _ claim: String, _ outcome: AIEngineOutcome) {
         for attempt in 0..<5 {
             let sent: Bool
             switch outcome {
@@ -273,7 +348,6 @@ public final class AIEngineUpdater {
             if sent { break }
             if attempt < 4 { sleeper.sleep(5) }
         }
-        return outcome
     }
 
     /// One plain sentence, 200 characters at most (what the core keeps).
@@ -309,15 +383,16 @@ public final class AIEngineUpdater {
         let port = first.answers.ports.ollama
         let newDir = layout.ollamaDir(version: pins.ollamaVersion)
 
+        // 0. Room for it, before anything is fetched.
+        if let free = freeBytes(), free < Self.spaceNeeded {
+            throw AIEngineRefusal("There isn't enough free space on this Mac for the AI engine update: it needs about \(Self.spaceNeeded / 1_000_000_000) GB free.")
+        }
+
         // 1. Outside the lock: the download, its SHA-256 checked before it is
-        // unpacked (it writes only the cache, never the install record).
+        // unpacked (it writes only the cache, under a name of its own).
         beat.set(AIEnginePhase.downloading)
         let tgz: URL
         let cacheEntry: URL
-        let g0 = guardStore.load()
-        if g0.badSHA == pins.ollama.sha256, let until = g0.backoffUntil, sleeper.now() < until {
-            throw AIEngineRefusal("That download already failed its checksum a short while ago, so it won't be fetched again yet.")
-        }
         do {
             let dl = Downloader(runner: runner, cache: layout.cache, log: log)
             cacheEntry = dl.path(for: pins.ollama)
@@ -325,21 +400,17 @@ public final class AIEngineUpdater {
         } catch {
             let text = "\(error)"
             if text.contains("SHA-256 mismatch") {
-                var g = guardStore.load()
-                g.badSHA = pins.ollama.sha256
-                guardStore.save(g)
                 throw AIEngineRefusal("The download didn't match the checksum this Domovoi expects, so it wasn't used.")
             }
             throw AIEngineRefusal(Self.plain("The AI engine couldn't be downloaded: \(text)"))
         }
+        recordCacheFile(cacheEntry)
 
         // 2. Outside the lock: quiet. No Domovoi update or restart, no reply
         // or model download. A Domovoi update started now is not refused for us.
-        try waitForQuiet(beat, port: port)
-
         // 3. The lock (the one update, repair and uninstall use), only for
         // what changes the install: waited for, bounded.
-        let lock = try lockWhenFree(beat)
+        let lock = try quietLock(beat, port: port)
         defer { lock.release() }
         guard let rec = loadRecord(), rec.uninstalledAt == nil else { throw AIEngineRefusal("Domovoi isn't installed on this Mac.") }
         guard rec.answers.ollama == "own", rec.ollamaVersion == startVersion,
@@ -356,6 +427,15 @@ public final class AIEngineUpdater {
             try store.update { $0.add(.init(kind: .file, path: cacheEntry.path, keep: .data, step: "ai-engine")) }
         }
 
+        // The journal: what is about to be done, written before each risky
+        // step, so a restart or a power cut in the middle can be settled
+        // (`reconcile`). If it can't be written, nothing is done.
+        let plistURL = layout.plist(Labels.ollama)
+        var swap = AIEngineSwap(id: beat.id, claim: beat.claim, oldVersion: rec.ollamaVersion, oldFolder: oldDir?.path,
+                                oldPlist: try? String(contentsOf: plistURL, encoding: .utf8),
+                                newVersion: pins.ollamaVersion, newFolder: newDir.path, step: AIEngineSwap.unpacking)
+        guard saveSwap(swap) else { throw AIEngineRefusal(Self.notesFailed) }
+
         // 4. Unpacked into its own versioned folder; the old Ollama keeps answering.
         beat.set(AIEnginePhase.unpacking)
         func discardNew() {
@@ -370,6 +450,8 @@ public final class AIEngineUpdater {
             let tmp = layout.ollamaRoot.appendingPathComponent(".unpack")
             try? FileManager.default.removeItem(at: tmp)
             try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: false)
+            // bsdtar: no absolute names or `..`, and nothing through a link
+            // that leaves the folder (its own rules, man bsdtar -P).
             try runner.check(Command("/usr/bin/tar", ["--no-same-owner", "-xzf", tgz.path, "-C", tmp.path], timeout: 600), "unpacking Ollama")
             Self.dropPrivileges(in: tmp)
             try? FileManager.default.removeItem(at: newDir)
@@ -380,28 +462,24 @@ public final class AIEngineUpdater {
         } catch {
             try? FileManager.default.removeItem(at: layout.ollamaRoot.appendingPathComponent(".unpack"))
             discardNew()
+            clearSwap()
             throw AIEngineRefusal(Self.plain("The AI engine couldn't be unpacked: \(error)"))
         }
 
-        // 4. The switch: the job again, for the new program; the old plist kept for the way back.
+        // 5. The switch: the job again, for the new program; the old plist kept for the way back.
         beat.set(AIEnginePhase.switching)
-        let plistURL = layout.plist(Labels.ollama)
-        let oldPlist = (try? String(contentsOf: plistURL, encoding: .utf8)).flatMap { try? LaunchdPlist(text: $0) }
-        let probe = OllamaProbe(http: http, runner: runner)
-        func answers(_ version: String) -> Bool {
-            let start = sleeper.now()
-            while sleeper.now().timeIntervalSince(start) < answerWait {
-                if probe.look(port: port).versionText == version { return true }
-                sleeper.sleep(1)
-            }
-            return probe.look(port: port).versionText == version
+        swap.step = AIEngineSwap.switching
+        guard saveSwap(swap) else {
+            discardNew()
+            clearSwap()
+            throw AIEngineRefusal(Self.notesFailed)
         }
         var why: String?
         do {
             let plist = try OllamaJob.plist(share: layout.share, bin: newDir.appendingPathComponent("ollama"), port: port, layout: layout,
                                             parallel: parallel, role: role)
             try jobs.install(plist, at: plistURL)
-            if !answers(pins.ollamaVersion) {
+            if !answers(pins.ollamaVersion, port: port) {
                 why = "The new AI engine (\(pins.ollamaVersion)) didn't answer"
             }
         } catch {
@@ -421,53 +499,243 @@ public final class AIEngineUpdater {
             }
             if !recorded {
                 why = "The new AI engine (\(pins.ollamaVersion)) started, but Domovoi couldn't write that down"
-                try? store.update {
-                    $0.ollamaVersion = rec.ollamaVersion
-                    $0.ollamaFolder = rec.ollamaFolder
-                }
             }
         }
         if let why {
             log("ai engine: \(why); putting the old one back")
-            var back = false
-            if let old = oldPlist, old.userName == role, old.dictionary["GroupName"] as? String == role {
-                do {
-                    try jobs.install(old, at: plistURL)
-                    back = rec.ollamaVersion.map(answers) ?? (probe.look(port: port).versionText != nil)
-                } catch { log("ai engine: the old job didn't start again: \(error)") }
-            }
-            if !back {
-                // Nothing may be left crash-looping.
-                try? jobs.bootout(Labels.ollama)
-            }
-            discardNew()
-            throw AIEngineRefusal(back ? "\(why), so Domovoi went back to the one it had."
-                                       : "\(why), and the old one didn't come back: restart Domovoi from its menu.")
+            let result = putBack(swap, role: role, port: port, jobs: jobs, store: store)
+            clearSwap()
+            throw AIEngineRefusal(Self.plain(result.sentence(why)))
         }
 
         // Done: the old folder goes.
-        if let old = oldDir, old.standardizedFileURL != newDir.standardizedFileURL {
-            let std = old.standardizedFileURL
-            if std.deletingLastPathComponent().path == layout.ollamaRoot.standardizedFileURL.path,
-               (try? FileManager.default.destinationOfSymbolicLink(atPath: std.path)) == nil {
-                try? FileManager.default.removeItem(at: std)
-                try? store.update { $0.created.removeAll { $0.kind == .tree && $0.path == old.path } }
-            }
-        }
+        removeOldFolder(oldDir, keeping: newDir, store: store)
+        clearSwap()
         writeSide(rec, pins: pins)
     }
 
+    /// The cache file joins the install record when the download lands (so
+    /// an uninstall after a failed swap removes it too): only if the busy
+    /// lock is free this moment; the swap's own record write covers the rest.
+    func recordCacheFile(_ file: URL) {
+        guard let lock = try? takeLock(layout.busyLock) else { return }
+        defer { lock.release() }
+        guard let rec = loadRecord(), rec.uninstalledAt == nil, !rec.has(.file, path: file.path) else { return }
+        let store = RecordStore(url: layout.installRecord, record: rec, fileOps: fileOps)
+        try? store.update { $0.add(.init(kind: .file, path: file.path, keep: .data, step: "ai-engine")) }
+    }
+
+    static let notesFailed = "Domovoi couldn't write its own notes on this Mac's disk (it may be full), so it didn't change the AI engine."
+
+    /// What a swap that didn't take came to.
+    enum PutBack {
+        /// The old Ollama runs again.
+        case old
+        /// The old one could not be started (its folder is gone): the new
+        /// one stays in place, as the only one there is.
+        case keptNew
+        /// Neither answers: the job is off, the folders are left.
+        case stopped
+
+        func sentence(_ why: String) -> String {
+            switch self {
+            case .old: return "\(why), so Domovoi went back to the one it had."
+            case .keptNew: return "\(why), and the old one isn't there to go back to, so the new one was left in place. If voice answers don't come back in a few minutes, choose Repair in the Domovoi app."
+            case .stopped: return "\(why), and the old one didn't come back, so the AI engine is off. Choose Repair in the Domovoi app."
+            }
+        }
+    }
+
+    /// After a swap that didn't take (or was cut off): the old job again,
+    /// from the plist saved before the switch, else rendered afresh for the
+    /// old folder, each only if its program is still there. The record is
+    /// made to say what runs. Nothing is deleted unless the old Ollama runs
+    /// again: a job is never left pointing at a missing folder.
+    func putBack(_ swap: AIEngineSwap, role: String, port: Int, jobs: JobManager, store: RecordStore) -> PutBack {
+        let plistURL = layout.plist(Labels.ollama)
+        let newDir = URL(fileURLWithPath: swap.newFolder)
+        func serves(_ version: String?) -> Bool {
+            if let version { return answers(version, port: port) }
+            return OllamaProbe(http: http, runner: runner).look(port: port).versionText != nil
+        }
+        var candidates: [LaunchdPlist] = []
+        if let text = swap.oldPlist, let p = try? LaunchdPlist(text: text), p.userName == role, p.dictionary["GroupName"] as? String == role,
+           let program = p.programArguments.first, FileManager.default.isExecutableFile(atPath: program) {
+            candidates.append(p)
+        }
+        if let folder = swap.oldFolder, FileManager.default.isExecutableFile(atPath: folder + "/ollama"),
+           let p = try? OllamaJob.plist(share: layout.share, bin: URL(fileURLWithPath: folder).appendingPathComponent("ollama"), port: port,
+                                        layout: layout, parallel: parallel, role: role) {
+            candidates.append(p)
+        }
+        for p in candidates {
+            do {
+                try jobs.install(p, at: plistURL)
+                if serves(swap.oldVersion) {
+                    try? store.update {
+                        $0.ollamaVersion = swap.oldVersion
+                        $0.ollamaFolder = swap.oldFolder
+                    }
+                    try? FileManager.default.removeItem(at: newDir)
+                    try? store.update { $0.created.removeAll { $0.kind == .tree && $0.path == newDir.path } }
+                    return .old
+                }
+            } catch { log("ai engine: the old job didn't start again: \(error)") }
+        }
+        // No old one to start. If the new program is there, leave it running.
+        if candidates.isEmpty, FileManager.default.isExecutableFile(atPath: newDir.appendingPathComponent("ollama").path) {
+            if let p = try? OllamaJob.plist(share: layout.share, bin: newDir.appendingPathComponent("ollama"), port: port, layout: layout,
+                                            parallel: parallel, role: role), (try? jobs.install(p, at: plistURL)) != nil {
+                try? store.update {
+                    $0.ollamaVersion = swap.newVersion
+                    $0.ollamaFolder = swap.newFolder
+                }
+                return .keptNew
+            }
+        }
+        // Nothing may be left crash-looping.
+        try? jobs.bootout(Labels.ollama)
+        return .stopped
+    }
+
+    /// The old Ollama's folder, and its record entry: only a folder directly
+    /// inside Domovoi's own `ollama` folder, never a link.
+    func removeOldFolder(_ old: URL?, keeping newDir: URL, store: RecordStore) {
+        guard let old, old.standardizedFileURL != newDir.standardizedFileURL else { return }
+        let std = old.standardizedFileURL
+        guard std.deletingLastPathComponent().path == layout.ollamaRoot.standardizedFileURL.path,
+              (try? FileManager.default.destinationOfSymbolicLink(atPath: std.path)) == nil else { return }
+        try? FileManager.default.removeItem(at: std)
+        try? store.update { $0.created.removeAll { $0.kind == .tree && $0.path == old.path } }
+    }
+
+    /// Whether `version` answers on the port within `answerWait`.
+    func answers(_ version: String, port: Int) -> Bool {
+        let probe = OllamaProbe(http: http, runner: runner)
+        let start = sleeper.now()
+        while sleeper.now().timeIntervalSince(start) < answerWait {
+            if probe.look(port: port).versionText == version { return true }
+            sleeper.sleep(1)
+        }
+        return probe.look(port: port).versionText == version
+    }
+
+    // ─── a swap a restart cut off ──────────────────────────────────────
+
+    func saveSwap(_ swap: AIEngineSwap) -> Bool {
+        var g = guardStore.load()
+        g.swap = swap
+        return guardStore.save(g)
+    }
+
+    func clearSwap() {
+        var g = guardStore.load()
+        guard g.swap != nil else { return }
+        g.swap = nil
+        _ = guardStore.save(g)
+    }
+
+    /// At the helper's start: what a restart or a power cut left, settled
+    /// under the busy lock. A swap in the journal either finished (the job
+    /// runs the new folder and it answers: the record and the old folder
+    /// catch up) or is undone (the old job and folder back, the new one
+    /// removed); the record is made right first, so a later swap never
+    /// takes down a working Ollama because the record disagreed. Leftover
+    /// `.unpack` and `.part` files go. false: the lock was busy, try again.
+    func reconcile() -> Bool {
+        let g = guardStore.load()
+        let fm = FileManager.default
+        let unpack = layout.ollamaRoot.appendingPathComponent(".unpack")
+        let cacheNames = (try? fm.contentsOfDirectory(atPath: layout.cache.path)) ?? []
+        let leftovers = fm.fileExists(atPath: unpack.path) || cacheNames.contains { $0.contains(".part") }
+        guard g.swap != nil || leftovers else { return true }
+        guard let lock = try? takeLock(layout.busyLock) else {
+            logOnce("ai engine: waiting for Domovoi's other work to finish before tidying up a cut-off update")
+            return false
+        }
+        defer { lock.release() }
+        if let swap = g.swap { settle(swap) }
+        try? fm.removeItem(at: unpack)
+        Downloader.removeLeftovers(in: layout.cache)
+        return true
+    }
+
+    func settle(_ swap: AIEngineSwap) {
+        let said: AIEngineOutcome
+        let newDir = URL(fileURLWithPath: swap.newFolder)
+        if let rec = loadRecord(), rec.uninstalledAt == nil, layout.mode == .system, rec.answers.ollama == "own",
+           let role = rec.roleAccount, !role.isEmpty {
+            let port = rec.answers.ports.ollama
+            let store = RecordStore(url: layout.installRecord, record: rec, fileOps: fileOps)
+            let jobs = jobManager(domain: rec.launchdDomain, layout: layout, runner: runner, sleeper: sleeper, fileOps: fileOps)
+            let plist = (try? String(contentsOf: layout.plist(Labels.ollama), encoding: .utf8)).flatMap { try? LaunchdPlist(text: $0) }
+            let newProgram = newDir.appendingPathComponent("ollama").standardizedFileURL.path
+            let runsNew = plist?.programArguments.first.map { URL(fileURLWithPath: $0).standardizedFileURL.path == newProgram } ?? false
+            let probe = OllamaProbe(http: http, runner: runner)
+            if swap.step == AIEngineSwap.switching, runsNew, answers(swap.newVersion, port: port) {
+                // It had worked: the rest of it, then.
+                try? store.update {
+                    $0.ollamaVersion = swap.newVersion
+                    $0.ollamaFolder = swap.newFolder
+                }
+                removeOldFolder(swap.oldFolder.map { URL(fileURLWithPath: $0) }, keeping: newDir, store: store)
+                if let pins = try? loadPins() { writeSide(store.record, pins: pins) }
+                log("ai engine: finished the update to \(swap.newVersion) that a restart cut off")
+                said = .ok
+            } else if !runsNew, swap.oldVersion != nil, probe.look(port: port).versionText == swap.oldVersion {
+                // The old job was never replaced and answers: only the new folder is left.
+                try? FileManager.default.removeItem(at: newDir)
+                try? store.update { $0.created.removeAll { $0.kind == .tree && $0.path == newDir.path } }
+                try? FileManager.default.removeItem(at: layout.ollamaRoot.appendingPathComponent(".unpack"))
+                log("ai engine: an update was cut off before it switched; nothing changed")
+                said = .failed("The update was cut off (the Mac or Domovoi restarted) before it switched, so nothing changed.")
+            } else {
+                let result = putBack(swap, role: role, port: port, jobs: jobs, store: store)
+                log("ai engine: an update was cut off during the switch: \(result)")
+                said = .failed(Self.plain(result.sentence("The update was cut off during the switch (the Mac or Domovoi restarted)")))
+            }
+        } else {
+            try? FileManager.default.removeItem(at: newDir)
+            said = .failed("The update was cut off, and Domovoi isn't set up here any more.")
+        }
+        clearSwap()
+        // The core, if it still has the request, hears how it ended.
+        sendOutcome(swap.id, swap.claim, said)
+    }
+
+    /// The busy lock, once Domovoi is not updating or restarting and no
+    /// reply or model download is going on. Both waits are bounded, each on
+    /// its own: a Domovoi update or restart for `updateWait`; a reply or a
+    /// download for `quietWait`, after which the update stops (it never
+    /// switches in the middle of one).
+    func quietLock(_ beat: Heartbeat, port: Int) throws -> BusyLock {
+        var clock = QuietClock()
+        for _ in 0..<4 {
+            try waitForQuiet(beat, port: port, clock: &clock)
+            let lock = try lockWhenFree(beat)
+            // The lock is the last word: nothing may have begun since.
+            if !ollamaBusy(port: port) { return lock }
+            lock.release()
+            clock.replySince = clock.replySince ?? sleeper.now()
+        }
+        throw AIEngineRefusal("A reply or a model download kept starting, so the AI engine wasn't switched. Try again when it is quiet.")
+    }
+
+    struct QuietClock {
+        var updateSince: Date?
+        var replySince: Date?
+    }
+
     /// The busy lock, waited for (bounded): "waiting-update" while it is
-    /// held, and while the core says Domovoi is updating or restarting (the
-    /// lock is let go of for that wait, so nothing is held for long).
+    /// held, and while the core says Domovoi is updating or restarting. The
+    /// core is asked first, so the lock isn't taken every 5 seconds while
+    /// Domovoi is busy.
     func lockWhenFree(_ beat: Heartbeat) throws -> BusyLock {
         let start = sleeper.now()
         while true {
-            var lock: BusyLock?
-            do { lock = try takeLock(layout.busyLock) } catch { lock = nil }
-            if let l = lock {
-                if core.state()?.busy == false { return l }
-                lock = nil
+            if core.state()?.busy == false, let lock = try? takeLock(layout.busyLock) {
+                if core.state()?.busy == false { return lock }
+                lock.release()
             }
             beat.set(AIEnginePhase.waitingUpdate)
             if sleeper.now().timeIntervalSince(start) >= updateWait {
@@ -478,30 +746,34 @@ public final class AIEngineUpdater {
     }
 
     /// Waits while Domovoi itself updates or restarts (the core's `busy`),
-    /// then while a reply or a model download runs; the second wait is
-    /// bounded and goes ahead after `quietWait`, as the Linux script does.
-    func waitForQuiet(_ beat: Heartbeat, port: Int) throws {
-        let start = sleeper.now()
+    /// then while a reply or a model download runs. The two waits have their
+    /// own clocks; a reply still going after `quietWait` stops the update.
+    func waitForQuiet(_ beat: Heartbeat, port: Int, clock: inout QuietClock) throws {
         while true {
-            let elapsed = sleeper.now().timeIntervalSince(start)
+            let now = sleeper.now()
             // A core that doesn't answer is not a quiet one.
             if core.state()?.busy != false {
-                if elapsed >= updateWait {
+                let since = clock.updateSince ?? now
+                clock.updateSince = since
+                if now.timeIntervalSince(since) >= updateWait {
                     throw AIEngineRefusal("Domovoi kept updating or restarting (or didn't answer), so the AI engine wasn't switched. Try again later.")
                 }
                 beat.set(AIEnginePhase.waitingUpdate)
                 sleeper.sleep(5)
                 continue
             }
+            clock.updateSince = nil
             if ollamaBusy(port: port) {
-                if elapsed >= quietWait {
-                    log("ai engine: Ollama is still busy after \(Int(quietWait)) s; switching anyway")
-                    return
+                let since = clock.replySince ?? now
+                clock.replySince = since
+                if now.timeIntervalSince(since) >= quietWait {
+                    throw AIEngineRefusal("A reply or a model download was still going after \(Self.inWords(quietWait)), so the AI engine wasn't switched (it never switches in the middle of one). Try again when it is quiet.")
                 }
                 beat.set(AIEnginePhase.waiting)
                 sleeper.sleep(5)
                 continue
             }
+            clock.replySince = nil
             return
         }
     }
@@ -627,10 +899,29 @@ public struct AIEngineGuardState: Codable, Equatable {
     public var handled: [String] = []
     public var failures = 0
     public var backoffUntil: Date?
+    /// The last failed swap's reason (said when a request comes during the back-off).
+    public var lastFailure: String?
     public var pin: String?
     public var swaps: [Date] = []
-    public var badSHA: String?
+    /// The swap under way, written before each risky step (`reconcile`).
+    public var swap: AIEngineSwap?
     public init() {}
+}
+
+/// A swap under way: enough to finish it or undo it after a restart.
+public struct AIEngineSwap: Codable, Equatable {
+    public static let unpacking = "unpacking"
+    public static let switching = "switching"
+    public var id: String
+    public var claim: String
+    public var oldVersion: String?
+    public var oldFolder: String?
+    /// The job file as it was, text, to put back.
+    public var oldPlist: String?
+    public var newVersion: String
+    public var newFolder: String
+    /// `unpacking`: nothing about the job changed yet. `switching`: it may have.
+    public var step: String
 }
 
 final class AIEngineGuard {
@@ -644,17 +935,20 @@ final class AIEngineGuard {
     func load() -> AIEngineGuardState {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        guard let d = try? Data(contentsOf: url), d.count < 64 * 1024, let s = try? dec.decode(AIEngineGuardState.self, from: d) else {
+        guard let d = try? Data(contentsOf: url), d.count < 256 * 1024, let s = try? dec.decode(AIEngineGuardState.self, from: d) else {
             return AIEngineGuardState()
         }
         return s
     }
 
-    func save(_ s: AIEngineGuardState) {
+    /// Whether it was written (a full disk says no).
+    @discardableResult
+    func save(_ s: AIEngineGuardState) -> Bool {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = [.sortedKeys]
-        guard FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path), let d = try? enc.encode(s) else { return }
-        try? fileOps.writeAtomically(d, to: url, mode: 0o600)
+        guard FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path), let d = try? enc.encode(s) else { return false }
+        do { try fileOps.writeAtomically(d, to: url, mode: 0o600) } catch { return false }
+        return true
     }
 }

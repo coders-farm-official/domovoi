@@ -556,7 +556,18 @@ public final class Installer {
             let bin = dir.appendingPathComponent("ollama")
             if !FileManager.default.isExecutableFile(atPath: bin.path) {
                 let dl = downloader(layout.cache)
-                let tgz = try cacheFile(pins.ollama, dl)
+                let tgz: URL
+                do { tgz = try cacheFile(pins.ollama, dl) } catch {
+                    // A repair that was asked for the pin, offline: the Ollama
+                    // that works is kept, and the person is told (not a failed repair).
+                    if options.isRepair, let kept = keptOllama(pins: pins, answering: before, ignoreKeepOption: true) {
+                        let note = try startOllama(version: kept.version, dir: kept.dir, port: port)
+                        let said = "The AI engine stays at version \(kept.version): the newer one (\(pins.ollamaVersion)) couldn't be downloaded just now, and the one Domovoi has works"
+                        progress.log("note: \(said) (\(error))")
+                        return "\(said). Kept " + note
+                    }
+                    throw error
+                }
                 try makeDir(layout.ollamaRoot, keep: .program, step: "ollama")
                 try record(.init(kind: .tree, path: dir.path, keep: .program, step: "ollama"))
                 let tmp = layout.ollamaRoot.appendingPathComponent(".unpack")
@@ -599,8 +610,8 @@ public final class Installer {
     /// it's there, its program is, it is at or above the minimum, and what
     /// answers on the port (if anything) is that very version. Else nil: the
     /// pin goes in.
-    func keptOllama(pins: Pins, answering: OllamaFound) -> (version: String, dir: URL)? {
-        guard options.keepOllama, options.isRepair, store.record.answers.ollama == "own",
+    func keptOllama(pins: Pins, answering: OllamaFound, ignoreKeepOption: Bool = false) -> (version: String, dir: URL)? {
+        guard options.keepOllama || ignoreKeepOption, options.isRepair, store.record.answers.ollama == "own",
               let version = store.record.ollamaVersion, let v = OllamaVersion(version), v >= pins.ollamaMinimum else { return nil }
         let dir = store.record.installedOllamaFolder(layout) ?? layout.ollamaDir(version: version)
         guard FileManager.default.isExecutableFile(atPath: dir.appendingPathComponent("ollama").path) else { return nil }

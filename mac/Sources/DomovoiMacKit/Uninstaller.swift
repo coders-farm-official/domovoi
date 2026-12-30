@@ -235,6 +235,10 @@ public final class Uninstaller {
         unlink(layout.busyStatus.path)
         // And the AI engine update's own memory (AIEngine.swift), unlisted too.
         unlink(layout.aiEngineState.path)
+        // Leftovers of a cut-off download or unpack, which nothing records
+        // and which would keep the Domovoi folder from emptying.
+        Downloader.removeLeftovers(in: layout.cache)
+        try? FileManager.default.removeItem(at: layout.ollamaRoot.appendingPathComponent(".unpack"))
 
         // 5. folders, last made first, each only when empty. The record's
         // own folder last of all (a keep-data run keeps it).

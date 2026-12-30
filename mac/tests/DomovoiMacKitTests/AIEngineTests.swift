@@ -45,6 +45,8 @@ final class CoreFake: HTTPClient {
 
 /// Whether the new Ollama answers (a test turns it off).
 nonisolated(unsafe) var aiNewServes = true
+/// Whether the old Ollama answers (a test turns it off).
+nonisolated(unsafe) var aiOldServes = true
 
 /// The AI engine's update (AIEngine.swift) and the repair rule that goes
 /// with it, through InstallerTests' fakes (a system install into a
@@ -58,6 +60,7 @@ extension InstallerTests {
     func aiEngineHouse(internet: String = "always", newVersion: String? = "0.35.0") throws -> (AIEngineUpdater, CoreFake) {
         _ = try systemRoot()
         aiNewServes = true
+        aiOldServes = true
         // The package's own files (share/), which the installed helper reads, are the test's share.
         for d in ["installer", "launchd"] {
             try FileManager.default.createSymbolicLink(at: layout.share.appendingPathComponent(d), withDestinationURL: share.appendingPathComponent(d))
@@ -79,6 +82,7 @@ extension InstallerTests {
                 guard self.launchd.loaded[Labels.ollama]?.running == true else { return nil }
                 let new = self.jobRunsNew()
                 if new && !aiNewServes { return nil }
+                if !new && !aiOldServes { return nil }
                 return HTTPResponse(status: 200, body: Data(#"{"version":"\#(new ? "0.35.0" : "0.34.4")"}"#.utf8))
             }
             return was?(url)
@@ -108,6 +112,7 @@ extension InstallerTests {
         real.takeLock = u.takeLock
         real.updateWait = u.updateWait
         real.quietWait = u.quietWait
+        real.freeBytes = u.freeBytes
         return real.pollOnce()
     }
 
@@ -148,10 +153,11 @@ extension InstallerTests {
         let (u, core) = try aiEngineHouse()
         core.stateBody = Self.waiting
         core.claimStatus = 409
-        let before = runner.calls.count
+        func others() -> Int { runner.calls.filter { !($0.executable + $0.arguments.joined()).contains("limactl") }.count }
+        let before = others()
         XCTAssertNil(run(u, core))
         XCTAssertEqual(core.posts.map(\.path), ["/claim"], "no report: it isn't ours")
-        XCTAssertEqual(runner.calls.count, before, "nothing ran")
+        XCTAssertEqual(others(), before, "nothing ran (but the look at whether the VM runs)")
         XCTAssertFalse(FileManager.default.fileExists(atPath: newDir.path))
     }
 
@@ -258,18 +264,53 @@ extension InstallerTests {
         XCTAssertEqual(launchd.bootstrapped.filter { $0 == Labels.ollama }.count, 2)
     }
 
-    func testADownloadInProgressIsWaitedForThenSwitchedAnyway() throws {
+    func testADownloadInProgressIsWaitedForAndNeverSwitchedOver() throws {
         let (u, core) = try aiEngineHouse()
         core.stateBody = Self.waiting
         let blobs = layout.ollamaModels.appendingPathComponent("blobs")
         try FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: blobs.appendingPathComponent("sha256-abc-partial").path, contents: Data("x".utf8))
+        let partial = blobs.appendingPathComponent("sha256-abc-partial")
+        FileManager.default.createFile(atPath: partial.path, contents: Data("x".utf8))
         let real = AIEngineUpdater(layout: layout, runner: runner, fileOps: fileOps, http: core, sleeper: sleeper, corePort: Ports.real.core, log: { _ in })
         real.trust = { _ in true }
         real.quietWait = 30
-        XCTAssertEqual(real.pollOnce(), .ok)
+        // A pull that keeps writing for longer than the bound: the update stops, it doesn't switch.
+        real.partialFresh = 1_000_000
+        guard case .failed(let why)? = real.pollOnce() else { return XCTFail("should fail") }
         XCTAssertTrue(core.phases.contains("waiting"))
+        XCTAssertTrue(why.contains("never switches in the middle"), why)
+        XCTAssertFalse(jobRunsNew())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: newDir.path))
+        XCTAssertEqual(core.result?["outcome"] as? String, "failed")
+    }
+
+    func testADomovoiUpdateWaitAndAReplyWaitHaveTheirOwnClocks() throws {
+        let (u, core) = try aiEngineHouse()
+        // Domovoi is busy for 40 minutes (the limit is 45), then quiet; a reply then runs 9 minutes (limit 10).
+        let start = sleeper.now()
+        core.stateFor = { n in
+            if n == 0 { return Self.waiting }
+            let spent = self.sleeper.now().timeIntervalSince(start)
+            return spent < 40 * 60 ? #"{"schema":1,"request":{"id":"0123456789abcdef","at":"x"},"busy":true}"# : Self.waiting
+        }
+        var replyUntil: Date?
+        var samples = 0
+        runner.on { [unowned self] c in
+            guard c.executable == "/usr/sbin/netstat" else { return nil }
+            if replyUntil == nil, self.sleeper.now().timeIntervalSince(start) >= 40 * 60 { replyUntil = self.sleeper.now().addingTimeInterval(9 * 60) }
+            samples += 1
+            let busy = replyUntil.map { self.sleeper.now() < $0 } ?? false
+            let sent = busy ? samples * 1000 : 1
+            return CommandResult(status: 0, stdout: "Proto Recv-Q Send-Q Local Address Foreign Address (state) rxbytes txbytes\n"
+                                 + "tcp4 0 0 127.0.0.1.\(self.ollamaPort) 127.0.0.1.50000 ESTABLISHED 10 \(sent)\n")
+        }
+        core.stateBody = Self.waiting
+        let real = AIEngineUpdater(layout: layout, runner: runner, fileOps: fileOps, http: core, sleeper: sleeper, corePort: Ports.real.core, log: { _ in })
+        real.trust = { _ in true }
+        // 40 + 9 minutes in all is past either bound alone, but each wait is within its own.
+        XCTAssertEqual(real.pollOnce(), .ok)
         XCTAssertTrue(jobRunsNew())
+        _ = u
     }
 
     func testAnInstallAnsweredNeverStillUpdatesWhenTheCoreAsks() throws {
@@ -290,6 +331,7 @@ extension InstallerTests {
         XCTAssertTrue(why.contains("already had"), why)
         XCTAssertTrue(runner.ran("tar").isEmpty)
         let userLayout = Layout.user(prefix: NSTemporaryDirectory() + "dmk-user-" + UUID().uuidString.prefix(6))
+        try FileManager.default.createDirectory(at: userLayout.aiEngineState.deletingLastPathComponent(), withIntermediateDirectories: true)
         let user = AIEngineUpdater(layout: userLayout, runner: runner, fileOps: fileOps, http: core, sleeper: sleeper, corePort: 6370, log: { _ in })
         core.posts = []
         core.stateBody = Self.waitingBody("4444444444444444")
@@ -349,13 +391,23 @@ extension InstallerTests {
         XCTAssertEqual(g.failures, 1)
         let first = try XCTUnwrap(g.backoffUntil).timeIntervalSince(sleeper.now())
         XCTAssertEqual(first, 15 * 60, accuracy: 60)
-        // Another request now: nothing is claimed.
+        _ = g
+        // Another request now: answered at once, failed, with the reason; nothing fetched or run.
         core.stateBody = Self.waitingBody("2222222222222222")
         core.posts = []
-        XCTAssertNil(run(u, core))
-        XCTAssertTrue(core.posts.isEmpty)
+        runner.calls = []
+        guard case .failed(let wait)? = run(u, core) else { return XCTFail("should be answered") }
+        XCTAssertTrue(wait.contains("will try again in about 1"), wait)
+        XCTAssertTrue(wait.contains("checksum"), "the last failure is said: \(wait)")
+        XCTAssertEqual(core.posts.map(\.path), ["/claim", "/report"])
+        XCTAssertEqual(core.result?["outcome"] as? String, "failed")
+        XCTAssertEqual(core.result?["reason"] as? String, wait)
+        XCTAssertTrue(runner.ran("curl").isEmpty && runner.ran("tar").isEmpty)
+        XCTAssertEqual(guardStore.load().failures, 1, "not counted toward the back-off")
+        XCTAssertEqual(guardStore.load().swaps.count, 1, "nor the daily cap")
         // After the back-off a new request is tried; failing again doubles it.
         sleeper.sleep(15 * 60 + 1)
+        core.stateBody = Self.waitingBody("4444444444444444")
         guard case .failed? = run(u, core) else { return XCTFail("should fail") }
         g = guardStore.load()
         XCTAssertEqual(g.failures, 2)
@@ -394,7 +446,7 @@ extension InstallerTests {
         guard case .failed? = one.pollOnce() else { return XCTFail("should fail") }
         for id in ["2222222222222222", "3333333333333333", "4444444444444444"] {
             core.stateBody = Self.waitingBody(id)
-            XCTAssertNil(one.pollOnce())
+            guard case .failed? = one.pollOnce() else { return XCTFail("answered at once") }
             sleeper.sleep(30)
         }
         XCTAssertEqual(progress.lines.filter { $0.contains("backing off") }.count, 1)
@@ -425,7 +477,8 @@ extension InstallerTests {
         guard case .failed? = run(u, core) else { return XCTFail("should fail") }
         core.stateBody = Self.waitingBody("2222222222222222")
         core.posts = []
-        XCTAssertNil(run(u, core))
+        guard case .failed? = run(u, core) else { return XCTFail("answered at once") }
+        core.stateBody = Self.waitingBody("3333333333333333")
         // A new package pins another version.
         try rewritePins(ollama: "0.35.1")
         _ = run(u, core)
@@ -439,29 +492,39 @@ extension InstallerTests {
         var g = AIEngineGuardState()
         g.swaps = (1...6).map { sleeper.now().addingTimeInterval(-Double($0) * 3600) }
         guardStore.save(g)
-        XCTAssertNil(run(u, core))
-        XCTAssertTrue(core.posts.isEmpty)
+        runner.calls = []
+        guard case .failed(let limit)? = run(u, core) else { return XCTFail("answered at once") }
+        XCTAssertTrue(limit.contains("6 updates were tried in the last day") && limit.contains("can try again in about 1"), limit)
+        XCTAssertEqual(core.posts.map(\.path), ["/claim", "/report"])
+        XCTAssertTrue(runner.ran("curl").isEmpty)
+        XCTAssertEqual(guardStore.load().swaps.count, 6, "not counted")
         // One older than a day no longer counts.
         g.swaps[0] = sleeper.now().addingTimeInterval(-90_000)
         guardStore.save(g)
+        core.stateBody = Self.waitingBody("5555555555555555")
         XCTAssertEqual(run(u, core), .ok)
     }
 
     func testADownloadThatFailedItsChecksumIsNotFetchedAgainWithinTheBackoff() throws {
         let (u, core) = try aiEngineHouse()
-        let pins = try Pins.load(layout.share.appendingPathComponent("installer/pins.conf"))
-        var g = AIEngineGuardState()
-        g.badSHA = pins.ollama.sha256
-        g.backoffUntil = sleeper.now().addingTimeInterval(600)
-        guardStore.save(g)
-        try? FileManager.default.removeItem(at: layout.cache.appendingPathComponent(pins.ollama.fileName))
-        let real = AIEngineUpdater(layout: layout, runner: runner, fileOps: fileOps, http: core, sleeper: sleeper, corePort: Ports.real.core, log: { _ in })
-        real.trust = { _ in true }
-        runner.calls = []
-        guard case .failed(let why) = real.perform(Self.requestID, claim: "tok-1") else { return XCTFail("should fail") }
+        core.stateBody = Self.waiting
+        // The pin names a file the download isn't.
+        let pinsFile = layout.share.appendingPathComponent("installer/pins.conf")
+        try String(contentsOf: pinsFile, encoding: .utf8)
+            .replacingOccurrences(of: "OLLAMA_SHA256=\(sha(blobs["ollama"]!))", with: "OLLAMA_SHA256=\(sha(Data("another".utf8)))")
+            .write(to: pinsFile, atomically: true, encoding: .utf8)
+        guard case .failed(let why)? = run(u, core) else { return XCTFail("should fail") }
         XCTAssertTrue(why.contains("checksum"), why)
+        XCTAssertTrue(inBackoffNow())
+        // A second request, during the back-off: answered at once, nothing fetched.
+        runner.calls = []
+        core.stateBody = Self.waiting.replacingOccurrences(of: Self.requestID, with: "fedcba9876543210")
+        guard case .failed(let again)? = run(u, core) else { return XCTFail("should be answered") }
+        XCTAssertTrue(again.contains("try again in about"), again)
         XCTAssertEqual(curlCount(), 0, "not fetched again")
     }
+
+    func inBackoffNow() -> Bool { guardStore.load().backoffUntil.map { $0 > sleeper.now() } ?? false }
 
     // ─── what goes wrong at the end ────────────────────────────────────
 
@@ -481,17 +544,51 @@ extension InstallerTests {
         XCTAssertFalse(FileManager.default.fileExists(atPath: newDir.path))
     }
 
-    func testAFailedRollbackBootsTheJobOutAndSaysSo() throws {
+    func testAnOldJobFileThatIsUnusableIsRenderedAgainForTheOldFolder() throws {
         let (u, core) = try aiEngineHouse()
         core.stateBody = Self.waiting
-        // The old job file doesn't name the role account: it isn't put back.
+        // The old job file doesn't name the role account: it isn't put back as it was,
+        // it is rendered again for the old folder (which is still there).
         let plist = layout.plist(Labels.ollama)
         try String(contentsOf: plist, encoding: .utf8).replacingOccurrences(of: "UserName", with: "UserNameX").write(to: plist, atomically: true, encoding: .utf8)
         aiNewServes = false
         guard case .failed(let why)? = run(u, core) else { return XCTFail("should fail") }
-        XCTAssertTrue(why.contains("didn't come back"), why)
-        XCTAssertNil(launchd.loaded[Labels.ollama], "nothing left crash-looping")
+        XCTAssertTrue(why.contains("went back to the one it had"), why)
+        XCTAssertEqual(launchd.loaded[Labels.ollama]?.running, true)
+        XCTAssertFalse(jobRunsNew())
+        let text = try String(contentsOf: plist, encoding: .utf8)
+        XCTAssertTrue(text.contains("/0.34.4/ollama"), "points at the old folder, which exists")
         XCTAssertFalse(FileManager.default.fileExists(atPath: newDir.path))
+        XCTAssertEqual(try record().ollamaVersion, "0.34.4")
+    }
+
+    func testWithNoOldOllamaToGoBackToTheNewOneIsKeptNotDeleted() throws {
+        let (u, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        // The old program is gone (and its job file is not usable).
+        let plist = layout.plist(Labels.ollama)
+        try String(contentsOf: plist, encoding: .utf8).replacingOccurrences(of: "UserName", with: "UserNameX").write(to: plist, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: oldDir.appendingPathComponent("ollama"))
+        aiNewServes = false
+        guard case .failed(let why)? = run(u, core) else { return XCTFail("should fail") }
+        XCTAssertTrue(why.contains("left in place") && why.contains("Repair"), why)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: newDir.appendingPathComponent("ollama").path), "the only Ollama there is stays")
+        XCTAssertTrue(jobRunsNew())
+        XCTAssertEqual(try record().ollamaFolder, newDir.path)
+        XCTAssertEqual(try record().ollamaVersion, "0.35.0")
+    }
+
+    func testAFailedRollbackBootsTheJobOutAndSaysSo() throws {
+        let (u, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        // Neither Ollama answers.
+        aiNewServes = false
+        aiOldServes = false
+        guard case .failed(let why)? = run(u, core) else { return XCTFail("should fail") }
+        XCTAssertTrue(why.contains("didn't come back") && why.contains("Repair"), why)
+        XCTAssertNil(launchd.loaded[Labels.ollama], "nothing left crash-looping")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newDir.path), "nothing deleted when nothing runs")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldDir.path))
     }
 
     func testACoreThatDoesNotAnswerIsNotAQuietOne() throws {
@@ -550,19 +647,21 @@ extension InstallerTests {
         let (u, core) = try aiEngineHouse()
         core.stateBody = Self.waiting
         var other: BusyLock?
+        var took = false
         var attempts = 0
         runner.on { [unowned self] c in
             // The first sample of the quiet wait: a Domovoi update takes the lock.
-            if c.executable == "/usr/sbin/netstat", other == nil, attempts == 0 { other = try? BusyLock(self.layout.busyLock, what: "update") }
+            if c.executable == "/usr/sbin/netstat", !took { took = true; other = try? BusyLock(self.layout.busyLock, what: "update") }
             return nil
         }
         u.takeLock = { url in
             attempts += 1
-            if attempts == 2 { other = nil }    // the update finishes
+            // 1: the cache file's entry (the lock is free), 2: the swap (the update holds it), 3: the update is done.
+            if attempts == 3 { other?.release(); other = nil }
             return try BusyLock(url, what: "ai")
         }
         XCTAssertEqual(run(u, core), .ok)
-        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(attempts, 3)
         XCTAssertEqual(core.phases, ["downloading", "waiting-update", "unpacking", "switching"])
         XCTAssertTrue(jobRunsNew())
     }
@@ -798,9 +897,12 @@ extension SetupCommandsTests {
 final class RecordFailingOps: FileOps {
     let real: FileOps
     var failWhenSaying: String?
+    /// Every write to a file of this name fails (a full disk).
+    var failFile: String?
     var failures = 0
     init(real: FileOps) { self.real = real }
     func writeAtomically(_ data: Data, to url: URL, mode: Int) throws {
+        if let f = failFile, url.lastPathComponent == f { failures += 1; throw HelperError("disk full") }
         if let f = failWhenSaying, url.lastPathComponent == "install.json", String(decoding: data, as: UTF8.self).contains(f) {
             failures += 1
             throw HelperError("disk full")
@@ -877,5 +979,233 @@ final class BodyLimitTests: XCTestCase {
         let r = http.get("http://127.0.0.1:6370/x", timeout: 5)
         XCTAssertEqual(r?.status, 302, "the redirect itself is the answer")
         XCTAssertEqual(Stub.hits, 1, "the other address was never asked")
+    }
+}
+
+
+/// The review's second round: what a restart cuts off, answering a request
+/// that can't be run, and the smaller things (AIEngine.swift).
+extension InstallerTests {
+    static let idle = #"{"schema":1,"request":null,"busy":false}"#
+
+    /// A swap that finished its first steps and was cut off: the record, the
+    /// folders and the journal as a restart would find them. `ran` is the
+    /// swap done through (the new job in place); then the record and the old
+    /// folder are put back as they were before the end of it.
+    func cutOff(step: String, newAnswers: Bool) throws -> (AIEngineUpdater, CoreFake, oldPlist: String) {
+        let (u, core) = try aiEngineHouse()
+        let oldPlist = try String(contentsOf: layout.plist(Labels.ollama), encoding: .utf8)
+        core.stateBody = Self.waiting
+        XCTAssertEqual(run(u, core), .ok)
+        // Back to the middle of it.
+        let store = RecordStore(url: layout.installRecord, record: try record(), fileOps: fileOps)
+        try store.update { $0.ollamaVersion = "0.34.4"; $0.ollamaFolder = self.oldDir.path }
+        try FileManager.default.copyItem(at: newDir, to: oldDir)
+        var g = AIEngineGuardState()
+        g.swap = AIEngineSwap(id: Self.requestID, claim: "tok-1", oldVersion: "0.34.4", oldFolder: oldDir.path, oldPlist: oldPlist,
+                              newVersion: "0.35.0", newFolder: newDir.path, step: step)
+        XCTAssertTrue(guardStore.save(g))
+        aiNewServes = newAnswers
+        core.posts = []
+        core.stateBody = Self.idle
+        return (u, core, oldPlist)
+    }
+
+    func settled(_ core: CoreFake) -> AIEngineUpdater {
+        AIEngineUpdater(layout: layout, runner: runner, fileOps: fileOps, http: core, sleeper: sleeper, corePort: Ports.real.core,
+                        log: { [unowned self] in self.progress.log($0) })
+    }
+
+    func testACutOffSwapThatHadWorkedIsFinished() throws {
+        let (_, core, _) = try cutOff(step: AIEngineSwap.switching, newAnswers: true)
+        let h = settled(core)
+        h.trust = { _ in true }
+        XCTAssertNil(h.pollOnce())
+        XCTAssertEqual(try record().ollamaVersion, "0.35.0")
+        XCTAssertEqual(try record().ollamaFolder, newDir.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldDir.path), "the old folder goes")
+        XCTAssertTrue(jobRunsNew())
+        XCTAssertNil(guardStore.load().swap)
+        XCTAssertEqual(core.result?["outcome"] as? String, "ok", "the core hears it, with the claim it had")
+        XCTAssertEqual(core.result?["claim"] as? String, "tok-1")
+    }
+
+    func testACutOffSwapWhoseNewOllamaDoesNotAnswerIsUndone() throws {
+        let (_, core, oldPlist) = try cutOff(step: AIEngineSwap.switching, newAnswers: false)
+        let h = settled(core)
+        h.trust = { _ in true }
+        XCTAssertNil(h.pollOnce())
+        XCTAssertFalse(jobRunsNew())
+        XCTAssertEqual(try String(contentsOf: layout.plist(Labels.ollama), encoding: .utf8), oldPlist)
+        XCTAssertEqual(try record().ollamaVersion, "0.34.4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oldDir.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: newDir.path), "the new folder goes")
+        XCTAssertNil(guardStore.load().swap)
+        XCTAssertEqual(core.result?["outcome"] as? String, "failed")
+        let why = try XCTUnwrap(core.result?["reason"] as? String)
+        XCTAssertTrue(why.contains("cut off") && why.contains("went back"), why)
+        // A later swap starts from a record that agrees with what runs.
+        XCTAssertEqual(run(try updater(), core), nil)
+        aiNewServes = true
+        core.stateBody = Self.waitingBody("aaaaaaaaaaaaaaaa")
+        XCTAssertEqual(run(try updater(), core), .ok)
+    }
+
+    func testACutOffSwapBeforeItSwitchedOnlyLosesItsLeftovers() throws {
+        let (_, core, oldPlist) = try cutOff(step: AIEngineSwap.unpacking, newAnswers: true)
+        // The old job was never replaced: put it (and the old folder's answer) back as it was.
+        try oldPlist.write(to: layout.plist(Labels.ollama), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: layout.ollamaRoot.appendingPathComponent(".unpack"), withIntermediateDirectories: true)
+        let bootstraps = launchd.bootstrapped.count
+        let h = settled(core)
+        h.trust = { _ in true }
+        XCTAssertNil(h.pollOnce())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: newDir.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: layout.ollamaRoot.appendingPathComponent(".unpack").path))
+        XCTAssertEqual(try record().ollamaVersion, "0.34.4")
+        XCTAssertEqual(launchd.bootstrapped.count, bootstraps, "the running job isn't touched")
+        XCTAssertEqual(core.result?["outcome"] as? String, "failed")
+        XCTAssertNil(guardStore.load().swap)
+    }
+
+    func testACutOffSwapIsSettledOnlyUnderTheBusyLock() throws {
+        let (_, core, _) = try cutOff(step: AIEngineSwap.switching, newAnswers: true)
+        let other = try BusyLock(layout.busyLock, what: "update")
+        core.stateBody = Self.waiting
+        let h = settled(core)
+        h.trust = { _ in true }
+        XCTAssertNil(h.pollOnce(), "nothing is claimed while the cut-off swap is unsettled")
+        XCTAssertTrue(core.posts.isEmpty)
+        XCTAssertNotNil(guardStore.load().swap)
+        other.release()
+        XCTAssertEqual(h.pollOnce(), .ok, "settled first; then the request is answered (the installed Ollama is the pin)")
+        XCTAssertNil(guardStore.load().swap)
+    }
+
+    func testLeftoversOfACutOffUnpackAndDownloadAreCleanedOnStart() throws {
+        let (_, core) = try aiEngineHouse()
+        try FileManager.default.createDirectory(at: layout.ollamaRoot.appendingPathComponent(".unpack/x"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: layout.cache, withIntermediateDirectories: true)
+        let part = layout.cache.appendingPathComponent("ollama-darwin.tgz.part-1a2b3c4d")
+        FileManager.default.createFile(atPath: part.path, contents: Data("x".utf8))
+        core.stateBody = Self.idle
+        let h = settled(core)
+        XCTAssertNil(h.pollOnce())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: layout.ollamaRoot.appendingPathComponent(".unpack").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: part.path))
+    }
+
+    func testAnUninstallRemovesTheLeftoversToo() throws {
+        _ = try aiEngineHouse()
+        try FileManager.default.createDirectory(at: layout.ollamaRoot.appendingPathComponent(".unpack"), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: layout.cache.appendingPathComponent("ollama-darwin.tgz.part-1a2b3c4d").path, contents: Data("x".utf8))
+        FileManager.default.createFile(atPath: layout.aiEngineState.path, contents: Data("{}".utf8))
+        _ = try uninstall(everything: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: layout.ollamaRoot.appendingPathComponent(".unpack").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: layout.cache.path), "\(contents(layout.cache))")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: layout.aiEngineState.path))
+    }
+
+    // ─── a request that isn't run ──────────────────────────────────────
+
+    func testNotEnoughFreeSpaceFailsBeforeAnythingIsFetched() throws {
+        let (u, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        u.freeBytes = { 500_000_000 }
+        runner.calls = []
+        guard case .failed(let why)? = run(u, core) else { return XCTFail("should fail") }
+        XCTAssertTrue(why.contains("free space"), why)
+        XCTAssertTrue(runner.ran("curl").isEmpty)
+        XCTAssertEqual(core.result?["outcome"] as? String, "failed")
+    }
+
+    func testIfItsNotesCantBeWrittenNothingIsSwapped() throws {
+        let (_, core) = try aiEngineHouse()
+        core.stateBody = Self.waiting
+        let failing = RecordFailingOps(real: fileOps)
+        failing.failFile = "ai-engine.json"
+        let real = AIEngineUpdater(layout: layout, runner: runner, fileOps: failing, http: core, sleeper: sleeper, corePort: Ports.real.core, log: { _ in })
+        real.trust = { _ in true }
+        runner.calls = []
+        guard case .failed(let why)? = real.pollOnce() else { return XCTFail("should fail") }
+        XCTAssertTrue(why.contains("couldn't write its own notes"), why)
+        XCTAssertTrue(runner.ran("curl").isEmpty && runner.ran("tar").isEmpty)
+        XCTAssertFalse(jobRunsNew())
+        XCTAssertEqual(core.result?["outcome"] as? String, "failed")
+    }
+
+    func testARequestWhileTheVMIsDownIsNotActedOn() throws {
+        // Anything on loopback can answer as the core then, and install-time "never" is no answer.
+        let (u, core) = try aiEngineHouse(internet: "never")
+        core.stateBody = Self.waiting
+        let vm = launchd.loaded[Labels.vm]
+        launchd.loaded[Labels.vm] = nil
+        runner.calls = []
+        XCTAssertNil(run(u, core))
+        XCTAssertTrue(core.posts.isEmpty, "not even claimed")
+        XCTAssertTrue(runner.ran("curl").isEmpty)
+        launchd.loaded[Labels.vm] = vm
+        XCTAssertEqual(run(u, core), .ok)
+    }
+
+    func testTwoDownloadsOfTheSameFileDontShareATemporaryName() throws {
+        _ = try systemRoot()
+        try FileManager.default.createDirectory(at: layout.cache, withIntermediateDirectories: true)
+        let pin = try Pins.load(share.appendingPathComponent("installer/pins.conf")).ollama
+        var parts: [String] = []
+        runner.on { c in
+            guard c.executable == "/usr/bin/curl", let i = c.arguments.firstIndex(of: "-o") else { return nil }
+            parts.append(c.arguments[i + 1])
+            return nil
+        }
+        let dl = Downloader(runner: runner, cache: layout.cache)
+        try? FileManager.default.removeItem(at: dl.path(for: pin))
+        _ = try dl.ensure(pin)
+        try FileManager.default.removeItem(at: dl.path(for: pin))
+        _ = try dl.ensure(pin)
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertNotEqual(parts[0], parts[1])
+        XCTAssertTrue(parts[0].contains(".part-"))
+    }
+
+    func testAnUpdateWaitsForASwapsLockAndNeverFailsOnIt() throws {
+        _ = try aiEngineHouse()
+        let swap = try BusyLock(layout.busyLock, what: BusyLock.aiEngineWhat)
+        var slept = 0.0
+        final class Clock: Sleeper {
+            var t = Date(timeIntervalSince1970: 1_000_000)
+            var onSleep: (() -> Void)?
+            func sleep(_ seconds: Double) { t = t.addingTimeInterval(seconds); onSleep?() }
+            func now() -> Date { t }
+        }
+        let clock = Clock()
+        clock.onSleep = { slept += 5; if slept >= 60 { swap.release() } }
+        let got = try BusyLock.waiting(layout.busyLock, what: "update", sleeper: clock)
+        XCTAssertGreaterThanOrEqual(slept, 60)
+        got.release()
+        // Another kind of holder is not waited for; and a swap that never ends is waited for only so long.
+        let install = try BusyLock(layout.busyLock, what: "repair")
+        XCTAssertThrowsError(try BusyLock.waiting(layout.busyLock, what: "update", sleeper: clock))
+        install.release()
+        let stuck = try BusyLock(layout.busyLock, what: BusyLock.aiEngineWhat)
+        clock.onSleep = nil
+        XCTAssertThrowsError(try BusyLock.waiting(layout.busyLock, what: "update", upTo: 60, sleeper: clock))
+        stuck.release()
+    }
+
+    func testARepairAskedForThePinKeepsAnOllamaThatWorksWhenTheDownloadFails() throws {
+        _ = try aiEngineHouse()    // 0.34.4 installed; the package pins 0.35.0
+        // Offline: the download fails.
+        runner.on { c in
+            c.executable == "/usr/bin/curl" && c.arguments.last!.contains("ollama") ? CommandResult(status: 6, stderr: "curl: (6) Could not resolve host") : nil
+        }
+        let pin = try Pins.load(layout.share.appendingPathComponent("installer/pins.conf")).ollama
+        try? FileManager.default.removeItem(at: layout.cache.appendingPathComponent(pin.fileName))
+        try installer(repairOptions(keep: false)).run()
+        XCTAssertEqual(try record().ollamaVersion, "0.34.4", "what works is kept")
+        XCTAssertTrue(progress.events.contains { $0.0 == "ollama" && $0.1 == "done" && $0.2.contains("The AI engine stays at version 0.34.4") },
+                      "\(progress.events)")
+        XCTAssertFalse(jobRunsNew())
+        XCTAssertEqual(launchd.loaded[Labels.ollama]?.running, true)
     }
 }

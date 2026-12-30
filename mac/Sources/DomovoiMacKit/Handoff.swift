@@ -98,6 +98,31 @@ public final class BusyLock {
         status = nil
     }
 
+    /// What the AI engine update says it is (`what` in busy.json).
+    public static let aiEngineWhat = "AI engine update"
+
+    /// What the holder of the lock says it is doing, from its status file.
+    public static func holder(status url: URL) -> String? {
+        guard let d = try? Data(contentsOf: url), d.count < 4096,
+              let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        return obj["what"] as? String
+    }
+
+    /// The lock, but a swap of the AI engine that holds it is waited for
+    /// (at most `upTo` seconds, looking every 5): it takes a few minutes,
+    /// and an update or a repair that failed on it would go on to restart
+    /// the very jobs the swap is in the middle of. Any other holder fails at
+    /// once, as before.
+    public static func waiting(_ url: URL, what: String, upTo: Double = 600, sleeper: Sleeper = RealSleeper()) throws -> BusyLock {
+        let start = sleeper.now()
+        while true {
+            do { return try BusyLock(url, what: what) } catch {
+                guard holder(status: statusURL(for: url)) == aiEngineWhat, sleeper.now().timeIntervalSince(start) < upTo else { throw error }
+                sleeper.sleep(5)
+            }
+        }
+    }
+
     /// For any account (the menu): whether a live process says it holds the
     /// lock. Reads only the status file, never the lock.
     public static func held(status url: URL) -> Bool {

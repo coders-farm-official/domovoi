@@ -70,7 +70,7 @@ def current() -> tuple[str, str | None] | None:
     quiet = time.time() - doc["updated"]
     if doc.get("claim") is None:
         return ("installing", WAITING_HOST) if quiet < UNCLAIMED_SEC else (
-            "failed", "The Mac did not pick it up: open Domovoi on the Mac, then try again.")
+            "failed", "The Mac's background helper did not answer: restart the Mac, or choose Repair in the Domovoi app there, then try again.")
     return ("installing", doc.get("phase") or "downloading") if quiet < SILENT_SEC else (
         "failed", "The Mac stopped answering before it finished.")
 

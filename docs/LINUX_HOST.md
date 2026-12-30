@@ -968,7 +968,11 @@ over the loopback forward and writes `side.json` as root
    download's SHA-256 before unpacking; keep the old Ollama answering while
    the file downloads, unpacks and the Mac waits for a quiet moment (launchd
    boots the old job out before the new one starts, so the AI engine is
-   **down for the start-and-verify window**, up to about 75 s); wait (bounded) for a reply or a model download; put
+   **down for the start-and-verify window**, up to about 75 s for a switch that works; one that fails costs the 60 s the new
+   one is given to answer, then the old one's restart: about 2.5 minutes); wait
+   (bounded, 10 minutes, on its own clock apart from the wait for a Domovoi
+   update) for a reply or a model download, and stop the update if one is still
+   going (never switch in the middle of one); put
    the old one back if the new one does not answer; never run beside a
    Domovoi update (it takes the helper's busy lock, and waits while the core
    says `busy`); and take the Ollama step **out of the Mac part of a Domovoi
@@ -985,7 +989,18 @@ over the loopback forward and writes `side.json` as root
    handles a request id once, skips a request when the installed Ollama is
    already at or above the pin, backs off after a failed swap (15 min,
    doubling, 6 h at most; a new pin resets it) and tries at most 6 swaps a
-   day. The helper refuses (`failed`, with the reason) when the house uses an
+   day; a request that arrives during a back-off or after the cap is claimed and
+   answered `failed` at once with the reason and when it will try again (not
+   counted toward either). It acts only while the Lima VM runs (otherwise
+   what answers on loopback is not the core), checks 2 GB of free space before
+   downloading, writes a journal (`state/ai-engine.json`: step, old and new
+   folders, old job file) before each risky step and fails closed if it
+   can't, and at start finishes or undoes a swap a restart cut off (finishing
+   if the job runs the new folder and it answers; otherwise the old job, from
+   the saved file or rendered for the old folder, comes back; if the old
+   Ollama is gone the new one stays). A Domovoi update or a repair waits up to
+   10 minutes for a swap's lock rather than failing. Leftover `.unpack` and
+   `.part-*` files go at start and in an uninstall. The helper refuses (`failed`, with the reason) when the house uses an
    Ollama the Mac already had (side.json then leaves `ai_engine` out); the
    core's live Internet setting is what turns the button off. The lock is
    held only while it unpacks and switches: the download and the wait for a
@@ -995,7 +1010,7 @@ over the loopback forward and writes `side.json` as root
    nothing from the request.
 
 A request nobody picks up shows as `installing` / `waiting-host` for 10
-minutes, then `failed` ("The Mac did not pick it up..."). A claimed one with
+minutes, then `failed` ("The Mac's background helper did not answer: restart the Mac, or choose Repair..."). A claimed one with
 no report for 30 minutes shows `failed`.
 
 To move to another release, take its digest from that release's

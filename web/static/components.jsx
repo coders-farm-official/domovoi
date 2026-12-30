@@ -6159,12 +6159,12 @@ Object.assign(window, {
  * version this Domovoi has checked gets the card's button. Says nothing to a
  * server from before `ai_engine`. */
 const AI_ENGINE_PHASES = {
-  downloading: (v) => `Getting Ollama ${v} (about 2 GB)… The one in use keeps answering.`,
+  downloading: (v, mac) => `Getting Ollama ${v} (about ${mac ? '200 MB' : '2 GB'})… The one in use keeps answering.`,
   unpacking: () => 'Checking and unpacking the new version…',
-  waiting: () => 'Waiting for a reply or a model download to finish (at most 10 minutes), then it switches.',
+  waiting: () => 'Waiting for a reply or a model download to finish (at most 10 minutes). If one is still going then, the update stops and you can try again.',
   'waiting-update': () => 'Waiting for Domovoi’s own update to finish, then it switches.',
   switching: () => 'Switching over. Voice answers pause for about a minute.',
-  'waiting-host': () => 'Waiting for the Mac: the Domovoi app there picks it up, and may ask for the Mac’s password.',
+  'waiting-host': () => 'Waiting for the Mac’s own background helper to pick it up. It looks every 30 seconds and asks for no password.',
 };
 
 const aiEngineWords = (data) => {
@@ -6183,12 +6183,12 @@ const aiEngineWords = (data) => {
     case 'ready':
       out.note = `A newer version, ${newer}, that this Domovoi has checked is ready. `
         + (engine.on_hand ? 'It came from the offline kit, so nothing is downloaded. '
-          : 'About 2 GB is downloaded. ')
+          : `About ${engine.host_side ? '200 MB' : '2 GB'} is downloaded. `)
         + 'Voice answers pause for about a minute when it switches.';
       out.button = 'Update';
       break;
     case 'installing':
-      out.note = (AI_ENGINE_PHASES[engine.phase] || AI_ENGINE_PHASES.downloading)(engine.ships);
+      out.note = (AI_ENGINE_PHASES[engine.phase] || AI_ENGINE_PHASES.downloading)(engine.ships, engine.host_side);
       out.busy = true;
       break;
     case 'failed':
@@ -6197,7 +6197,9 @@ const aiEngineWords = (data) => {
       break;
     case 'needs-internet':
       out.note = `A newer version, ${newer}, has been checked, but it has to be downloaded and internet `
-        + 'access is turned off. An update of Domovoi from an offline kit can bring it.';
+        + 'access is turned off. '
+        + (engine.host_side ? 'Turn internet access on to update it.'
+          : 'Turn internet access on to update it, or update Domovoi from an offline kit, which can bring it.');
       break;
     case 'kept':
       out.note = `This Domovoi has checked ${newer}; the newer one here is kept.`;
