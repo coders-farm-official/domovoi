@@ -46,6 +46,8 @@ public struct Layout: Equatable {
     public var sttModels: URL { appSupport.appendingPathComponent("stt-models") }
     public var state: URL { appSupport.appendingPathComponent("state") }
     public var installRecord: URL { state.appendingPathComponent("install.json") }
+    /// What the helper remembers about AI engine update requests (AIEngine.swift).
+    public var aiEngineState: URL { state.appendingPathComponent("ai-engine.json") }
     public var renderedVMConfig: URL { state.appendingPathComponent("domovoi.yaml") }
     /// Verified downloads, kept for a repair (the Ubuntu image above all).
     public var cache: URL { appSupport.appendingPathComponent("cache") }

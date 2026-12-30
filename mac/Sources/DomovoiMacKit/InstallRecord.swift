@@ -108,6 +108,11 @@ public struct InstallRecord: Codable, Equatable {
     /// The Ollama the core was pointed at (`http://host.lima.internal:PORT`).
     public var ollamaURL: String?
     public var ollamaVersion: String?
+    /// The folder of the Ollama version Domovoi's own job runs (a swap or a
+    /// repair that kept an older one makes it differ from the pin's). An
+    /// older record has none: its folder is the one named for
+    /// `ollamaVersion`, the pin it was installed with (`installedOllamaFolder`).
+    public var ollamaFolder: String?
     /// The speech service the core was pointed at
     /// (`http://host.lima.internal:6371`) and its model's name, or nil: none
     /// installed, speech on the VM's processor (PHASE8A-STT.md).
@@ -145,6 +150,14 @@ public struct InstallRecord: Codable, Equatable {
         self.root = root
         self.answers = answers
         self.launchdDomain = launchdDomain
+    }
+
+    /// Domovoi's own Ollama's folder as this record has it, or nil (the
+    /// household's Ollama, or none installed yet).
+    public func installedOllamaFolder(_ layout: Layout) -> URL? {
+        guard answers.ollama == "own" else { return nil }
+        if let f = ollamaFolder { return URL(fileURLWithPath: f) }
+        return ollamaVersion.map { layout.ollamaDir(version: $0) }
     }
 
     public func has(_ kind: Kind, path: String? = nil, label: String? = nil) -> Bool {

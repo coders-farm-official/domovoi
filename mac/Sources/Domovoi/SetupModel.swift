@@ -174,7 +174,7 @@ final class SetupModel: ObservableObject {
                 answersFile = f.path
             }
             let args = SetupCommands.install(forUID: getuid(), codeTo: dir.appendingPathComponent("code").path, answersFile: answersFile,
-                                             kit: kit?.root)
+                                             kit: kit?.root, pinAIEngine: repair)
             steps = InstallSteps.rows(speech: packageHasSpeechService).map { StepRow(id: $0.id, label: $0.label, state: "waiting") }
             detail = "Waiting for an administrator's password..."
             page = .working

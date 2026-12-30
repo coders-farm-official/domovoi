@@ -53,8 +53,8 @@ public enum Handoff {
 /// update or a restart at work?") is `state/busy.json`, which the holder
 /// writes (root-owned, 0644) and removes when it lets go.
 public final class BusyLock {
-    let fd: Int32
-    let status: URL?
+    var fd: Int32
+    var status: URL?
 
     /// Where a holder of `lock` says so: `<folder>/state/busy.json`
     /// (Layout.busyStatus for Layout.busyLock).
@@ -86,9 +86,16 @@ public final class BusyLock {
         }
     }
 
-    deinit {
+    deinit { release() }
+
+    /// Lets go now (and again harmlessly): the lock is held exactly as long
+    /// as the holder says, not as long as the compiler happens to keep it.
+    public func release() {
+        guard fd >= 0 else { return }
         if let s = status { unlink(s.path) }
         close(fd)
+        fd = -1
+        status = nil
     }
 
     /// For any account (the menu): whether a live process says it holds the

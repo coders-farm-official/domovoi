@@ -58,6 +58,12 @@ public struct InstallOptions {
     public var kit: KitSource? = nil
     /// `install --repair`: the saved answers (the words of a kit refusal).
     public var isRepair = false
+    /// A repair keeps Domovoi's own Ollama as it is when it answers at or
+    /// above the minimum (the AI engine is updated by its own button, never
+    /// by a Domovoi update; docs/LINUX_HOST.md, "The AI engine on a Mac
+    /// host"). On for `--repair` unless `--ai-engine pin` was given; a fresh
+    /// install always installs the pin.
+    public var keepOllama = false
     /// An update's repair (`--repair` with no --for-uid): a media folder
     /// MediaGuard refuses doesn't stop it (R7F-HOSTS-4, owner decision
     /// 2026-11-30). The media step's changes and the VM settings' rewrite
@@ -531,12 +537,23 @@ public final class Installer {
             // Nothing else may hold the port: a household Ollama there would
             // answer for ours.
             let before = OllamaProbe(http: http, runner: runner).look(port: port)
-            let dir = layout.ollamaDir(version: pins.ollamaVersion)
-            let bin = dir.appendingPathComponent("ollama")
             let jobLoaded = try launchd.state(Labels.ollama) != nil
             if before.answered && !jobLoaded {
                 throw HelperError("something already answers on 127.0.0.1:\(port) (\(before.program ?? "unknown program")): close it, or choose --ollama existing:\(port)")
             }
+            try prepareOllamaModels()
+            // A repair keeps the Ollama it finds working (its own button
+            // updates it); anything wrong with it, and the pin goes in.
+            if let kept = keptOllama(pins: pins, answering: before) {
+                do {
+                    let note = try startOllama(version: kept.version, dir: kept.dir, port: port)
+                    return "kept " + note
+                } catch {
+                    progress.log("note: Domovoi's Ollama \(kept.version) didn't start again (\(error)); installing \(pins.ollamaVersion)")
+                }
+            }
+            let dir = layout.ollamaDir(version: pins.ollamaVersion)
+            let bin = dir.appendingPathComponent("ollama")
             if !FileManager.default.isExecutableFile(atPath: bin.path) {
                 let dl = downloader(layout.cache)
                 let tgz = try cacheFile(pins.ollama, dl)
@@ -547,50 +564,91 @@ public final class Installer {
                 try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: false)
                 try runner.check(Command("/usr/bin/tar", ["--no-same-owner", "-xzf", tgz.path, "-C", tmp.path], timeout: 600), "unpacking Ollama")
                 try? FileManager.default.removeItem(at: dir)
+                AIEngineUpdater.dropPrivileges(in: tmp)
                 try FileManager.default.moveItem(at: tmp, to: dir)
                 guard FileManager.default.isExecutableFile(atPath: bin.path) else { throw HelperError("no ollama at the top of the Ollama tarball") }
             }
-            if !FileManager.default.fileExists(atPath: layout.ollamaModels.path) {
-                try record(.init(kind: .tree, path: layout.ollamaModels.path, keep: .models, step: "ollama"))
-                try FileManager.default.createDirectory(at: layout.ollamaModels, withIntermediateDirectories: false)
-            }
-            // The role account's before anything goes in: it copies the
-            // kit's models in itself (review delta item 2).
-            try giveToRole(layout.ollamaModels, mode: 0o755, tree: true)
-            if let kit = options.kit {
-                try copyKitModels(kit)
-            } else {
-                try seedModelsIfEmpty()
-            }
-            excludeFromBackup(layout.ollamaModels)
-            let logFile = layout.logs.appendingPathComponent("ollama.log")
-            if !store.record.has(.file, path: logFile.path) && !FileManager.default.fileExists(atPath: logFile.path) {
-                try record(.init(kind: .file, path: logFile.path, keep: .logs, step: "ollama"))
-            }
-            let plist = try LaunchdPlist.render(template: template("launchd/\(Labels.ollama).plist"), values: [
-                "LABEL": Labels.ollama, "OLLAMA_BIN": bin.path, "OLLAMA_PORT": String(port),
-                "OLLAMA_MODELS": layout.ollamaModels.path, "JOB_HOME": layout.jobHome.path, "LOG_FILE": logFile.path,
-                "OLLAMA_NUM_PARALLEL": String(min(4, max(1, options.ollamaParallel))),
-            ], role: options.role)
-            try record(.init(kind: .launchdJob, path: layout.plist(Labels.ollama).path, label: Labels.ollama, domain: launchd.domain, keep: .program, step: "ollama"))
-            let st = try launchd.install(plist, at: layout.plist(Labels.ollama))
-            // Ours answers, and is the pinned version.
-            let start = sleeper.now()
-            var found = OllamaFound.nothing
-            while sleeper.now().timeIntervalSince(start) < 60 {
-                found = OllamaProbe(http: http, runner: runner).look(port: port)
-                if found.versionText != nil { break }
-                sleeper.sleep(1)
-            }
-            guard found.versionText == pins.ollamaVersion else {
-                throw HelperError("Domovoi's Ollama on 127.0.0.1:\(port) answers \(found.versionText ?? "nothing"), not \(pins.ollamaVersion); see \(logFile.path)")
-            }
-            try store.update {
-                $0.ollamaURL = "http://host.lima.internal:\(port)"
-                $0.ollamaVersion = found.versionText
-            }
-            return "Ollama \(pins.ollamaVersion) on 127.0.0.1:\(port) (pid \(st.pid.map(String.init) ?? "?"))"
+            let previous = store.record.installedOllamaFolder(layout)
+            let note = try startOllama(version: pins.ollamaVersion, dir: dir, port: port)
+            // The pin replaced an Ollama of another version: its folder goes.
+            if let old = previous, old.standardizedFileURL != dir.standardizedFileURL { removeOllamaFolder(old) }
+            return note
         }
+    }
+
+    /// The models folder, the role account's before anything goes in (it
+    /// copies the kit's models in itself, review delta item 2).
+    func prepareOllamaModels() throws {
+        if !FileManager.default.fileExists(atPath: layout.ollamaModels.path) {
+            try record(.init(kind: .tree, path: layout.ollamaModels.path, keep: .models, step: "ollama"))
+            try FileManager.default.createDirectory(at: layout.ollamaModels, withIntermediateDirectories: false)
+        }
+        try giveToRole(layout.ollamaModels, mode: 0o755, tree: true)
+        if let kit = options.kit {
+            try copyKitModels(kit)
+        } else {
+            try seedModelsIfEmpty()
+        }
+        excludeFromBackup(layout.ollamaModels)
+    }
+
+    /// Domovoi's own Ollama as this install has it (the record: the version
+    /// it answered with and its folder; an older record has no folder, and
+    /// the folder for the pin it was installed with is named for that
+    /// version), when a repair should leave it be: the install record says
+    /// it's there, its program is, it is at or above the minimum, and what
+    /// answers on the port (if anything) is that very version. Else nil: the
+    /// pin goes in.
+    func keptOllama(pins: Pins, answering: OllamaFound) -> (version: String, dir: URL)? {
+        guard options.keepOllama, options.isRepair, store.record.answers.ollama == "own",
+              let version = store.record.ollamaVersion, let v = OllamaVersion(version), v >= pins.ollamaMinimum else { return nil }
+        let dir = store.record.installedOllamaFolder(layout) ?? layout.ollamaDir(version: version)
+        guard FileManager.default.isExecutableFile(atPath: dir.appendingPathComponent("ollama").path) else { return nil }
+        if answering.answered {
+            guard let text = answering.versionText, text == version else { return nil }
+        }
+        return (version, dir)
+    }
+
+    /// Renders the job for the Ollama in `dir` (the version actually
+    /// installed, not the pin), installs it and waits for exactly `version`
+    /// to answer. Records the version and folder.
+    func startOllama(version: String, dir: URL, port: Int) throws -> String {
+        let logFile = layout.logs.appendingPathComponent("ollama.log")
+        if !store.record.has(.file, path: logFile.path) && !FileManager.default.fileExists(atPath: logFile.path) {
+            try record(.init(kind: .file, path: logFile.path, keep: .logs, step: "ollama"))
+        }
+        let plist = try OllamaJob.plist(share: options.share, bin: dir.appendingPathComponent("ollama"), port: port, layout: layout,
+                                        parallel: options.ollamaParallel, role: options.role)
+        try record(.init(kind: .launchdJob, path: layout.plist(Labels.ollama).path, label: Labels.ollama, domain: launchd.domain, keep: .program, step: "ollama"))
+        let st = try launchd.install(plist, at: layout.plist(Labels.ollama))
+        // Ours answers, and is the version just installed.
+        let start = sleeper.now()
+        var found = OllamaFound.nothing
+        while sleeper.now().timeIntervalSince(start) < 60 {
+            found = OllamaProbe(http: http, runner: runner).look(port: port)
+            if found.versionText != nil { break }
+            sleeper.sleep(1)
+        }
+        guard found.versionText == version else {
+            throw HelperError("Domovoi's Ollama on 127.0.0.1:\(port) answers \(found.versionText ?? "nothing"), not \(version); see \(logFile.path)")
+        }
+        try store.update {
+            $0.ollamaURL = "http://host.lima.internal:\(port)"
+            $0.ollamaVersion = found.versionText
+            $0.ollamaFolder = dir.path
+        }
+        return "Ollama \(version) on 127.0.0.1:\(port) (pid \(st.pid.map(String.init) ?? "?"))"
+    }
+
+    /// An Ollama folder of an earlier version, and its record entry. Only a
+    /// folder directly inside Domovoi's own `ollama` folder, never a link.
+    func removeOllamaFolder(_ dir: URL) {
+        let std = dir.standardizedFileURL
+        guard std.deletingLastPathComponent().path == layout.ollamaRoot.standardizedFileURL.path,
+              (try? FileManager.default.destinationOfSymbolicLink(atPath: std.path)) == nil else { return }
+        try? FileManager.default.removeItem(at: std)
+        try? store.update { $0.created.removeAll { $0.kind == .tree && $0.path == dir.path } }
     }
 
     /// How long the speech service may take to answer /health after its
@@ -1123,9 +1181,11 @@ public final class Installer {
     func stepHostFiles() throws -> String {
         guard let lan = lanAddress() else { throw HelperError("this Mac has no LAN IPv4 address to hand satellites") }
         let now = sleeper.now()
+        let engine = HostFiles.aiEngineVersion(mode: layout.mode, ollama: options.ollama, internet: options.internet, pins: try? pins())
         for (path, data) in [(HostFiles.lanFile, try HostFiles.lanJSON(lan, at: now)),
                              (HostFiles.sideFile, try HostFiles.sideJSON(version: options.macVersion, commit: options.commit, at: now,
-                                                                         updates: layout.mode == .system, cardHelper: layout.mode == .system))] {
+                                                                         updates: layout.mode == .system, cardHelper: layout.mode == .system,
+                                                                         aiEngine: engine))] {
             let r = try lima.shell(Names.instance, ["sudo", "sh", "-c", HostFiles.guestWriteScript(path: path)], stdin: data)
             guard r.ok else { throw HelperError("can't write \(path) in the VM: \(r.tail)") }
         }

@@ -56,6 +56,16 @@ public enum HostFiles {
         return true
     }
 
+    /// What side.json says about the AI engine: the pinned Ollama release,
+    /// for the system install running Domovoi's own Ollama, whatever the
+    /// install's internet answer: the core's live internet setting decides
+    /// whether its button shows (`needs-internet`). nil: the object is left
+    /// out (the household's own Ollama, or the user mode).
+    public static func aiEngineVersion(mode: Layout.Mode, ollama: OllamaChoice, internet: String, pins: Pins?) -> String? {
+        guard mode == .system, ollama == .own else { return nil }
+        return pins?.ollamaVersion
+    }
+
     public static func parseISO(_ s: String) -> Date? {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime]
@@ -91,10 +101,18 @@ public enum HostFiles {
     /// (CardWindow.swift): the dashboard and the zip's README point there
     /// only then (host_kind.mac_card_helper reads "card_helper": 1; without
     /// it they keep the Finder steps).
-    public static func sideJSON(version: String, commit: String?, at date: Date, updates: Bool = false, cardHelper: Bool = false) throws -> Data {
+    ///
+    /// `aiEngine`: the Ollama release this package pins (pins.conf), said
+    /// when the helper can update Domovoi's own Ollama on request
+    /// (AIEngine.swift; `"ai_engine": {"updates": 1, "version"}`, read by
+    /// `windows_side.read_host_side`). nil leaves the object out: no button
+    /// on the Models page (`aiEngineVersion` says when).
+    public static func sideJSON(version: String, commit: String?, at date: Date, updates: Bool = false, cardHelper: Bool = false,
+                                aiEngine: String? = nil) throws -> Data {
         var obj: [String: Any] = ["schema": 1, "kind": "mac", "version": version, "written_at": iso(date)]
         if updates { obj["updates"] = 1 }
         if cardHelper { obj["card_helper"] = 1 }
+        if let v = aiEngine { obj["ai_engine"] = ["updates": 1, "version": v] as [String: Any] }
         // windows_side.read_side reads "build_commit", a full SHA-1, and
         // ignores anything else there.
         if let c = commit, c.count == 40, c.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) { obj["build_commit"] = c }

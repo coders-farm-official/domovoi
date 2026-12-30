@@ -40,6 +40,11 @@ the menu-bar icon's actions (root, the system install):
                                                      works while its feature gate is off
 
   --repair     run every step again with the answers this install saved
+  --ai-engine pin
+               with --repair: install the AI engine (Ollama) this package pins.
+               Without it a repair keeps Domovoi's own Ollama as it is while it
+               answers at or above the minimum; the dashboard's Update button
+               on the Models page is what updates it
   --for-uid    the account that ran Setup: it owns the media folders Setup
                makes, and gets the setup code
   --code-to    a new file (in that account's own temporary folder) for the
