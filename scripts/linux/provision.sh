@@ -695,6 +695,8 @@ MEDIA_ARGS=()
 WSL_OPT=auto
 SKIP_MODELS=0
 PULL_VISION=1
+# --keep-ollama: what Domovoi's Windows Setup passes when it only updates.
+KEEP_OLLAMA=0
 # --ai-models / --no-ai-models: yes or no; empty, neither was given.
 AI_FLAG=""
 DRY_RUN=0
@@ -838,6 +840,10 @@ feeds.
                         rooms set up for it trust this install. Checked
                         first; never replaces a different identity already
                         here
+  --keep-ollama         keep an Ollama Domovoi installed here that still runs
+                        and is new enough: an update must not move it (the
+                        Models page's button does). A missing, broken or too
+                        old one gets the pinned release
   --keep-downloads      keep the Ollama tarball in /var/cache/domovoi-provision
   --offline-kit DIR     install from the offline kit at DIR (a USB stick
                         made by an online Domovoi server; docs/OFFLINE_KIT.md)
@@ -939,7 +945,7 @@ while [ $# -gt 0 ]; do
         --restore-identity) RESTORE_IDENTITY=$val ;;
       esac
       ;;
-    --wsl|--no-wsl|--skip-models|--no-vision-model|--ai-models|--no-ai-models|--ai-any-memory|--host-stt-shares-gpu|--dry-run|--keep-downloads|-h|--help)
+    --wsl|--no-wsl|--skip-models|--no-vision-model|--ai-models|--no-ai-models|--ai-any-memory|--host-stt-shares-gpu|--dry-run|--keep-downloads|--keep-ollama|-h|--help)
       [ "$has_val" = 0 ] || usage_error "$opt takes no value"
       case $opt in
         --wsl) WSL_OPT=yes ;;
@@ -954,6 +960,7 @@ while [ $# -gt 0 ]; do
         --host-stt-shares-gpu) HOST_STT_SHARES_GPU=1 ;;
         --dry-run) DRY_RUN=1 ;;
         --keep-downloads) KEEP_DOWNLOADS=1 ;;
+        --keep-ollama) KEEP_OLLAMA=1 ;;
         -h|--help) usage; final_line help 0 "Usage printed; nothing was done"; exit 0 ;;
       esac
       shift
@@ -4906,6 +4913,41 @@ fetch_pinned() {
   emit_bytes "$(path_bytes "$dest")" "$(path_bytes "$dest")" "Downloaded $label"
 }
 
+# With --keep-ollama: the version of an Ollama Domovoi installed here that is
+# worth keeping (its stamp names it, its binary runs, it is new enough), else
+# nothing (the pin is installed).
+ollama_kept_version() {
+  local v
+  [ "$KEEP_OLLAMA" = 1 ] && [ -x "$OLLAMA_BIN" ] && [ -d "$OLLAMA_PREFIX/lib/ollama" ] || return 0
+  v=$(cut -d' ' -f1 "$OLLAMA_STAMP" 2>/dev/null) || return 0
+  [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 0
+  version_at_least "$v" "$OLLAMA_MIN_VERSION" || return 0
+  "$OLLAMA_BIN" --version >/dev/null 2>&1 || return 0
+  echo "$v"
+}
+
+# A kept Ollama: the Models page's Update button set up as a Domovoi update
+# does it (apply-update.sh --ollama-button), with an offline kit's newer
+# release left where the button finds it. Never fatal.
+set_up_ollama_button() {
+  local script stage="" kept
+  script=$(src_file scripts/linux/apply-update.sh)
+  grep -q -- '--ollama-button' "$script" 2>/dev/null || return 0
+  load_ollama_pin
+  kept=$(ollama_kept_version)
+  if kit && [ -n "$kept" ] && [ "$kept" != "$OLLAMA_VERSION" ] && version_at_least "$OLLAMA_VERSION" "$kept" \
+      && kit_has "ollama/$OLLAMA_ASSET"; then
+    install -d -m 0755 "$CACHE_DIR"
+    stage=$(mktemp -d "$CACHE_DIR/.button.XXXXXX") || stage=""
+    if [ -n "$stage" ] && ! { install -d -m 0755 "$stage/ollama" && kit_py copy "ollama/$OLLAMA_ASSET" "$stage/ollama/$OLLAMA_ASSET"; }; then
+      warn "the offline kit's Ollama could not be copied for the Models page's Update button"
+    fi
+  fi
+  DOMOVOI_USER=$SVC_USER DOMOVOI_REPO_DIR=$CHECKOUT DOMOVOI_OLLAMA_BUTTON_STAGE=$stage bash "$script" --ollama-button \
+    || warn "the Models page's AI engine Update button could not be set up; the next Domovoi update or Restart does"
+  if [ -n "$stage" ]; then rm -rf -- "${stage:?}"; fi
+}
+
 skip_ollama() {
   if [ "$OLLAMA_EXTERNAL" = 1 ]; then echo "--ollama-url: Ollama runs outside this machine, at $OLLAMA_API"; return 0; fi
   return 1
@@ -5029,11 +5071,14 @@ ollama_models_readable() {
   if [ -n "$h" ] && [ -d "$ROOT$h" ]; then chmod g+rx "$ROOT$h" || warn "can't let the ollama group into $h"; fi
 }
 check_ollama() {
+  local kept
   load_ollama_pin
-  in_group ollama && [ -x "$OLLAMA_BIN" ] && [ "$(cat "$OLLAMA_STAMP" 2>/dev/null)" = "$OLLAMA_VERSION $OLLAMA_SHA256" ] \
+  kept=$(ollama_kept_version)
+  in_group ollama && [ -x "$OLLAMA_BIN" ] \
+    && { [ -n "$kept" ] || [ "$(cat "$OLLAMA_STAMP" 2>/dev/null)" = "$OLLAMA_VERSION $OLLAMA_SHA256" ]; } \
     && ollama_unit_text | cmp -s - "$UNIT_DIR/ollama.service" \
     && systemctl is-active --quiet ollama.service \
-    && [ "$(ollama_served_version)" = "$OLLAMA_VERSION" ] \
+    && [ "$(ollama_served_version)" = "${kept:-$OLLAMA_VERSION}" ] \
     && ollama_parallel_in_place
 }
 plan_ollama() {
@@ -5043,9 +5088,13 @@ plan_ollama() {
   else echo "Ollama's answers at once left to this step's number (DOMOVOI_MANAGE_OLLAMA_PARALLEL in /etc/default/domovoi-update)"; fi
 }
 do_ollama() {
-  local changed=0 url tarball v i
+  local changed=0 url tarball v i kept want
   load_ollama_pin
-  if [ ! -x "$OLLAMA_BIN" ] || [ "$(cat "$OLLAMA_STAMP" 2>/dev/null)" != "$OLLAMA_VERSION $OLLAMA_SHA256" ]; then
+  kept=$(ollama_kept_version)
+  want=${kept:-$OLLAMA_VERSION}
+  if [ -n "$kept" ]; then
+    log "Ollama $kept is kept as it is (--keep-ollama): updating it is the Models page's button, not this update"
+  elif [ ! -x "$OLLAMA_BIN" ] || [ "$(cat "$OLLAMA_STAMP" 2>/dev/null)" != "$OLLAMA_VERSION $OLLAMA_SHA256" ]; then
     url=https://github.com/ollama/ollama/releases/download/v$OLLAMA_VERSION/$OLLAMA_ASSET
     tarball=$CACHE_DIR/${OLLAMA_ASSET%.tar.zst}-v$OLLAMA_VERSION.tar.zst
     if kit; then
@@ -5102,15 +5151,14 @@ do_ollama() {
     if ollama_other_holder silent; then die "$(ollama_clash_message)"; fi
     die "Ollama did not answer on $OLLAMA_API (journalctl -u ollama)"
   fi
-  if [ "$v" != "$OLLAMA_VERSION" ]; then
+  if [ "$v" != "$want" ]; then
     if ollama_other_holder answered; then die "$(ollama_clash_message)"; fi
     die "Ollama serves version $v, docs/LINUX_HOST.md pins $OLLAMA_VERSION"
   fi
   log "Ollama $v on $OLLAMA_API"
   detect_gpus
   install_ollama_parallel
-  v=$OLLAMA_VERSION
-  STEP_DONE_MSG="Ollama $v"
+  STEP_DONE_MSG="Ollama $want"
 }
 
 # What Ollama found to run on at its last start this boot. Ollama logs one
@@ -7863,6 +7911,8 @@ for step in "${STEP_IDS[@]:1}"; do
       ;;
   esac
 done
+
+if [ "$KEEP_OLLAMA" = 1 ] && [ "$OLLAMA_EXTERNAL" != 1 ] && ! dry; then set_up_ollama_button; fi
 
 STEP_ID=finish
 STEP_INDEX=$STEP_TOTAL

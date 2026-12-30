@@ -227,6 +227,7 @@ build_origin() {
   cp "$REAL_REPO/scripts/linux/gpu-runtime.sh" "$o/scripts/linux/gpu-runtime.sh"
   cp "$REAL_REPO/scripts/linux/python-runtime.sh" "$o/scripts/linux/python-runtime.sh"
   cp "$REAL_REPO/scripts/linux/db-diagnostics.sh" "$REAL_REPO/scripts/linux/db-half-made.sh" "$o/scripts/linux/"
+  cp "$REAL_REPO/scripts/linux/apply-update.sh" "$REAL_REPO/scripts/linux/ollama-upgrade.sh" "$o/scripts/linux/"
   cat >"$o/scripts/linux/install-update-unit.sh" <<'SH'
 #!/usr/bin/env bash
 echo "install-update-unit $*" >>"$SHIM_STATE/calls.log"
@@ -2243,6 +2244,53 @@ case_ollama_sha_mismatch_stops() {
   check "no partial download left" eq "$(ls -A "$ROOT/var/cache/domovoi-provision" 2>/dev/null | grep -c .)" 0
   check "no marker" no_marker ollama
   check "nothing unpacked" not_called "tar --zstd"
+  end_case
+}
+
+# keep_box VERSION: an install already there, its Ollama since moved to
+# VERSION (stamp and served version), for a later run.
+keep_box() {
+  run_prov "${wsl_args[@]}"
+  check "first run" eq "$RC" 0
+  echo "$1 $(printf 'e%.0s' $(seq 64))" >"$ROOT/usr/local/lib/ollama/.domovoi-provision"
+  echo "$1" >"$STATE/ollama-unit-version"
+}
+OLLAMA_DOWNLOAD="curl https://github.com/ollama/ollama/releases/download/"
+
+case_ollama_update_keeps_the_one_installed() {
+  new_case ollama_update_keeps_the_one_installed
+  keep_box 0.33.0
+  run_prov "${wsl_args[@]}" --keep-ollama
+  check "exit 0" eq "$RC" 0
+  check "the stamp stays" grep -q '^0.33.0 ' "$ROOT/usr/local/lib/ollama/.domovoi-provision"
+  check "nothing unpacked" not_called "tar --zstd"
+  check "the button is set up" grep -q '^0.34.4 ' "$ROOT/usr/local/lib/domovoi-ollama-upgrade/pin"
+  # A repair (no --keep-ollama) installs the pin, as before.
+  rm "$STATE/ollama-unit-version"
+  run_prov "${wsl_args[@]}"
+  check "repair: exit 0" eq "$RC" 0
+  check "repair: the pin" grep -q '^0.34.4 ' "$ROOT/usr/local/lib/ollama/.domovoi-provision"
+  end_case
+}
+
+case_ollama_update_replaces_one_that_is_too_old() {
+  new_case ollama_update_replaces_one_that_is_too_old
+  keep_box 0.12.0
+  rm "$STATE/ollama-unit-version"
+  run_prov "${wsl_args[@]}" --keep-ollama
+  check "exit 0" eq "$RC" 0
+  check "the pin" grep -q '^0.34.4 ' "$ROOT/usr/local/lib/ollama/.domovoi-provision"
+  end_case
+}
+
+case_ollama_update_replaces_a_broken_one() {
+  new_case ollama_update_replaces_a_broken_one
+  keep_box 0.33.0
+  rm "$STATE/ollama-unit-version"
+  printf '#!/bin/sh\nexit 1\n' >"$ROOT/usr/local/bin/ollama"
+  run_prov "${wsl_args[@]}" --keep-ollama
+  check "exit 0" eq "$RC" 0
+  check "the pin" grep -q '^0.34.4 ' "$ROOT/usr/local/lib/ollama/.domovoi-provision"
   end_case
 }
 
@@ -6792,7 +6840,8 @@ CASES=(
   case_setup_code_not_shown_once_claimed_or_odd
   case_ollama_foreign_listener_on_wsl
   case_ollama_foreign_listener_names_the_process
-  case_ollama_own_unit_wrong_version
+  case_ollama_update_keeps_the_one_installed case_ollama_update_replaces_one_that_is_too_old
+  case_ollama_update_replaces_a_broken_one case_ollama_own_unit_wrong_version
   case_ollama_slow_start_succeeds
   case_ollama_silent_logs_the_journal
   case_second_run_skips_everything

@@ -360,6 +360,17 @@ static partial class Tests
             True(new ProvisionOptions().IncludeAi, "options");
             True(new Ledger().IncludeAi, "a new record");
         });
+        Run("ollama: only an update keeps the one installed", delegate
+        {
+            var o = Opts(); o.ScriptHasKeepOllama = true;
+            True(!ProvisionArgs.Build(o).Contains("--keep-ollama"), "a first install or a repair installs the pin");
+            o.KeepOllama = true;
+            True(ProvisionArgs.Build(o).Contains("--keep-ollama"), "an update keeps");
+            o.ScriptHasKeepOllama = false;
+            True(!ProvisionArgs.Build(o).Contains("--keep-ollama"), "a script without the option is not given it");
+            True(ProvisionScript.SupportsKeepOllama("Options:\n  --keep-ollama         keep it\n"), "the usage line");
+            True(!ProvisionScript.SupportsKeepOllama("# --keep-ollama in a comment"), "a mention is not the option");
+        });
         Run("ai: No says --no-ai-models", delegate
         {
             var o = Opts(); o.IncludeAi = false; o.ScriptHasAiChoice = true;

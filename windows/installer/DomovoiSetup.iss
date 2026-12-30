@@ -2266,6 +2266,16 @@ begin
     Result := ' --kit ' + AddQuotes(RemoveBackslash(KitRoot));
 end;
 
+{ The job step's --keep-ollama: an update leaves the AI engine as it is (the
+  dashboard's button moves it). A first install, and Setup run by hand over
+  one, install the release this Setup pins. }
+function KeepOllamaArg: String;
+begin
+  Result := '';
+  if UpdateMode then
+    Result := ' --keep-ollama';
+end;
+
 function MachineSetup: Boolean;
 var
   Lines: TArrayOfString;
@@ -2291,7 +2301,7 @@ begin
       if not Step('Bringing back the data kept from the last install', 'adopt-kept --dir ' + AddQuotes(UseKeptDir), 10, Lines) then Exit;
     if not Step('Handing the work to DomovoiHost', 'job' + OfflineArg + KitArg + IdentityJobArgs + ' --image ' + AddQuotes(ImagePath) +
       ' --image-sha256 {#UbuntuSha256} --provision ' + AddQuotes(ProvisionPath) +
-      ' --provision-sha256 {#ProvisionSha256} --repo-url {#DomovoiRepoUrl} --ref {#DomovoiCommit} --track-branch {#DomovoiChannel} --lan-ip auto' + MemoryJobArg, 12, Lines) then Exit;
+      ' --provision-sha256 {#ProvisionSha256} --repo-url {#DomovoiRepoUrl} --ref {#DomovoiCommit} --track-branch {#DomovoiChannel} --lan-ip auto' + MemoryJobArg + KeepOllamaArg, 12, Lines) then Exit;
     if not Step('Starting DomovoiHost', 'host-start', 14, Lines) then Exit;
     if not WaitForHost then Exit;
     ProgressPage.SetProgress(100, 100);

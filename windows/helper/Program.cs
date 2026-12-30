@@ -140,7 +140,7 @@ namespace Domovoi.Windows.Helper
                     case "job":
                         Steps.WriteJob(o, a.Req("--image"), a.Req("--image-sha256"), a.Req("--provision"), a.Req("--provision-sha256"),
                             a.Req("--repo-url"), a.Req("--ref"), a.Opt("--track-branch") ?? "stable", a.Opt("--lan-ip") ?? "auto", a.Opt("--kit"),
-                            a.Opt("--restore-identity"), a.Flag("--import-in-place"), a.Opt("--memory-gb"));
+                            a.Opt("--restore-identity"), a.Flag("--import-in-place"), a.Opt("--memory-gb"), a.Flag("--keep-ollama"));
                         return 0;
                     case "kit-check": KitCheck.Run(o, a); return 0;
                     case "host-start": Steps.HostStart(o); return 0;
@@ -188,6 +188,7 @@ namespace Domovoi.Windows.Helper
         {
             "--dry-run", "--ports-only", "--skip-internet", "--have-image", "--no-deny-logon", "--installing", "--wait",
             "--linuxfirst", "--offline", "--need-wsl", "--keep-data", "--import-in-place", "--setup-undo", "--restart",
+            "--keep-ollama",
         };
 
         readonly Dictionary<string, string> values = new Dictionary<string, string>();

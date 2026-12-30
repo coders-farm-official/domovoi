@@ -927,7 +927,10 @@ upgrade never goes back to an older release, and an Ollama installed by hand
 (no stamp), by another unit, or elsewhere (`--ollama-url`) gets no button, as
 none does with `DOMOVOI_MANAGE_OLLAMA_RELEASE=0` in
 `/etc/default/domovoi-update`. It needs about 10 GB of free disk. Running
-`provision.sh` again (a repair) installs the pinned release as before. CI runs
+`provision.sh` again (a repair) installs the pinned release as before. The
+Windows part of an update (`DomovoiSetup.exe /update=1`) passes it
+`--keep-ollama`: an Ollama Domovoi installed that still runs and is new enough
+stays, and the button is set up; a missing or unusable one gets the pin. CI runs
 the upgrade for real when it or the pin changes
 (`scripts/dev/ollama-upgrade-real.sh`), on a machine with no graphics card.
 

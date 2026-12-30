@@ -217,21 +217,6 @@ def _host_state(running: str | None, ships: str) -> tuple[str | None, str | None
     return (FAILED, None, now[1]) if now is not None else (READY, None, None)
 
 
-def pending() -> str | None:
-    """The ``installs`` word for an upgrade that is waiting here (by
-    provision.sh's stamp, for words that have no running version), else
-    None."""
-    stamp = _first(STAMP_FILE).split(" ")[0]
-    if not managed() or not stamp:
-        return None
-    if running_upgrade() is not None:
-        return INSTALLING
-    ships = shipped()
-    if not ships or _numbers(stamp) >= _numbers(ships):
-        return None
-    return _state(stamp)[0]
-
-
 def kit_is_newer(version: str) -> bool:
     """Whether an offline kit's Ollama ``version`` is one worth bringing:
     Domovoi's own here, and older."""
