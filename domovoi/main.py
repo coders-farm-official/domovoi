@@ -4836,6 +4836,23 @@ async def admin_version_restart(body: _RestartBody | None = None) -> dict[str, A
                 "error": str(e), "in_progress": False}
 
 
+@app.post("/v1/admin/ai-engine/update", dependencies=[Depends(require_admin_security)])
+async def admin_ai_engine_update() -> dict[str, Any]:
+    """An admin's "Update" on the Models page's AI engine card: start
+    ``domovoi-ollama-upgrade.service`` (``domovoi/ollama_engine.py``). The
+    request carries nothing; what gets installed is what this server's
+    release checked. ``{ok, error, in_progress}``: refused while one runs,
+    during a Domovoi update or restart, and when there is nothing for this
+    server to install."""
+    from domovoi import ollama_engine
+    from domovoi.clients import ollama as ollama_client
+
+    last = await asyncio.to_thread(git_version.read_last_update)
+    updating = await asyncio.to_thread(self_restart.underway, last)
+    version = await ollama_client.server_version()
+    return await ollama_engine.start(version.get("version"), updating)
+
+
 async def _restart_would_apply() -> bool:
     """Whether a restart now would load code that isn't running yet: a pull
     since boot, or a plugin upgrade staged for the restart."""
@@ -4993,6 +5010,70 @@ async def mac_update_result(body: _TrayResultBody, request: Request) -> JSONResp
     except PermissionError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     log.info("mac update: the Mac app reports %s", doc["outcome"])
+    return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
+
+
+# The AI engine's update on a Mac (domovoi/ai_engine_host.py; docs/LINUX_HOST.md,
+# "The AI engine on a Mac host"): the app on the Mac polls, claims and reports
+# here, loopback only, like its update routes.
+
+
+@app.get("/v1/mac/ai-engine")
+async def mac_ai_engine_state(request: Request) -> JSONResponse:
+    """``{schema, request: {id, at} | null, busy}``: an admin's waiting
+    request to update the AI engine on this Mac, and whether Domovoi itself
+    is updating (wait then). Loopback only; 409 on a server that isn't a Mac
+    install."""
+    if not local_peer.from_this_pc(request):
+        return JSONResponse(_NOT_LOCAL_MAC, status_code=403, headers={"Cache-Control": "no-store"})
+    from domovoi import ai_engine_host
+
+    if (await windows_side.agent_state("mac"))["mac"] is None:
+        return JSONResponse(_NO_MAC_SIDE, status_code=409, headers={"Cache-Control": "no-store"})
+    last = await asyncio.to_thread(git_version.read_last_update)
+    busy = await asyncio.to_thread(self_restart.underway, last) or await asyncio.to_thread(windows_side.step_running)
+    pending = await asyncio.to_thread(ai_engine_host.pending_request)
+    return JSONResponse({"schema": 1, "request": pending, "busy": busy}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/v1/mac/ai-engine/claim")
+async def mac_ai_engine_claim(body: _TrayClaimBody, request: Request) -> JSONResponse:
+    """The first Mac app to ask takes the request: ``{ok, claim}``; else 409."""
+    if not local_peer.from_this_pc(request):
+        return JSONResponse(_NOT_LOCAL_MAC, status_code=403, headers={"Cache-Control": "no-store"})
+    from domovoi import ai_engine_host
+
+    if (await windows_side.agent_state("mac"))["mac"] is None:
+        return JSONResponse(_NO_MAC_SIDE, status_code=409, headers={"Cache-Control": "no-store"})
+    token = await asyncio.to_thread(ai_engine_host.claim, body.request_id)
+    if token is None:
+        return JSONResponse({"detail": "that request is gone or taken", "reason": "claimed"},
+                            status_code=409, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"ok": True, "claim": token}, headers={"Cache-Control": "no-store"})
+
+
+class _AiEngineReportBody(BaseModel):
+    request_id: str = Field(..., max_length=64)
+    claim: str = Field(..., max_length=64)
+    phase: str | None = Field(default=None, max_length=32)
+    outcome: str | None = Field(default=None, max_length=16)
+    reason: str | None = Field(default=None, max_length=300)
+
+
+@app.post("/v1/mac/ai-engine/report")
+async def mac_ai_engine_report(body: _AiEngineReportBody, request: Request) -> JSONResponse:
+    """A step (``phase``) or the result (``outcome``: ``ok`` or ``failed``
+    with ``reason``) from the app that claimed the request. Loopback only."""
+    if not local_peer.from_this_pc(request):
+        return JSONResponse(_NOT_LOCAL_MAC, status_code=403, headers={"Cache-Control": "no-store"})
+    from domovoi import ai_engine_host
+
+    if (await windows_side.agent_state("mac"))["mac"] is None:
+        return JSONResponse(_NO_MAC_SIDE, status_code=409, headers={"Cache-Control": "no-store"})
+    ok = await asyncio.to_thread(ai_engine_host.report, body.request_id, body.claim, phase=body.phase,
+                                 outcome=body.outcome, reason=body.reason)
+    if not ok:
+        raise HTTPException(status_code=403, detail="only the app that claimed this request may report on it")
     return JSONResponse({"ok": True}, headers={"Cache-Control": "no-store"})
 
 

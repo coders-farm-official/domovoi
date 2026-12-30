@@ -1735,8 +1735,8 @@ const ModelsPanel = () => {
       <SttStatusBanner stt={hwData && hwData.stt}/>
       <SttEngineCard stt={hwData && hwData.stt} onSet={setSttEngine} hostKind={hostKind}/>
       <HardwarePanel data={hw} loading={hwLoading} onMac={hostKind === 'mac'}/>
-      {aiOn && window.AiEngineVersion && (
-        <div style={{ padding: '0 4px' }}><window.AiEngineVersion data={installedData}/></div>
+      {aiOn && window.AiEngineCard && (
+        <window.AiEngineCard data={installedData} onRefresh={refreshInstalled} fire={fire}/>
       )}
       {aiOn && (
         <ModelServerCard saved={serverData} fire={fire}

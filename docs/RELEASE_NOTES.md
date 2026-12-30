@@ -15,20 +15,18 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   tried again after the others, with up to a minute and a half to come back
   (also one that was already away when you pressed). If it still isn't there,
   the card says it wasn't connected when the house tried and offers it again.
-
-* **A newer AI engine, so newer models can be installed.** <!-- manual: models, updates -->
-  Domovoi now uses a newer Ollama (0.40.26), which some newer models need. A
-  house that already runs Domovoi gets it with this update: about 2 GB comes
-  down in the background while everything keeps working, then the AI service
-  restarts once (voice answers pause for a minute or so). If the download or
-  its check fails, the old one keeps running and a later update or Restart
-  tries again (a release that did not work is left alone for a day). It needs
-  about 10 GB of free disk while it installs: a server with less keeps the old
-  Ollama, and the Version card says why. This first time it needs internet access: with "No" under
-  Internet, a later update from an offline kit installs it. An
-  Ollama you installed yourself is left alone, and a Mac gets it with the Mac
-  part of the update. Settings → About & updates and → Models show which version the house
-  uses.
+* **The AI engine now updates by itself, from the Models page.** <!-- manual: models, updates -->
+  A Domovoi update leaves Ollama, the program that runs the AI models, as it
+  is. When this Domovoi has checked a newer one (0.40.26, which some newer
+  models need), Settings → Chat & AI → Models says so and an admin can press
+  **Update**: about 2 GB comes down while the old one keeps answering, it waits for a
+  reply or a model download to finish (at most 10 minutes), then voice answers pause for about
+  a minute. If it fails, the old one keeps running and you can try again. It
+  needs about 10 GB of free disk. With "No" under Internet, an update of
+  Domovoi from an offline kit can bring the file, and the button installs it.
+  There is no button for a model server or an Ollama you installed yourself. A
+  Mac still gets it with the Mac part of a Domovoi update. About & updates shows
+  the version in use.
 * **Installing a model by name now shows how it's going.** <!-- manual: models -->
   Under the box you now see the download's progress, a Cancel button, and
   then whether it installed, until you dismiss it. Before, the only sign

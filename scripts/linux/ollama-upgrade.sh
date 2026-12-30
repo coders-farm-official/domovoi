@@ -3,29 +3,33 @@
 # to the release docs/LINUX_HOST.md pins, without ever leaving the box
 # without a working Ollama.
 #
-# `ollama-upgrade.sh --restore` only puts the old one back after a swap that
-# was cut short (nothing to download). `--restore-boot` is the same for
+# `--run` is what an admin's Update button starts (the AI engine card on the
+# Models page: domovoi-ollama-upgrade.service). It takes nothing from the
+# request: VERSION, SHA256, ASSET and the server's .env come from the `pin`
+# file beside this copy, which root's update wrote from the release it
+# installed. A Domovoi update never upgrades Ollama itself.
+#
+# `--restore` only puts the old one back after a swap that was cut short
+# (nothing to download). `--restore-boot` is the same for
 # domovoi-ollama-restore.service, which runs before ollama.service at boot
 # and so moves the files and starts nothing itself.
 #
-# A release that was downloaded and then would not check, run or serve is
-# written to the work folder's `failed` file ("version sha time"): the update
-# leaves that exact pin alone for a day.
-#
-# Run as root by apply-update.sh (reconcile_ollama_release), from the
-# root-owned copy in /usr/local/lib/domovoi-ollama-upgrade: under systemd
-# in a transient unit (domovoi-ollama-upgrade) the update does not wait for.
-# ASSET is the release file (ollama-linux-amd64.tar.zst or -arm64). FILE is
-# a local copy of it (an offline kit's); without it the release asset is
-# downloaded from GitHub. Either way nothing is unpacked unless its SHA-256
-# is SHA256.
+# Run as root, from the root-owned copy in
+# /usr/local/lib/domovoi-ollama-upgrade. ASSET is the release file
+# (ollama-linux-amd64.tar.zst or -arm64). A copy already in the work folder
+# (an offline kit's, or an earlier try's) that matches SHA256 is used as it
+# is; otherwise the release asset is downloaded from GitHub. Either way
+# nothing is unpacked unless its SHA-256 is SHA256.
 #
 # The old Ollama keeps answering while the new one is downloaded, checked
-# and unpacked beside it. Only then is ollama.service stopped, the two
-# swapped, and the new one started; if it does not answer with VERSION the
-# old one is put back. A run cut short in the middle of the swap is undone
-# by the next one. Why the last run failed is kept in the work folder's
-# `status` file, which the next update shows; a run that succeeds removes it.
+# and unpacked beside it. The swap waits for a quiet moment, and never runs
+# while Domovoi's update does (they share the `swap.lock`). Only then is
+# ollama.service stopped, the two swapped, and the new one started; if it
+# does not answer with VERSION the old one is put back. A run cut short in
+# the middle of the swap is undone at boot or by the next run or update.
+#
+# For the card: `running` (this process), `state` (the step it is at) and
+# `status` (why the last try did not work; a try that succeeds removes it).
 set -euo pipefail
 umask 022
 # systemd's transient unit sets no HOME, which the new binary's check needs.
@@ -50,7 +54,10 @@ STATUS=$WORK/status
 # Written while a run is at work: its process number (the dashboard's "being
 # installed now").
 RUNNING=$WORK/running
-FAILED=$WORK/failed
+STATE=$WORK/state
+PIN=$PREFIX/lib/domovoi-ollama-upgrade/pin
+# How long the swap waits for Domovoi's update to finish.
+UPDATE_WAIT=${DOMOVOI_OLLAMA_UPGRADE_UPDATE_WAIT:-3600}
 UNIT=ollama.service
 API=http://127.0.0.1:11434
 START_WAIT=${DOMOVOI_OLLAMA_UPGRADE_START_WAIT:-180}
@@ -67,22 +74,19 @@ log() { printf 'ollama-upgrade: %s\n' "$*"; }
 # fail WHY: WHY is one plain sentence, shown on the dashboard's Version card.
 fail() {
   log "failed: $*"
-  printf '%s\n' "$*" >"$STATUS" 2>/dev/null || true
+  # The second line: which release the reason is about.
+  printf '%s\n%s\n' "$*" "${version:-}" >"$STATUS" 2>/dev/null || true
   exit 1
 }
-# The release itself is at fault (or this computer can't run it): not tried
-# again for a day. Its verified download is kept, never fetched twice.
-fail_pin() {
-  printf '%s %s %s\n' "$PIN" "$(date +%s)" >"$FAILED" 2>/dev/null || true
+# A try that got as far as the file leaves nothing unpacked behind. The
+# verified file itself (an offline kit's too) is kept: another press does not
+# fetch it again.
+fail_keep() {
   rm -rf -- "${NEW:?}"
   fail "$@"
 }
-# A try that got as far as the download leaves nothing big behind.
-fail_clean() {
-  rm -rf -- "${NEW:?}"
-  rm -f -- "${WORK:?}"/*.part
-  fail "$@"
-}
+# What the card says it is doing.
+phase() { printf '%s\n' "$1" >"$STATE" 2>/dev/null || true; }
 served() {
   curl -fsS --max-time 5 "$API/api/version" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'
 }
@@ -110,6 +114,7 @@ busy() {
 wait_for_quiet() {
   local end=$(( $(date +%s) + QUIET_WAIT ))
   while busy; do
+    phase waiting
     if [ "$(date +%s)" -ge "$end" ]; then log "Ollama is still busy after ${QUIET_WAIT}s: switching anyway"; return 0; fi
     log "Ollama is downloading a model or answering: waiting to switch"
     sleep 5
@@ -139,6 +144,12 @@ lock() {
 main() {
   local version=${1:-} sha=${2:-} asset=${3:-} file=${4:-} stamp_v dest got v i free_work free_prefix need_work
   local -a check=()
+  local envfile=""
+  if [ "$version" = --run ]; then
+    [ -f "$PIN" ] && [ ! -L "$PIN" ] || { log "no $PIN: nothing to do"; exit 1; }
+    read -r version sha asset envfile <"$PIN" || true
+    file=""
+  fi
   if [ "$version" = --restore ] || [ "$version" = --restore-boot ]; then
     if [ "$version" = --restore-boot ]; then BOOT=1; fi
     install -d -m 0755 "$WORK" "$SIDE"
@@ -150,14 +161,16 @@ main() {
     && [[ $asset =~ ^ollama-linux-(amd64|arm64)\.tar\.zst$ ]] \
     || { log "usage: ollama-upgrade.sh VERSION SHA256 ASSET [FILE]"; exit 2; }
   install -d -m 0755 "$WORK" "$SIDE"
-  PIN="$version $sha"
   lock
+  # A new try: the last one's reason goes.
+  rm -f -- "${STATUS:?}"
   printf '%s\n' "$$" >"$RUNNING"
-  trap 'rm -f -- "${RUNNING:?}"' EXIT
+  phase downloading
+  trap 'rm -f -- "${RUNNING:?}" "${STATE:?}"' EXIT
   restore_old
   [ -f "$STAMP" ] || fail "Ollama here was not installed by Domovoi, so it was left as it is."
   if [ "$(cat "$STAMP")" = "$version $sha" ]; then
-    rm -rf -- "${SIDE:?}" "${STATUS:?}" "${FAILED:?}"
+    rm -rf -- "${SIDE:?}" "${STATUS:?}"
     rm -f -- "${WORK:?}"/*.part
     log "Ollama $version is already installed"
     exit 0
@@ -176,7 +189,6 @@ main() {
   v=$(served) || v=""
   if [ -n "$v" ] && [ "$v" != "$stamp_v" ]; then
     rm -rf -- "${NEW:?}"
-    rm -f -- "${WORK:?}"/*.part
     fail "Another Ollama is using Domovoi's port 11434 (it reports version $v), so Ollama was not upgraded."
   fi
   # Named by release, so a partial file is never resumed as another's.
@@ -195,11 +207,14 @@ main() {
     || fail "Not enough free disk space to upgrade Ollama (about $(( (NEED_WORK_KB + NEED_PREFIX_KB) / 1048576 )) GB is needed); Ollama $stamp_v is still running."
 
   if [ -n "$file" ]; then
-    cp -- "$file" "$dest" || fail_clean "Ollama $version could not be copied from the offline kit; Ollama $stamp_v is still running."
+    cp -- "$file" "$dest" || fail_keep "Ollama $version could not be copied from the offline kit; Ollama $stamp_v is still running."
   else
     log "downloading Ollama $version ($asset)"
     # -C - resumes what an earlier run left.
     if ! { [ -f "$dest" ] && [ "$(sha256sum "$dest" | cut -d' ' -f1)" = "$sha" ]; }; then
+      if [ -n "$envfile" ] && grep -qE "^[[:space:]]*INTERNET_ACCESS[[:space:]]*=[[:space:]]*[\"']?never" "$envfile" 2>/dev/null; then
+        fail "Internet access is turned off, so Ollama $version was not downloaded; Ollama $stamp_v is still running."
+      fi
       got=0
       curl -fL --proto '=https' --proto-redir '=https' --max-filesize 4294967296 --retry 5 --retry-delay 5 --connect-timeout 30 --speed-limit 1024 --speed-time 300 -sS -C - \
         -o "$dest" "https://github.com/ollama/ollama/releases/download/v$version/$asset" || got=$?
@@ -216,39 +231,49 @@ main() {
   if [ "$got" != "$sha" ]; then
     rm -f -- "${dest:?}"
     if [ -n "$file" ]; then fail "The offline kit's Ollama $version did not match its checksum; Ollama $stamp_v is still running."; fi
-    fail_pin "The Ollama $version file did not match its checksum and was deleted; Ollama $stamp_v is still running."
+    fail_keep "The Ollama $version file did not match its checksum and was deleted; Ollama $stamp_v is still running."
   fi
 
+  phase unpacking
   rm -rf -- "${NEW:?}" "${OLD:?}"
   install -d -m 0755 "$NEW" "$OLD"
-  tar --no-same-owner --zstd -xf "$dest" -C "$NEW" || fail_clean "Ollama $version could not be unpacked (is the disk full?); Ollama $stamp_v is still running."
+  tar --no-same-owner --zstd -xf "$dest" -C "$NEW" || fail_keep "Ollama $version could not be unpacked (is the disk full?); Ollama $stamp_v is still running."
   [ -x "$NEW/bin/ollama" ] && [ -d "$NEW/lib/ollama" ] \
-    || fail_clean "The Ollama $version file does not hold the expected files; Ollama $stamp_v is still running."
+    || fail_keep "The Ollama $version file does not hold the expected files; Ollama $stamp_v is still running."
   # As Ollama's own account, never as root, where there is one.
   if [ -z "$ROOT" ] && id -u ollama >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then check=(runuser -u ollama --); fi
   timeout 120 ${check[@]+"${check[@]}"} "$NEW/bin/ollama" --version >/dev/null 2>&1 \
-    || fail_pin "Ollama $version does not run on this computer; Ollama $stamp_v is still running."
+    || fail_keep "Ollama $version does not run on this computer; Ollama $stamp_v is still running."
   printf '%s %s\n' "$version" "$sha" >"$NEW/lib/ollama/.domovoi-provision"
 
   # Another program holding the port (the Ollama app on Windows, on WSL)
   # would answer for either one: nothing is swapped then.
   v=$(served) || v=""
   if [ -n "$v" ] && [ "$v" != "$stamp_v" ]; then
-    fail_clean "Another Ollama is using Domovoi's port 11434 (it reports version $v), so Ollama was not upgraded."
+    fail_keep "Another Ollama is using Domovoi's port 11434 (it reports version $v), so Ollama was not upgraded."
   fi
 
   wait_for_quiet
+  # Never while Domovoi's update runs (it holds this while it does).
+  if command -v flock >/dev/null 2>&1; then
+    exec 6>"$WORK/swap.lock"
+    if ! flock -n 6; then
+      phase waiting-update
+      flock -w "$UPDATE_WAIT" 6 || fail "Domovoi's own update did not finish, so Ollama was not switched; Ollama $stamp_v is still running."
+    fi
+  fi
+  phase switching
   log "switching to Ollama $version (voice answers pause while it restarts)"
-  trap 'restore_old; rm -f -- "${RUNNING:?}"' EXIT
+  trap 'restore_old; rm -f -- "${RUNNING:?}" "${STATE:?}"' EXIT
   # On disk before the old one moves, so a power cut finds whole files.
   sync
   : >"$SWAPPING"
-  systemctl stop "$UNIT" || fail_clean "Ollama could not be stopped, so it was not upgraded."
+  systemctl stop "$UNIT" || fail_keep "Ollama could not be stopped, so it was not upgraded."
   mv -- "$BIN" "$OLD/ollama"
   mv -- "$LIB" "$OLD/lib"
   mv -- "$NEW/bin/ollama" "$BIN"
   mv -- "$NEW/lib/ollama" "$LIB"
-  systemctl start "$UNIT" || fail_pin "Ollama $version did not start; Ollama $stamp_v was put back."
+  systemctl start "$UNIT" || fail_keep "Ollama $version did not start; Ollama $stamp_v was put back."
   v=""
   for i in $(seq 1 "$START_WAIT"); do
     v=$(served) || v=""
@@ -256,12 +281,12 @@ main() {
     sleep 1
   done
   if [ "$v" != "$version" ]; then
-    fail_pin "Ollama $version did not answer; Ollama $stamp_v was put back."
+    fail_keep "Ollama $version did not answer; Ollama $stamp_v was put back."
   fi
   sync
   rm -f -- "${SWAPPING:?}"
   trap - EXIT
-  rm -rf -- "${SIDE:?}" "${dest:?}" "${STATUS:?}" "${FAILED:?}" "${RUNNING:?}"
+  rm -rf -- "${SIDE:?}" "${dest:?}" "${STATUS:?}" "${RUNNING:?}" "${STATE:?}" "${WORK:?}/kit-ready"
   log "Ollama $version is running (was $stamp_v)"
 }
 

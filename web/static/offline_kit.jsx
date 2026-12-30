@@ -484,7 +484,7 @@ const OfflineKitUpdateBody = () => {
       )}
       {session && session.state === 'refused' && session.error && <div role="alert">{session.error}</div>}
       {session && uploading && session.ollama_left_out && (
-        <div style={note}>There isn’t room to also take the newer AI engine from the kit (about 14 GB more). With internet access on, the server may download it instead if there is room then.</div>
+        <div style={note}>There isn’t room to also take the newer AI engine’s file from the kit, so this update leaves it out. The AI engine stays as it is.</div>
       )}
       {session && uploading && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
