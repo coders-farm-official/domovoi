@@ -3161,7 +3161,9 @@ card also offers **Upgrade all satellites** (an admin) and then says how each
 room went. **Stop** lets the satellite being upgraded finish and starts no
 more. On this card, **Restart Domovoi** can't be pressed until the run is
 over. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once
-more. One that is switched off is offered again when it's back. Music in a
+more. One that isn't connected also waits: it is tried after the others, for
+up to a minute and a half, and if it still isn't there it is offered again
+when it's back. Music in a
 room stops while its satellite restarts, then starts again. Phones and
 tablets used as rooms update through their app. On a Windows PC or Mac, the
 satellites wait until that part of the update is done too; if it doesn't

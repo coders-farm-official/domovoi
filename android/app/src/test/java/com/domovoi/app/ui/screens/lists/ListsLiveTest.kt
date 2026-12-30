@@ -1,6 +1,8 @@
 package com.domovoi.app.ui.screens.lists
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
 import com.domovoi.app.AppContainer
 import com.domovoi.app.LocalApp
 import com.domovoi.app.data.Prefs
@@ -23,9 +25,11 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -89,6 +93,111 @@ class ListsLiveTest {
     }
 
     private suspend fun JvmComposition.quiet() = repeat(30) { delay(10); settle(untilQuiet = false, frames = 2) }
+
+    private fun list(id: Long) = """{"id": $id, "name": "List $id", "position": $id, "open_count": 0,
+        "done_count": 0, "created_at": "...", "updated_at": "..."}"""
+
+    private fun json(body: String, code: Int = 200) =
+        MockResponse().setResponseCode(code).setBody(body).setHeader("Content-Type", "application/json")
+
+    /** A house whose lists answer is [lists]; a list not in it is a 404,
+     *  [goneDelayMs] late (the lists answer lands first). */
+    private fun house(goneDelayMs: Long = 0, has: () -> Set<Long>, lists: () -> MockResponse) =
+        MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    calls += path
+                    if (path == "/api/lists") return lists()
+                    val id = path.substringAfterLast('/').toLong()
+                    return if (id in has()) {
+                        json("""{"list": ${list(id)}, "items": []}""")
+                    } else {
+                        json("""{"detail":"Not Found"}""", 404)
+                            .setHeadersDelay(goneDelayMs, TimeUnit.MILLISECONDS)
+                    }
+                }
+            }
+            start()
+        }
+
+    /** [rememberListsData] as ListsScreen wires it, over a remembered pick. */
+    private fun withPick(
+        server: MockWebServer,
+        pick: MutableState<Long?>,
+        events: MutableSharedFlow<WsEvent> = MutableSharedFlow(extraBufferCapacity = 16),
+        body: suspend JvmComposition.(() -> ListsData) -> Unit,
+    ) {
+        val app = app(server.url("/").toString().trimEnd('/'), events)
+        var seen: ListsData? = null
+        try {
+            withHeadlessWindow {
+                composeTest(NodeTree()) {
+                    setContent {
+                        HeadlessUi {
+                            CompositionLocalProvider(LocalApp provides app) {
+                                seen = rememberListsData(
+                                    paired = true,
+                                    saved = { pick.value },
+                                    forget = { pick.value = null },
+                                ) { selectedList(it, pick.value)?.id }
+                            }
+                        }
+                    }
+                    settle(untilQuiet = false, frames = 20)
+                    body { seen!! }
+                }
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aListsAnswerWithoutTheOpenListForgetsItEvenBeforeItsOwn404() {
+        var ids = listOf(7L, 2L)
+        val server = house(goneDelayMs = 2_000, has = { ids.toSet() }) {
+            json(ids.joinToString(",", "[", "]") { list(it) })
+        }
+        val events = MutableSharedFlow<WsEvent>(extraBufferCapacity = 16)
+        val pick = mutableStateOf<Long?>(7L)
+        withPick(server, pick, events) { data ->
+            waitFor("list 7 open") { (data().detail.data as? DetailRead.Loaded)?.detail?.list?.id == 7L }
+            assertEquals(7L, pick.value)
+
+            ids = listOf(2L) // deleted on another phone
+            events.emit(WsEvent(LISTS_CHANGED, null))
+            waitFor("the first list open") { (data().detail.data as? DetailRead.Loaded)?.detail?.list?.id == 2L }
+            assertNull(pick.value)
+            assertEquals(2L, data().selectedId)
+        }
+    }
+
+    @Test fun aFailedListsReadKeepsThePick() {
+        val server = house(has = { emptySet() }) { json("""{"detail":"broken"}""", 500) }
+        val pick = mutableStateOf<Long?>(7L)
+        withPick(server, pick) { data ->
+            waitFor("the failed read") { data().lists.error != null }
+            quiet()
+            assertEquals(7L, pick.value)
+        }
+    }
+
+    @Test fun aPickMadeWhileTheListsAreOnTheirWayIsKept() {
+        val answer = CountDownLatch(1)
+        val server = house(has = { setOf(2L) }) {
+            answer.await(10, TimeUnit.SECONDS)
+            json("[${list(2)}]")
+        }
+        val pick = mutableStateOf<Long?>(7L)
+        withPick(server, pick) { data ->
+            waitFor("the lists asked for") { count("/api/lists") == 1 }
+            pick.value = 9L // a list made here, after that read was sent
+            answer.countDown()
+            waitFor("the answer") { data().lists.data != null }
+            quiet()
+            assertEquals(9L, pick.value)
+        }
+    }
 
     @Test fun aListsChangedEventReReadsTheListsAndTheOpenList() {
         val server = server()

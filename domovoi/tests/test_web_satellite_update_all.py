@@ -94,6 +94,10 @@ TWO_STEP = {"restart_mode": "restart", "restart_capable": False}
 SCENARIOS = {
     "behind": _scenario(_plan([KITCHEN, OFFICE], [ATTIC])),
     "behind_pressed": _scenario(_plan([KITCHEN]), "await h.click({ type: 'button', text: 'Upgrade all satellites' });"),
+    "pressed_with_absent": _scenario(_plan([KITCHEN], [ATTIC]),
+                                     "await h.click({ type: 'button', text: 'Upgrade all satellites' });"),
+    "waiting_absent": _scenario(_plan(run=_run("running", items=[
+        {**ATTIC, "state": "waiting", "reason": "offline"}]))),
     "member": _scenario(_plan([KITCHEN]), setup=_HOUSEHOLD + _OPTS.replace(_SETUP, "")),
     "nothing": _scenario(_plan(updatable=[KITCHEN])),
     "only_offline": _scenario(_plan(offline=[ATTIC])),
@@ -155,6 +159,11 @@ def test_the_press_asks_first_then_starts_one_run(driven) -> None:
     assert o["calls"] == ["POST /api/satellites/update-all"]
 
 
+def test_the_question_says_an_absent_one_is_tried_at_the_end(driven) -> None:
+    assert "Not connected just now: Attic. Tried at the end" in driven["pressed_with_absent"]["confirms"][0]
+    assert "Not connected" not in driven["behind_pressed"]["confirms"][0]
+
+
 def test_nothing_is_offered_when_there_is_nothing_to_do(driven) -> None:
     for name in ("nothing", "only_offline", "older_server", "house_not_ready"):
         assert driven[name]["card"] is None, name
@@ -187,7 +196,10 @@ def test_progress_and_results_are_plain_words_per_room(driven) -> None:
     r = driven["results"]["items"]
     assert "went back to its old software by itself" in r[0]
     assert "was skipped: it was busy talking" in r[1]
-    assert "couldn’t be reached" in r[2]
+    assert "wasn’t connected when the house tried" in r[2]
+    assert "offered again" in r[2] and "power" not in r[2]
+    assert (driven["waiting_absent"]["items"][0]
+            == "Attic: waiting: it isn’t connected just now. It will be tried again.")
     assert "no satellite was upgraded" in driven["house_failed"]["stopped"]
 
 
