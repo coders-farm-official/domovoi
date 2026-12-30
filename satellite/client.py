@@ -249,7 +249,7 @@ NO_ANSWER_CLIP = "server_no_answer.mp3"
 # the address). The room keeps refusing it (no re-pin, ever) and says so:
 # this clip, which the core renders per voice like the two above and this
 # device synced while it was still connected, and the teal LED pattern
-# (satellite/leds.py, "server_changed") instead of the no-server orange.
+# (satellite/leds.py, "server_changed") instead of the no-server white.
 SERVER_CHANGED_CLIP = "server_changed.mp3"
 # Said once when the change is first seen, then at most this often, so it
 # doesn't nag all night. When it was last said is kept on disk, so a
@@ -2386,6 +2386,10 @@ class Satellite(pc_engine.SpareDeviceEngine):
             backend=cfg.device.led_backend,
             xvf_host_path=cfg.leds_xvf_host_path,
         ))
+        # The "can't reach the house" light is drawn by this synced code, so
+        # a change of its colour reaches rooms already set up.
+        global _paint_no_server
+        _paint_no_server = self._leds.paint_no_server
 
         # Support sessions (1.5.0, satellite/support_shell.py): an admin's
         # shell as this account, declared only by a Pi on a prepared card
@@ -5032,7 +5036,7 @@ class Satellite(pc_engine.SpareDeviceEngine):
         last = getattr(self, "_last_health", None)
         if last is not None:
             last.note_action("wifi_mismatch", f"{kind}: {words}")
-        # Red, not the no-server orange: this one needs the router changed.
+        # Red, not the no-server white: this one needs the router changed.
         _setup_status("join-failed")
         _note_problem(self, "wifi_join_failed")
 
@@ -12009,13 +12013,27 @@ def _sync_time_with_server(server_url: str) -> str | None:
     return verdict or None
 
 
+#: Set by the running satellite (its LED controller); see :func:`_setup_status`.
+_paint_no_server = None
+
+
 def _setup_status(state: str, *args: str) -> None:
     """Drive the setup indicator (LED ring + spoken line).
 
     The same helper stage 1 and stage 2 call, so the states stay in one
     place. Entirely best-effort — a satellite with no ring must not fail
     because of it, and on a hand-built unit the helper simply isn't there.
+
+    ``no-server`` is drawn on the XVF3800 by the satellite itself; the
+    installed helper (root's, written when the card was set up) is used only
+    where that can't be done.
     """
+    if state == "no-server" and _paint_no_server is not None:
+        try:
+            if _paint_no_server():
+                return
+        except Exception as e:  # noqa: BLE001 - fall back to the helper
+            log.debug("setup status %r: %s", state, e)
     helper = "/usr/local/sbin/domovoi-status"
     if sys.platform == "win32":
         # No root helper on Windows, and that POSIX path would name a file

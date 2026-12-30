@@ -847,7 +847,7 @@ _CHILD = textwrap.dedent("""
             # The real install(): its faulthandler file under ~/.domovoi.
             wd = loop_watchdog.install(Settings())
             wd.limits = dataclasses.replace(wd.limits, heartbeat_sec=0.2, check_sec=0.1,
-                                            backstop_extra_sec=1.0)
+                                            backstop_extra_sec=1.0, settle_sec=0.0)
             wd._probe = ok_probe
         else:
             extra = {"gil": 2.0, "held-thread-dies": 5.0}.get(mode, 30.0)
@@ -1255,3 +1255,32 @@ def test_a_real_process_held_for_a_stalled_disk_still_ends(tmp_path, mode, code)
     else:
         # The hold's timer (3 s of hold + 5), not the heartbeat's (2 + 5).
         assert "Timeout (0:00:08)!" in proc.stderr and "blocking_worker" in proc.stderr
+
+
+def test_the_first_minutes_after_ready_give_a_busy_disk_longer(tmp_path: Path) -> None:
+    """A restart must not set up the next one: models are still being read."""
+    clock = {"t": 1000.0}
+    wd = LoopWatchdog(Limits(stall_sec=30.0, settle_sec=300.0, settle_stall_sec=90.0,
+                             probe_interval_sec=100_000.0),
+                      clock=lambda: clock["t"], exit_fn=lambda c: None, backstop=lambda s: None,
+                      report_file=tmp_path / "r.log", last_file=tmp_path / "l.json")
+    loop = asyncio.new_event_loop()
+    try:
+        wd.attach(loop)          # the loop is never run: its heartbeat stands still
+        clock["t"] += 60.0
+        assert wd.check() is None
+        clock["t"] += 31.0
+        assert "has not run" in (wd.check() or "")
+        # Past the window the usual limit is back.
+        wd._ready_at, wd._beat_at = 0.0, clock["t"]
+        clock["t"] += 31.0
+        assert "has not run" in (wd.check() or "")
+    finally:
+        wd.detach()
+        loop.close()
+
+
+def test_the_server_has_a_settle_window() -> None:
+    from domovoi.config import settings
+
+    assert Limits.from_settings(settings).settle_sec == loop_watchdog.SETTLE_SEC

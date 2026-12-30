@@ -111,7 +111,7 @@ from domovoi.config import settings  # noqa: E402
 from domovoi.connectivity import ConnectivityProbe  # noqa: E402
 from domovoi.db.session import session_scope  # noqa: E402
 from domovoi.handlers import HANDLERS  # noqa: E402
-from domovoi import lifecycle  # noqa: E402
+from domovoi import lifecycle, log_offload  # noqa: E402
 from domovoi.lifecycle import install_signal_handlers, signal_shutdown  # noqa: E402
 from domovoi.models import MAX_CONFIG_CHANGES, MAX_ROOM_ID_CHARS  # noqa: E402
 from domovoi.models import MAX_WAKE_PHRASE_CHARS, WAKE_PHRASE_PATTERN  # noqa: E402
@@ -489,6 +489,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # SIGKILL (domovoi/lifecycle.py).
     lifecycle.reset()
     install_signal_handlers()
+    # uvicorn's handlers exist by now; in the real server, writing a log
+    # line never waits on the disk from here on (domovoi/log_offload.py).
+    log_offload.install()
     _register_core_reapply_hooks()
     # Off switches that never made it into .env stay off (off_switches.py).
     await _load_held_off_switches()
@@ -1421,6 +1424,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # (domovoi/loop_watchdog.py).
     from domovoi import loop_watchdog
 
+    log_offload.install()  # what plugins added while loading
     loop_watchdog.attach_running_loop()
     from domovoi import link_history
 
@@ -12156,7 +12160,7 @@ async def admin_hardware() -> dict[str, Any]:
         # the user profile on Windows (~/.ollama); probe the drive that holds
         # the configured music/home root so the number reflects real headroom.
         probe_path = str(Path.home())
-        du = psutil.disk_usage(probe_path)
+        du = await asyncio.to_thread(psutil.disk_usage, probe_path)
         disk = {
             "path": probe_path,
             "free_mb": int(du.free / (1024 * 1024)),
@@ -13396,6 +13400,9 @@ def main() -> None:
     from domovoi import offloop_spawn
 
     offloop_spawn.install()
+    # And log lines are written by a thread of their own, once uvicorn has
+    # set its handlers up (domovoi/log_offload.py, in the lifespan).
+    log_offload.request()
 
     # WSL only: this run's secret for the dashboard's hop (domovoi/web_hop.py).
     web_hop.renew()

@@ -17,6 +17,8 @@ import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from domovoi import log_offload
+
 _LOG_DIR = Path.home() / ".domovoi" / "logs"
 _FILE_MARKER = "_domovoi_plugin_file_handler"
 
@@ -41,6 +43,8 @@ def get_logger(slug: str) -> logging.Logger:
                 "%(asctime)s.%(msecs)03d %(levelname)s %(name)s: %(message)s",
                 datefmt="%Y-%m-%d %H:%M:%S",
             ))
+            # A plugin's file is written off the event loop in the server.
+            handler = log_offload.wrap(handler)
             setattr(handler, _FILE_MARKER, True)
             logger.addHandler(handler)
         except OSError:
