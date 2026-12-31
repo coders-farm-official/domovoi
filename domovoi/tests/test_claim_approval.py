@@ -1831,3 +1831,78 @@ async def test_a_good_key_cookie_is_renewed_and_a_lost_one_is_logged_without_it(
     assert caplog.text.count(line) == 2
     assert key not in caplog.text
 
+
+# ─── The one-press yes on the asking browser (owner, 2026-12-31) ─────────
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_only_a_signed_in_admin_on_the_asking_browser_needs_no_code(_db, clean, rec) -> None:
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    one, two = await _linked_pair(token, sam)
+    key_sql = "SELECT device_key_hash FROM devices WHERE device_id = 'phone-one'"
+    mine = {"X-Domovoi-Device-Id": "phone-one"}
+    boss = {**mine, **bearer(admin)}
+    try:
+        old = key_cookie(one)
+        _drop_key(one)
+        ask = (await _ask(one, "phone-one", kind="device_key")).json()
+        url = f"/api/claim-requests/{ask['id']}/answer"
+        before = (await _sql(key_sql)).scalar()
+
+        async def refused(client, headers, **body):
+            r = await client.post(url, json={"answer": "yes", **body}, headers=headers)
+            assert r.status_code == 403, r.text
+            assert (await _sql(key_sql)).scalar() == before
+
+        # The asking browser without an admin sign-in: not at all, code or not.
+        await refused(one, mine)
+        await refused(one, mine, code=ask["match_code"])
+        async with web_client(headers={**RW, **bearer(admin)}) as adm:
+            # Another browser's admin still types the code, whatever it says
+            # about itself.
+            await refused(adm, mine)
+            await refused(adm, mine, same_browser=True, this_browser=True)
+        async with _dev(token, "phone-one") as other:
+            # The same id with the OLD key: not the asking browser.
+            await refused(other, {**boss, KEY_HEADER: old})
+        # The ask's key sent as a header is not the browser's cookie.
+        async with _dev(token, "phone-one") as script:
+            await refused(script, {**boss, KEY_HEADER: ask["device_key"]})
+        # Four of those counted as wrong tries (the fifth would close it):
+        # start a fresh ask.
+        _drop_key(one)
+        await _sql("UPDATE claim_requests SET status = 'cancelled' WHERE status = 'pending'")
+        ask = (await _ask(one, "phone-one", kind="device_key")).json()
+        url = f"/api/claim-requests/{ask['id']}/answer"
+        # The right cookie, but the page names another device, or none.
+        await refused(one, {**bearer(admin), "X-Domovoi-Device-Id": "phone-two"})
+        await refused(one, bearer(admin))
+        r = await one.post(url, json={"answer": "yes"}, headers=boss)
+        assert r.status_code == 200 and r.json()["status"] == "approved", r.text
+        assert (await _sql(key_sql)).scalar() != before
+        assert (await _reg(one, "phone-one"))["device_key_ok"] is True
+        # Answered once: it can't be pressed again.
+        r = await one.post(url, json={"answer": "yes"}, headers=boss)
+        assert r.status_code == 409, r.text
+    finally:
+        await _close(one, two)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_the_one_press_yes_needs_an_ask_still_waiting(_db, clean) -> None:
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    one, two = await _linked_pair(token, sam)
+    boss = {"X-Domovoi-Device-Id": "phone-one", **bearer(admin)}
+    try:
+        _drop_key(one)
+        ask = (await _ask(one, "phone-one", kind="device_key")).json()
+        await _sql("UPDATE claim_requests SET expires_at = now() - interval '1 second'")
+        r = await one.post(f"/api/claim-requests/{ask['id']}/answer", json={"answer": "yes"}, headers=boss)
+        assert r.status_code == 409 and r.json()["code"] == "claim_request_closed", r.text
+    finally:
+        await _close(one, two)
+

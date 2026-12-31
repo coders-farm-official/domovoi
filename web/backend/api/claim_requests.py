@@ -1368,6 +1368,19 @@ async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         return await _wrong_code(request, request_id, w)
 
 
+def _from_asking_browser(r: Any, request: Request) -> bool:
+    """Whether this request comes from the very browser that made the waiting
+    ``device_key`` ask ``r``: it presents, as its cookie, the new key that ask
+    was handed, and the dashboard names itself by the asker's id (the header
+    it puts on its own calls, which no other page can add). Both are read
+    from the request; nothing the body says counts."""
+    return (
+        r[1] == "device_key"
+        and devices_api.valid_device_id(request.headers.get("X-Domovoi-Device-Id")) == r[3]
+        and chat_access.key_matches(r[9], devices_api._cookie_device_key(request))
+    )
+
+
 async def _take_back(request_id: str, request: Request) -> dict[str, Any] | None:
     """A "no" to a waiting ``device_key`` ask from the one who made it (the
     request presents the key that ask was handed): cancel it. None for any
@@ -1400,6 +1413,8 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
     A yes to any ``device_key`` request needs the asking device's code
     typed (``code``; round 7 final, owner decision 2026-11-30): a missing
     or wrong one is ``403 claim_code_mismatch``, and the fifth closes it.
+    The one exception (owner decision 2026-12-31): a signed-in admin on the
+    asking browser itself (:func:`_from_asking_browser`) needs no code.
     A request that REPLACES a device's key (``replaces_key``: the row has
     one; review of 3eaa34a6, finding 1) signs out whatever holds that key
     now, so only an admin may say yes to it (``403 claim_needs_admin``;
@@ -1450,7 +1465,11 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         # so a device that may not approve never spends the request's tries).
         if yes and replaces and not admin and (not KEY_REPLACE_BY_OWN_DEVICES or dev is None or dev[0]):
             raise _key_in_use()
-        if yes and kind == "device_key" and not hmac.compare_digest(
+        # A signed-in admin (a live Bearer) on the asking browser itself types
+        # nothing: the code is on the screen they are pressing yes on (owner
+        # decision 2026-12-31). Everyone else types it.
+        own_browser = bool(yes and admin and _from_asking_browser(r, request))
+        if yes and kind == "device_key" and not own_browser and not hmac.compare_digest(
             (body.code or "").strip().encode(), str(r[8]).encode(),
         ):
             # Counted in a transaction of its own (this one rolls back).
@@ -1511,7 +1530,8 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
                 {"st": new_status, "ok": bool(placed), "id": request_id},
             )
         log.info("claim request %s (%s): %s by %s", request_id, kind, body.answer,
-                 "an admin" if admin else f"device {approver_id}")
+                 ("an admin on the asking browser, no code" if own_browser else "an admin") if admin
+                 else f"device {approver_id}")
         events += [_answered(request_id, asker), _asked(person_id, request_id)]
     await _send(request, events)
     if closed:

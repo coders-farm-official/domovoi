@@ -134,8 +134,9 @@ SCENARIOS = {
     """),
     "reload_admin": _sc(r"""
       const before = { notices: notices(), details: details(), buttons: buttons() };
-      await h.click({ type: 'button', text: 'approve' });
-      return { before, hash: g('window').location.hash, after: notices(), sent: g('__sent').length };
+      const untouched = g('__sent').length;
+      await h.click({ type: 'button', text: 'yes, this is me' });
+      return { before, untouched, sent: g('__sent') };
     """, setup="__admin = true; __kp = { reason: 'lost', via: ['admin'], request: "
                "{ id: 'cr_back', status: 'pending', match_code: '9876', expires_in: 200 } };"),
     "lost_and_asked_about": _sc(r"""
@@ -168,6 +169,26 @@ SCENARIOS = {
         "script": r"""
           h.render(); await h.settle(); h.rerender();
           return h.text().join(' ');
+        """,
+    },
+    # The approvals card: one press for this browser's own ask, the code for any other.
+    "card_self": {
+        "files": [CLAIM], "component": "ClaimAdminCard",
+        "setup": "var __posted = [];\n"
+                 "var mk = (id, own) => ({ id, kind: 'device_key', this_browser: own, asker_name: id,"
+                 " asker_kind: 'browser', replaces_key: true });\n"
+                 "apiGet = (p) => Promise.resolve(p === '/api/admin/claim-requests'"
+                 " ? { requests: [mk('cr_own', true), mk('cr_other', false)], blocks: [] } : { on: false });\n"
+                 "apiPost = (p, b) => { __posted.push([p, b]); return Promise.resolve({}); };\n"
+                 "var Card = ({ children }) => children; var Pill = ({ children }) => children;\n"
+                 "var Button = ({ children, onClick }) => React.createElement('button', { onClick }, children);",
+        "script": r"""
+          h.global('window').prompt = () => '4321';
+          h.render(); await h.settle(); h.rerender();
+          const labels = h.findAll({ type: 'button' }).map((e) => e.text);
+          await h.click({ type: 'button', text: 'yes, this is me' });
+          await h.click((e) => e.type === 'button' && e.text === 'yes');
+          return { labels, posted: h.global('__posted') };
         """,
     },
     "health_old": {
@@ -232,17 +253,18 @@ def test_the_waiting_notice_says_what_happens_next(ran) -> None:
     got = ran["waiting"]
     assert "Waiting for a yes · code 1234 · about 5 min left" in got["notices"]
     assert any("An admin says yes and types this code" in d for d in got["details"])
-    assert "approve" not in got["buttons"] and "cancel" in got["buttons"]
+    assert "yes, this is me" not in got["buttons"] and "cancel" in got["buttons"]
 
 
-def test_it_comes_back_after_a_reload_with_the_admins_way_to_approve(ran) -> None:
+def test_it_comes_back_after_a_reload_with_the_admins_one_press_yes(ran) -> None:
     got = ran["reload_admin"]
     assert "Waiting for a yes · code 9876 · about 4 min left" in got["before"]["notices"]
     assert _LOST not in got["before"]["notices"]
-    assert "approve" in got["before"]["buttons"]
-    assert got["hash"] == "#settings/phones-and-browsers/approvals"
-    # Out of the way of the approval, and nothing was sent by itself.
-    assert not any(n.startswith("Waiting") for n in got["after"]) and got["sent"] == 0
+    assert got["before"]["buttons"].index("yes, this is me") < got["before"]["buttons"].index("cancel")
+    assert got["untouched"] == 0                       # nothing is sent by itself
+    [(method, path, body)] = got["sent"]
+    assert (method, path) == ("POST", "/api/claim-requests/cr_back/answer")
+    assert json.loads(body) == {"answer": "yes"}       # no code, and no claim to be anyone
 
 
 def test_no_refusal_that_couldnt_work(ran) -> None:
@@ -265,6 +287,13 @@ def test_a_double_press_asks_once(ran) -> None:
 def test_signed_out_is_not_nothing_waiting(ran) -> None:
     assert "Sign in as admin to see what is waiting." in ran["card_signed_out"]
     assert "Nothing waiting" not in ran["card_signed_out"]
+
+
+def test_the_card_asks_a_code_only_for_another_browsers_ask(ran) -> None:
+    got = ran["card_self"]
+    assert got["labels"][:4] == ["yes, this is me", "cancel", "yes", "no"]
+    assert got["posted"] == [["/api/claim-requests/cr_own/answer", {"answer": "yes"}],
+                             ["/api/claim-requests/cr_other/answer", {"answer": "yes", "code": "4321"}]]
 
 
 def test_health_says_an_answer_is_old(ran) -> None:

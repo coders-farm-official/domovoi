@@ -3227,7 +3227,7 @@ exactly the key it lost); the server never takes a re-registration under a
 new id as proof the old id's chats are abandoned, and only an admin's
 "move them to it" (audited, `device_moves`, security tier) re-points them.
 A fresh id with no person and no chats still gets its key at once.
-**Every device-key yes needs the typed code** (owner decision
+**Every device-key yes needs the typed code, with one exception** (owner decision
 2026-11-30, closing the R7-CHAT-1 residual): since an id can be named by
 anyone with the household token, whoever asks first under a 1.4.x phone's
 id holds its first-key request. The approval card therefore never shows
@@ -3243,9 +3243,16 @@ devices could otherwise ask under the other device's id, read the code
 from its own ask, and approve it), and the device holding the key is told
 (an id-only event) and may say no. A key never presented since the update
 counts as in use, not idle. An answer never counts the pre-setup window as
-an admin. **What this still allows:** an approver who types the code of
-an ask that isn't theirs, which needs that device's screen in front of
-them.
+an admin. **The exception** (owner decision 2026-12-31): a browser asking for
+its own key while signed in as admin is approved with one press, no code.
+The server decides it from the request alone: a live admin Bearer (not the
+cookie), the ask's new key in the device-key cookie (which only the browser
+that asked was given), the dashboard's own header naming the asker's id,
+and an ask still waiting. An admin anywhere else types the code. **What
+this still allows:** an approver who types the code of an ask that isn't
+theirs, which needs that device's screen in front of them; and whoever uses
+an unlocked browser that is signed in as admin can give that browser a new
+key without the code (which was on its screen anyway).
 
 **A private chat is the device's AND the person's (owner decision,
 1.5.0).** A private chat belongs to the device and the person it was made
