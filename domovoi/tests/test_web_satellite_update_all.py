@@ -124,6 +124,17 @@ SCENARIOS = {
     "stop_pressed": _scenario(_plan([OFFICE], run=_run("running")),
                               "await h.click({ type: 'button', text: 'Stop' });"),
     "stopping": _scenario(_plan([OFFICE], run={**_run("running"), "stopping": True})),
+    # The owner's report, 2026-12-31: after the update, before the new run
+    # exists, the last run still says Kitchen was upgraded.
+    "after_update_waiting": _scenario(_plan(
+        [KITCHEN, OFFICE], pending=True,
+        run=_run("done", items=[{**KITCHEN, "state": "done", "reason": None}]))),
+    "after_update_running": _scenario(_plan([OFFICE], run={**_run("running", items=[
+        {**KITCHEN, "state": "done", "reason": None},
+        {**OFFICE, "state": "waiting", "reason": None}]), "source": "after_update"})),
+    "behind_again": _scenario(_plan([KITCHEN], run=_run("done", items=[
+        {**KITCHEN, "state": "done", "reason": None},
+        {**OFFICE, "state": "done", "reason": None}]))),
     "held": _scenario({**_plan([KITCHEN]), "hold": "host_step"}),
     "update_member": _scenario(THREE, CHECK_FIRST + PULL, setup=_HOUSEHOLD + _OPTS.replace(_SETUP, ""), **TWO_STEP),
 }
@@ -177,8 +188,29 @@ def test_a_member_is_told_but_gets_no_button(driven) -> None:
 
 def test_a_waiting_choice_shows_and_can_be_withdrawn(driven) -> None:
     o = driven["withdrawn"]
-    assert "The house updates first." in o["pending"]
+    assert "upgraded next" in o["pending"]
     assert o["calls"] == ['POST /api/satellites/update-all/after-update {"enabled":false}']
+
+
+def test_a_waiting_choice_offers_no_button_and_no_old_results(driven) -> None:
+    o = driven["after_update_waiting"]
+    assert o["behind"] is None and o["items"] == []
+    assert "upgraded next" in o["pending"]
+    assert "Upgrade all satellites" not in o["buttons"]
+    assert "Don’t upgrade them" in o["buttons"]
+
+
+def test_a_run_from_the_update_shows_progress_and_stop_only(driven) -> None:
+    o = driven["after_update_running"]
+    assert o["items"] == ["Kitchen: upgraded.", "Office: waiting its turn."]
+    assert o["behind"] is None
+    assert "Stop" in o["buttons"] and "Upgrade all satellites" not in o["buttons"]
+
+
+def test_a_room_behind_again_is_not_also_called_upgraded(driven) -> None:
+    o = driven["behind_again"]
+    assert "Kitchen" in o["behind"]
+    assert o["items"] == ["Office: upgraded."]
 
 
 def test_a_restart_that_is_refused_takes_the_choice_back(driven) -> None:

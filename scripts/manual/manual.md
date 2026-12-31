@@ -3196,8 +3196,8 @@ After an update, reload any open dashboard once.
 **Also upgrade the room satellites**. The house updates first; once it is
 back and healthy, each room's satellite is upgraded, one at a time, so the
 others keep listening. You can close the page. If the house update fails or
-rolls back, no satellite is touched. Any time a satellite is behind, this
-card also offers **Upgrade all satellites** (an admin) and then says how each
+rolls back, no satellite is touched. Any time a satellite is behind, and no
+upgrade is running or waiting to run, this card also offers **Upgrade all satellites** (an admin) and then says how each
 room went. **Stop** lets the satellite being upgraded finish and starts no
 more. On this card, **Restart Domovoi** can't be pressed until the run is
 over. A satellite that failed last time is tried last. A room in a call or talking waits its turn and is tried once

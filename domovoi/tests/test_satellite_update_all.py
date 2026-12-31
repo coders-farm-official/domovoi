@@ -1590,3 +1590,45 @@ async def test_the_log_says_what_the_run_saw(caplog) -> None:
     caplog.clear()
     m.note_link("kitchen", "connected")          # no run going: nothing said
     assert "kitchen connected" not in caplog.text
+
+
+# ─── a press around the run the update is bringing ────────────────────────
+
+
+async def test_a_press_before_a_cut_short_run_is_picked_up_is_refused() -> None:
+    house = _House("kitchen", "office")
+    house.stored = _interrupted(NEW)
+    m = house.manager()
+    with pytest.raises(ua.Refused, match="already being upgraded"):
+        await m.start()
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == ["office"] and house.stored["run"]["id"] == "r1"
+
+
+async def test_a_press_while_the_update_is_still_checked_makes_one_run() -> None:
+    house = _House("kitchen", "office")
+    house.stored = _waiting_choice()
+    m = house.manager()
+    answer = ["wait"]
+
+    async def verdict(target):
+        return answer[0]
+
+    m.verdict = verdict
+    task = asyncio.create_task(m.boot())
+    await asyncio.sleep(0.02)
+    await m.start()
+    await _finish(m)
+    answer[0] = "go"
+    await asyncio.wait_for(task, 5)
+    assert house.asked == ["kitchen", "office"]
+    assert house.stored["run"]["source"] == "button"
+
+
+async def test_a_choice_already_used_leaves_no_marker_when_dropped() -> None:
+    house = _House("kitchen")
+    m = house.manager()
+    await m.start()
+    run = await _finish(m)
+    await m._drop_pending("house_changed")
+    assert (await m._read())["run"] is run
