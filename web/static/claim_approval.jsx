@@ -46,17 +46,6 @@ const claimDate = (iso) => {
 const claimDeviceId = () => { try { return DeviceIdentity.id(); } catch { return null; } };
 const claimIsAdmin = () => { try { return !!(Auth.isLoggedIn && Auth.isLoggedIn()); } catch { return false; } };
 
-/* Where an admin says yes (Settings → Phones & browsers, the approvals). */
-const CLAIM_APPROVALS_HASH = '#settings/phones-and-browsers/approvals';
-const claimGoApprovals = () => {
-  try {
-    if (window.location.hash !== CLAIM_APPROVALS_HASH) { window.location.hash = CLAIM_APPROVALS_HASH; return; }
-    // Already there: no hash change to scroll on.
-    const el = document.querySelector('[data-settings-mark="approvals"]');
-    if (el) el.scrollIntoView({ block: 'start' });
-  } catch { /* no page here */ }
-};
-
 /* When an ask runs out, by this browser's clock: from the seconds the house
  * says are left, so a wrong clock here doesn't matter. */
 const claimDeadline = (r) => {
@@ -384,6 +373,8 @@ const ClaimApprovalHost = () => {
   const [keyDismissed, setKeyDismissed] = React.useState(false);
   const [keyError, setKeyError] = React.useState('');     // why the last "ask" was refused
   const asking = React.useRef(false);                     // an "ask" is on its way
+  const approving = React.useRef(false);                  // a "yes, this is me" is on its way
+  const [selfError, setSelfError] = React.useState(null); // {id, text}: why it was refused
   const [hiddenAsk, setHiddenAsk] = React.useState(null); // the waiting notice put away, by id
   const [, setTick] = React.useState(0);                  // the time left, counted down
   const ask = useClaimAsk();
@@ -577,7 +568,7 @@ const ClaimApprovalHost = () => {
     } finally { asking.current = false; }
   };
   const keyNext = isAdmin
-    ? 'You’re signed in as admin: press ask, then approve it and type the 4-digit code. You have 5 minutes.'
+    ? 'You’re signed in as admin: press ask, then “yes, this is me”. No code needed.'
     : `Press ask. ${theirs ? `One of ${keyWho}’s devices or an admin` : 'An admin'} then has 5 minutes to say yes `
       + 'and type the 4-digit code this browser shows.';
   const keyAsk = ask && ask.kind === 'device_key' ? ask : null;
@@ -586,7 +577,22 @@ const ClaimApprovalHost = () => {
     const left = claimTimeLeft(keyAsk.deadline, Date.now());
     return `Waiting for a yes · code ${keyAsk.matchCode || '…'}${left ? ` · ${left}` : ''}`;
   };
-  const waitDetail = () => (isAdmin ? 'Press approve, then type this code.'
+  // A signed-in admin's own yes, on the browser that asked: no code. The
+  // house checks both (claim_requests.py), not this page.
+  const approveSelf = async () => {
+    if (approving.current) return;
+    approving.current = true;
+    const id = keyAsk.id;
+    setSelfError(null);
+    try {
+      await apiFetch(`/api/claim-requests/${encodeURIComponent(id)}/answer`,
+                     { method: 'POST', body: JSON.stringify({ answer: 'yes' }) });
+    } catch (e) { setSelfError({ id, text: claimSentence(apiErrorText(e)) }); }
+    finally { approving.current = false; }
+    ClaimAsk.nudge(id);
+  };
+  const waitDetail = () => (selfError && selfError.id === keyAsk.id ? selfError.text
+    : isAdmin ? 'You’re signed in as admin here, so no code is needed. Another admin can type this code instead.'
     : theirs ? `One of ${keyWho}’s devices or an admin says yes and types this code.`
     : 'An admin says yes and types this code, under Settings → Household → Phones & browsers.');
   const outcome = !keyAsk ? '' : keyAsk.status === 'approved' ? 'Confirmed: this browser’s private chats are back.'
@@ -661,9 +667,7 @@ const ClaimApprovalHost = () => {
                      // code. Anyone else would lose it.
                      onDismiss={isAdmin ? () => setHiddenAsk(keyAsk.id) : null}
                      actions={[
-                       // Put away as it goes: the approval shows the code.
-                       ...(isAdmin ? [{ label: 'approve', onClick: () => { setHiddenAsk(keyAsk.id); claimGoApprovals(); } }]
-                                   : []),
+                       ...(isAdmin ? [{ label: 'yes, this is me', onClick: approveSelf }] : []),
                        { label: 'cancel', onClick: () => ClaimAsk.cancel() },
                      ]}/>
       )}
@@ -924,9 +928,11 @@ const ClaimAdminCard = ({ fire, onWaiting = null }) => {
   const own = useClaimAsk();
   const waitingCount = ((data && data.requests) || []).length;
   React.useEffect(() => { if (onWaiting) onWaiting(waitingCount); }, [waitingCount]);
+  // This browser's own key ask, for a signed-in admin: a yes needs no code.
+  const isSelf = (q) => q.kind === 'device_key' && !!q.this_browser && claimIsAdmin();
   const answer = async (q, yes) => {
     const body = { answer: yes ? 'yes' : 'no' };
-    if (yes && q.kind === 'device_key') {
+    if (yes && q.kind === 'device_key' && !isSelf(q)) {
       const code = await claimAskCode(q);
       if (code == null) return;
       body.code = code;
@@ -990,10 +996,11 @@ const ClaimAdminCard = ({ fire, onWaiting = null }) => {
             </span>
             <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
               {q.kind !== 'device_key' ? `code ${q.match_code}`
+                : isSelf(q) ? 'no code needed'
                 : q.this_browser && own && own.id === q.id && own.matchCode ? `its code is ${own.matchCode}`
                 : 'type its code'}
             </span>
-            <Button variant="primary" onClick={() => answer(q, true)}>yes</Button>
+            <Button variant="primary" onClick={() => answer(q, true)}>{isSelf(q) ? 'yes, this is me' : 'yes'}</Button>
             {/* A "no" to this browser's own key ask only takes it back. */}
             <Button onClick={() => answer(q, false)}>{q.this_browser && q.kind === 'device_key' ? 'cancel' : 'no'}</Button>
           </div>
