@@ -668,7 +668,8 @@ async def test_the_switch_is_off_by_default_and_on_needs_a_fresh_sign_in(house) 
 @requires_db
 async def test_opening_needs_freshness_and_the_password_again(house) -> None:
     assert (await core_post(ALLOW, house.token)).status_code == 200
-    assert (await core_post(OPEN, house.token, json={"password": "wrong"})).status_code == 403
+    r = await core_post(OPEN, house.token, json={"password": "wrong"})
+    assert r.status_code == 403 and r.json()["code"] == "admin_password_mismatch"
     # The wrong password is charged to the login backoff, like a sign-in.
     assert (await core_post(OPEN, house.token, json={"password": STRONG_PW})).status_code == 429
     admin_auth.LOGIN_BACKOFF.reset()
@@ -677,6 +678,7 @@ async def test_opening_needs_freshness_and_the_password_again(house) -> None:
     await age_sign_in(house.token, 6)
     r = await core_post(OPEN, house.token, json={"password": STRONG_PW})
     assert r.status_code == 403 and "sign in with the password again" in r.json()["detail"]
+    assert "code" not in r.json()                      # this one does ask for a sign-in
     await age_sign_in(house.token, 1)
     r = await core_post(OPEN, house.token, json={"password": STRONG_PW})
     assert r.status_code == 200, r.text

@@ -301,6 +301,7 @@ async def test_the_backup_needs_the_password_again_and_a_fresh_sign_in(admin, ca
     assert (await _core(None, {"password": STRONG_PW})).status_code == 401
     r = await _core(admin, {"password": "wrong"})
     assert r.status_code == 403 and "not right" in r.json()["detail"]
+    assert r.json()["code"] == "admin_password_mismatch"
     # Charged to the login backoff, like a sign-in.
     assert (await _core(admin, {"password": STRONG_PW})).status_code == 429
     admin_auth.LOGIN_BACKOFF.reset()
@@ -309,6 +310,7 @@ async def test_the_backup_needs_the_password_again_and_a_fresh_sign_in(admin, ca
     await _age(admin, 6)
     r = await _core(admin, {"password": STRONG_PW})
     assert r.status_code == 403 and "sign in with the password again" in r.json()["detail"]
+    assert "code" not in r.json()                      # this one does ask for a sign-in
     await _age(admin, 1)
     with caplog.at_level(logging.DEBUG):
         r = await _core(admin, {"password": STRONG_PW})

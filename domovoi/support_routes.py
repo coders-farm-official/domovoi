@@ -20,6 +20,7 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -153,7 +154,7 @@ async def support_disallow(satellite_id: str, request: Request) -> dict[str, Any
     "/v1/admin/satellites/{satellite_id}/support/open",
     dependencies=[Depends(require_admin_security)],
 )
-async def support_open(satellite_id: str, body: OpenBody, request: Request) -> dict[str, Any]:
+async def support_open(satellite_id: str, body: OpenBody, request: Request) -> Any:
     """Open a support session: the security tier, a password sign-in
     within five minutes, the password typed again (behind the login
     backoff), the satellite's switch on, its hello declaring
@@ -170,7 +171,8 @@ async def support_open(satellite_id: str, body: OpenBody, request: Request) -> d
     if not ok:
         admin_auth.LOGIN_BACKOFF.record_failure(source)
         log.info("support session refused for %s: wrong password", satellite_id)
-        raise HTTPException(status_code=403, detail=WRONG_PASSWORD_DETAIL)
+        return JSONResponse(status_code=403, content={
+            "detail": WRONG_PASSWORD_DETAIL, "code": admin_auth.WRONG_PASSWORD_CODE})
     admin_auth.LOGIN_BACKOFF.release(source)
 
     row = await _satellite_row(satellite_id)

@@ -59,6 +59,19 @@ const claimTimeLeft = (deadline, now) => {
   return left > 60000 ? `about ${Math.ceil(left / 60000)} min left` : 'under a minute left';
 };
 const claimSentence = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+/* No answer at all, a server fault or "wait a bit": the request is still
+ * where it was, and the card stays. */
+const claimTransient = (e) => {
+  const status = e && e.status;
+  return !status || status === 429 || (status >= 500 && status !== 501);
+};
+/* Why an answer or an ask didn't go through. No answer and a server fault
+ * carry only the browser's words ("Failed to fetch", "500 …"). */
+const claimFailText = (e) => {
+  if (!(e && e.status)) return 'The house didn’t answer. Try again.';
+  if (e.status >= 500 && e.status !== 501) return 'The house had a problem. Try again.';
+  return claimSentence(apiErrorText(e));
+};
 /* How long a key ask of this browser counts as still on its way (another
  * tab reads this; the tab that asks clears it when the answer comes). */
 const CLAIM_ASKING_FRESH_MS = 20 * 1000;
@@ -181,15 +194,27 @@ const ClaimAsk = (() => {
   };
   const cancel = async () => {
     const s = state;
+    if (s && s.status === 'pending') {
+      dismissError();
+      try { await apiFetch(path(s.id), { method: 'DELETE', noPrompt: true }); }
+      catch (e) {
+        // 404 and 409 mean there is nothing left to cancel. Anything else:
+        // it is still waiting there, so say so and keep the card.
+        if (!(e && (e.status === 404 || e.status === 409))) {
+          if (state && state.id === s.id) set({ ...state, error: claimFailText(e) });
+          return;
+        }
+      }
+    }
+    if (state && s && state.id !== s.id) return;
     stop();
     set(null);
-    if (s && s.status === 'pending') {
-      try { await apiFetch(path(s.id), { method: 'DELETE', noPrompt: true }); } catch { /* ran out anyway */ }
-      // So the registration stops naming the cancelled ask as waiting.
-      if (s.kind === 'device_key') { try { DeviceIdentity.refresh(); } catch {} }
-    }
+    // So the registration stops naming the cancelled ask as waiting.
+    if (s && s.status === 'pending' && s.kind === 'device_key') { try { DeviceIdentity.refresh(); } catch {} }
   };
   const clear = () => { stop(); set(null); };
+  // A new press: the last one's failure is no longer news.
+  const dismissError = () => { if (state && state.error) set({ ...state, error: null }); };
   // A realtime "claim_request_answered" for this device: read it now.
   const nudge = (requestId) => {
     if (!state || state.id !== requestId) return;
@@ -197,7 +222,7 @@ const ClaimAsk = (() => {
     if (state.noKey) clear(); else poll();
   };
   return { get: () => state, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
-           ask, cancel, clear, nudge, resume, restore, isOwn };
+           ask, cancel, clear, dismissError, nudge, resume, restore, isOwn };
 })();
 
 const useClaimAsk = () => {
@@ -363,7 +388,9 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
     <div className="claim-ask-status" role="status"
          style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
       {s.status === 'pending' && <StatusDot tone="brand" live/>}
-      <span style={{ fontSize: 13, color: 'var(--fg)', flex: '1 1 220px' }}>{line}</span>
+      <span style={{ fontSize: 13, color: 'var(--fg)', flex: '1 1 220px' }}>
+        {s.status === 'pending' && s.error ? `${line} ${s.error}` : line}
+      </span>
       {s.status === 'pending' && !s.noKey && s.matchCode && (
         <span className="mono" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{`code ${s.matchCode}`}</span>
       )}
@@ -393,8 +420,8 @@ const ClaimApprovalHost = () => {
   const [waitingSeen, setWaitingSeen] = React.useState('');   // the latest_at "not now" was said to
   const [gone, setGone] = React.useState(() => new Set());
   const [busy, setBusy] = React.useState(null);
-  const [codeErrors, setCodeErrors] = React.useState({});   // a wrong typed code, by request id
-  const [closedNote, setClosedNote] = React.useState('');   // a typed code found the request closed
+  const [cardErrors, setCardErrors] = React.useState({});   // why a press didn't go through, by request id
+  const [closedNote, setClosedNote] = React.useState('');   // why a card went when its answer was refused
   const [keyPending, setKeyPending] = React.useState(() => { try { return DeviceIdentity.keyPending(); } catch { return null; } });
   const [keyDismissed, setKeyDismissed] = React.useState(false);
   const [keyError, setKeyError] = React.useState('');     // why the last "ask" was refused
@@ -516,6 +543,7 @@ const ClaimApprovalHost = () => {
 
   const answer = async (q, yes) => {
     setBusy(q.id);
+    setCardErrors((m) => ({ ...m, [q.id]: null }));
     const body = { answer: yes ? 'yes' : 'no' };
     try {
       if (yes && q.kind === 'device_key') {
@@ -528,17 +556,22 @@ const ClaimApprovalHost = () => {
       await apiFetch(`/api/claim-requests/${encodeURIComponent(q.id)}/answer`,
                      { method: 'POST', body: JSON.stringify(body) });
     } catch (e) {
-      // A wrong code keeps the card and says so; answered elsewhere or run
-      // out: it goes.
-      if (e && e.detail && e.detail.code === 'claim_code_mismatch') {
-        setCodeErrors((m) => ({ ...m, [q.id]: claimSentence(apiErrorText(e)) }));
+      const code = e && e.detail && e.detail.code;
+      // A wrong code, a name just taken, no answer or a server fault: the
+      // request still waits, so the card stays and says why. No re-read
+      // here: with the house unreachable it would empty the list.
+      if (code === 'claim_code_mismatch' || code === 'person_exists' || claimTransient(e)
+          || (e && e.authCancelled)) {
+        // A sign-in the person closed needs no words.
+        if (!(e && e.authCancelled)) setCardErrors((m) => ({ ...m, [q.id]: claimFailText(e) }));
         setBusy(null);
         return;
       }
-      // The fifth wrong code (or it ran out meanwhile): the card goes, and
-      // says why to whoever just typed.
-      if (body.code !== undefined && e && e.detail && e.detail.code === 'claim_request_closed') {
-        setClosedNote(claimSentence(apiErrorText(e)));
+      // Answered elsewhere or run out: the card goes, silently for a "no".
+      // After a typed code (the fifth wrong one closes it) it says why, and
+      // so does any other refusal.
+      if (e.status !== 404 && (code !== 'claim_request_closed' || body.code !== undefined)) {
+        setClosedNote(claimFailText(e));
       }
     }
     setGone((g) => new Set([...g, q.id]));
@@ -559,7 +592,7 @@ const ClaimApprovalHost = () => {
       // Answered or ran out: it goes. Anything else is said, and it stays.
       const code = e && e.detail && e.detail.code;
       if (!(code === 'claim_request_closed' || (e && e.status === 404))) {
-        setReplaceErrors((m) => ({ ...m, [rid]: claimSentence(apiErrorText(e)) }));
+        setReplaceErrors((m) => ({ ...m, [rid]: claimFailText(e) }));
         return;
       }
     }
@@ -602,7 +635,7 @@ const ClaimApprovalHost = () => {
     setKeyError('');
     try { await ClaimAsk.ask({ kind: 'device_key', personName: keyWho || '' }); }
     catch (e) {
-      setKeyError(claimSentence(apiErrorText(e)));
+      setKeyError(claimFailText(e));
       // It has its key after all: the registration says so.
       if (e && e.detail && e.detail.code === 'claim_not_needed') { try { DeviceIdentity.refresh(); } catch {} }
     } finally { asking.current = false; }
@@ -627,10 +660,11 @@ const ClaimApprovalHost = () => {
     approving.current = true;
     const id = keyAsk.id;
     setSelfError(null);
+    ClaimAsk.dismissError();
     try {
       await apiFetch(`/api/claim-requests/${encodeURIComponent(id)}/answer`,
                      { method: 'POST', body: JSON.stringify({ answer: 'yes' }) });
-    } catch (e) { setSelfError({ id, text: claimSentence(apiErrorText(e)) }); }
+    } catch (e) { setSelfError({ id, text: claimFailText(e) }); }
     finally { approving.current = false; }
     // Read again either way: without the key the ask is held, not "no answer".
     // Already held (a poll got there during the press): a nudge would clear it.
@@ -638,6 +672,7 @@ const ClaimApprovalHost = () => {
   };
   const noKey = !!(keyAsk && keyAsk.noKey);
   const waitDetail = () => (noKey ? 'Wait for this to run out, then press ask again.'
+    : keyAsk.error ? keyAsk.error
     : selfError && selfError.id === keyAsk.id ? selfError.text
     : isAdmin ? 'You’re signed in as admin here, so no code is needed. Another admin can type this code instead.'
     : theirs ? `One of ${keyWho}’s devices or an admin says yes and types this code.`
@@ -655,7 +690,7 @@ const ClaimApprovalHost = () => {
         // A yes from a confirmed browser of theirs also shows their chats there.
         const me = (() => { try { return DeviceIdentity.owner(); } catch { return null; } })();
         const showsChats = q.kind === 'claim' && me && me.chatsFollow && Number(me.id) === Number(q.person_id);
-        const detail = codeErrors[q.id] ? codeErrors[q.id] : q.kind === 'device_key'
+        const detail = cardErrors[q.id] ? cardErrors[q.id] : q.kind === 'device_key'
           ? (adminOnly ? 'Only an admin (signed in) can replace a device’s key. Say no if it isn’t you.'
                        : 'To say yes, type the 4-digit code the asking device shows.')
           : [showsChats ? 'Saying yes lets it see and write in the new chats you type while signed in.' : null,

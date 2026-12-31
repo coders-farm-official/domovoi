@@ -387,6 +387,7 @@ async def download_identity_backup(body: IdentityBackupRequest, request: Request
     )
     if status != 200:
         detail = "the Domovoi server is unreachable" if status == 0 else None
+        parsed = None
         if detail is None:
             try:
                 import json as _json
@@ -395,6 +396,13 @@ async def download_identity_backup(body: IdentityBackupRequest, request: Request
                 detail = parsed.get("detail") if isinstance(parsed, dict) else None
             except (UnicodeDecodeError, ValueError):
                 detail = None
+        if status == 403 and isinstance(parsed, dict) and parsed.get("code") == admin_auth.WRONG_PASSWORD_CODE:
+            # The code says "what was typed": without it the dashboard would
+            # ask for a sign-in and send the same password again.
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(status_code=403, content={
+                "detail": detail, "code": "admin_password_mismatch"})
         raise HTTPException(status_code=status if 400 <= status < 500 else 502,
                             detail=detail or f"the backup failed (HTTP {status})")
     return Response(
