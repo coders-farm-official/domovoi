@@ -1745,7 +1745,7 @@ start_services() { systemctl start "$CORE_UNIT" "$WEB_UNIT" --no-block; }
 # what the step's error in the result says (2026-10-17: "container is
 # unhealthy" alone never said why).
 restart_db() {
-  stop_uncapped_db
+  stop_db_without_grace
   systemctl restart "$DB_UNIT" && return 0
   local rc=$?
   if [ -f "$DB_DIAGNOSTICS" ]; then
@@ -1767,14 +1767,22 @@ compose_caps_logs() {
   [ -f "$f" ] && [ ! -L "$f" ] && grep -q 'max-size:' "$f" 2>/dev/null
 }
 
-# Once: a database container from before the cap is made again by the
-# compose up that follows, which gives it Docker's 10 s to stop. Its
-# shutdown checkpoint can take longer on a slow disk, so it is stopped here
-# first with time to finish. The data volume stays. Never fails the caller.
-stop_uncapped_db() {
-  compose_caps_logs || return 0
-  [ "$(docker inspect -f "$UNCAPPED_FORMAT" "$PG_CONTAINER" 2>/dev/null)" = 'log true [] postgres' ] || return 0
-  log "stopping $PG_CONTAINER: it is made again with a capped log (its data volume is kept)"
+# Running, the time it was made to be given to stop (null: none), then its
+# compose service.
+NO_GRACE_FORMAT='db {{.State.Running}} {{json .Config.StopTimeout}} {{index .Config.Labels "com.docker.compose.service"}}'
+
+# A database container made before the compose file gave it time to stop
+# (stop_grace_period) is made again by the compose up that follows, and
+# Compose stops the old one with its own setting: Docker's 10 s. Its shutdown
+# checkpoint can take longer on a slow disk, so it is stopped here first with
+# time to finish. Asked of the container, not of what caps its log: a box
+# whose daemon.json caps every log is made again all the same. The data
+# volume stays. Never fails the caller.
+stop_db_without_grace() {
+  local f=$REPO_DIR/$COMPOSE_PATH
+  [ -f "$f" ] && [ ! -L "$f" ] && grep -q 'stop_grace_period:' "$f" 2>/dev/null || return 0
+  [ "$(docker inspect -f "$NO_GRACE_FORMAT" "$PG_CONTAINER" 2>/dev/null)" = 'db true null postgres' ] || return 0
+  log "stopping $PG_CONTAINER: it is made again with time to stop (its data volume is kept)"
   docker stop -t 120 "$PG_CONTAINER" >/dev/null || log "could not stop $PG_CONTAINER cleanly; docker compose stops it"
   return 0
 }

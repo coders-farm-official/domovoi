@@ -94,10 +94,28 @@ const ClaimAsk = (() => {
     set({ ...state, status: r.status, matchCode: r.match_code || state.matchCode });
     if (r.status !== 'pending') stop();
   };
+  /* A key ask still waiting whose key this browser no longer presents: the
+   * house won't let it read the ask again, so the polling stops, the line and
+   * the code stay up, and when the ask runs out the "lost" notice is back. */
+  const hold = (rid) => {
+    if (!state || state.id !== rid || state.status !== 'pending') return;
+    stop();
+    set({ ...state, noKey: true });
+    timer = setTimeout(() => { if (state && state.id === rid) clear(); },
+                       state.deadline ? Math.max(0, state.deadline - Date.now()) : 5 * 60 * 1000);
+  };
   const poll = async () => {
     if (!state || state.status !== 'pending') { stop(); return; }
     try { apply(await apiGet(path(state.id), { quiet: true })); }
-    catch (e) { if (e && e.status === 404) { set({ ...state, status: 'expired' }); stop(); return; } }
+    catch (e) {
+      if (e && e.status === 404) {
+        // Not run out yet, so it is the key that is gone, not the ask.
+        if (state.kind === 'device_key' && state.deadline > Date.now()) { hold(state.id); return; }
+        set({ ...state, status: 'expired' });
+        stop();
+        return;
+      }
+    }
     schedule();
   };
   const markAsking = (on) => {
@@ -172,9 +190,13 @@ const ClaimAsk = (() => {
   };
   const clear = () => { stop(); set(null); };
   // A realtime "claim_request_answered" for this device: read it now.
-  const nudge = (requestId) => { if (state && state.id === requestId) poll(); };
+  const nudge = (requestId) => {
+    if (!state || state.id !== requestId) return;
+    // Answered, and this browser can't read how: it is over all the same.
+    if (state.noKey) clear(); else poll();
+  };
   return { get: () => state, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
-           ask, cancel, clear, nudge, resume, restore, isOwn };
+           ask, cancel, clear, nudge, hold, resume, restore, isOwn };
 })();
 
 const useClaimAsk = () => {
@@ -599,11 +621,16 @@ const ClaimApprovalHost = () => {
     try {
       await apiFetch(`/api/claim-requests/${encodeURIComponent(id)}/answer`,
                      { method: 'POST', body: JSON.stringify({ answer: 'yes' }) });
-    } catch (e) { setSelfError({ id, text: claimSentence(apiErrorText(e)) }); }
-    finally { approving.current = false; }
+    } catch (e) {
+      setSelfError({ id, text: claimSentence(apiErrorText(e)) });
+      // Not read again then: without the key that read says "not found".
+      if (e && e.detail && e.detail.code === 'claim_code_needed') { ClaimAsk.hold(id); return; }
+    } finally { approving.current = false; }
     ClaimAsk.nudge(id);
   };
+  const noKey = !!(keyAsk && keyAsk.noKey);
   const waitDetail = () => (selfError && selfError.id === keyAsk.id ? selfError.text
+    : noKey ? 'This browser no longer holds the key it asked with: wait for this to run out, then press ask again.'
     : isAdmin ? 'You’re signed in as admin here, so no code is needed. Another admin can type this code instead.'
     : theirs ? `One of ${keyWho}’s devices or an admin says yes and types this code.`
     : 'An admin says yes and types this code, under Settings → Household → Phones & browsers.');
@@ -681,8 +708,9 @@ const ClaimApprovalHost = () => {
         <ToastNotice key="claim-key-waiting" text={waitText()} detail={waitDetail()}
                      // Only an admin can put it away: their approvals show the
                      // code. Anyone else would lose it.
-                     onDismiss={isAdmin ? () => setHiddenAsk(keyAsk.id) : null}
-                     actions={[
+                     onDismiss={isAdmin || noKey ? () => setHiddenAsk(keyAsk.id) : null}
+                     // Without the key neither button could work.
+                     actions={noKey ? [] : [
                        ...(isAdmin ? [{ label: 'yes, this is me', onClick: approveSelf }] : []),
                        { label: 'cancel', onClick: () => ClaimAsk.cancel() },
                      ]}/>

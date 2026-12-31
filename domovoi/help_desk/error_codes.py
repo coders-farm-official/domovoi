@@ -143,10 +143,11 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "people",
     ),
     "claim_code_needed": _e(
-        "Type the code for this one",
-        "You pressed \"yes, this is me\", but this browser no longer holds the key it asked with "
-        "(its cookies were cleared, say), so the house can't tell it is the same browser. Type the "
-        "4-digit code under Settings → Household → Phones & browsers, or ask again after 5 minutes.",
+        "That press couldn't be used",
+        "You pressed \"yes, this is me\", but the house couldn't tell this is the browser that "
+        "asked, and no code was counted against you. If the browser no longer holds the key it "
+        "asked with (its cookies were cleared, say), wait 5 minutes and press ask again. Otherwise "
+        "type the 4-digit code under Settings → Household → Phones & browsers.",
         "people",
     ),
     "claim_code_mismatch": _e(

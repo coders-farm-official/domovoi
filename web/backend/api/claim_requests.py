@@ -1360,7 +1360,7 @@ async def _wrong_code(request: Request, request_id: str, w: _WrongCode) -> JSONR
                                     '"claim_needs_admin"}'},
                409: {"description": '{"detail", "code": "claim_request_closed"}: answered, cancelled, run out, '
                                     'or closed after 5 wrong codes; "claim_code_needed": an admin '
-                                    'yes with no code from a browser that no longer holds its ask\'s key'}},
+                                    'yes with no code from a browser that asked but can\'t be proven to be it'}},
 )
 async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
     """The route: :func:`_answer`, and a wrong typed code counted."""
@@ -1472,18 +1472,25 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         # nothing: the code is on the screen they are pressing yes on (owner
         # decision 2026-12-31). Everyone else types it.
         own_browser = bool(yes and admin and _from_asking_browser(r, request))
-        # That browser's one press without the ask's key (its cookie was
-        # cleared or replaced): no code was typed, so none was guessed.
-        # Said, and not counted against the request.
-        if (yes and admin and not own_browser and kind == "device_key" and body.code is None
-                and devices_api.valid_device_id(request.headers.get("X-Domovoi-Device-Id")) == asker):
-            if r[4] != "pending":
-                raise _closed()
-            raise ClaimRefused(409, {
-                "detail": ("this browser no longer holds the key it asked with: type the 4-digit code under "
-                           "Settings → Household → Phones & browsers, or ask again in 5 minutes"),
-                "code": "claim_code_needed",
-            })
+        # An admin's press with no code from what is, or holds the key of, the
+        # asking browser, without being proven to be it (its cookie was cleared
+        # or replaced, or its device id changed): no code was typed, so none
+        # was guessed. Said, and not counted against the request.
+        if yes and admin and not own_browser and kind == "device_key" and body.code is None:
+            holds_key = chat_access.key_matches(r[9], devices_api._cookie_device_key(request))
+            if holds_key or devices_api.valid_device_id(request.headers.get("X-Domovoi-Device-Id")) == asker:
+                if r[4] != "pending":
+                    raise _closed()
+                raise ClaimRefused(409, {
+                    "detail": (
+                        "the house can't tell this is the browser that asked: type the 4-digit code under "
+                        "Settings → Household → Phones & browsers"
+                        if holds_key else
+                        "this browser no longer holds the key it asked with, so a yes can't bring it back: "
+                        "wait 5 minutes, then press ask again"
+                    ),
+                    "code": "claim_code_needed",
+                })
         if yes and kind == "device_key" and not own_browser and not hmac.compare_digest(
             (body.code or "").strip().encode(), str(r[8]).encode(),
         ):
@@ -1598,7 +1605,9 @@ async def admin_list(request: Request) -> dict[str, Any]:
     return {
         "requests": [
             {**_approver_view(r), "person_name": r[16],
-             "this_browser": _asker_proven(r, r[3], me, request)}
+             # A key ask: only what would be let say yes without the code.
+             "this_browser": (_from_asking_browser(r, request) if r[1] == "device_key"
+                              else _asker_proven(r, r[3], me, request))}
             for r in rows
         ],
         "total": total,
