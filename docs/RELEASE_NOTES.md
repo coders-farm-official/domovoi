@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **No "Upgrade all satellites" button during an upgrade.** <!-- manual: updates -->
+  While one is running or about to start after an update, About no longer offers to
+  upgrade them a second time, or shows the last run's results as this one's.
+
 * **A mistyped approval code just says so.** <!-- manual: chat -->
   It no longer opens the admin password window, and the wrong code is not
   sent a second time.
