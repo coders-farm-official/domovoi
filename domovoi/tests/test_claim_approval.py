@@ -1851,9 +1851,9 @@ async def test_only_a_signed_in_admin_on_the_asking_browser_needs_no_code(_db, c
         url = f"/api/claim-requests/{ask['id']}/answer"
         before = (await _sql(key_sql)).scalar()
 
-        async def refused(client, headers, **body):
+        async def refused(client, headers, status=403, **body):
             r = await client.post(url, json={"answer": "yes", **body}, headers=headers)
-            assert r.status_code == 403, r.text
+            assert r.status_code == status, r.text
             assert (await _sql(key_sql)).scalar() == before
 
         # The asking browser without an admin sign-in: not at all, code or not.
@@ -1862,16 +1862,19 @@ async def test_only_a_signed_in_admin_on_the_asking_browser_needs_no_code(_db, c
         async with web_client(headers={**RW, **bearer(admin)}) as adm:
             # Another browser's admin still types the code, whatever it says
             # about itself.
-            await refused(adm, mine)
-            await refused(adm, mine, same_browser=True, this_browser=True)
+            # (Naming the asker without its key: said, and not counted.)
+            await refused(adm, mine, status=409)
+            await refused(adm, mine, status=409, same_browser=True, this_browser=True)
+            await refused(adm, bearer(admin))
         async with _dev(token, "phone-one") as other:
             # The same id with the OLD key: not the asking browser.
-            await refused(other, {**boss, KEY_HEADER: old})
+            await refused(other, {**boss, KEY_HEADER: old}, status=409)
         # The ask's key sent as a header is not the browser's cookie.
         async with _dev(token, "phone-one") as script:
-            await refused(script, {**boss, KEY_HEADER: ask["device_key"]})
-        # Four of those counted as wrong tries (the fifth would close it):
-        # start a fresh ask.
+            await refused(script, {**boss, KEY_HEADER: ask["device_key"]}, status=409)
+        wrong = "SELECT wrong_codes FROM claim_requests WHERE id = :i"
+        assert (await _sql(wrong, i=ask["id"])).scalar() == 1
+        # Only the yes that didn't name the asker counted. A fresh ask:
         _drop_key(one)
         await _sql("UPDATE claim_requests SET status = 'cancelled' WHERE status = 'pending'")
         ask = (await _ask(one, "phone-one", kind="device_key")).json()

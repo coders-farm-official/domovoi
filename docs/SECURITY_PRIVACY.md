@@ -3246,8 +3246,8 @@ counts as in use, not idle. An answer never counts the pre-setup window as
 an admin. **The exception** (owner decision 2026-12-31): a browser asking for
 its own key while signed in as admin is approved with one press, no code.
 The server decides it from the request alone: a live admin Bearer (not the
-cookie), the ask's new key in the device-key cookie (which only the browser
-that asked was given), the dashboard's own header naming the asker's id,
+cookie), the ask's new key in the device-key cookie (the key is given to
+the asker alone), the dashboard's header naming the asker's id,
 and an ask still waiting. An admin anywhere else types the code. **What
 this still allows:** an approver who types the code of an ask that isn't
 theirs, which needs that device's screen in front of them; and whoever uses

@@ -1372,8 +1372,9 @@ def _from_asking_browser(r: Any, request: Request) -> bool:
     """Whether this request comes from the very browser that made the waiting
     ``device_key`` ask ``r``: it presents, as its cookie, the new key that ask
     was handed, and the dashboard names itself by the asker's id (the header
-    it puts on its own calls, which no other page can add). Both are read
-    from the request; nothing the body says counts."""
+    it puts on its own calls). Both are read from the request; nothing the
+    body says counts. What protects the route from other pages is the admin
+    Bearer the caller must also hold, not this header."""
     return (
         r[1] == "device_key"
         and devices_api.valid_device_id(request.headers.get("X-Domovoi-Device-Id")) == r[3]
@@ -1469,6 +1470,17 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         # nothing: the code is on the screen they are pressing yes on (owner
         # decision 2026-12-31). Everyone else types it.
         own_browser = bool(yes and admin and _from_asking_browser(r, request))
+        # That browser's one press without the ask's key (its cookie was
+        # cleared or replaced): no code was typed, so none was guessed.
+        # Said, and not counted against the request.
+        if (yes and admin and not own_browser and kind == "device_key" and body.code is None
+                and devices_api.valid_device_id(request.headers.get("X-Domovoi-Device-Id")) == asker):
+            if r[4] != "pending":
+                raise _closed()
+            raise ClaimRefused(409, {
+                "detail": "this browser no longer holds the key it asked with: press cancel, then ask again",
+                "code": "claim_code_needed",
+            })
         if yes and kind == "device_key" and not own_browser and not hmac.compare_digest(
             (body.code or "").strip().encode(), str(r[8]).encode(),
         ):
