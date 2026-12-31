@@ -9,6 +9,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Container logs no longer grow without limit.** <!-- manual: none (housekeeping; nothing to do or see) -->
+  The containers Domovoi keeps running now keep at most three log files of
+  10 MB each, and Docker on the house gives other containers, plugins'
+  included, the same by default from its next restart (a plugin's existing
+  container keeps its old log until it is made again). The first update with
+  this makes the database, the search helper and a running chat helper again,
+  and the rooms' music players once they are quiet; nothing you saved is lost.
+  See docs/LINUX_HOST.md, "Container logs".
 * **"This browser lost its key" now says what to do.** <!-- manual: chat, health -->
   The notice says an admin has 5 minutes to say yes and type your 4-digit
   code, shows the code and the time left, also after a reload, and gives a

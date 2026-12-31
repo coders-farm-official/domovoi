@@ -207,7 +207,7 @@ class _TorDocker:
             if "RestartPolicy" in args[2]:
                 return 0, "no\n", ""
             if "fh-tor-layout" in args[2]:
-                return 0, "2\n", ""
+                return 0, "3\n", ""
             return 0, self.image + "\n", ""
         return 0, "", ""
 
