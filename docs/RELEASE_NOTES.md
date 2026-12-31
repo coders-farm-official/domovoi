@@ -9,6 +9,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Android: removing a song from the player's queue no longer closes the app.** <!-- manual: none (a crash fix; removing works as before) -->
+  It happened with the full player open and the phone itself playing.
+
 * **A mistyped admin password just says so.** <!-- manual: none (error wording; nothing new to do) -->
   Opening a support session or downloading the house identity backup with
   the wrong password no longer opens the admin sign-in window, and the
