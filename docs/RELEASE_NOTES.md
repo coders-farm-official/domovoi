@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A mistyped admin password just says so.** <!-- manual: none (error wording; nothing new to do) -->
+  Opening a support session or downloading the house identity backup with
+  the wrong password no longer opens the admin sign-in window, and the
+  password is not sent a second time, so one typo counts once toward the
+  wait after wrong passwords.
+
+* **A yes or no that didn't get through says so.** <!-- manual: none (error wording; nothing new to do) -->
+  The pop-up asking about a phone or browser (a lost key too) stays on
+  screen and says the house didn't answer or had a problem.
+
 * **No "Upgrade all satellites" button during an upgrade.** <!-- manual: updates -->
   While one is running or about to start after an update, About no longer offers to
   upgrade them a second time, or shows the last run's results as this one's.
