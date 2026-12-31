@@ -1759,3 +1759,68 @@ async def test_a_phone_without_its_key_is_told_to_update_the_app(_db, clean, rec
         # An admin is never refused this way.
         r = await adm.put("/api/devices/pixel-old/person", json={"person_id": sam})
         assert r.status_code == 200, r.text
+
+
+# ─── A browser that lost its key (2026-12-30) ────────────────────────────
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_waiting_key_ask_is_known_as_the_callers_own_and_a_no_only_takes_it_back(_db, clean, rec) -> None:
+    """The registration and the admin's list say which ask is the caller's
+    own (by the key it was handed, never by the id alone); its asker's "no"
+    cancels it and blocks nothing."""
+    sam = (await _people("Sam"))["Sam"]
+    admin, token = await _house()
+    one, two = await _linked_pair(token, sam)
+    try:
+        _drop_key(one)
+        r = await _ask(one, "phone-one", kind="device_key")
+        assert r.status_code == 201, r.text
+        rid = r.json()["id"]
+        assert 0 < r.json()["expires_in"] <= cr.REQUEST_TTL_SEC
+        req = (await _reg(one, "phone-one"))["device_key_pending"]["request"]
+        assert req["id"] == rid and req["status"] == "pending" and 0 < req["expires_in"] <= cr.REQUEST_TTL_SEC
+        async with web_client(headers={**RW, **bearer(admin)}) as adm:
+            [card] = (await adm.get("/api/admin/claim-requests")).json()["requests"]
+            assert card["this_browser"] is False
+        [card] = (await one.get("/api/admin/claim-requests", headers=bearer(admin))).json()["requests"]
+        assert card["this_browser"] is True and card["match_code"] is None
+        # The same id without that key is not "this browser", and its "no"
+        # is judged as anyone's.
+        async with _dev(token, "phone-one") as stranger:
+            [card] = (await stranger.get("/api/admin/claim-requests", headers=bearer(admin))).json()["requests"]
+            assert card["this_browser"] is False
+            r = await stranger.post(f"/api/claim-requests/{rid}/answer", json={"answer": "no"})
+            assert r.status_code == 403, r.text
+        r = await one.post(f"/api/claim-requests/{rid}/answer", json={"answer": "no"}, headers=bearer(admin))
+        assert r.status_code == 200 and r.json() == {"id": rid, "status": "cancelled"}, r.text
+        assert (await _sql("SELECT COUNT(*) FROM claim_blocks")).scalar() == 0
+        assert {"type": "claim_request_answered", "request_id": rid, "device_id": "phone-one"} in rec.events
+        assert (await _ask(one, "phone-one", kind="device_key")).status_code == 201
+    finally:
+        await _close(one, two)
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_good_key_cookie_is_renewed_and_a_lost_one_is_logged_without_it(_db, clean, caplog) -> None:
+    caplog.set_level("INFO", logger="web.backend.api.devices")
+    _, token = await _house()
+    async with _dev(token, "browser-renew") as c:
+        await _reg(c, "browser-renew", platform="browser")
+        key = key_cookie(c)
+        r = await c.post("/api/devices/register", json={"device_id": "browser-renew", "want_device_key": True})
+        assert r.json()["device_key"] is None and r.json()["device_key_ok"] is True
+        [again] = [h for h in r.headers.get_list("set-cookie") if h.startswith(chat_access.DEVICE_KEY_COOKIE)]
+        assert key in again and "max-age=34560000" in again.lower() and "httponly" in again.lower()
+        # A key sent in a header (an app) sets no cookie.
+        _drop_key(c)
+        r = await c.post("/api/devices/register", json={"device_id": "browser-renew", "want_device_key": True},
+                         headers={KEY_HEADER: key})
+        assert not [h for h in r.headers.get_list("set-cookie") if h.startswith(chat_access.DEVICE_KEY_COOKIE)]
+        _drop_key(c)
+        assert (await _reg(c, "browser-renew", platform="browser"))["device_key_ok"] is False
+    assert "device browser-renew: its key was not presented: it sent no key cookie" in caplog.text
+    assert key not in caplog.text
+

@@ -1085,6 +1085,19 @@ by voice (a chat you start with the mic stays on that device).
   (an admin's, say), it counts as your first one. Unlink it under
   [Settings → Household → Phones & browsers](#settings/phones-and-browsers).
 
+**"This browser lost its key."** A browser keeps a key that shows it its
+private chats. If the key is gone (its cookies were cleared, say), the
+page says so, and the chats stay hidden until an admin says yes:
+
+1. Press **ask** on the notice. It then shows a 4-digit code.
+2. Within 5 minutes an admin says yes and types that code, under
+   [Settings → Household → Phones & browsers](#settings/phones-and-browsers),
+   where waiting requests are at the top. If that browser is already signed
+   in as admin, press **approve** on the notice to go straight there.
+
+If **ask** is refused, the notice says why and stays. A warning that
+someone else asked for this browser's key is never about your own **ask**.
+
 **How to**
 
 - [Chat](#chat) → **new chat**, then type. A chat is named by its first
@@ -3235,7 +3248,9 @@ says why and offers **Try again**.
 
 [Settings → System → Health](#settings/health) shows every check on your
 Domovoi, green or not. Home's "needs attention" rows are the problems
-among them, and each opens its part of Health.
+among them, and each opens its part of Health. If the page stops getting
+answers from your Domovoi, it says since when, and what it showed before
+turns grey.
 
 **Is my house OK?** Home's card and the top of Health say it in one
 sentence: "Everything looks fine", or "Two things need attention: …". It

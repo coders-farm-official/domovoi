@@ -1,0 +1,233 @@
+"""The "This browser lost its key" notice (web/static/claim_approval.jsx),
+and Health's old answers (web/static/health.jsx).
+
+* the warning that someone asked for this browser's key never shows for the
+  browser's own ask, though the house tells every page before the asker has
+  its answer (this tab's ask, or another tab's);
+* a refused "ask" says why and the notice stays;
+* the waiting notice says what happens next, the code and the time left, has
+  the admin's way to the approval, and comes back after a reload;
+* a browser without its key is offered no "no" that couldn't work;
+* Health says an answer is old, and since when.
+
+Driven through domovoi/tests/jsx_interact_harness.js. No DB, never
+``requires_db``; needs ``node``.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from domovoi.tests.test_web_settings_health import (
+    API_GREEN,
+    COMPONENTS,
+    CONTAINERS,
+    GREEN,
+    HEALTH,
+    HEALTH_OK,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+HARNESS = Path(__file__).with_name("jsx_interact_harness.js")
+CLAIM = "web/static/claim_approval.jsx"
+
+_SETUP = r"""
+var __ev = null, __sent = [], __mine = [], __store = {}, __release = null;
+var __askErr = null, __hold = false;
+var __admin = false, __kp = { reason: 'lost', person_id: null, person_name: null, via: ['admin'], request: null };
+useStateEvents = (types, fn) => { if (types.includes('device_key_replace_requested')) __ev = fn; };
+var __realTimeout = setTimeout;
+// Only the short wait for an ask on its way runs; polls never do.
+setTimeout = (fn, ms) => (ms === 250 ? __realTimeout(fn, 2) : 0);
+clearTimeout = () => {};
+localStorage = { getItem: (k) => (k in __store ? __store[k] : null), setItem: (k, v) => { __store[k] = String(v); },
+                 removeItem: (k) => { delete __store[k]; }, key: () => null, length: 0 };
+Auth = { status: {}, subscribe: () => () => {}, isLoggedIn: () => __admin, headers: () => ({}) };
+DeviceIdentity = { id: () => 'dev-1', owner: () => null, keyPending: () => __kp, subscribeKeyPending: () => () => {},
+                   subscribeOwner: () => () => {}, canRegister: () => false, refresh: () => Promise.resolve(null),
+                   register: () => Promise.resolve(null) };
+apiGet = (p) => {
+  if (p.startsWith('/api/devices/') && p.includes('/claim-requests/')) {
+    return __mine.includes(p.split('/').pop()) ? Promise.resolve({ status: 'pending' })
+      : Promise.reject(Object.assign(new Error('not found'), { status: 404 }));
+  }
+  return Promise.resolve(null);
+};
+var apiFetch = (p, o) => {
+  __sent.push([o.method, p, o.body || null]);
+  if (__askErr) {
+    return Promise.reject(Object.assign(new Error(__askErr), { status: 429, detail: { code: 'too_many_requests' } }));
+  }
+  const answer = { id: 'cr_mine', status: 'pending', match_code: '1234', expires_in: 300 };
+  if (!__hold) { __mine.push('cr_mine'); return Promise.resolve(answer); }
+  return new Promise((done) => { __release = () => { __mine.push('cr_mine'); done(answer); }; });
+};
+var ToastNotice = ({ text, detail, actions = [], onDismiss }) => React.createElement('div', { 'data-notice': text },
+  React.createElement('p', null, detail || ''),
+  ...actions.map((a) => React.createElement('button', { key: a.label, onClick: a.onClick }, a.label)),
+  onDismiss ? React.createElement('button', { onClick: onDismiss }, 'put away') : null);
+"""
+
+_HEAD = r"""
+  const g = (n) => h.global(n);
+  const set = (code) => g('__setter')(code);
+  const notices = () => h.findAll((e) => e.props && e.props['data-notice']).map((e) => e.props['data-notice']);
+  const details = () => h.findAll((e) => e.type === 'p').map((e) => e.text);
+  const buttons = () => h.findAll((e) => e.type === 'button').map((e) => e.text);
+  const later = async (ms = 30) => { await new Promise((r) => setTimeout(r, ms)); await h.settle(); h.rerender(); };
+  const ev = (rid) => g('__ev')({ type: 'device_key_replace_requested', device_id: 'dev-1', request_id: rid });
+  h.render(); await later();
+"""
+
+
+def _sc(script: str, setup: str = "") -> dict:
+    return {"files": [CLAIM], "component": "ClaimApprovalHost",
+            "setup": _SETUP + "\nvar __setter = (c) => eval(c);\n" + setup, "script": _HEAD + script}
+
+
+def _panel_setup() -> str:
+    return ("var __down = false, __h = " + json.dumps(HEALTH_OK) + ";\n"
+            "var __uo = useApiObject;\n"
+            "useApiObject = (p, o) => (p === '/api/health'\n"
+            "  ? { data: __h, loading: false, error: __down ? new Error('gone') : null,\n"
+            "      refresh: () => Promise.resolve() } : __uo(p, o));\n"
+            "var __setter = (c) => eval(c);\n")
+
+
+SCENARIOS = {
+    # This tab's own ask: the event comes before the answer does.
+    "own_ask": _sc(r"""
+      set('__hold = true');
+      const asked = h.find({ type: 'button', text: 'ask' }).props.onClick();
+      const heard = ev('cr_mine');
+      await later();
+      const during = notices();
+      g('__release')();
+      await asked; await heard; await later();
+      const after = notices();
+      await ev('cr_other'); await later();
+      return { during, after, foreign: notices(), buttons: buttons() };
+    """),
+    # Another tab of this browser is asking: its mark says so.
+    "other_tab": _sc(r"""
+      set("__store['domovoi-key-asking'] = String(Date.now())");
+      const heard = ev('cr_tab');
+      await later();
+      set("__mine.push('cr_tab'); delete __store['domovoi-key-asking']");
+      await heard; await later();
+      return { notices: notices() };
+    """),
+    "refused": _sc(r"""
+      set("__askErr = 'too many asks from this phone or browser: wait 10 minutes and try again, or ask an admin'");
+      await h.click({ type: 'button', text: 'ask' });
+      return { notices: notices(), details: details(), buttons: buttons() };
+    """),
+    "waiting": _sc(r"""
+      await h.click({ type: 'button', text: 'ask' });
+      return { notices: notices(), details: details(), buttons: buttons() };
+    """),
+    "reload_admin": _sc(r"""
+      const before = { notices: notices(), details: details(), buttons: buttons() };
+      await h.click({ type: 'button', text: 'approve' });
+      return { before, hash: g('window').location.hash, after: notices(), sent: g('__sent').length };
+    """, setup="__admin = true; __kp = { reason: 'lost', via: ['admin'], request: "
+               "{ id: 'cr_back', status: 'pending', match_code: '9876', expires_in: 200 } };"),
+    "lost_and_asked_about": _sc(r"""
+      await ev('cr_other'); await later();
+      return { notices: notices(), buttons: buttons() };
+    """),
+    "health_old": {
+        "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
+        "api": API_GREEN, "setup": _panel_setup(),
+        "script": r"""
+          const cls = (e) => String((e && e.props && e.props.className) || '').split(' ');
+          const rows = () => Object.fromEntries(h.findAll((e) => cls(e).includes('health-row'))
+            .map((e) => [e.props['data-check'], e.props['data-tone']]));
+          h.render(); await h.settle(); h.rerender();
+          const fresh = rows();
+          h.global('__setter')('__down = true');
+          h.rerender();
+          return { fresh, old: rows(), text: h.text().join(' ') };
+        """,
+    },
+    "old_checks": {
+        "files": [COMPONENTS, HEALTH], "component": "(() => null)",
+        "setup": "window.__CASE = " + json.dumps({**GREEN, "oldSince": 1_700_000_000_000}) + ";",
+        "script": r"""
+          h.render();
+          const w = h.global('window');
+          return w.healthChecks(w.__CASE).filter((c) => c.part === 'server').map((c) => [c.key, c.tone, c.text]);
+        """,
+    },
+}
+
+
+@pytest.fixture(scope="module")
+def ran(tmp_path_factory) -> dict:
+    node = shutil.which("node")
+    assert node, "node is needed for the dashboard tests"
+    spec = tmp_path_factory.mktemp("lost-key") / "scenarios.json"
+    spec.write_text(json.dumps(SCENARIOS), encoding="utf-8")
+    proc = subprocess.run([node, str(HARNESS), str(REPO_ROOT), f"@{spec}"], capture_output=True, text=True,
+                          encoding="utf-8", timeout=300)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    out = json.loads(proc.stdout)
+    for name, got in out.items():
+        assert not (isinstance(got, dict) and "__harness_error" in got), (name, got["__harness_error"])
+    return out
+
+
+_WARNING = "Someone else asked for a new key for this browser."
+_LOST = "This browser lost its key, so its private chats are hidden here."
+
+
+def test_the_browsers_own_ask_never_warns(ran) -> None:
+    got = ran["own_ask"]
+    assert _WARNING not in got["during"] and _WARNING not in got["after"]
+    assert _WARNING in got["foreign"]                  # someone else's still does
+    assert _WARNING not in ran["other_tab"]["notices"]
+
+
+def test_a_refused_ask_says_why_and_stays(ran) -> None:
+    got = ran["refused"]
+    assert _LOST in got["notices"] and "ask" in got["buttons"]
+    assert any(d.startswith("Too many asks from this phone or browser: wait 10 minutes") for d in got["details"])
+
+
+def test_the_waiting_notice_says_what_happens_next(ran) -> None:
+    got = ran["waiting"]
+    assert "Waiting for a yes · code 1234 · about 5 min left" in got["notices"]
+    assert any("An admin says yes and types this code" in d for d in got["details"])
+    assert "approve" not in got["buttons"] and "cancel" in got["buttons"]
+
+
+def test_it_comes_back_after_a_reload_with_the_admins_way_to_approve(ran) -> None:
+    got = ran["reload_admin"]
+    assert "Waiting for a yes · code 9876 · about 4 min left" in got["before"]["notices"]
+    assert _LOST not in got["before"]["notices"]
+    assert "approve" in got["before"]["buttons"]
+    assert got["hash"] == "#settings/phones-and-browsers/approvals"
+    # Out of the way of the approval, and nothing was sent by itself.
+    assert not any(n.startswith("Waiting") for n in got["after"]) and got["sent"] == 0
+
+
+def test_no_refusal_that_couldnt_work(ran) -> None:
+    got = ran["lost_and_asked_about"]
+    assert _WARNING in got["notices"]
+    assert "no, keep mine" not in got["buttons"] and "say no" not in got["buttons"]
+    assert "dismiss" in got["buttons"]
+
+
+def test_health_says_an_answer_is_old(ran) -> None:
+    got = ran["health_old"]
+    assert got["fresh"]["core"] == "ok" and "old-answer" not in got["fresh"]
+    assert got["old"]["old-answer"] == "warn" and got["old"]["core"] == "idle"
+    assert "no fresh answer since" in got["text"]
+    rows = {k: (tone, text) for k, tone, text in ran["old_checks"]}
+    assert rows["db"][0] == "idle" and rows["db"][1].startswith("old answer from ")
+    assert rows["old-answer"][0] == "warn"

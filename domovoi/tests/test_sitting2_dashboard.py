@@ -60,7 +60,7 @@ def test_an_offline_room_shows_no_running_song():
 def test_health_reads_the_server_rows_on_its_own():
     src = _src("health.jsx")
     assert "const HEALTH_SERVER_POLL_MS = 10 * 1000;" in src
-    assert "setInterval(() => { if (!hidden()) health.refresh(); }, HEALTH_SERVER_POLL_MS)" in src
+    assert "setInterval(() => { if (!hidden()) { health.refresh(); force(); } }, HEALTH_SERVER_POLL_MS)" in src
     assert "addEventListener('visibilitychange', onShow)" in src
 
 

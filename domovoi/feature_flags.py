@@ -51,6 +51,10 @@ _WEB = "web/backend/api/"
 _FH = "domovoi/friend_houses/"
 
 FLAGS: tuple[Flag, ...] = (
+    Flag("claim_this_browser",
+         "GET /api/admin/claim-requests rows carry `this_browser`, an asker's reads carry `expires_in` (seconds "
+         "left), and a \"no\" from the asker of a device_key ask cancels it without blocking.",
+         code=((_WEB + "claim_requests.py", '"this_browser"'),)),
     Flag("house_check_speech",
          "GET /api/house-check carries the speech watchdog's timeouts; the open "
          "health answer no longer does.",

@@ -2119,7 +2119,12 @@ const DeviceIdentity = (() => {
   const rememberKeyPending = (row) => {
     if (!row || !('device_key_ok' in row)) return;
     const next = row.device_key_pending || null;
-    const changed = JSON.stringify(next) !== JSON.stringify(lastKeyPending);
+    // An ask still waiting: when it runs out, by this browser's own clock.
+    const req = next && next.request;
+    if (req && typeof req.expires_in === 'number') req.deadline = Date.now() + req.expires_in * 1000;
+    // The time left alone is no news (a dismissed notice stays dismissed).
+    const news = (v) => JSON.stringify(v, (k, x) => (k === 'expires_in' || k === 'deadline' ? undefined : x));
+    const changed = news(next) !== news(lastKeyPending);
     lastKeyPending = next;
     if (changed) keyPendingListeners.forEach((fn) => { try { fn(next); } catch {} });
   };

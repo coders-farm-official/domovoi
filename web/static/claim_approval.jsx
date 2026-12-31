@@ -9,7 +9,9 @@
  *    claimed_elsewhere refusal, the waiting line with cancel, the outcome.
  *  - ClaimApprovalHost (mounted once, in the shell): the approval cards on
  *    any page, for a browser that is that person's or an admin; the "ask
- *    to confirm this browser" notice when its device key needs a yes; and
+ *    to confirm this browser" notice when its device key needs a yes, what
+ *    happens next and the code while it waits (taken up again after a
+ *    reload); the warning that someone ELSE asked for this browser's key; and
  *    the blocking reload when another tab of this browser stops being
  *    someone's.
  *  - WhoIsUsingCard (Home): "Who's using this browser?" on a paired
@@ -44,10 +46,40 @@ const claimDate = (iso) => {
 const claimDeviceId = () => { try { return DeviceIdentity.id(); } catch { return null; } };
 const claimIsAdmin = () => { try { return !!(Auth.isLoggedIn && Auth.isLoggedIn()); } catch { return false; } };
 
+/* Where an admin says yes (Settings → Phones & browsers, the approvals). */
+const CLAIM_APPROVALS_HASH = '#settings/phones-and-browsers/approvals';
+const claimGoApprovals = () => {
+  try {
+    if (window.location.hash !== CLAIM_APPROVALS_HASH) { window.location.hash = CLAIM_APPROVALS_HASH; return; }
+    // Already there: no hash change to scroll on.
+    const el = document.querySelector('[data-settings-mark="approvals"]');
+    if (el) el.scrollIntoView({ block: 'start' });
+  } catch { /* no page here */ }
+};
+
+/* When an ask runs out, by this browser's clock: from the seconds the house
+ * says are left, so a wrong clock here doesn't matter. */
+const claimDeadline = (r) => {
+  if (r && typeof r.deadline === 'number') return r.deadline;
+  if (r && typeof r.expires_in === 'number') return Date.now() + r.expires_in * 1000;
+  return Date.parse((r && r.expires_at) || '') || null;
+};
+const claimTimeLeft = (deadline, now) => {
+  if (!deadline) return '';
+  const left = deadline - now;
+  return left > 60000 ? `about ${Math.ceil(left / 60000)} min left` : 'under a minute left';
+};
+const claimSentence = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+/* How long a key ask of this browser counts as still on its way (another
+ * tab reads this; the tab that asks clears it when the answer comes). */
+const CLAIM_ASKING_FRESH_MS = 20 * 1000;
+const CLAIM_ASKING_KEY = 'domovoi-key-asking';
+
 /* ---- this browser's own request --------------------------------------- */
 
 const ClaimAsk = (() => {
-  let state = null;   // { id, kind, personId, personName, name, status, matchCode }
+  let state = null;   // { id, kind, personId, personName, name, status, matchCode, deadline }
+  let asking = 0;     // key asks of this tab whose answer hasn't come yet
   const listeners = new Set();
   let timer = null;
   const set = (next) => { state = next; listeners.forEach((fn) => { try { fn(state); } catch {} }); };
@@ -79,15 +111,52 @@ const ClaimAsk = (() => {
     catch (e) { if (e && e.status === 404) { set({ ...state, status: 'expired' }); stop(); return; } }
     schedule();
   };
+  const markAsking = (on) => {
+    asking = Math.max(0, asking + (on ? 1 : -1));
+    try {
+      if (on) localStorage.setItem(_claimHouseKey(CLAIM_ASKING_KEY), String(Date.now()));
+      else localStorage.removeItem(_claimHouseKey(CLAIM_ASKING_KEY));
+    } catch { /* no storage here: this tab still knows */ }
+  };
+  const onItsWay = () => {
+    if (asking > 0) return true;
+    try {
+      return Date.now() - Number(localStorage.getItem(_claimHouseKey(CLAIM_ASKING_KEY)) || 0) < CLAIM_ASKING_FRESH_MS;
+    } catch { return false; }
+  };
+  /* Whether request `rid` is this browser's OWN. The house tells every page
+   * of a key ask before the asker has its answer, so: wait for an ask of
+   * ours that is on its way, then ask the house, which answers only the
+   * browser holding that ask's key. */
+  const isOwn = async (rid) => {
+    for (let i = 0; i < 80 && onItsWay(); i += 1) await new Promise((r) => setTimeout(r, 250));
+    if (state && state.id === rid) return true;
+    try { await apiGet(path(rid), { quiet: true }); return true; } catch { return false; }
+  };
   const ask = async ({ kind = 'claim', personId = null, personName = '', name = null }) => {
     const body = kind === 'claim' ? { person_id: personId }
       : kind === 'new_person' ? { kind, name } : { kind };
-    const r = await apiFetch(path(), { method: 'POST', body: JSON.stringify(body), noPrompt: true });
-    set({ id: r.id, kind, personId: r.person_id, personName: personName || '', name: r.proposed_name || name,
-          status: 'pending', matchCode: r.match_code, startedAt: Date.parse(r.created_at || '') || Date.now() });
-    if (r.status === 'pending') schedule();
-    else apply(r);
-    return r;
+    if (kind === 'device_key') markAsking(true);
+    try {
+      const r = await apiFetch(path(), { method: 'POST', body: JSON.stringify(body), noPrompt: true });
+      set({ id: r.id, kind, personId: r.person_id, personName: personName || '', name: r.proposed_name || name,
+            status: 'pending', matchCode: r.match_code, startedAt: Date.parse(r.created_at || '') || Date.now(),
+            deadline: claimDeadline(r) });
+      if (r.status === 'pending') schedule();
+      else apply(r);
+      return r;
+    } finally {
+      if (kind === 'device_key') markAsking(false);
+    }
+  };
+  // A key ask still waiting from before a reload (or made in another tab):
+  // the registration names it to the browser that holds its key.
+  const restore = (req, personName) => {
+    if (!req || req.status !== 'pending') return;
+    if (state && (state.status === 'pending' || state.id === req.id)) return;
+    set({ id: req.id, kind: 'device_key', personId: null, personName: personName || '', name: null,
+          status: 'pending', matchCode: req.match_code, startedAt: Date.now(), deadline: claimDeadline(req) });
+    schedule();
   };
   // This browser's own open ask from before a reload (a "Someone new" ask
   // waits days): taken up again, and read at once (a yes meanwhile is
@@ -108,13 +177,15 @@ const ClaimAsk = (() => {
     set(null);
     if (s && s.status === 'pending') {
       try { await apiFetch(path(s.id), { method: 'DELETE', noPrompt: true }); } catch { /* ran out anyway */ }
+      // So the registration stops naming the cancelled ask as waiting.
+      if (s.kind === 'device_key') { try { DeviceIdentity.refresh(); } catch {} }
     }
   };
   const clear = () => { stop(); set(null); };
   // A realtime "claim_request_answered" for this device: read it now.
   const nudge = (requestId) => { if (state && state.id === requestId) poll(); };
   return { get: () => state, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
-           ask, cancel, clear, nudge, resume };
+           ask, cancel, clear, nudge, resume, restore, isOwn };
 })();
 
 const useClaimAsk = () => {
@@ -308,6 +379,9 @@ const ClaimApprovalHost = () => {
   const [busy, setBusy] = React.useState(null);
   const [keyPending, setKeyPending] = React.useState(() => { try { return DeviceIdentity.keyPending(); } catch { return null; } });
   const [keyDismissed, setKeyDismissed] = React.useState(false);
+  const [keyError, setKeyError] = React.useState('');     // why the last "ask" was refused
+  const [hiddenAsk, setHiddenAsk] = React.useState(null); // the waiting notice put away, by id
+  const [, setTick] = React.useState(0);                  // the time left, counted down
   const ask = useClaimAsk();
 
   const refresh = React.useCallback(async () => {
@@ -362,20 +436,33 @@ const ClaimApprovalHost = () => {
         refresh();
       });
     } catch {}
-    try { offKey = DeviceIdentity.subscribeKeyPending((p) => { setKeyPending(p); setKeyDismissed(false); }); } catch {}
+    try {
+      offKey = DeviceIdentity.subscribeKeyPending((p) => { setKeyPending(p); setKeyDismissed(false); setKeyError(''); });
+    } catch {}
     try { offAuth = Auth.subscribe(() => refresh()); } catch {}
     return () => { if (offOwner) offOwner(); if (offKey) offKey(); if (offAuth) offAuth(); };
   }, [refresh]);
 
+  // Take up a waiting key ask after a reload: the line and the code again.
+  const waitingReq = (keyPending && keyPending.request) || null;
+  React.useEffect(() => {
+    if (waitingReq) ClaimAsk.restore(waitingReq, keyPending.person_name || '');
+  }, [waitingReq && waitingReq.id, waitingReq && waitingReq.status]);
+  const counting = !!(ask && ask.kind === 'device_key' && ask.status === 'pending');
+  React.useEffect(() => {
+    if (!counting) return undefined;
+    const t = setInterval(() => setTick((n) => n + 1), 5000);
+    return () => clearInterval(t);
+  }, [counting]);
+
   useStateEvents(['claim_request', 'claim_request_answered', 'device_owner_changed',
                   'device_key_replace_requested'], async (ev) => {
     if (ev.type === 'device_key_replace_requested') {
-      // Someone asked, under this browser's id, for a new key: not this
-      // tab's own ask (that one holds the request).
-      const own = ClaimAsk.get();
-      if (ev.device_id === claimDeviceId() && !(own && own.id === ev.request_id)) {
-        setReplaceAsks((xs) => (xs.includes(ev.request_id) ? xs : [...xs, ev.request_id]));
-      }
+      // Someone asked, under this browser's id, for a new key. Never this
+      // browser's own ask, whichever tab made it.
+      if (ev.device_id !== claimDeviceId()) return;
+      if (await ClaimAsk.isOwn(ev.request_id)) return;
+      setReplaceAsks((xs) => (xs.includes(ev.request_id) ? xs : [...xs, ev.request_id]));
       return;
     }
     if (ev.type === 'claim_request_answered' && ev.device_id === claimDeviceId()) {
@@ -425,12 +512,23 @@ const ClaimApprovalHost = () => {
   };
   // "Someone asked to replace this browser's key": the key holder may say no.
   const [replaceAsks, setReplaceAsks] = React.useState([]);
+  const [replaceError, setReplaceError] = React.useState('');
+  const dropReplace = (rid) => { setReplaceError(''); setReplaceAsks((xs) => xs.filter((x) => x !== rid)); };
   const refuseReplace = async (rid) => {
+    // Checked again at the press: "no" is never sent about our own ask.
+    if (await ClaimAsk.isOwn(rid)) { dropReplace(rid); return; }
     try {
       await apiFetch(`/api/claim-requests/${encodeURIComponent(rid)}/answer`,
                      { method: 'POST', body: JSON.stringify({ answer: 'no' }), noPrompt: true });
-    } catch { /* answered or ran out */ }
-    setReplaceAsks((xs) => xs.filter((x) => x !== rid));
+    } catch (e) {
+      // Answered or ran out: it goes. Anything else is said, and it stays.
+      const code = e && e.detail && e.detail.code;
+      if (!(code === 'claim_request_closed' || (e && e.status === 404))) {
+        setReplaceError(claimSentence(apiErrorText(e)));
+        return;
+      }
+    }
+    dropReplace(rid);
   };
 
   const byId = new Map();
@@ -458,6 +556,37 @@ const ClaimApprovalHost = () => {
   const kp = keyPending;
   const showKey = kp && !keyDismissed && !(ask && ask.kind === 'device_key');
   const keyWho = kp && kp.person_name;
+  const isAdmin = claimIsAdmin();
+  const lost = !!(kp && kp.reason === 'lost');
+  const theirs = !!(kp && (kp.via || []).includes('approval') && keyWho);
+  const askForKey = async () => {
+    setKeyError('');
+    try { await ClaimAsk.ask({ kind: 'device_key', personName: keyWho || '' }); }
+    catch (e) {
+      setKeyError(claimSentence(apiErrorText(e)));
+      // It has its key after all: the registration says so.
+      if (e && e.detail && e.detail.code === 'claim_not_needed') { try { DeviceIdentity.refresh(); } catch {} }
+    }
+  };
+  const keyNext = isAdmin
+    ? 'You’re signed in as admin: press ask, then approve it and type the 4-digit code. You have 5 minutes.'
+    : `Press ask. ${theirs ? `One of ${keyWho}’s devices or an admin` : 'An admin'} then has 5 minutes to say yes `
+      + 'and type the 4-digit code this browser shows.';
+  const keyAsk = ask && ask.kind === 'device_key' ? ask : null;
+  const keyWaiting = !!keyAsk && keyAsk.status === 'pending';
+  const waitText = () => {
+    const left = claimTimeLeft(keyAsk.deadline, Date.now());
+    return `Waiting for a yes · code ${keyAsk.matchCode || '…'}${left ? ` · ${left}` : ''}`;
+  };
+  const waitDetail = () => (isAdmin ? 'Press approve, then type this code.'
+    : theirs ? `One of ${keyWho}’s devices or an admin says yes and types this code.`
+    : 'An admin says yes and types this code, under Settings → Household → Phones & browsers.');
+  const outcome = !keyAsk ? '' : keyAsk.status === 'approved' ? 'Confirmed: this browser’s private chats are back.'
+    : keyAsk.status === 'denied' ? 'The answer was no.'
+    : keyAsk.status === 'cancelled' ? 'Cancelled.'
+    : keyAsk.status === 'closed'
+      ? `Closed: the code was typed wrong five times. Ask again${isAdmin ? '' : ', or ask an admin'}.`
+      : `No answer in time. Try again${isAdmin ? '' : ', or ask an admin'}.`;
   return (
     <>
       {cards.map((q) => {
@@ -491,40 +620,45 @@ const ClaimApprovalHost = () => {
                        refresh();
                      } }]}/>
       )}
-      {replaceAsks.map((rid) => (
-        <ToastNotice key={`replace-${rid}`} tone="warn"
-                     text="Someone asked to replace this browser’s key."
-                     detail="If that wasn’t you, say no: a yes would sign this browser out of its private chats."
-                     actions={[{ label: 'no, keep mine', onClick: () => refuseReplace(rid) },
-                               { label: 'dismiss', onClick: () => setReplaceAsks((xs) => xs.filter((x) => x !== rid)) }]}/>
-      ))}
+      {replaceAsks.filter((rid) => !(ask && ask.id === rid)).map((rid) => {
+        // A browser without its key can't refuse: only an admin can, so no
+        // "no" button is offered that couldn't work.
+        const canRefuse = isAdmin || !lost;
+        const dismiss = { label: 'dismiss', onClick: () => dropReplace(rid) };
+        return (
+          <ToastNotice key={`replace-${rid}`} tone="warn"
+                       text="Someone else asked for a new key for this browser."
+                       detail={replaceError || (canRefuse
+                         ? 'If that wasn’t you, say no: a yes would sign this browser out of its private chats.'
+                         : 'If that wasn’t you, ask an admin to say no.')}
+                       actions={canRefuse
+                         ? [{ label: lost ? 'say no' : 'no, keep mine', onClick: () => refuseReplace(rid) }, dismiss]
+                         : [dismiss]}/>
+        );
+      })}
       {showKey && (
         <ToastNotice
-          text={kp.reason === 'lost'
+          key="claim-key"
+          tone={keyError ? 'warn' : 'info'}
+          text={lost
             ? 'This browser lost its key, so its private chats are hidden here.'
             : 'This browser needs a yes before its private chats show here.'}
-          detail={claimIsAdmin()
-            ? 'You’re signed in as admin: press ask, then say yes under Settings → Phones & browsers.'
-            : (kp.via || []).includes('approval') && keyWho
-            ? `Ask ${keyWho}’s devices or an admin to confirm this browser.`
-            : 'Ask an admin to confirm this browser.'}
+          detail={keyError || keyNext}
           onDismiss={() => setKeyDismissed(true)}
-          actions={[{ label: 'ask', onClick: async () => {
-            try { await ClaimAsk.ask({ kind: 'device_key', personName: keyWho || '' }); }
-            catch (e) { setKeyDismissed(true); }
-          } }]}/>
+          actions={[{ label: 'ask', onClick: askForKey }]}/>
       )}
-      {ask && ask.kind === 'device_key' && (
-        <ToastNotice text={ask.status === 'pending' ? 'Waiting for a yes for this browser…'
-                            : ask.status === 'approved' ? 'Confirmed: this browser’s private chats are back.'
-                            : ask.status === 'denied' ? 'The answer was no.'
-                            : ask.status === 'closed' ? `Closed: the code was typed wrong five times. Ask again${claimIsAdmin() ? '' : ', or ask an admin'}.`
-                            : `No answer. Try again${claimIsAdmin() ? '' : ', or ask an admin'}.`}
-                     detail={ask.status !== 'pending' || !ask.matchCode ? null
-                             : claimIsAdmin() ? `Say yes under Settings → Phones & browsers and type this code: ${ask.matchCode}.`
-                             : `Whoever says yes types this code: ${ask.matchCode}.`}
-                     actions={ask.status === 'pending' ? [{ label: 'cancel', onClick: () => ClaimAsk.cancel() }]
-                                                       : [{ label: 'ok', onClick: () => ClaimAsk.clear() }]}/>
+      {keyWaiting && hiddenAsk !== keyAsk.id && (
+        <ToastNotice key="claim-key-waiting" text={waitText()} detail={waitDetail()}
+                     onDismiss={() => setHiddenAsk(keyAsk.id)}
+                     actions={[
+                       // Put away as it goes: the approval shows the code.
+                       ...(isAdmin ? [{ label: 'approve', onClick: () => { setHiddenAsk(keyAsk.id); claimGoApprovals(); } }]
+                                   : []),
+                       { label: 'cancel', onClick: () => ClaimAsk.cancel() },
+                     ]}/>
+      )}
+      {keyAsk && !keyWaiting && (
+        <ToastNotice key="claim-key-outcome" text={outcome} actions={[{ label: 'ok', onClick: () => ClaimAsk.clear() }]}/>
       )}
     </>
   );
@@ -757,7 +891,7 @@ const PersonDevicesSection = ({ person, fire }) => {
 
 /* ---- Settings → Phones & browsers (admin) -------------------------------- */
 
-const ClaimAdminCard = ({ fire }) => {
+const ClaimAdminCard = ({ fire, onWaiting = null }) => {
   const [data, setData] = React.useState(null);
   const [selfAdd, setSelfAdd] = React.useState(null);
   const load = React.useCallback(() => {
@@ -766,6 +900,10 @@ const ClaimAdminCard = ({ fire }) => {
   }, []);
   React.useEffect(() => { load(); }, [load]);
   useStateEvents(['claim_request', 'claim_request_answered'], () => load());
+  // This browser's own ask: its code is its to show (the house never sends it here).
+  const own = useClaimAsk();
+  const waitingCount = ((data && data.requests) || []).length;
+  React.useEffect(() => { if (onWaiting) onWaiting(waitingCount); }, [waitingCount]);
   const answer = async (q, yes) => {
     const body = { answer: yes ? 'yes' : 'no' };
     if (yes && q.kind === 'device_key') {
@@ -801,26 +939,31 @@ const ClaimAdminCard = ({ fire }) => {
   const newWaiting = (data && typeof data.new_person_waiting === 'number') ? data.new_person_waiting
     : requests.filter((q) => q.kind === 'new_person').length;
   const what = (q) => (q.kind === 'new_person' ? `someone new: ${q.proposed_name}`
-    : q.kind === 'device_key' ? (q.person_name ? `confirm as ${q.person_name}’s` : 'confirm its key')
+    : q.kind === 'device_key'
+      ? `${q.replaces_key ? 'have a new key' : 'have its key confirmed'}${q.person_name ? ` as ${q.person_name}’s` : ''}`
     : `be ${q.person_name}’s too`);
   return (
-    <Card title="“This is me” approvals"
-          sub="A phone or browser that wants to be someone’s when another of theirs already is asks that person’s devices; you can answer too. A “no” makes it wait an hour before asking again.">
+    <Card title="“This is me” and key requests"
+          sub="Phones and browsers waiting for a yes: to be someone’s, or for a new key (one that lost its key). A “no” makes it wait an hour before asking again.">
       <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
         {requests.length === 0 && <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Nothing waiting.</div>}
         {requests.map((q) => (
           <div key={q.id} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 13, color: 'var(--fg)', flex: '1 1 260px' }}>
+              {q.this_browser && <span style={{ marginRight: 6 }}><Pill tone="ok">this browser</Pill></span>}
               {`${q.asker_name} (${q.asker_kind}) asks to ${what(q)}`}
               {q.replaces_key && ` · yes signs out the device called ${q.asker_name} that uses this key now`}
               {q.kind === 'claim' && ' · yes lets it see and write in the new chats they type while signed in, '
                 + 'if the yes comes from a phone or browser of theirs that shows them, or none does yet'}
             </span>
             <span className="mono" style={{ fontSize: 11, color: 'var(--fg-muted)' }}>
-              {q.kind === 'device_key' ? 'type its code' : `code ${q.match_code}`}
+              {q.kind !== 'device_key' ? `code ${q.match_code}`
+                : q.this_browser && own && own.id === q.id && own.matchCode ? `its code is ${own.matchCode}`
+                : 'type its code'}
             </span>
             <Button variant="primary" onClick={() => answer(q, true)}>yes</Button>
-            <Button onClick={() => answer(q, false)}>no</Button>
+            {/* A "no" to this browser's own key ask only takes it back. */}
+            <Button onClick={() => answer(q, false)}>{q.this_browser && q.kind === 'device_key' ? 'cancel' : 'no'}</Button>
           </div>
         ))}
         {newWaiting > 1 && (

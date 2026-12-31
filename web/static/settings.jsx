@@ -6197,9 +6197,6 @@ const QueueAccessCard = ({ fire, deviceList }) => {
           </PeopleChoiceDialog>
         );
       })()}
-      {/* "This is me" approvals waiting, the one-hour waits after a "no",
-          "New people can add themselves" (claim_approval.jsx). */}
-      {window.ClaimAdminCard && <window.ClaimAdminCard fire={fire}/>}
       {/* "This phone has earlier chats under an old id. Move them to it." */}
       {window.DeviceMovesCard && <window.DeviceMovesCard fire={fire} devices={devices}/>}
     </>
@@ -7228,12 +7225,23 @@ const DevicesPanel = () => {
   // the table's refresh button was pressed (F-008): the write landed, the
   // tab lied about it. Renames now refresh the list every card reads.
   const deviceList = useApiList('/api/devices');
+  // "This is me" and key requests (claim_approval.jsx). While some wait
+  // they are the first thing on the page; the card is moved, not remade
+  // (its key), so it keeps what it has read.
+  const [claimsWaiting, setClaimsWaiting] = React.useState(0);
+  const approvals = window.ClaimAdminCard ? (
+    <div key="approvals" data-settings-mark="approvals">
+      <window.ClaimAdminCard fire={fire} onWaiting={setClaimsWaiting}/>
+    </div>
+  ) : null;
   return (
     <>
+      {claimsWaiting > 0 ? approvals : null}
       <div data-settings-mark="this-device"><ThisDeviceCard fire={fire} onRenamed={deviceList.refresh}/></div>
       <div data-settings-mark="get-the-app"><GetTheAppCard/></div>
       <div data-settings-mark="household-token"><HouseholdTokenCard fire={fire}/></div>
       <div data-settings-mark="queue-access"><QueueAccessCard fire={fire} deviceList={deviceList}/></div>
+      {claimsWaiting > 0 ? null : approvals}
       <div data-settings-mark="guest-access"><GuestAccessCard fire={fire}/></div>
       <div data-settings-mark="files-access"><FilesAccessCard fire={fire} deviceList={deviceList}/></div>
       {toastNode}
@@ -7627,6 +7635,7 @@ const SETTINGS_SECTIONS = [
 const SETTINGS_SEARCH_ITEMS = [
   { label: 'This device’s name', section: 'phones-and-browsers', mark: 'this-device', words: 'rename device name' },
   { label: 'Get the Domovoi app', section: 'phones-and-browsers', mark: 'get-the-app', words: 'android app download install qr' },
+  { label: '“This is me” and key requests', section: 'phones-and-browsers', mark: 'approvals', words: 'approve approval this is me lost key new key say yes code' },
   { label: 'Household token', section: 'phones-and-browsers', mark: 'household-token', words: 'token pair pairing credential' },
   { label: 'Who may edit a room’s queue', section: 'phones-and-browsers', mark: 'queue-access', words: 'queue access block' },
   { label: 'Guest access', section: 'phones-and-browsers', mark: 'guest-access', words: 'guest guests visitor' },

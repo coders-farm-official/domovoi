@@ -9,6 +9,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **"This browser lost its key" now says what to do.** <!-- manual: chat, health -->
+  The notice says an admin has 5 minutes to say yes and type your 4-digit
+  code, shows the code and the time left, also after a reload, and gives a
+  browser signed in as admin an **approve** button. A refused **ask** says why
+  instead of vanishing, and your own ask no longer warns you that someone
+  asked to replace your key. Waiting requests are at the top of Settings →
+  Phones & browsers, and a browser's key no longer runs out after 400 days of
+  use. On the Health page, an answer that is old says since when.
 * **The Health page now says what was using the disk when the house stalled.** <!-- manual: restart -->
   When Domovoi stops answering for a while, or the server's disk is very busy,
   it notes what had changed: how much each part of the house read and wrote (or
