@@ -9,10 +9,14 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **An admin can clear "lost its key" with one press.** <!-- manual: chat -->
+  On the browser that asked, signed in as admin, **yes, this is me** says yes
+  with no code to type. Anyone else, or an admin on another browser, still
+  types the 4-digit code.
+
 * **"This browser lost its key" now says what to do.** <!-- manual: chat, health -->
   The notice says an admin has 5 minutes to say yes and type your 4-digit
-  code, shows the code and the time left, also after a reload, and gives a
-  browser signed in as admin an **approve** button. A refused **ask** says why
+  code, and shows the code and the time left, also after a reload. A refused **ask** says why
   instead of vanishing, and your own ask no longer warns you that someone
   asked to replace your key. Waiting requests are at the top of Settings →
   Phones & browsers, and a browser's key no longer runs out after 400 days of

@@ -142,6 +142,13 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "own phones and browsers and the house's admins.",
         "people",
     ),
+    "claim_code_needed": _e(
+        "Type the code for this one",
+        "You pressed \"yes, this is me\", but this browser no longer holds the key it asked with "
+        "(its cookies were cleared, say), so the house can't tell it is the same browser. Type the "
+        "4-digit code under Settings → Household → Phones & browsers, or ask again after 5 minutes.",
+        "people",
+    ),
     "claim_code_mismatch": _e(
         "That isn't the code the phone shows",
         "A yes that gives a phone or browser its key (a first one, or a new one that signs out "

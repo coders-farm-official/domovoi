@@ -1090,10 +1090,11 @@ private chats. If the key is gone (its cookies were cleared, say), the
 page says so, and the chats stay hidden until an admin says yes:
 
 1. Press **ask** on the notice. It then shows a 4-digit code.
-2. Within 5 minutes an admin says yes and types that code, under
+2. Within 5 minutes an admin says yes. If that browser is signed in as
+   admin, press **yes, this is me** on the notice: no code to type. From
+   anywhere else, the admin types the code, under
    [Settings → Household → Phones & browsers](#settings/phones-and-browsers),
-   where waiting requests are at the top. If that browser is already signed
-   in as admin, press **approve** on the notice to go straight there.
+   where waiting requests are at the top.
 
 If **ask** is refused, the notice says why and stays. A warning that
 someone else asked for this browser's key is never about your own **ask**.

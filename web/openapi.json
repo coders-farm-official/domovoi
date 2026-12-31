@@ -9716,7 +9716,7 @@
             "description": "{\"detail\", \"code\": \"claim_not_approver\" | \"claim_code_mismatch\" | \"claim_needs_admin\"}"
           },
           "409": {
-            "description": "{\"detail\", \"code\": \"claim_request_closed\"}: answered, cancelled, run out, or closed after 5 wrong codes"
+            "description": "{\"detail\", \"code\": \"claim_request_closed\"}: answered, cancelled, run out, or closed after 5 wrong codes; \"claim_code_needed\": an admin yes with no code from a browser that no longer holds its ask's key"
           },
           "422": {
             "description": "Validation Error",
