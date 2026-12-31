@@ -1520,7 +1520,15 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
   const behind = data.house_ready ? (data.behind || []) : [];
   const offline = data.offline || [];
   if (!running && !data.pending && !behind.length && !run) return null;
-  const items = (run && run.items) || [];
+  // A run going, or about to start after the update: its progress is the
+  // card, with nothing to press but what stops it.
+  const busy = running || !!data.pending;
+  // While one is about to start, the last run's results are from an earlier
+  // version. And a room that is behind again isn't "upgraded" any more.
+  const last = !running && data.pending ? null : run;
+  const behindIds = new Set(behind.map((s) => s.satellite_id));
+  const items = ((last && last.items) || [])
+    .filter((i) => running || !(i.state === 'done' && behindIds.has(i.satellite_id)));
   const held = data.hold ? (SAT_ALL_HELD[data.hold] || null) : null;
   const stopRun = async () => {
     try { await apiPost('/api/satellites/update-all/stop', {}); }
@@ -1566,14 +1574,16 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
       )}
       {!running && data.pending && (
         <div className="version-satellites-pending">
-          The house updates first. When it is back and healthy, each room satellite is upgraded in turn.
+          {data.house_ready && !held
+            ? 'The room satellites are upgraded next, one at a time, once they have reconnected.'
+            : 'The house updates first. When it is back and healthy, each room satellite is upgraded in turn.'}
           {admin && <>{' '}<Button variant="ghost" onClick={withdraw}>Don’t upgrade them</Button></>}
         </div>
       )}
       {!running && held && (data.pending || behind.length > 0) && (
         <div className="version-satellites-held">{held}</div>
       )}
-      {!running && behind.length > 0 && (
+      {!busy && behind.length > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <span className="version-satellites-behind" style={{ flex: 1, minWidth: 200, color: 'var(--warn-ink)' }}>
             {behind.length === 1 ? '1 room satellite is' : `${behind.length} room satellites are`} on an older
@@ -1585,9 +1595,9 @@ const SatellitesUpdate = ({ admin, houseStarted, fire, plan }) => {
             : <span style={{ color: 'var(--fg-muted)' }}>An admin can upgrade them here.</span>}
         </div>
       )}
-      {run && run.stop_reason && (
+      {last && last.stop_reason && (
         <div className="version-satellites-stopped" style={{ color: 'var(--warn-ink)' }}>
-          {SAT_ALL_STOPPED[run.stop_reason] || 'Stopped.'}
+          {SAT_ALL_STOPPED[last.stop_reason] || 'Stopped.'}
         </div>
       )}
       {items.length > 0 && (
@@ -1894,6 +1904,7 @@ const VersionSection = () => {
     }
     setStatus(null);
     await satAllRemember(sats, fire);
+    if (sats) satPlan.refresh();
     const ok = await restart(false, true);
     // The restart was refused or declined, so nothing is updating: the
     // satellite choice made with it goes too.
@@ -1902,6 +1913,7 @@ const VersionSection = () => {
       try { v = await apiGet('/api/config/version', { quiet: true }); } catch { /* it is restarting */ }
       if (v && !v.restart_in_progress) {
         await satAllRemember({ wanted: false }, fire);
+        satPlan.refresh();
       }
     }
     if (!ok || !host) return;
@@ -1952,6 +1964,7 @@ const VersionSection = () => {
       const notice = res && res.notice ? `${res.notice}. ` : '';
       if (res && res.pulled) {
         await satAllRemember(sats, fire);
+        if (sats) satPlan.refresh();
         fire(`${notice}pulled${res.new_sha ? ` — now ${res.new_sha}` : ''}. Restart to apply.`);
         setStatus(null);
         refreshCore();
