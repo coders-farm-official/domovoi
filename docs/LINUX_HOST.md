@@ -1823,7 +1823,9 @@ and with no size limit. Domovoi caps it at three files of 10 MB per container:
 - the database, the search helper and the chat helper
   (`domovoi/docker-compose.yml`), each room's music player and Friend Houses'
   Tor containers. Its other containers are removed when their job ends, or
-  keep no log at all;
+  keep no log at all. These use Docker's `json-file` log even where you chose
+  another driver for the box (`DOMOVOI_MANAGE_DOCKER_LOGS=0` doesn't change
+  that);
 - every other container on the box, a plugin's among them, by default: the
   installer and each update add `"log-driver": "json-file"` with
   `"max-size": "10m"`, `"max-file": "3"` to `/etc/docker/daemon.json`
@@ -1842,16 +1844,20 @@ containers (data volumes are kept):
 
 - the database, during the update while Domovoi is stopped, after the backup;
   it is stopped first with up to two minutes to write its checkpoint;
-- the search helper, if the internet answer is Yes or Sometimes (with No it
-  is stopped, and made again the next time it starts);
-- the chat helper, only if it is running: once, from the image it has;
+- the search helper, if the internet answer is Yes or Sometimes and
+  `DOMOVOI_MANAGE_SEARXNG` isn't 0 (otherwise the next time it is started
+  with `docker compose`);
+- the chat helper, only if it is running on the image the compose file pins
+  and there is no compose override file (otherwise when you next run
+  `docker compose --profile chat up -d letta`);
 - each room's music player, at the core's start or when the room has been
   quiet for a minute (never while it plays);
 - Friend Houses' Tor containers, when the core starts them.
 
 A plugin's container that already exists keeps its old, unlimited log until
 it is made again (by the plugin, or by removing it and letting the plugin make
-it). To see the sizes:
+it). Uninstalling Domovoi leaves the default in `daemon.json`. To see the
+sizes:
 
 ```bash
 sudo du -sh /var/lib/docker/containers/*/*-json.log

@@ -1833,7 +1833,7 @@ case_docker_media_order_nothing_without_the_block() {
 # A compose file with the log cap, committed on top of A and recorded as
 # what is applied; another commit then makes this run a full update.
 capped_compose_update() {
-  printf 'services:\n  postgres:\n    logging:\n      options:\n        max-size: "10m"\n' >"$REPO/domovoi/docker-compose.yml"
+  printf 'services:\n  postgres:\n    logging:\n      options:\n        max-size: "10m"\n  letta:\n    image: letta/letta:1\n' >"$REPO/domovoi/docker-compose.yml"
   local base; base=$(commit_all "A2: capped compose")
   mkdir -p "$UPD" && echo "$base" >"$UPD/applied_sha"
   printf 'print("b")\n' >"$REPO/domovoi/app.py"
@@ -1866,7 +1866,7 @@ case_log_cap_a_capped_database_is_left_to_compose() {
 case_log_cap_a_running_chat_helper_is_made_again_once() {
   new_case log_cap_a_running_chat_helper_is_made_again_once
   capped_compose_update
-  echo 'log true [] letta volume' >"$STATE/uncapped-domovoi-letta"
+  echo 'log true [] letta volume letta/letta:1' >"$STATE/uncapped-domovoi-letta"
   run_update
   check "status ok" eq "$(field status)" '"ok"'
   check "stopped first" before "docker stop -t 60 domovoi-letta" "up -d --no-deps --pull never letta"
@@ -1877,8 +1877,19 @@ case_log_cap_a_running_chat_helper_is_made_again_once() {
 case_log_cap_a_chat_helper_without_its_volume_is_not_touched() {
   new_case log_cap_a_chat_helper_without_its_volume_is_not_touched
   capped_compose_update
-  echo 'log true [] letta ' >"$STATE/uncapped-domovoi-letta"
+  echo 'log true [] letta  letta/letta:1' >"$STATE/uncapped-domovoi-letta"
   run_update
+  check "not stopped" not_called "docker stop -t 60 domovoi-letta"
+  check "not made again" not_called "up -d --no-deps --pull never letta"
+  end_case
+}
+
+case_log_cap_a_chat_helper_on_another_image_is_not_touched() {
+  new_case log_cap_a_chat_helper_on_another_image_is_not_touched
+  capped_compose_update
+  echo 'log true [] letta volume letta/letta:latest' >"$STATE/uncapped-domovoi-letta"
+  run_update
+  check "status ok" eq "$(field status)" '"ok"'
   check "not stopped" not_called "docker stop -t 60 domovoi-letta"
   check "not made again" not_called "up -d --no-deps --pull never letta"
   end_case
@@ -1887,7 +1898,7 @@ case_log_cap_a_chat_helper_without_its_volume_is_not_touched() {
 case_log_cap_a_failed_remake_starts_the_old_chat_helper() {
   new_case log_cap_a_failed_remake_starts_the_old_chat_helper
   capped_compose_update
-  echo 'log true [] letta volume' >"$STATE/uncapped-domovoi-letta"
+  echo 'log true [] letta volume letta/letta:1' >"$STATE/uncapped-domovoi-letta"
   : >"$STATE/fail-docker-compose"
   run_update
   check "status ok" eq "$(field status)" '"ok"'

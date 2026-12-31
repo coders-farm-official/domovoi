@@ -1762,7 +1762,10 @@ UNCAPPED_FORMAT='log {{.State.Running}} [{{index .HostConfig.LogConfig.Config "m
 
 # Does the checkout's compose file cap the services' logs? (Not after a
 # rollback to a release from before it did.)
-compose_caps_logs() { grep -q 'max-size:' "$REPO_DIR/$COMPOSE_PATH" 2>/dev/null; }
+compose_caps_logs() {
+  local f=$REPO_DIR/$COMPOSE_PATH
+  [ -f "$f" ] && [ ! -L "$f" ] && grep -q 'max-size:' "$f" 2>/dev/null
+}
 
 # Once: a database container from before the cap is made again by the
 # compose up that follows, which gives it Docker's 10 s to stop. Its
@@ -2764,14 +2767,29 @@ searxng_compose_file() {
 
 # The chat helper (Letta, opt-in) is only ever started by hand, so nothing
 # else would make a running one again: once, when it is running from before
-# the log cap with its data on its volume, it is stopped and made again
-# from the image it has (never a download). Its step appears only then.
+# the log cap, with its data on its volume and on the very image the compose
+# file pins (so this never changes its version), it is stopped and made
+# again. A container from another image, or a household with a compose
+# override file (this run's -f would drop it), is left as it is. Its step
+# appears only when it is made again.
 LETTA_CONTAINER=domovoi-letta
 reconcile_letta_log() {
-  local format
+  local format found image f
   compose_caps_logs || return 0
-  format="$UNCAPPED_FORMAT"' {{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}{{end}}{{end}}'
-  [ "$(docker inspect -f "$format" "$LETTA_CONTAINER" 2>/dev/null)" = 'log true [] letta volume' ] || return 0
+  format="$UNCAPPED_FORMAT"' {{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}{{end}}{{end}} {{.Config.Image}}'
+  found=$(docker inspect -f "$format" "$LETTA_CONTAINER" 2>/dev/null) || return 0
+  case $found in 'log true [] letta volume '*) ;; *) return 0 ;; esac
+  image=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(letta\/[^[:space:]]*\).*/\1/p' "$REPO_DIR/$COMPOSE_PATH" | head -n 1)
+  if [ -z "$image" ] || [ "${found#'log true [] letta volume '}" != "$image" ]; then
+    log "$LETTA_CONTAINER runs another image than the compose file pins, so it was left as it is (its log stays uncapped until you make it again: docker compose --profile chat up -d letta)"
+    return 0
+  fi
+  for f in "$REPO_DIR"/domovoi/docker-compose.override.y*ml "$REPO_DIR"/domovoi/compose.override.y*ml; do
+    if [ -e "$f" ]; then
+      log "$LETTA_CONTAINER left as it is: this box has a compose override file (to cap its log: docker compose --profile chat up -d letta)"
+      return 0
+    fi
+  done
   run_soft_step letta-log remake_letta
 }
 

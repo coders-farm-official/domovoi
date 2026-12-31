@@ -52,16 +52,29 @@ def _run(argv: list[str]) -> subprocess.CompletedProcess[str]:
 
 
 def docker_start_line() -> str:
-    """How Docker is started: the unit's ExecStart and environment, and the
-    running daemon's command line. Raises LeftAlone when systemd can't say."""
+    """How Docker is started: the unit's ExecStart, environment and
+    environment files, and the running daemon's command line. Raises LeftAlone when systemd can't say."""
     try:
         unit = _run(["systemctl", "show", "docker.service", "-p", "ExecStart", "-p", "Environment"])
+        files = _run(["systemctl", "show", "docker.service", "-p", "EnvironmentFiles", "--value"])
         pid = _run(["systemctl", "show", "docker.service", "-p", "MainPID", "--value"])
     except (OSError, subprocess.TimeoutExpired):
         raise LeftAlone("can't tell how Docker is started on this computer") from None
     if unit.returncode != 0:
         raise LeftAlone("can't tell how Docker is started on this computer")
     said = unit.stdout
+    # One "/path (ignore_errors=yes)" per line; read even while Docker is down.
+    for line in files.stdout.splitlines():
+        path = line.partition(" (")[0].strip()
+        if path:
+            try:
+                said += "\n" + "\n".join(
+                    row for row in Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+                    if not row.lstrip().startswith("#"))
+            except FileNotFoundError:
+                pass
+            except OSError:
+                raise LeftAlone("can't tell how Docker is started on this computer") from None
     number = pid.stdout.strip()
     if number.isdigit() and number != "0":
         try:
@@ -113,6 +126,8 @@ def write(config: Path, state_dir: Path, document: dict) -> None:
             # later run of gpu-runtime.sh doesn't read it as changed and
             # restart Docker.
             out.write(json.dumps(document, indent=4, sort_keys=True))
+            out.flush()
+            os.fsync(out.fileno())      # a power cut must not leave it empty
         os.chmod(temp, mode)
         dockerd = shutil.which("dockerd")
         if dockerd:

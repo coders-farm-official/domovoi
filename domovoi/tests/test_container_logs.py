@@ -123,6 +123,20 @@ def test_docker_started_with_log_flags_is_left_alone(helper, tmp_path, monkeypat
     assert not (tmp_path / "daemon.json").exists()
 
 
+def test_log_flags_in_an_environment_file_of_the_unit_are_seen(monkeypatch, tmp_path) -> None:
+    helper = _helper()
+    env = tmp_path / "docker-default"
+    env.write_text('# --log-opt commented\nDOCKER_OPTS="--log-driver=journald"\n', encoding="utf-8")
+
+    def run(argv):
+        out = f"{env} (ignore_errors=yes)\n" if "EnvironmentFiles" in argv else ""
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    monkeypatch.setattr(helper, "_run", run)
+    said = helper.docker_start_line()
+    assert "--log-driver=journald" in said and "commented" not in said
+
+
 def test_a_file_docker_rejects_is_never_put_in_place(helper, tmp_path, monkeypatch) -> None:
     (tmp_path / "daemon.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(helper.shutil, "which", lambda name: "/usr/bin/dockerd")
