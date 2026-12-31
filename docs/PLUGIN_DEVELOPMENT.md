@@ -981,6 +981,12 @@ label = "the Jellyfin server"       # plain words for the banner
 | `label` | Up to 80 characters; default `the <plugin name> container`. |
 | `allow` | Security settings this container may run with: `privileged`, `host_network`, `host_pid`, `docker_socket`, `root_mount`, and since core 1.5.0 `added_capabilities` (a `--cap-add` outside Docker's default set; adding defaults back after `--cap-drop ALL` needs nothing), `devices` (any `--device`, such as `/dev/dri` for hardware video decoding), `unconfined` (seccomp, AppArmor or system paths `unconfined`), `host_ipc`, `host_uts`, `host_userns`, `system_mount` (a bind mount of `/etc`, `/proc`, `/sys` or `/var/lib/docker`, or anything under them; `/etc/localtime` and `/etc/timezone` need nothing). Each is otherwise tampering (the 1.5.0 words are reported amber, without freezing, in 1.5.0 only: declare the ones you need now). Declaring any needs a `permissions.warnings` entry saying why. |
 
+**Cap your container's log.** Docker's log file has no size limit unless
+something sets one. Pass `--log-driver json-file --log-opt max-size=10m
+--log-opt max-file=3` to `docker run` (compose: a `logging:` block on each
+service). A box managed by Domovoi also sets that as Docker's default, but only
+for containers made after Docker next restarts.
+
 **Publish ports on `127.0.0.1`, not on every interface.** A container your
 plugin creates should publish its ports on the loopback address by
 default, so only the core (and your plugin's own pages, through the

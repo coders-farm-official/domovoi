@@ -184,7 +184,7 @@ def test_mount_sources_compare_across_docker_desktop_forms() -> None:
 class _FakeTorDocker:
     """tor_runtime._docker: an existing container on the current image."""
 
-    def __init__(self, exists: bool = True, policy: str = "no", layout: str = "2") -> None:
+    def __init__(self, exists: bool = True, policy: str = "no", layout: str = "3") -> None:
         self.calls: list[tuple[str, ...]] = []
         self.exists = exists
         self.policy = policy
@@ -247,7 +247,7 @@ async def test_a_tor_from_before_the_split_is_made_again_with_the_new_mounts(mon
     serve = [c for c in docker.calls if c[0] == "run" and "domovoi-tor" in c][0]
     assert f"{tmp_path / 'r' / 'listen'}:/run/fh/listen" in serve
     assert f"{tmp_path / 'r'}:/run/fh" not in serve
-    assert "org.domovoi.fh-tor-layout=2" in serve
+    assert "org.domovoi.fh-tor-layout=3" in serve
 
 
 async def test_a_fresh_house_makes_a_suffixed_labelled_tor(monkeypatch, tmp_path) -> None:

@@ -9,6 +9,16 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Container logs no longer grow without limit.** <!-- manual: none (housekeeping; nothing to do or see) -->
+  The containers Domovoi keeps running now keep at most three log files of
+  10 MB each, and Docker on the house gives other containers, plugins'
+  included, the same by default from its next restart, unless its settings
+  already choose how to log (a plugin's existing
+  container keeps its old log until it is made again). The first update with
+  this makes the database, the search helper (if it is on) and a running,
+  current chat helper again,
+  and the rooms' music players once they are quiet; nothing you saved is lost.
+  See docs/LINUX_HOST.md, "Container logs".
 * **An admin can clear "lost its key" with one press.** <!-- manual: chat -->
   On the browser that asked, signed in as admin, **yes, this is me** says yes
   with no code to type. Anyone else, or an admin on another browser, still

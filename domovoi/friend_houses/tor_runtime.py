@@ -98,10 +98,11 @@ class _ClientChange:
             _CLIENT_CHANGE["busy"] -= 1
             _CLIENT_CHANGE["at"] = time.monotonic()
 _ROLE_LABELS = {SERVE: "friend-houses-tor", CLIENT: "friend-houses-tor-client"}
-#: The mounts' layout: a container without this value (one Tor with the
-#: whole run folder, from before 1.6.0's split) is made again on start.
+#: The container's layout: one without this value (one Tor with the whole run
+#: folder, from before 1.6.0's split; or, "2", one with no cap on its log) is
+#: made again on start.
 LAYOUT_LABEL = "org.domovoi.fh-tor-layout"
-LAYOUT = "2"
+LAYOUT = "3"
 NETWORK = "domovoi-fh"
 # A fixed, unusual subnet so the installers' firewall rules can name it.
 NETWORK_SUBNET = "172.31.254.0/24"
@@ -411,6 +412,7 @@ async def ensure_network() -> None:
 def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int, role: str = SERVE) -> list[str]:
     """The ``docker run`` arguments for one of the two Tors. A pure
     function so tests pin them, mounts above all (R8M-STRANGER-2)."""
+    from domovoi import container_logs
     from domovoi.friend_houses import tor_config as tc
 
     if role == SERVE:
@@ -433,6 +435,7 @@ def run_args(*, image_id: str, data: Path, run: Path, uid: int, gid: int, role: 
         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         "--memory", "256m", "--pids-limit", "128", "--cpus", "0.5",
         # No --restart: only the core starts Tor (see the module doc).
+        *container_logs.run_args(),
         "--label", "org.domovoi.owner=core", "--label", f"org.domovoi.role={_ROLE_LABELS[role]}",
         "--label", f"{LAYOUT_LABEL}={LAYOUT}",
         *_house_labels(),
@@ -477,8 +480,8 @@ async def state() -> str:
 
 
 async def _old_layout(role: str) -> bool:
-    """The container was made before the split (no :data:`LAYOUT_LABEL` of
-    today's value): its mounts are the old ones, so it is made again."""
+    """The container was made before today's layout (no :data:`LAYOUT_LABEL`
+    of today's value): old mounts or an uncapped log, so it is made again."""
     rc, out, _ = await _docker("inspect", "-f", "{{index .Config.Labels \"" + LAYOUT_LABEL + "\"}}",
                                container(role), timeout=15.0)
     return rc == 0 and out.strip() != LAYOUT
