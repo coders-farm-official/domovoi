@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A mistyped approval code just says so.** <!-- manual: chat -->
+  It no longer opens the admin password window, and the wrong code is not
+  sent a second time.
+
 * **Container logs no longer grow without limit.** <!-- manual: none (housekeeping; nothing to do or see) -->
   The containers Domovoi keeps running now keep at most three log files of
   10 MB each, and Docker on the house gives other containers, plugins'
