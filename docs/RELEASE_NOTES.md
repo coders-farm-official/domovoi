@@ -9,10 +9,29 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A mistyped approval code just says so.** <!-- manual: chat -->
+  It no longer opens the admin password window, and the wrong code is not
+  sent a second time.
+
+* **Container logs no longer grow without limit.** <!-- manual: none (housekeeping; nothing to do or see) -->
+  The containers Domovoi keeps running now keep at most three log files of
+  10 MB each, and Docker on the house gives other containers, plugins'
+  included, the same by default from its next restart, unless its settings
+  already choose how to log (a plugin's existing
+  container keeps its old log until it is made again). The first update with
+  this makes the database, the search helper (if it is on) and a running,
+  current chat helper again,
+  and the rooms' music players once they are quiet; nothing you saved is lost.
+  See docs/LINUX_HOST.md, "Container logs".
+* **An admin can clear "lost its key" with one press.** <!-- manual: chat -->
+  On the browser that asked, signed in as admin, **yes, this is me** says yes
+  with no code to type. Anyone else, or an admin on another browser, still
+  types the 4-digit code. A browser that has since lost the key it asked
+  with says so, and to ask again in a few minutes.
+
 * **"This browser lost its key" now says what to do.** <!-- manual: chat, health -->
   The notice says an admin has 5 minutes to say yes and type your 4-digit
-  code, shows the code and the time left, also after a reload, and gives a
-  browser signed in as admin an **approve** button. A refused **ask** says why
+  code, and shows the code and the time left, also after a reload. A refused **ask** says why
   instead of vanishing, and your own ask no longer warns you that someone
   asked to replace your key. Waiting requests are at the top of Settings →
   Phones & browsers, and a browser's key no longer runs out after 400 days of

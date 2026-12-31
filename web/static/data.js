@@ -566,6 +566,15 @@ const _isAuthStatus = (status) => (
   status === 401 || status === 403 || (status === 501 && _setupPending())
 );
 
+// A 403 that is about what was typed, not about who is asking: the 4-digit
+// code of a claim approval. Signing in would not make it right, and sending
+// it again would spend another of the request's five tries.
+const _isTypedCodeRefusal = (status, text) => {
+  if (status !== 403) return false;
+  try { return JSON.parse(String(text || '')).code === 'claim_code_mismatch'; }
+  catch { return false; }
+};
+
 const _isMutation = (method) => {
   const m = (method || 'GET').toUpperCase();
   return m !== 'GET' && m !== 'HEAD';
@@ -809,6 +818,7 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
   let text = null;
   let deviceRefusal = false;
   let deviceBlock = null;
+  let wrongCode = false;
 
   if (_isAuthStatus(r.status) || r.status === 429) {
     text = await r.text().catch(() => '');
@@ -827,9 +837,10 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
     // from outside gets empty panels and no reason.
     if (_isOutsideRefusal(r.status, text)) _noteOutsideHome();
     else if (r.status === 401 || r.status === 403) _noteHomeAnswer(method, path);
+    wrongCode = _isTypedCodeRefusal(r.status, text);
     // Only a mutation can be the block — reads are never blocked — and
     // probing on every refused GET would cost a request per empty panel.
-    if (!deviceRefusal && _isMutation(method) && !noPrompt && _isAuthStatus(r.status)) {
+    if (!deviceRefusal && !wrongCode && _isMutation(method) && !noPrompt && _isAuthStatus(r.status)) {
       deviceBlock = await _deviceBlockRefusal(text);
     }
   }
@@ -841,7 +852,7 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
   // notice counts the wait down.
   const waiting = (() => { const t = _deviceTrouble(); return !!t && t.waitMs > 0; })();
 
-  if (_isAuthStatus(r.status) && !deviceBlock && _isMutation(method) && _replayableBody(body)
+  if (_isAuthStatus(r.status) && !deviceBlock && !wrongCode && _isMutation(method) && _replayableBody(body)
       && !noPrompt && !(deviceRefusal && waiting)) {
     promptedHere = true;
     const again = deviceRefusal ? _pairAgain(refusedDeviceToken) : _signInAgain(refusedToken);
@@ -870,7 +881,7 @@ const _sendWithAuthRetry = async (send, { method, body, raw, quiet, noPrompt, ke
     // Refused for being outside: the pair prompt opened once by itself
     // (noteOutsideHome). A read doesn't open it again; a button still does.
     const outsideRead = !_isMutation(method) && _isOutsideRefusal(r.status, text);
-    const prompts = !promptedHere && !deviceBlock && !quietRead && !staleRefusal && !restartQuiet
+    const prompts = !promptedHere && !deviceBlock && !wrongCode && !quietRead && !staleRefusal && !restartQuiet
       && !noticeSays && !outsideRead;
     if (prompts) {
       if (_isDeviceTokenRefusal(r.status, text)) _maybeRequestPairing();

@@ -6628,6 +6628,31 @@ SLEEP_TARGETS=(sleep.target suspend.target hibernate.target hybrid-sleep.target)
 # installs the same file (apply-update.sh, reconcile_journal).
 JOURNALD_DROPIN=$ROOT/etc/systemd/journald.conf.d/50-domovoi.conf
 journald_dropin_src() { src_file scripts/linux/units/journald-domovoi.conf; }
+# DOMOVOI_MANAGE_DOCKER_LOGS=0 (or false/no/off) in
+# /etc/default/domovoi-update leaves Docker's log settings alone, here as in
+# updates.
+manage_docker_logs() {
+  local v
+  v=$(update_default DOMOVOI_MANAGE_DOCKER_LOGS)
+  case ${v,,} in 0|false|no|off) return 1 ;; esac
+  return 0
+}
+
+# Docker's default log cap (scripts/linux/docker-log-default.py), where a
+# Docker Engine is installed. Docker is not restarted, and a failure only
+# warns: the next update tries again.
+install_docker_log_default() {
+  local out
+  if ! manage_docker_logs; then log "Docker's log settings left as they are (DOMOVOI_MANAGE_DOCKER_LOGS in /etc/default/domovoi-update)"; return 0; fi
+  [ -x "$ROOT/usr/bin/dockerd" ] || return 0
+  if out=$(python3 -I "$(src_file scripts/linux/docker-log-default.py)" --config "$ROOT/etc/docker/daemon.json" \
+      --state-dir "$ROOT/var/lib/domovoi-docker-logs" 2>&1); then
+    log "$(printf '%s\n' "$out" | tail -n 1)"
+  else
+    warn "$(printf '%s\n' "$out" | tail -n 1)"
+  fi
+}
+
 # DOMOVOI_MANAGE_JOURNAL=0 (or false/no/off) in /etc/default/domovoi-update:
 # the administrator decides where the journal lives, here as in updates.
 manage_journal() {
@@ -6983,6 +7008,8 @@ plan_units() {
   fi
   if manage_journal; then echo "/etc/systemd/journald.conf.d/50-domovoi.conf (the journal on disk), then restart systemd-journald"
   else echo "the journal left as it is (DOMOVOI_MANAGE_JOURNAL in /etc/default/domovoi-update)"; fi
+  if manage_docker_logs; then echo "/etc/docker/daemon.json: container logs capped by default (three files of 10 MB), unless it already chooses; Docker is not restarted"
+  else echo "Docker's log settings left as they are (DOMOVOI_MANAGE_DOCKER_LOGS in /etc/default/domovoi-update)"; fi
   if manage_cache_trim; then echo "/usr/local/lib/domovoi-cache-trim/cache-trim.py and domovoi-cache-trim.{service,timer} (the file-cache trim), the timer enabled; domovoi-cache-trim-now.path (the trim after a big job) enabled, and /var/lib/domovoi-cache-trim/request ($SVC_USER's)"
   else echo "the file-cache trim left as it is (DOMOVOI_MANAGE_CACHE_TRIM in /etc/default/domovoi-update)"; fi
   if manage_fh_firewall; then echo "/usr/local/lib/domovoi-fh-firewall/fh-firewall.sh and $FH_FIREWALL_UNIT (Friend Houses' firewall), enabled and started"
@@ -7038,6 +7065,7 @@ do_units() {
   # sleeps; masked anyway, as on the Beelink.
   mask_units "${SLEEP_TARGETS[@]}"
   install_journald_dropin
+  install_docker_log_default
   install_cache_trim
   install_fh_firewall
   install_doc_sandbox

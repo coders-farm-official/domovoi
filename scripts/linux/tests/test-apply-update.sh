@@ -361,6 +361,11 @@ case "${1-}" in
     exit 0
     ;;
   inspect)
+    # The stop-grace probe (stop_db_without_grace): grace-<name>.
+    if [[ "$*" == *StopTimeout* ]]; then cat "$SHIM_STATE/grace-${!#}" 2>/dev/null; exit 0; fi
+    # The log-cap probe (reconcile_letta_log): a container from before the
+    # cap is one with an uncapped-<name> file.
+    if [[ "$*" == *LogConfig* ]]; then cat "$SHIM_STATE/uncapped-${!#}" 2>/dev/null; exit 0; fi
     # The Postgres container, as db-diagnostics.sh asks after it: pg-state
     # ("status|health|exit code|restarts"), pg-health (its last check).
     if [ "${!#}" = domovoi-postgres ] && [ "${2-}" = --format ] && [ -f "$SHIM_STATE/pg-state" ]; then
@@ -842,6 +847,7 @@ run_update() {
   if [ -n "${MANAGE_JOURNAL:-}" ]; then journal_env=(DOMOVOI_MANAGE_JOURNAL="$MANAGE_JOURNAL"); fi
   # Off unless a case asks (the added-packages cases): every other case
   # would otherwise ask this machine's own dpkg-query and apt-get.
+  gpu_env+=(DOMOVOI_MANAGE_DOCKER_LOGS="${MANAGE_DOCKER_LOGS:-0}")
   gpu_env+=(DOMOVOI_MANAGE_PACKAGES="${MANAGE_PACKAGES:-0}")
   # Off unless a case asks (the cache_trim_* cases), so every other case's
   # step list stays as it is.
@@ -897,7 +903,7 @@ run_update() {
     -u DOMOVOI_UPSTREAM_URL -u DOMOVOI_UPSTREAM_BRANCH -u DOMOVOI_USE_LOCK -u DOMOVOI_MANAGE_OS_JOBS \
     -u DOMOVOI_MANAGE_GPU_RUNTIME -u DOMOVOI_MANAGE_WAKE_TRAINER -u DOMOVOI_WAKE_TRAINER_IMAGE \
     -u DOMOVOI_MANAGE_JOURNAL -u DOMOVOI_MANAGE_PACKAGES -u DOMOVOI_MANAGE_CACHE_TRIM \
-    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_MANAGE_OLLAMA_RELEASE -u DOMOVOI_MANAGE_MEMORY_LIMITS -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
+    -u DOMOVOI_MANAGE_OLLAMA_ACCESS -u DOMOVOI_MANAGE_OLLAMA_PARALLEL -u DOMOVOI_MANAGE_OLLAMA_RELEASE -u DOMOVOI_MANAGE_MEMORY_LIMITS -u DOMOVOI_MANAGE_DOCKER_LOGS -u DOMOVOI_OFFLINE_SOURCE -u DOMOVOI_RELEASE_KEY PATH="$path"     ${RELEASE_KEY:+DOMOVOI_RELEASE_KEY="$RELEASE_KEY"}     DOMOVOI_REPO_DIR="$REPO" \
     DOMOVOI_PROVISION_ROOT="$OSROOT" DOMOVOI_PROVISION_TEST_HARNESS=1 \
     ${venv_env[@]+"${venv_env[@]}"} \
     ${manage_env[@]+"${manage_env[@]}"} \
@@ -1826,6 +1832,111 @@ case_docker_media_order_nothing_without_the_block() {
 
 # The journal kept on disk, so the core's account of why it stopped
 # survives a power cycle (incident 2026-10-14).
+# A compose file with the log cap, committed on top of A and recorded as
+# what is applied; another commit then makes this run a full update.
+capped_compose_update() {
+  printf 'services:\n  postgres:\n    stop_grace_period: 2m\n    logging:\n      options:\n        max-size: "10m"\n  letta:\n    image: letta/letta:1\n' >"$REPO/domovoi/docker-compose.yml"
+  local base; base=$(commit_all "A2: capped compose")
+  mkdir -p "$UPD" && echo "$base" >"$UPD/applied_sha"
+  printf 'print("b")\n' >"$REPO/domovoi/app.py"
+  commit_all B >/dev/null
+}
+
+case_log_cap_an_uncapped_database_is_stopped_with_time_before_it_is_made_again() {
+  new_case log_cap_an_uncapped_database_is_stopped_with_time_before_it_is_made_again
+  capped_compose_update
+  echo 'db true null postgres' >"$STATE/grace-domovoi-postgres"
+  echo 'log true [] postgres' >"$STATE/uncapped-domovoi-postgres"
+  run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "stopped with time to checkpoint" called "docker stop -t 120 domovoi-postgres"
+  check "after the backup" before "pg_dump" "docker stop -t 120 domovoi-postgres"
+  check "before compose makes it again" before "docker stop -t 120 domovoi-postgres" "systemctl restart domovoi-db.service"
+  end_case
+}
+
+case_log_cap_a_database_capped_by_docker_still_gets_time_to_stop() {
+  new_case log_cap_a_database_capped_by_docker_still_gets_time_to_stop
+  capped_compose_update
+  # daemon.json already capped its log; compose makes it again all the same.
+  echo 'db true null postgres' >"$STATE/grace-domovoi-postgres"
+  echo 'log true [10m] postgres' >"$STATE/uncapped-domovoi-postgres"
+  run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "stopped with time to checkpoint" called "docker stop -t 120 domovoi-postgres"
+  check "before compose makes it again" before "docker stop -t 120 domovoi-postgres" "systemctl restart domovoi-db.service"
+  end_case
+}
+
+case_log_cap_a_capped_database_is_left_to_compose() {
+  new_case log_cap_a_capped_database_is_left_to_compose
+  capped_compose_update
+  echo 'db true 120 postgres' >"$STATE/grace-domovoi-postgres"
+  echo 'log true [10m] postgres' >"$STATE/uncapped-domovoi-postgres"
+  run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "not stopped" not_called "docker stop -t 120"
+  check "no chat helper step" not_called "up -d --no-deps --pull never letta"
+  end_case
+}
+
+case_log_cap_a_running_chat_helper_is_made_again_once() {
+  new_case log_cap_a_running_chat_helper_is_made_again_once
+  capped_compose_update
+  echo 'log true [] letta volume letta/letta:1' >"$STATE/uncapped-domovoi-letta"
+  run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "stopped first" before "docker stop -t 60 domovoi-letta" "up -d --no-deps --pull never letta"
+  check "an ok step" step_is letta-log ok
+  end_case
+}
+
+case_log_cap_a_chat_helper_without_its_volume_is_not_touched() {
+  new_case log_cap_a_chat_helper_without_its_volume_is_not_touched
+  capped_compose_update
+  echo 'log true [] letta  letta/letta:1' >"$STATE/uncapped-domovoi-letta"
+  run_update
+  check "not stopped" not_called "docker stop -t 60 domovoi-letta"
+  check "not made again" not_called "up -d --no-deps --pull never letta"
+  end_case
+}
+
+case_log_cap_a_chat_helper_on_another_image_is_not_touched() {
+  new_case log_cap_a_chat_helper_on_another_image_is_not_touched
+  capped_compose_update
+  echo 'log true [] letta volume letta/letta:latest' >"$STATE/uncapped-domovoi-letta"
+  run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "not stopped" not_called "docker stop -t 60 domovoi-letta"
+  check "not made again" not_called "up -d --no-deps --pull never letta"
+  end_case
+}
+
+case_log_cap_a_failed_remake_starts_the_old_chat_helper() {
+  new_case log_cap_a_failed_remake_starts_the_old_chat_helper
+  capped_compose_update
+  echo 'log true [] letta volume letta/letta:1' >"$STATE/uncapped-domovoi-letta"
+  : >"$STATE/fail-docker-compose"
+  run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "the old one started again" called "docker start domovoi-letta"
+  check "a warn step" step_is letta-log warn
+  end_case
+}
+
+case_log_cap_docker_default_written_once_without_a_restart() {
+  new_case log_cap_docker_default_written_once_without_a_restart
+  mkdir -p "$UPD" "$OSROOT/etc/docker" && echo "$SHA_A" >"$UPD/applied_sha"
+  MANAGE_DOCKER_LOGS=1 run_update
+  check "status ok" eq "$(field status)" '"ok"'
+  check "capped" grep -q '"max-size": "10m"' "$OSROOT/etc/docker/daemon.json"
+  check "an ok step" step_is docker-logs ok
+  check "Docker not restarted" not_called "systemctl restart docker.service"
+  MANAGE_DOCKER_LOGS=1 run_update
+  check "no step the second time" eq "$(step_names)" "signature stop-services start-services health searxng"
+  end_case
+}
+
 case_journal_made_persistent_once() {
   new_case journal_made_persistent_once
   mkdir -p "$UPD" && echo "$SHA_A" >"$UPD/applied_sha"
@@ -6751,6 +6862,14 @@ CASES=(
   case_ollama_press_waits_for_an_update_that_runs case_ollama_press_never_downloads_under_never
   case_ollama_press_leaves_a_newer_one case_ollama_cut_short_is_undone_by_an_update case_ollama_release_restored_at_boot
   case_ollama_from_an_offline_kit_is_kept_for_the_button
+  case_log_cap_an_uncapped_database_is_stopped_with_time_before_it_is_made_again
+  case_log_cap_a_database_capped_by_docker_still_gets_time_to_stop
+  case_log_cap_a_capped_database_is_left_to_compose
+  case_log_cap_a_running_chat_helper_is_made_again_once
+  case_log_cap_a_chat_helper_without_its_volume_is_not_touched
+  case_log_cap_a_chat_helper_on_another_image_is_not_touched
+  case_log_cap_a_failed_remake_starts_the_old_chat_helper
+  case_log_cap_docker_default_written_once_without_a_restart
 )
 
 # An update from an offline kit (1.5.0, P5): the core uploaded the kit into
