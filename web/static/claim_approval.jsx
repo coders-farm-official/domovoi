@@ -633,7 +633,8 @@ const ClaimApprovalHost = () => {
     } catch (e) { setSelfError({ id, text: claimSentence(apiErrorText(e)) }); }
     finally { approving.current = false; }
     // Read again either way: without the key the ask is held, not "no answer".
-    ClaimAsk.nudge(id);
+    // Already held (a poll got there during the press): a nudge would clear it.
+    if (!(ClaimAsk.get() || {}).noKey) ClaimAsk.nudge(id);
   };
   const noKey = !!(keyAsk && keyAsk.noKey);
   const waitDetail = () => (noKey ? 'Wait for this to run out, then press ask again.'
