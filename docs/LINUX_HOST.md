@@ -1849,7 +1849,8 @@ containers (data volumes are kept):
   with `docker compose`);
 - the chat helper, only if it is running on the image the compose file pins
   and there is no compose override file (otherwise when you next run
-  `docker compose --profile chat up -d letta`);
+  `docker compose --profile chat up -d letta`; on an older image that also
+  changes its version, so back up the `domovoi-letta-pgdata` volume first);
 - each room's music player, at the core's start or when the room has been
   quiet for a minute (never while it plays);
 - Friend Houses' Tor containers, when the core starts them.

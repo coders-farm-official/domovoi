@@ -2781,7 +2781,7 @@ reconcile_letta_log() {
   case $found in 'log true [] letta volume '*) ;; *) return 0 ;; esac
   image=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(letta\/[^[:space:]]*\).*/\1/p' "$REPO_DIR/$COMPOSE_PATH" | head -n 1)
   if [ -z "$image" ] || [ "${found#'log true [] letta volume '}" != "$image" ]; then
-    log "$LETTA_CONTAINER runs another image than the compose file pins, so it was left as it is (its log stays uncapped until you make it again: docker compose --profile chat up -d letta)"
+    log "$LETTA_CONTAINER runs another image than the compose file pins, so it was left as it is (its log stays uncapped until you make it again with docker compose --profile chat up -d letta, which also changes its version: back up its volume first)"
     return 0
   fi
   for f in "$REPO_DIR"/domovoi/docker-compose.override.y*ml "$REPO_DIR"/domovoi/compose.override.y*ml; do
