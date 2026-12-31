@@ -1609,20 +1609,17 @@ async def test_a_press_while_the_update_is_still_checked_makes_one_run() -> None
     house = _House("kitchen", "office")
     house.stored = _waiting_choice()
     m = house.manager()
-    answer = ["wait"]
 
     async def verdict(target):
-        return answer[0]
+        await m.start()     # pressed while this look was going
+        await _finish(m)
+        return "failed"     # a late answer about a choice already used
 
     m.verdict = verdict
-    task = asyncio.create_task(m.boot())
-    await asyncio.sleep(0.02)
-    await m.start()
-    await _finish(m)
-    answer[0] = "go"
-    await asyncio.wait_for(task, 5)
+    await asyncio.wait_for(m.boot(), 5)
     assert house.asked == ["kitchen", "office"]
     assert house.stored["run"]["source"] == "button"
+    assert house.stored["run"]["state"] == "done"
 
 
 async def test_a_choice_already_used_leaves_no_marker_when_dropped() -> None:
@@ -1632,3 +1629,17 @@ async def test_a_choice_already_used_leaves_no_marker_when_dropped() -> None:
     run = await _finish(m)
     await m._drop_pending("house_changed")
     assert (await m._read())["run"] is run
+
+
+async def test_a_choice_nothing_can_carry_out_is_not_left_waiting() -> None:
+    house = _House("kitchen")
+    house.stored = _waiting_choice()
+    m = house.manager()
+
+    async def broken():
+        raise OSError("can't look")
+
+    m.verdict, m.holdoff = _go, broken
+    await asyncio.wait_for(m.boot(), 5)
+    assert house.asked == [] and "pending" not in house.stored
+    assert house.stored["run"]["stop_reason"] == "error"

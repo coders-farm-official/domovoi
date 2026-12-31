@@ -661,7 +661,14 @@ class UpdateAll:
             old = state.get("run")
             if old and old.get("state") == "running":     # cut short by the update
                 await self._abandon(old, "house_changed")
-            await self._after_update(pending)
+            try:
+                await self._after_update(pending)
+            except Exception:  # noqa: BLE001
+                # Nothing would carry the choice on, and the page would
+                # go on saying the rooms are next: say it failed.
+                log.exception("update all: couldn't carry out the waiting choice")
+                if state.get("pending") is pending:
+                    await self._drop_pending("error")
             return
         async with self._lock:
             run = state.get("run")
