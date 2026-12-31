@@ -109,8 +109,10 @@ def write(config: Path, state_dir: Path, document: dict) -> None:
     temp = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as out:
-            json.dump(document, out, indent=4)
-            out.write("\n")
+            # nvidia-ctk's own layout (sorted keys, no final newline), so a
+            # later run of gpu-runtime.sh doesn't read it as changed and
+            # restart Docker.
+            out.write(json.dumps(document, indent=4, sort_keys=True))
         os.chmod(temp, mode)
         dockerd = shutil.which("dockerd")
         if dockerd:
