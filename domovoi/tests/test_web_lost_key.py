@@ -176,6 +176,32 @@ SCENARIOS = {
                "apiGet = (p) => Promise.resolve(p === '/api/admin/claim-requests' ? { requests: [{ id: 'cr_c',"
                " kind: 'device_key', asker_device_id: 'dev-9', asker_name: 'Kitchen', asker_kind: 'browser',"
                " expires_at: '2999-01-01T00:00:00Z' }] } : null);"),
+    # "yes, this is me" from a browser that lost the ask's key
+    # (claim_code_needed): the reason and the code stay, nothing is read again.
+    "code_needed": _sc(r"""
+      await h.click({ type: 'button', text: 'yes, this is me' });
+      await later();
+      return { notices: notices(), details: details(), buttons: buttons() };
+    """, setup="__admin = true; __closed = 'claim_code_needed';\n"
+               "__codeErr = 'this browser no longer holds the key it asked with';\n"
+               "__kp = { reason: 'lost', via: ['admin'], request: "
+               "{ id: 'cr_back', status: 'pending', match_code: '9876', expires_in: 200 } };"),
+    # claim_code_needed with the key still held (the device id changed).
+    "code_needed_key_held": _sc(r"""
+      await h.click({ type: 'button', text: 'yes, this is me' });
+      await later();
+      return { notices: notices(), details: details() };
+    """, setup="__admin = true; __closed = 'claim_code_needed'; __mine = ['cr_back'];\n"
+               "__codeErr = 'type the 4-digit code under Settings';\n"
+               "__kp = { reason: 'lost', via: ['admin'], request: "
+               "{ id: 'cr_back', status: 'pending', match_code: '9876', expires_in: 200 } };"),
+    # The poll finds the same by itself.
+    "poll_lost_key": _sc(r"""
+      g('window').ClaimAsk.nudge('cr_back');
+      await later();
+      return { notices: notices(), details: details(), buttons: buttons() };
+    """, setup="__kp = { reason: 'lost', via: ['admin'], request: "
+               "{ id: 'cr_back', status: 'pending', match_code: '9876', expires_in: 200 } };"),
     # A double press asks once.
     "double_press": _sc(r"""
       set('__hold = true');
@@ -314,6 +340,21 @@ def test_a_wrong_code_is_said_on_the_card(ran) -> None:
 
 def test_the_fifth_wrong_code_is_said(ran) -> None:
     assert "That was the fifth wrong code, so this request is closed" in ran["fifth_code"]["notices"]
+
+
+@pytest.mark.parametrize("case", ["code_needed", "poll_lost_key"])
+def test_a_lost_ask_key_says_to_wait_and_offers_nothing_dead(ran, case: str) -> None:
+    got = ran[case]
+    assert "This browser no longer has the key it asked with · about 4 min left" in got["notices"]
+    assert not any("No answer" in n or "9876" in n for n in got["notices"])
+    assert "Wait for this to run out, then press ask again." in got["details"]
+    assert "yes, this is me" not in got["buttons"] and "cancel" not in got["buttons"]
+
+
+def test_code_needed_with_the_key_still_held_keeps_the_reason_and_the_code(ran) -> None:
+    got = ran["code_needed_key_held"]
+    assert "Waiting for a yes · code 9876 · about 4 min left" in got["notices"]
+    assert "Type the 4-digit code under Settings" in got["details"]
 
 
 def test_a_double_press_asks_once(ran) -> None:

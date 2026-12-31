@@ -1784,7 +1784,8 @@ async def test_a_waiting_key_ask_is_known_as_the_callers_own_and_a_no_only_takes
         async with web_client(headers={**RW, **bearer(admin)}) as adm:
             [card] = (await adm.get("/api/admin/claim-requests")).json()["requests"]
             assert card["this_browser"] is False
-        [card] = (await one.get("/api/admin/claim-requests", headers=bearer(admin))).json()["requests"]
+        [card] = (await one.get("/api/admin/claim-requests",
+                                headers={"X-Domovoi-Device-Id": "phone-one", **bearer(admin)})).json()["requests"]
         assert card["this_browser"] is True and card["match_code"] is None
         # The same id without that key is not "this browser", and its "no"
         # is judged as anyone's.
@@ -1880,8 +1881,12 @@ async def test_only_a_signed_in_admin_on_the_asking_browser_needs_no_code(_db, c
         ask = (await _ask(one, "phone-one", kind="device_key")).json()
         url = f"/api/claim-requests/{ask['id']}/answer"
         # The right cookie, but the page names another device, or none.
-        await refused(one, {**bearer(admin), "X-Domovoi-Device-Id": "phone-two"})
-        await refused(one, bearer(admin))
+        # (It holds the key, so it typed nothing to get wrong: not counted.)
+        await refused(one, {**bearer(admin), "X-Domovoi-Device-Id": "phone-two"}, status=409)
+        await refused(one, bearer(admin), status=409)
+        assert (await _sql("SELECT wrong_codes FROM claim_requests WHERE id = :i", i=ask["id"])).scalar() == 0
+        [card] = (await one.get("/api/admin/claim-requests", headers=bearer(admin))).json()["requests"]
+        assert card["this_browser"] is False      # so the card asks for the code
         r = await one.post(url, json={"answer": "yes"}, headers=boss)
         assert r.status_code == 200 and r.json()["status"] == "approved", r.text
         assert (await _sql(key_sql)).scalar() != before

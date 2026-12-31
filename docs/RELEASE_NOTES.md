@@ -26,7 +26,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 * **An admin can clear "lost its key" with one press.** <!-- manual: chat -->
   On the browser that asked, signed in as admin, **yes, this is me** says yes
   with no code to type. Anyone else, or an admin on another browser, still
-  types the 4-digit code.
+  types the 4-digit code. A browser that has since lost the key it asked
+  with says so, and to ask again in a few minutes.
 
 * **"This browser lost its key" now says what to do.** <!-- manual: chat, health -->
   The notice says an admin has 5 minutes to say yes and type your 4-digit
