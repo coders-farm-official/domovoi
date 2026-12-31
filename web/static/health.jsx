@@ -168,8 +168,28 @@ const healthWithSignedIn = (open, house) => {
   return out;
 };
 
+/* /api/health answers older than this (read every 10 seconds) are old. */
+const HEALTH_OLD_MS = 45 * 1000;
+// The rows that come from that answer.
+const HEALTH_FROM_PING = ['core', 'db', 'stt', 'settings-file'];
+
+/* The page kept showing the last answer because no new one came: those rows
+ * turn grey and say when they were said, under one row that says why. */
+const healthMarkOld = (out, since) => {
+  const at = new Date(since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  out.forEach((c, i) => {
+    if (HEALTH_FROM_PING.includes(c.key)) {
+      out[i] = { ...c, tone: 'idle', coreDown: false, fix: undefined, fixLabel: undefined,
+                 text: `old answer from ${at}: ${c.text}` };
+    }
+  });
+  out.unshift({ key: 'old-answer', part: 'server', label: 'this page', scope: 'open', order: 1.5, tone: 'warn',
+                text: `no fresh answer since ${at} · check this device’s Wi-Fi; what’s below may be out of date` });
+};
+
 const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, pluginErrors, acq,
-                        approvals, pending, version, hardware, config, internet, guard, memory, phoneApp }) => {
+                        approvals, pending, version, hardware, config, internet, guard, memory, phoneApp,
+                        oldSince = null }) => {
   const v = viewer || {};
   const out = [];
   const add = (c) => out.push(c);
@@ -587,6 +607,7 @@ const healthChecks = ({ viewer, health, rooms, roomNames = null, plugins, plugin
 
   // ── containers ──
   add(healthGuardCheck(guard));
+  if (oldSince) healthMarkOld(out, oldSince);
   return out;
 };
 
@@ -1450,7 +1471,8 @@ const HealthPanel = ({ marks = [] }) => {
       houseCheck.refresh();
       if (admin) { approvals.refresh(); version.refresh(); }
     }, HEALTH_POLL_MS);
-    const fast = setInterval(() => { if (!hidden()) health.refresh(); }, HEALTH_SERVER_POLL_MS);
+    // Drawn again each time too: an answer that stops coming gets old.
+    const fast = setInterval(() => { if (!hidden()) { health.refresh(); force(); } }, HEALTH_SERVER_POLL_MS);
     // Back on the page (another tab, a phone waking): read the server rows now.
     const onShow = () => { if (!hidden()) health.refresh(); };
     try { document.addEventListener('visibilitychange', onShow); } catch { /* no document */ }
@@ -1461,7 +1483,16 @@ const HealthPanel = ({ marks = [] }) => {
   }, [admin]);
 
   const house = (viewer.paired || admin) ? houseCheck.data : null;
+  // When the last fresh answer came. A failed read keeps the last one on
+  // screen (useApiObject), which must not pass for how things are now.
+  const heard = React.useRef({ data: null, at: null });
+  if (health.data && !health.error && heard.current.data !== health.data) {
+    heard.current = { data: health.data, at: Date.now() };
+  }
+  const oldSince = health.data && heard.current.at
+    && (health.error || Date.now() - heard.current.at > HEALTH_OLD_MS) ? heard.current.at : null;
   const checks = healthChecks({
+    oldSince,
     viewer, health: healthWithSignedIn(health.data, house), rooms: sats.data, roomNames: roomsDoc.data && roomsDoc.data.rooms,
     plugins: plugins.data,
     pluginErrors: (window.DomovoiPluginErrors && window.DomovoiPluginErrors._bySlug) || {},
