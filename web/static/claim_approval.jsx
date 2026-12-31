@@ -95,8 +95,9 @@ const ClaimAsk = (() => {
     if (r.status !== 'pending') stop();
   };
   /* A key ask still waiting whose key this browser no longer presents: the
-   * house won't let it read the ask again, so the polling stops, the line and
-   * the code stay up, and when the ask runs out the "lost" notice is back. */
+   * house won't let it read the ask again, and a yes to it couldn't reach
+   * this browser. The polling stops, the page says to wait, and when the ask
+   * runs out the "lost" notice is back. */
   const hold = (rid) => {
     if (!state || state.id !== rid || state.status !== 'pending') return;
     stop();
@@ -196,7 +197,7 @@ const ClaimAsk = (() => {
     if (state.noKey) clear(); else poll();
   };
   return { get: () => state, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
-           ask, cancel, clear, nudge, hold, resume, restore, isOwn };
+           ask, cancel, clear, nudge, resume, restore, isOwn };
 })();
 
 const useClaimAsk = () => {
@@ -335,7 +336,9 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
   const lost = (() => { try { return DeviceIdentity.keyPending().reason === 'lost'; } catch { return false; } })();
   const theirs = s.personId && !(s.kind === 'device_key' && lost);
   let line;
-  if (s.status === 'pending' && isAdmin) {
+  if (s.status === 'pending' && s.noKey) {
+    line = 'This browser no longer has the key it asked with. Wait a few minutes, then ask again.';
+  } else if (s.status === 'pending' && isAdmin) {
     line = s.kind === 'device_key'
       ? 'Waiting for a yes. You’re signed in as admin: say it under Settings → Phones & browsers.'
       : `Waiting for a yes. You’re signed in as admin: press cancel, then ${s.kind === 'new_person' ? 'add your name' : 'pick the name'} again.`;
@@ -361,12 +364,11 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
          style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
       {s.status === 'pending' && <StatusDot tone="brand" live/>}
       <span style={{ fontSize: 13, color: 'var(--fg)', flex: '1 1 220px' }}>{line}</span>
-      {s.status === 'pending' && s.matchCode && (
+      {s.status === 'pending' && !s.noKey && s.matchCode && (
         <span className="mono" style={{ fontSize: 12, color: 'var(--fg-muted)' }}>{`code ${s.matchCode}`}</span>
       )}
-      {s.status === 'pending'
-        ? <Button icon="x" onClick={() => ClaimAsk.cancel()}>cancel</Button>
-        : <Button onClick={() => ClaimAsk.clear()}>ok</Button>}
+      {s.status !== 'pending' ? <Button onClick={() => ClaimAsk.clear()}>ok</Button>
+        : !s.noKey && <Button icon="x" onClick={() => ClaimAsk.cancel()}>cancel</Button>}
     </div>
   );
 };
@@ -467,6 +469,10 @@ const ClaimApprovalHost = () => {
   React.useEffect(() => {
     if (waitingReq) ClaimAsk.restore(waitingReq, keyPending.person_name || '', keyPending.person_id);
   }, [waitingReq && waitingReq.id, waitingReq && waitingReq.status]);
+  // The house has no key question left for this browser (a sign-in gave it
+  // one, say): a held ask has nothing more to wait for.
+  const held = !!(ask && ask.noKey);
+  React.useEffect(() => { if (held && !keyPending) ClaimAsk.clear(); }, [held, keyPending]);
   const counting = !!(ask && ask.kind === 'device_key' && ask.status === 'pending');
   React.useEffect(() => {
     if (!counting) return undefined;
@@ -609,7 +615,10 @@ const ClaimApprovalHost = () => {
   const keyWaiting = !!keyAsk && keyAsk.status === 'pending';
   const waitText = () => {
     const left = claimTimeLeft(keyAsk.deadline, Date.now());
-    return `Waiting for a yes · code ${keyAsk.matchCode || '…'}${left ? ` · ${left}` : ''}`;
+    // Without the key, no code: a yes typed with it would reach nobody.
+    const head = noKey ? 'This browser no longer has the key it asked with'
+      : `Waiting for a yes · code ${keyAsk.matchCode || '…'}`;
+    return `${head}${left ? ` · ${left}` : ''}`;
   };
   // A signed-in admin's own yes, on the browser that asked: no code. The
   // house checks both (claim_requests.py), not this page.
@@ -621,16 +630,14 @@ const ClaimApprovalHost = () => {
     try {
       await apiFetch(`/api/claim-requests/${encodeURIComponent(id)}/answer`,
                      { method: 'POST', body: JSON.stringify({ answer: 'yes' }) });
-    } catch (e) {
-      setSelfError({ id, text: claimSentence(apiErrorText(e)) });
-      // Not read again then: without the key that read says "not found".
-      if (e && e.detail && e.detail.code === 'claim_code_needed') { ClaimAsk.hold(id); return; }
-    } finally { approving.current = false; }
+    } catch (e) { setSelfError({ id, text: claimSentence(apiErrorText(e)) }); }
+    finally { approving.current = false; }
+    // Read again either way: without the key the ask is held, not "no answer".
     ClaimAsk.nudge(id);
   };
   const noKey = !!(keyAsk && keyAsk.noKey);
-  const waitDetail = () => (selfError && selfError.id === keyAsk.id ? selfError.text
-    : noKey ? 'This browser no longer holds the key it asked with: wait for this to run out, then press ask again.'
+  const waitDetail = () => (noKey ? 'Wait for this to run out, then press ask again.'
+    : selfError && selfError.id === keyAsk.id ? selfError.text
     : isAdmin ? 'You’re signed in as admin here, so no code is needed. Another admin can type this code instead.'
     : theirs ? `One of ${keyWho}’s devices or an admin says yes and types this code.`
     : 'An admin says yes and types this code, under Settings → Household → Phones & browsers.');
