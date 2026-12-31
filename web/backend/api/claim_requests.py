@@ -1358,7 +1358,8 @@ async def _wrong_code(request: Request, request_id: str, w: _WrongCode) -> JSONR
     responses={403: {"description": '{"detail", "code": "claim_not_approver" | "claim_code_mismatch" | '
                                     '"claim_needs_admin"}'},
                409: {"description": '{"detail", "code": "claim_request_closed"}: answered, cancelled, run out, '
-                                    'or closed after 5 wrong codes'}},
+                                    'or closed after 5 wrong codes; "claim_code_needed": an admin '
+                                    'yes with no code from a browser that no longer holds its ask\'s key'}},
 )
 async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
     """The route: :func:`_answer`, and a wrong typed code counted."""
@@ -1478,7 +1479,8 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
             if r[4] != "pending":
                 raise _closed()
             raise ClaimRefused(409, {
-                "detail": "this browser no longer holds the key it asked with: press cancel, then ask again",
+                "detail": ("this browser no longer holds the key it asked with: type the 4-digit code under "
+                           "Settings → Household → Phones & browsers, or ask again in 5 minutes"),
                 "code": "claim_code_needed",
             })
         if yes and kind == "device_key" and not own_browser and not hmac.compare_digest(

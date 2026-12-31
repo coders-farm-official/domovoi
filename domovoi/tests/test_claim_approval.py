@@ -1904,8 +1904,21 @@ async def test_the_one_press_yes_needs_an_ask_still_waiting(_db, clean) -> None:
         _drop_key(one)
         ask = (await _ask(one, "phone-one", kind="device_key")).json()
         await _sql("UPDATE claim_requests SET expires_at = now() - interval '1 second'")
-        r = await one.post(f"/api/claim-requests/{ask['id']}/answer", json={"answer": "yes"}, headers=boss)
+        url = f"/api/claim-requests/{ask['id']}/answer"
+        r = await one.post(url, json={"answer": "yes"}, headers=boss)
         assert r.status_code == 409 and r.json()["code"] == "claim_request_closed", r.text
+        # Without the ask's cookie: closed all the same, and an empty code is
+        # still a typed one.
+        _drop_key(one)
+        r = await one.post(url, json={"answer": "yes"}, headers=boss)
+        assert r.status_code == 409 and r.json()["code"] == "claim_request_closed", r.text
+        ask = (await _ask(one, "phone-one", kind="device_key")).json()
+        _drop_key(one)
+        url = f"/api/claim-requests/{ask['id']}/answer"
+        r = await one.post(url, json={"answer": "yes"}, headers=boss)
+        assert r.status_code == 409 and r.json()["code"] == "claim_code_needed", r.text
+        r = await one.post(url, json={"answer": "yes", "code": ""}, headers=boss)
+        assert r.status_code == 403 and r.json()["code"] == "claim_code_mismatch", r.text
     finally:
         await _close(one, two)
 
