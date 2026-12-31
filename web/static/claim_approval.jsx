@@ -370,6 +370,7 @@ const ClaimApprovalHost = () => {
   const [gone, setGone] = React.useState(() => new Set());
   const [busy, setBusy] = React.useState(null);
   const [codeErrors, setCodeErrors] = React.useState({});   // a wrong typed code, by request id
+  const [closedNote, setClosedNote] = React.useState('');   // a typed code found the request closed
   const [keyPending, setKeyPending] = React.useState(() => { try { return DeviceIdentity.keyPending(); } catch { return null; } });
   const [keyDismissed, setKeyDismissed] = React.useState(false);
   const [keyError, setKeyError] = React.useState('');     // why the last "ask" was refused
@@ -487,8 +488,8 @@ const ClaimApprovalHost = () => {
 
   const answer = async (q, yes) => {
     setBusy(q.id);
+    const body = { answer: yes ? 'yes' : 'no' };
     try {
-      const body = { answer: yes ? 'yes' : 'no' };
       if (yes && q.kind === 'device_key') {
         // A device key: the code is typed from the asking device, never
         // read off this card (a replacement also signs a device out).
@@ -505,6 +506,11 @@ const ClaimApprovalHost = () => {
         setCodeErrors((m) => ({ ...m, [q.id]: claimSentence(apiErrorText(e)) }));
         setBusy(null);
         return;
+      }
+      // The fifth wrong code (or it ran out meanwhile): the card goes, and
+      // says why to whoever just typed.
+      if (body.code !== undefined && e && e.detail && e.detail.code === 'claim_request_closed') {
+        setClosedNote(claimSentence(apiErrorText(e)));
       }
     }
     setGone((g) => new Set([...g, q.id]));
@@ -629,6 +635,10 @@ const ClaimApprovalHost = () => {
         const no = { label: 'no', onClick: () => { if (busy !== q.id) answer(q, false); } };
         return <ToastNotice key={q.id} text={cardText(q)} detail={detail} actions={adminOnly ? [no] : [yes, no]}/>;
       })}
+      {closedNote && (
+        <ToastNotice key="claim-closed" tone="warn" text={closedNote}
+                     actions={[{ label: 'ok', onClick: () => setClosedNote('') }]}/>
+      )}
       {waiting && waiting.latest !== waitingSeen && !claimIsAdmin() && (
         <ToastNotice key="claim-waiting"
                      text={waiting.n === 1 ? 'Someone is waiting for an admin to say yes.'

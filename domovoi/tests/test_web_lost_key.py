@@ -38,7 +38,7 @@ CLAIM = "web/static/claim_approval.jsx"
 
 _SETUP = r"""
 var __ev = null, __sent = [], __mine = [], __store = {}, __release = null;
-var __askErr = null, __noErr = null, __codeErr = null, __hold = false;
+var __askErr = null, __noErr = null, __codeErr = null, __closed = null, __hold = false;
 var __admin = false, __kp = { reason: 'lost', person_id: null, person_name: null, via: ['admin'], request: null };
 useStateEvents = (types, fn) => { if (types.includes('device_key_replace_requested')) __ev = fn; };
 var __realTimeout = setTimeout;
@@ -62,7 +62,7 @@ var apiFetch = (p, o) => {
   __sent.push([o.method, p, o.body || null]);
   if (__codeErr && p.endsWith('/answer')) {
     return Promise.reject(Object.assign(new Error(__codeErr),
-                                        { status: 403, detail: { code: 'claim_code_mismatch' } }));
+                                        { status: 403, detail: { code: __closed || 'claim_code_mismatch' } }));
   }
   if (__noErr && p.endsWith('/answer')) return Promise.reject(Object.assign(new Error(__noErr), { status: 500 }));
   if (__askErr) {
@@ -162,6 +162,17 @@ SCENARIOS = {
       await h.click({ type: 'button', text: 'yes' });
       return { notices: notices(), details: details(), sent: g('__sent').length };
     """, setup="__admin = true; __kp = null; __codeErr = \"that code isn't right (4 tries left)\";\n"
+               "apiGet = (p) => Promise.resolve(p === '/api/admin/claim-requests' ? { requests: [{ id: 'cr_c',"
+               " kind: 'device_key', asker_device_id: 'dev-9', asker_name: 'Kitchen', asker_kind: 'browser',"
+               " expires_at: '2999-01-01T00:00:00Z' }] } : null);"),
+    # The fifth wrong code: the card goes, and says why.
+    "fifth_code": _sc(r"""
+      g('window').prompt = () => '0000';
+      await later();
+      await h.click({ type: 'button', text: 'yes' });
+      return { notices: notices() };
+    """, setup="__admin = true; __kp = null; __closed = 'claim_request_closed';\n"
+               "__codeErr = 'that was the fifth wrong code, so this request is closed';\n"
                "apiGet = (p) => Promise.resolve(p === '/api/admin/claim-requests' ? { requests: [{ id: 'cr_c',"
                " kind: 'device_key', asker_device_id: 'dev-9', asker_name: 'Kitchen', asker_kind: 'browser',"
                " expires_at: '2999-01-01T00:00:00Z' }] } : null);"),
@@ -299,6 +310,10 @@ def test_a_wrong_code_is_said_on_the_card(ran) -> None:
     got = ran["wrong_code"]
     assert "That code isn't right (4 tries left)" in got["details"]
     assert any(n.startswith("Kitchen (browser)") for n in got["notices"]) and got["sent"] == 1
+
+
+def test_the_fifth_wrong_code_is_said(ran) -> None:
+    assert "That was the fifth wrong code, so this request is closed" in ran["fifth_code"]["notices"]
 
 
 def test_a_double_press_asks_once(ran) -> None:
