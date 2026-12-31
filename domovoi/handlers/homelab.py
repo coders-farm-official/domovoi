@@ -22,10 +22,12 @@ Fully local (``requires_network="no"``); Ollama runs on the same host.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
 import shutil
+import time
 from dataclasses import dataclass
 
 import httpx
@@ -102,7 +104,13 @@ async def _query_gpus() -> list[_GpuSnapshot]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            # Not left running behind a driver that doesn't answer.
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.kill()
+            raise
     except (OSError, asyncio.TimeoutError) as e:
         log.warning("nvidia-smi query failed: %s", e)
         return []
@@ -124,6 +132,34 @@ async def _query_gpus() -> list[_GpuSnapshot]:
         except ValueError:
             continue
     return snapshots
+
+
+#: How long a dashboard page's GPU reading is reused.
+GPU_CACHE_SEC = 10.0
+# (the query function, when it answered, its answer) and the query under
+# way. Keyed by the function so a replaced one (a test's) is asked afresh.
+_gpu_cache: tuple[object, float, list[_GpuSnapshot]] | None = None
+_gpu_pending: tuple[object, "asyncio.Task[list[_GpuSnapshot]]"] | None = None
+
+
+async def recent_gpus() -> list[_GpuSnapshot]:
+    """:func:`_query_gpus` for a page that asks again and again: an answer
+    up to :data:`GPU_CACHE_SEC` old is reused, and requests that arrive
+    while ``nvidia-smi`` runs share that one run."""
+    global _gpu_cache, _gpu_pending
+    query = _query_gpus
+    if _gpu_cache is not None:
+        source, at, found = _gpu_cache
+        if source is query and time.monotonic() - at < GPU_CACHE_SEC:
+            return found
+    loop = asyncio.get_running_loop()
+    pending = _gpu_pending
+    if (pending is None or pending[0] is not query or pending[1].done()
+            or pending[1].get_loop() is not loop):
+        pending = _gpu_pending = (query, loop.create_task(query(), name="gpu-reading"))
+    found = await asyncio.shield(pending[1])
+    _gpu_cache = (query, time.monotonic(), found)
+    return found
 
 
 # Cards Domovoi can't use for its own work, by PCI vendor id (sysfs). Only

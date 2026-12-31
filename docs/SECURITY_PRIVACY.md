@@ -7282,7 +7282,7 @@ refused like any other.
 complete, valid proof at its own address, signed over its nonce and the
 address it dialled, for a key that is not its pin, refuses it exactly as
 before (nothing recorded, no re-pin) and tells the household instead of
-blinking the generic no-server orange: a teal LED pattern (a double blink on
+blinking the generic no-server light: a teal LED pattern (a double blink on
 the 2-Mics HAT, a slow breath on the XVF3800) and the spoken line "My Domovoi
 server has changed, so I can't connect to it. Please set me up again"
 (`server_changed.mp3`, rendered by the core per voice and synced while the

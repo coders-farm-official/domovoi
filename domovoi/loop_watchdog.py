@@ -105,7 +105,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from domovoi import lifecycle
+from domovoi import disk_activity, lifecycle, log_offload
 from domovoi.sd_notify import Notifier
 
 # Exit status of a watchdog exit: not 0, so Restart=on-failure starts the
@@ -122,6 +122,13 @@ BACKSTOP_EXTRA_SEC = 30.0
 REPORT_MAX_BYTES = 1024 * 1024
 # Tasks listed in a report, at most.
 REPORT_MAX_TASKS = 80
+# Just after startup the disk is still busy: models are read back into
+# memory and the first background jobs run. For SETTLE_SEC from READY a
+# frozen loop is given SETTLE_STALL_SEC, and database probes without an
+# answer don't count: ending the core here would only start that reading
+# over, and set up the next freeze.
+SETTLE_SEC = 300.0
+SETTLE_STALL_SEC = 90.0
 # Keep-alive cadence under systemd's WatchdogSec: a quarter of it, and at
 # least this often.
 KEEPALIVE_MAX_SEC = 5.0
@@ -328,6 +335,9 @@ class Limits:
     heartbeat_sec: float = HEARTBEAT_SEC
     check_sec: float = CHECK_SEC
     backstop_extra_sec: float = BACKSTOP_EXTRA_SEC
+    # The window after READY (see SETTLE_SEC); 0: none.
+    settle_sec: float = 0.0
+    settle_stall_sec: float = SETTLE_STALL_SEC
     # False (loop_watchdog_enabled=false): no stall is ever found, nothing
     # exits; READY=1 still goes out and, under a unit with WatchdogSec=,
     # the thread keeps systemd fed (the shipped unit is Type=notify: a core
@@ -342,6 +352,7 @@ class Limits:
             probe_timeout_sec=max(1.0, float(s.loop_watchdog_probe_timeout_sec)),
             probe_failures=max(1, int(s.loop_watchdog_probe_failures)),
             startup_sec=max(0.0, float(s.loop_watchdog_startup_sec)),
+            settle_sec=SETTLE_SEC,
         )
 
 
@@ -547,6 +558,8 @@ class LoopWatchdog:
         self._loop_thread: int | None = None
         self._attached_once = False
         self._beat_at: float | None = None
+        self._longest_gap = 0.0
+        self._ready_at: float | None = None
         self._beat_handle: asyncio.TimerHandle | None = None
         self._probe_fut: Future | None = None
         self._probe_started: float | None = None
@@ -600,7 +613,8 @@ class LoopWatchdog:
         self._probe_fut = None
         self._control = None
         self._spell_since = self._hold_from = None
-        self._probe_last = self._clock()
+        self._probe_last = self._ready_at = self._clock()
+        self._beat_at, self._longest_gap = None, 0.0
         self._beat()
         self._notifier.notify("READY=1\nSTATUS=serving")
         wd = self._notifier.watchdog_sec
@@ -614,7 +628,10 @@ class LoopWatchdog:
             f"heartbeat or {self.limits.probe_failures} database probes without an answer in "
             f"{self.limits.probe_timeout_sec:.0f} s"
             + (f"; systemd WatchdogSec={wd:.0f}" if wd else "")
-            + ")",
+            + ")"
+            + (f"; for the first {self.limits.settle_sec:.0f} s only a heartbeat "
+               f"{max(self.limits.stall_sec, self.limits.settle_stall_sec):.0f} s late counts"
+               if self.limits.settle_sec else ""),
         )
 
     def detach(self) -> None:
@@ -627,14 +644,37 @@ class LoopWatchdog:
         self._backstop(None)
         self._notifier.notify("STOPPING=1")
 
+    def loop_age(self) -> float | None:
+        """Seconds since the loop's last heartbeat, or None while the loop
+        isn't watched."""
+        if self._loop is None or self._beat_at is None:
+            return None
+        # And the longest gap between beats since the last call: a freeze
+        # may have stopped the asking thread too.
+        gap, self._longest_gap = self._longest_gap, 0.0
+        return max(self._clock() - self._beat_at, gap)
+
     def _beat(self) -> None:
         loop = self._loop
         if loop is None:
             return
-        self._beat_at = self._clock()
+        now = self._clock()
+        if self._beat_at is not None:
+            self._longest_gap = max(self._longest_gap, now - self._beat_at)
+        self._beat_at = now
         if self.limits.detect and not self._ending:
-            self._backstop(self.limits.stall_sec + self.limits.backstop_extra_sec)
+            self._backstop(self._stall_sec() + self.limits.backstop_extra_sec)
         self._beat_handle = loop.call_later(self.limits.heartbeat_sec, self._beat)
+
+    def _settling(self, at: float | None) -> bool:
+        return (at is not None and self._ready_at is not None
+                and at - self._ready_at < self.limits.settle_sec)
+
+    def _stall_sec(self) -> float:
+        """How long the loop may go without the last heartbeat running."""
+        if self._settling(self._beat_at):
+            return max(self.limits.stall_sec, self.limits.settle_stall_sec)
+        return self.limits.stall_sec
 
     # ── the thread ───────────────────────────────────────────────────
 
@@ -682,7 +722,7 @@ class LoopWatchdog:
             self._keepalive(now)
             return None
         age = now - (self._beat_at if self._beat_at is not None else now)
-        if age >= self.limits.stall_sec:
+        if age >= self._stall_sec():
             reason = self._disk_gate(f"the event loop has not run for {age:.0f} s", now, age=age)
             if reason is None:
                 # Held. A probe sent before the freeze says nothing about
@@ -696,6 +736,8 @@ class LoopWatchdog:
         if reason is None and self._hung >= self.limits.probe_failures:
             # Held on an earlier look, and no probe has answered since.
             reason = self._no_answer_reason()
+        if reason is not None and self._settling(now):
+            reason, self._hung = None, 0
         if reason is not None:
             reason = self._disk_gate(reason, now)
             if reason is None:
@@ -948,6 +990,7 @@ class LoopWatchdog:
             report = self.report(reason)
             self._retain(report)
             self._note_last(reason)
+            disk_activity.finalize("restarted")
             if self._speech_restart is not None:
                 try:
                     fut = asyncio.run_coroutine_threadsafe(self._speech_restart(), loop)
@@ -989,7 +1032,11 @@ class LoopWatchdog:
             self._write_out(report)
             self._retain(report)
             self._note_last(reason)
+            # What was using the disk, if a record is open.
+            disk_activity.finalize("restarted")
             self._notifier.notify(f"STATUS=frozen ({reason}); exiting to be restarted")
+            # The log lines still queued: the report itself is already out.
+            log_offload.flush()
         finally:
             self._exit(EXIT_CODE)
 

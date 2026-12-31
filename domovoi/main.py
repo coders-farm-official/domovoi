@@ -111,7 +111,7 @@ from domovoi.config import settings  # noqa: E402
 from domovoi.connectivity import ConnectivityProbe  # noqa: E402
 from domovoi.db.session import session_scope  # noqa: E402
 from domovoi.handlers import HANDLERS  # noqa: E402
-from domovoi import lifecycle  # noqa: E402
+from domovoi import disk_activity, lifecycle, log_offload  # noqa: E402
 from domovoi.lifecycle import install_signal_handlers, signal_shutdown  # noqa: E402
 from domovoi.models import MAX_CONFIG_CHANGES, MAX_ROOM_ID_CHARS  # noqa: E402
 from domovoi.models import MAX_WAKE_PHRASE_CHARS, WAKE_PHRASE_PATTERN  # noqa: E402
@@ -489,6 +489,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # SIGKILL (domovoi/lifecycle.py).
     lifecycle.reset()
     install_signal_handlers()
+    # uvicorn's handlers exist by now; in the real server, writing a log
+    # line never waits on the disk from here on (domovoi/log_offload.py).
+    log_offload.install()
     _register_core_reapply_hooks()
     # Off switches that never made it into .env stay off (off_switches.py).
     await _load_held_off_switches()
@@ -744,7 +747,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from domovoi.container_guard import engine as container_guard_engine
 
     container_guard_engine.reset_guard(container_guard_engine.ContainerGuard())
-    container_guard_engine.get_guard().compose_services()
+    await asyncio.to_thread(container_guard_engine.get_guard().compose_services)
 
     # This house's Docker names (domovoi/docker_names.py, SDK 1.27): its
     # identity, and the decisions about the bare-named containers an older
@@ -1421,6 +1424,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # (domovoi/loop_watchdog.py).
     from domovoi import loop_watchdog
 
+    log_offload.install()  # what plugins added while loading
     loop_watchdog.attach_running_loop()
     from domovoi import link_history
 
@@ -1523,7 +1527,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
 
 
-app = FastAPI(title="Voice Domovoi", lifespan=lifespan)
+app = FastAPI(title="Voice Domovoi", lifespan=log_offload.around(lifespan))
 
 # CORE-42. Innermost: an admin write restarts the idle hour only once the
 # route answered 2xx; a refused write (422, 404, 409...) changes nothing.
@@ -9179,6 +9183,7 @@ async def _boot_sounds() -> None:
         log.warning("canned sound regeneration raised: %s", e)
 
 
+@disk_activity.noted("rendering the spoken clips")
 async def _run_sounds_regenerate() -> None:
     """Render all registered voices' clips, refresh greeting phrases, and tell
     connected satellites to re-sync. Serialized by a lock so overlapping
@@ -12114,9 +12119,9 @@ async def admin_hardware() -> dict[str, Any]:
     ``--vm-guard``; then ``{loaded, unit}``, and Health flags a fence that
     isn't loaded (``domovoi/vm_guard.py``).
     """
-    from domovoi.handlers.homelab import _query_gpus, other_gpu_note, other_gpu_vendors
+    from domovoi.handlers.homelab import other_gpu_note, other_gpu_vendors, recent_gpus
 
-    gpus_raw = await _query_gpus()
+    gpus_raw = await recent_gpus()
     # A card nvidia-smi can't see (AMD, Intel): said, not silently "no GPU".
     other_gpu = "" if gpus_raw else other_gpu_note(await asyncio.to_thread(other_gpu_vendors))
     gpus = [
@@ -12156,7 +12161,7 @@ async def admin_hardware() -> dict[str, Any]:
         # the user profile on Windows (~/.ollama); probe the drive that holds
         # the configured music/home root so the number reflects real headroom.
         probe_path = str(Path.home())
-        du = psutil.disk_usage(probe_path)
+        du = await asyncio.to_thread(psutil.disk_usage, probe_path)
         disk = {
             "path": probe_path,
             "free_mb": int(du.free / (1024 * 1024)),
@@ -13388,7 +13393,21 @@ def main() -> None:
     # watches the loop from the end of startup (domovoi/loop_watchdog.py).
     from domovoi import loop_watchdog
 
-    loop_watchdog.install(settings)
+    watchdog = loop_watchdog.install(settings)
+
+    # What was using the disk when the house stalls, for the Health page's
+    # freeze details (domovoi/disk_activity.py).
+    disk_activity.install(watchdog.loop_age if watchdog is not None else lambda: None)
+
+    # Helper programs (docker, nvidia-smi, git, a plugin's own) are started
+    # off the event loop: on a stalled disk, starting one took the whole
+    # house with it (domovoi/offloop_spawn.py).
+    from domovoi import offloop_spawn
+
+    offloop_spawn.install()
+    # And log lines are written by a thread of their own, once uvicorn has
+    # set its handlers up (domovoi/log_offload.py, in the lifespan).
+    log_offload.request()
 
     # WSL only: this run's secret for the dashboard's hop (domovoi/web_hop.py).
     web_hop.renew()

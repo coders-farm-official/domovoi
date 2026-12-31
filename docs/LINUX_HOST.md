@@ -1452,6 +1452,12 @@ status **70**. A database that *refuses* (down, restarting) is logged, not
 counted: restarting the core can't fix that. A startup still unfinished
 after `LOOP_WATCHDOG_STARTUP_SEC` (900) counts too.
 
+**The first five minutes after startup** are given more room, because the
+disk is still busy reading models back and a restart would only start that
+over: a frozen loop has 90 s there instead of 30, and database probes without
+an answer don't count. While still starting up (before the core says it is
+ready) only the 900 s limit above applies, so a slow model load can't end it.
+
 **A stalled disk is waited out.** A restart reads the core back from disk, so
 on a disk that has stalled it only freezes again. When a restart is due and
 the machine's I/O pressure (`full avg10` in `/proc/pressure/io`) is 80% or
@@ -1526,7 +1532,8 @@ truly stuck, never one that is busy, slow or missing its database:
 - **Silent for longer than the core's own watchdog waits.** A press ends
   the core only after `/v1/alive` has given no answer, asked every second
   (3 s each), for `LOOP_WATCHDOG_STALL_SEC` + 15 s (45 s by default; never
-  under 45): a loop busy for a few seconds answers again within that, and
+  under 45; 105 s in the first five minutes after the core started, when
+  its own watchdog waits longer): a loop busy for a few seconds answers again within that, and
   a core truly frozen has usually ended itself first. The page reads the
   status every 5 s while the core is silent, and that silence counts, so a
   press after a minute of watching acts at once; otherwise the button says
@@ -1624,9 +1631,11 @@ warning there for 15 minutes. A request that timed out later, while its
 answer was being worked out, gets its own row (*a spoken request got no
 answer in time · the AI may be slow or still starting up*), with
 no advice to restart. When speech recognition has been stuck for
-`VOICE_SPEECH_RESTART_AFTER_SEC` (600 s) — every speech worker stuck, or
-one stuck with no decode finishing since and a request timed out on it
-(which is also what one wedged room in a quiet house looks like) — the
+`VOICE_SPEECH_RESTART_AFTER_SEC` (600 s) — every speech worker stuck; one
+stuck with nothing recognised in the last half of that wait and a request
+timed out on it (which is also what one wedged room in a quiet house looks
+like); or a video's background transcript stuck that long with nothing
+recognised in the last half of the wait, no request needed — the
 loop watchdog above writes every thread's stack (the stuck one's
 included) to `core-watchdog.log`, notes it in `core-watchdog-last.json`,
 and asks for the dashboard's graceful restart; only when that can't be
@@ -1800,6 +1809,10 @@ stopped.
 
 `systemctl status domovoi.slice` shows what the house uses now;
 `cat /sys/fs/cgroup/domovoi.slice/memory.events` what the kernel has done.
+
+The same drop-ins set `IOAccounting=yes`, so the kernel counts each service's
+disk reads and writes (`io.stat`). The Health page's record of a stall reads
+them (`domovoi/disk_activity.py`); it limits nothing.
 
 ### The file-cache trim
 

@@ -47,6 +47,15 @@ COLOR_SPEAKING = (0, 255, 80)    # green — TTS playing
 COLOR_ERROR = (255, 0, 0)        # red — server error frame
 COLOR_DROPIN = (255, 0, 0)       # solid red — live two-way drop-in call
 COLOR_OFF = (0, 0, 0)
+# "no-server": the house can't be reached. A dim white, breathing slowly on
+# the XVF3800 (solid on the 2-Mics HAT's setup path). It was orange
+# (255, 106, 0), which these WS2812s show as red: a house restarting on
+# 2026-12-30 was photographed as a row of errors. All three channels alike
+# renders true, as thinking's yellow does, and nothing else breathes it
+# (recording is a brighter steady white, only while a wake word is trained).
+# The same value is in domovoi/satellite_media/templates/domovoi-status.tmpl.
+COLOR_NO_SERVER = (150, 150, 150)
+XVF_SPEED_NO_SERVER = 1
 # Steady white while a wake-word training clip records (one clip per light-up;
 # off between clips), so each clip is visible, unlike the sound-following
 # listening look (2026-11-10).
@@ -63,7 +72,7 @@ SUPPORT_BREATH_MIN = 0.10        # 10% .. full
 # DIFFERENT identity from the one the room was set up for (the house was
 # reinstalled without keeping its identity, or another house took the
 # address). Teal, a colour no other state uses, so it can't be mistaken for
-# the no-server orange, the awaiting-approval violet or a support session's
+# the no-server white, the awaiting-approval violet or a support session's
 # magenta: a double blink every two seconds on the 2-Mics HAT, a slow teal
 # breath on the XVF3800 (the chip has no blink). Held until the room
 # connects again. NEEDS A CHECK ON REAL HARDWARE (both boards): the teal
@@ -336,6 +345,11 @@ class _WS2812XvfDriver:
             self._run("led_speed", str(spec["speed"]))
         self._run("led_effect", str(effect))
 
+    def paint_no_server(self) -> None:
+        self._run("led_color", _hex(COLOR_NO_SERVER))
+        self._run("led_speed", str(XVF_SPEED_NO_SERVER))
+        self._run("led_effect", "1")
+
     # Per-pixel protocol members — never invoked (native_states=True).
     def set_pixel(self, idx: int, r: int, g: int, b: int) -> None: pass
     def show(self) -> None: pass
@@ -451,6 +465,19 @@ class LEDController:
             target=self._run, daemon=True, name="leds"
         )
         self._thread.start()
+
+    def paint_no_server(self) -> bool:
+        """Draw the "can't reach the house" breath straight on the XVF3800
+        ring, past the cached state (as the setup indicator does). False
+        where this controller has no such ring: the caller then asks
+        ``domovoi-status``. This is code the satellite syncs from the house,
+        while the installed ``domovoi-status`` keeps the colour it was set
+        up with."""
+        driver = self._driver
+        if not isinstance(driver, _WS2812XvfDriver):
+            return False
+        driver.paint_no_server()
+        return True
 
     def stop(self) -> None:
         self._stop.set()
@@ -738,7 +765,7 @@ SETUP_COLORS: dict[str, tuple[int, int, int]] = {
     "awaiting-approval": (168, 85, 247),
     "no-microphone":     (229, 72, 77),
     "startup-failed":    (229, 72, 77),
-    "no-server":         (255, 106, 0),
+    "no-server":         COLOR_NO_SERVER,
     "server-changed":    COLOR_SERVER_CHANGED,
     "off":               (0, 0, 0),
 }

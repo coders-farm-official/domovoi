@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from domovoi import loop_watchdog
+from domovoi import disk_activity, loop_watchdog
 from domovoi.log_privacy import scrub
 
 WEEK_SEC = 7 * 24 * 3600
@@ -40,6 +40,12 @@ MAX_TEXT = 200
 NOTE_MATCH_SEC = 60.0
 #: A faulthandler dump this close to a report is the same freeze.
 DUMP_MATCH_SEC = 30.0
+#: A disk record closed for a restart is the freeze's whose report falls
+#: between a little before the record began and this long after it ended.
+DISK_BEFORE_SEC = 60.0
+DISK_AFTER_SEC = 180.0
+#: Stalls without a restart that are returned.
+MAX_STALLS = 10
 
 _INSTALL_ROOT = str(Path(__file__).resolve().parents[1]).replace("\\", "/").rstrip("/") + "/"
 
@@ -253,14 +259,57 @@ def week_count(found: list[dict[str, Any]], now: float | None = None) -> int:
     return sum(1 for e in found if 0 <= t - e["stamp"] <= WEEK_SEC)
 
 
+def _whole(value: Any) -> int:
+    return value if isinstance(value, int) else 0
+
+
+def _disk(found: list[dict[str, Any]], path: Path | None) -> list[dict[str, Any]]:
+    """Give each freeze that restarted Domovoi its disk record (``disk``:
+    plain lines), and return the other records, as stalls. Only a record the
+    watchdog closed for a restart is a restart's: one that ran its course, or
+    that began after the restart, is its own event."""
+    stalls: list[dict[str, Any]] = []
+    for record in reversed(disk_activity.load(path)):
+        began = _when(record.get("at"))
+        if began is None:
+            continue
+        lines = [_clean(line, 400) for line in disk_activity.describe(record)]
+        froze, lasted = _whole(record.get("froze_sec")), _whole(record.get("lasted_sec"))
+        busy = _whole(record.get("busy_sec")) or lasted
+        restarted = record.get("ended") == "restarted"
+        if restarted:
+            end = began + lasted
+            near = [e for e in found if "disk" not in e
+                    and began - DISK_BEFORE_SEC <= e["stamp"] <= end + DISK_AFTER_SEC]
+            if near:
+                min(near, key=lambda e: abs(e["stamp"] - end))["disk"] = lines
+                continue
+            title = "The disk was busy when Domovoi restarted."
+        elif record.get("open"):
+            title = ("Domovoi stopped answering for a while. This record isn't finished." if froze
+                     else "The disk was very busy. This record isn't finished.")
+        elif froze:
+            title = f"Domovoi stopped answering for about {froze} seconds, then carried on."
+        elif record.get("watched") is False:
+            title = f"The disk was very busy for about {busy} seconds while Domovoi was starting."
+        else:
+            title = f"The disk was very busy for about {busy} seconds. Domovoi kept answering."
+        stalls.append({"at": record["at"], "kind": "stall", "seconds": froze or busy, "title": title,
+                       "waited_sec": None, "reason": "", "stack": [], "stack_of": None, "machine": [],
+                       "disk": lines})
+    return stalls[:MAX_STALLS]
+
+
 def payload(*, report: Path | None = None, last: Path | None = None,
-            now: float | None = None) -> dict[str, Any]:
+            now: float | None = None, disk: Path | None = None) -> dict[str, Any]:
     """``{week_count, total, freezes: [{at, kind, seconds, title, waited_sec,
     reason, stack: [{where, code}], stack_of, machine}]}``, newest first, at most
     :data:`MAX_EVENTS`."""
     found = events(report=report, last=last)
+    stalls = _disk(found, disk)
     return {
         "week_count": week_count(found, now),
         "total": len(found),
+        "stalls": stalls,
         "freezes": [{k: v for k, v in e.items() if k != "stamp"} for e in found[:MAX_EVENTS]],
     }

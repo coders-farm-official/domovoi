@@ -2,7 +2,7 @@
 
 A satellite that dies while idle for days leaves nothing behind: the log
 ring is RAM, the dashboard only says "offline", and the ring glows the
-no-server orange. This module is everything that makes the NEXT death
+no-server light. This module is everything that makes the NEXT death
 self-explaining, kept out of ``client.py`` so it is importable and
 testable on any box (the client imports sounddevice at module scope).
 

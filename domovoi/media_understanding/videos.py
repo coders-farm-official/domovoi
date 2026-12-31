@@ -72,6 +72,7 @@ from domovoi import llm_endpoint
 from domovoi import ai_features
 from domovoi.chat_video import context, media, plan
 from domovoi.db.session import session_scope
+from domovoi import background_speech
 from domovoi.media_understanding import budget
 from domovoi.media_understanding.runner import Item, Skip, StepContext, register
 
@@ -529,11 +530,18 @@ class VideoTranscriptAnalyser:
         free = _Uncharged(ctx)
         allowed = max(TRANSCRIPT_BUDGET_MIN_S, end * TRANSCRIPT_BUDGET_PER_S)
         spent = float(p.get("work_s") or 0.0)
+        # Pieces left out because speech recognition never finished them.
+        left_out = int(p.get("left_out") or 0)
+        if left_out >= background_speech.MAX_LEFT_OUT:
+            await ctx.save({**p, "stopped_at_s": p.get("chunk_from") or 0.0})
+            return
+        # Nothing is read while speech recognition is stuck.
+        background_speech.check_free()
         while a < end:
             if spent >= allowed:
                 # Its own time cap (security review 2026-11-23, L52).
                 await ctx.save({"chunk_from": a, "pieces_done": 0, "next_idx": idx, "lines": idx,
-                                "work_s": spent, "capped_at_s": round(a, 2)})
+                                "work_s": spent, "left_out": left_out, "capped_at_s": round(a, 2)})
                 return
             t0 = time.monotonic()
             b = min(end, a + AUDIO_CHUNK_S)
@@ -556,6 +564,15 @@ class VideoTranscriptAnalyser:
                 piece = media.pcm_slice(pcm, s0, s1)
                 try:
                     said = await free.model_step(lambda piece=piece: transcribe(piece), needs_ai=False)
+                except background_speech.SpeechTooSlow:
+                    # Never sent again: a piece that hangs the speech model
+                    # would hang it again, and the house restarts for that
+                    # only once an hour. The save below is what a restart
+                    # resumes after.
+                    log.warning("media understanding: speech recognition did not finish a piece of "
+                                "item %d's sound in time; it is left out", item.id)
+                    said = budget.TRANSCRIPT_GAP_TEXT
+                    left_out += 1
                 except Exception as e:  # noqa: BLE001
                     from domovoi.clients.whisper import SttUnavailableError
 
@@ -571,14 +588,22 @@ class VideoTranscriptAnalyser:
                             "start_s = EXCLUDED.start_s, end_s = EXCLUDED.end_s, text = EXCLUDED.text"),
                             {"i": item.id, "n": idx, "a": round(a + s0, 2), "b": round(a + s1, 2), "t": words})
                     idx += 1
-                await ctx.save({"chunk_from": a, "pieces_done": j + 1, "next_idx": idx,
+                await ctx.save({"chunk_from": a, "pieces_done": j + 1, "next_idx": idx, "left_out": left_out,
                                 "work_s": round(spent + time.monotonic() - t0, 2)})
+                if left_out >= background_speech.MAX_LEFT_OUT:
+                    async with session_scope() as s:
+                        await _refresh_doc(s, item.id)
+                    await ctx.save({**ctx.progress, "lines": idx, "stopped_at_s": round(a + s1, 2)})
+                    return
             async with session_scope() as s:
                 await _refresh_doc(s, item.id)
             a, skip = b, 0
             spent += time.monotonic() - t0
-            await ctx.save({"chunk_from": a, "pieces_done": 0, "next_idx": idx, "work_s": round(spent, 2)})
+            await ctx.save({"chunk_from": a, "pieces_done": 0, "next_idx": idx, "left_out": left_out,
+                            "work_s": round(spent, 2)})
         out = {"chunk_from": a, "pieces_done": 0, "next_idx": idx, "lines": idx}
+        if left_out:
+            out["left_out"] = left_out
         if duration > budget.TRANSCRIPT_MAX_S:
             out["capped_at_s"] = budget.TRANSCRIPT_MAX_S
         await ctx.save(out)
@@ -700,6 +725,8 @@ class VideoSummaryAnalyser:
     """A summary of the whole video and a suggested title."""
 
     name = SUMMARY
+    #: Not run while the transcript waits: the summary would be without it.
+    needs_transcript = True
     kinds = frozenset({"video"})
     order = 40
     deepens = True
@@ -722,8 +749,9 @@ class VideoSummaryAnalyser:
         scan = await _scan(item)
         async with session_scope() as s:
             segs = (await s.execute(text(
-                "SELECT start_s, end_s, text FROM media_segments WHERE item_id = :i ORDER BY idx"),
-                {"i": item.id})).mappings().all()
+                "SELECT start_s, end_s, text FROM media_segments WHERE item_id = :i AND text <> :gap "
+                "ORDER BY idx"),
+                {"i": item.id, "gap": budget.TRANSCRIPT_GAP_TEXT})).mappings().all()
             frames = (await s.execute(text(
                 "SELECT at_s, caption FROM media_frames WHERE item_id = :i AND at_s IS NOT NULL ORDER BY at_s"),
                 {"i": item.id})).mappings().all()

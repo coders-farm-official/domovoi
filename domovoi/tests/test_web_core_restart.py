@@ -576,3 +576,17 @@ def test_the_web_never_imports_more_of_the_core_than_it_preloads() -> None:
     assert {"domovoi.self_restart", "domovoi.git_version", "domovoi.loop_watchdog"} <= set(
         plugin_host._WEB_BACKEND_CORE_IMPORTS)
     assert "domovoi.self_restart" in sys.modules
+
+
+def test_just_after_a_start_the_dashboard_waits_as_long_as_the_core(tmp_path, monkeypatch) -> None:
+    import json
+    import time
+
+    note = tmp_path / "core-ready.json"
+    monkeypatch.setattr(core_restart.loop_watchdog, "ready_path", lambda: note)
+    monkeypatch.setattr(core_restart, "_core_setting", lambda name, default: default)
+    usual = core_restart.silence_needed_sec()
+    note.write_text(json.dumps({"pid": 1, "at": time.time()}), encoding="utf-8")
+    assert core_restart.silence_needed_sec() == usual + 60.0
+    note.write_text(json.dumps({"pid": 1, "at": time.time() - 3600}), encoding="utf-8")
+    assert core_restart.silence_needed_sec() == usual

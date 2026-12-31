@@ -74,7 +74,7 @@ from sqlalchemy import text
 
 from domovoi import model_place
 from domovoi import llm_endpoint
-from domovoi import ai_features, voice_activity
+from domovoi import ai_features, background_speech, disk_activity, voice_activity
 from domovoi.db.session import session_scope
 from domovoi.media_understanding import budget, catalog, ratelimit, switches
 from domovoi.voice_first import POLL_SEC, QUIET_SEC, VoiceFirst
@@ -407,7 +407,8 @@ class Runner(VoiceFirst):
     """Chat videos first, then library work in its windows (:meth:`step`)."""
 
     label = "media understanding"
-    passthrough = (Paused, Skip, TimeCapReached)
+    passthrough = (Paused, Skip, TimeCapReached, background_speech.SpeechTooSlow,
+                   background_speech.SpeechBusyStuck)
     stopped = Paused
 
     def __init__(self, *, chat: Any = None, brains: Brains | None = None,
@@ -439,6 +440,9 @@ class Runner(VoiceFirst):
         #: Daytime duty cycle: no trickle item before this (monotonic).
         self.rest_until = 0.0
         self.vision_used = False
+        #: Items whose transcript waits for stuck speech recognition: not
+        #: claimed again until it is free.
+        self.speech_waiting: set[int] = set()
         self.memory_waits = 0
         self._last_notify = 0.0
         self._last_pause_check = 0.0
@@ -687,6 +691,7 @@ class Runner(VoiceFirst):
             await self.set_phase("paused")
         finally:
             self.current = None
+            disk_activity.set_job("media", None)
         if mode == "day":
             # 1:1 duty cycle: rest as long as the item took.
             self.rest_until = self.clock() + (self.clock() - t0)
@@ -717,7 +722,10 @@ class Runner(VoiceFirst):
         if item is None:
             return False
         t0 = self.clock()
-        await self.run_basic(item)
+        try:
+            await self.run_basic(item)
+        finally:
+            disk_activity.set_job("media", None)
         if mode == "day":
             self.rest_until = self.clock() + (self.clock() - t0)
         return True
@@ -843,12 +851,16 @@ class Runner(VoiceFirst):
         cond = f"state IN ('pending', 'running') AND {SHOWN_ONLY}"
         if mode == "day":
             cond += " AND new_arrival AND first_seen_at > now() - make_interval(secs => :new_s)"
+        if not background_speech.stuck():
+            self.speech_waiting.clear()
+        cond += " AND NOT (id = ANY(CAST(:waiting AS bigint[])))"
         async with session_scope() as s:
             row = (await s.execute(text(
                 "UPDATE media_items SET state = 'running', attempts = attempts + 1, updated_at = now() "
                 f"WHERE id = (SELECT id FROM media_items WHERE {cond} "
                 "ORDER BY (state = 'running') DESC, mtime DESC, id DESC LIMIT 1 FOR UPDATE SKIP LOCKED) "
-                "RETURNING *"), {"new_s": TRICKLE_NEW_S})).mappings().first()
+                "RETURNING *"), {"new_s": TRICKLE_NEW_S, "waiting": sorted(self.speech_waiting)}
+                )).mappings().first()
         if row is None and mode == "night" and await self.unpassed_videos() == 0:
             row = await self._claim_deepen()
         return await self._with_path(Item.from_row(row)) if row is not None else None
@@ -914,11 +926,22 @@ class Runner(VoiceFirst):
         # analyser ran again now (a faces-only pass mustn't mark a quick
         # video deep).
         ran_frames = False
+        # The transcript couldn't be tried (speech recognition is stuck):
+        # the other steps run, and the item comes back for it.
+        waiting = False
+        frames_pass: str | None = None
         for a in analysers():
             if item.kind not in a.kinds or not a.wanted(item, self.sw):
                 continue
+            if waiting and getattr(a, "needs_transcript", False):
+                continue
             row = stages.get(a.name)
             if row is not None and row["state"] in ("done", "skipped", "failed"):
+                # The frames were looked at on an earlier claim: that pass is
+                # the video's, whatever runs now (a summary tried again).
+                if (row["state"] == "done" and getattr(a, "deepens", False)
+                        and not getattr(a, "needs_transcript", False)):
+                    frames_pass = row["pass_kind"] or frames_pass
                 continue
             ctx = StepContext(self, item, a.name, pass_kind=pass_kind,
                               progress=dict(row["progress"] or {}) if row else {},
@@ -941,6 +964,12 @@ class Runner(VoiceFirst):
                 with contextlib.suppress(Exception):
                     await ctx.save()
                 raise
+            except background_speech.SpeechBusyStuck:
+                # Not this item's fault: it waits for the restart that frees
+                # speech recognition, and no try is counted against it.
+                await ctx.save()
+                await self._stage_wait(item, a.name)
+                waiting = True
             except Exception as e:  # noqa: BLE001
                 log.warning("media understanding: %s on item %d failed: %s", a.name, item.id, type(e).__name__)
                 tries = await self._stage_fail(item, a.name, ctx)
@@ -953,12 +982,18 @@ class Runner(VoiceFirst):
             finally:
                 shutil.rmtree(ctx.work_dir, ignore_errors=True)
             spent += ctx.spent_s - before
-        if not failed:
+        if not failed and waiting:
+            self.speech_waiting.add(item.id)
+            await self._end_item(item, "pending", None, attempts_back=True,
+                                 frame_pass=frames_pass or (pass_kind if ran_frames else None))
+        elif not failed:
             keep = item.frame_pass is not None and not ran_frames
-            await self._end_item(item, "done", None, frame_pass=None if keep else pass_kind)
+            await self._end_item(item, "done", None,
+                                 frame_pass=frames_pass or (None if keep else pass_kind))
         await self.notify()
 
     async def _stage_start(self, item: Item, name: str, pass_kind: str | None) -> None:
+        disk_activity.set_job("media", f"photo and video understanding ({name}, item {item.id})")
         async with session_scope() as s:
             await s.execute(text(
                 "INSERT INTO media_item_stages (item_id, analyser, state, pass_kind, attempts) "
@@ -967,6 +1002,14 @@ class Runner(VoiceFirst):
                 "attempts = media_item_stages.attempts + 1, updated_at = now()"),
                 {"i": item.id, "a": name, "p": pass_kind})
             await s.execute(text("UPDATE media_items SET stage = :a WHERE id = :i"), {"a": name, "i": item.id})
+
+    async def _stage_wait(self, item: Item, name: str) -> None:
+        """A stage that was started but could not be tried: back to pending."""
+        async with session_scope() as s:
+            await s.execute(text(
+                "UPDATE media_item_stages SET state = 'pending', attempts = GREATEST(attempts - 1, 0), "
+                "updated_at = now() WHERE item_id = :i AND analyser = :a"),
+                {"i": item.id, "a": name})
 
     async def _stage_end(self, item: Item, name: str, state: str, ctx: StepContext, *,
                          capped: bool = False, code: str | None = None) -> None:

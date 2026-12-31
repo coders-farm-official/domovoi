@@ -25,6 +25,8 @@ from typing import Any
 
 from sqlalchemy import text
 
+from domovoi.media_understanding.budget import TRANSCRIPT_GAP_TEXT
+
 #: How much of a matched line a hit carries.
 MOMENT_TEXT_MAX = 300
 
@@ -35,7 +37,7 @@ SELECT DISTINCT ON (item_id) item_id, at_s, source, words, tags FROM (
            CAST(NULL AS TEXT[]) AS tags,
            ts_rank_cd(to_tsvector('english', sg.text), q.tsq) AS rank
       FROM media_segments sg, q
-     WHERE sg.item_id = ANY(:ids) AND numnode(q.tsq) > 0 AND to_tsvector('english', sg.text) @@ q.tsq
+     WHERE sg.item_id = ANY(:ids) AND sg.text <> :gap AND numnode(q.tsq) > 0 AND to_tsvector('english', sg.text) @@ q.tsq
     UNION ALL
     SELECT f.item_id, f.at_s, 'frame', f.caption, f.tags,
            ts_rank_cd(setweight(to_tsvector('english', array_to_string(f.tags, ' ')), 'A')
@@ -56,7 +58,7 @@ async def moments(s: Any, item_ids: list[int], words: str) -> dict[int, dict[str
     ids = [int(i) for i in item_ids]
     if not ids or not (words or "").strip():
         return {}
-    rows = (await s.execute(text(MOMENTS_SQL), {"q": words, "ids": ids})).mappings().all()
+    rows = (await s.execute(text(MOMENTS_SQL), {"q": words, "ids": ids, "gap": TRANSCRIPT_GAP_TEXT})).mappings().all()
     out: dict[int, dict[str, Any]] = {}
     for r in rows:
         said = (r["words"] or "")[:MOMENT_TEXT_MAX]

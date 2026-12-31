@@ -1004,6 +1004,12 @@ to the server.
 Every video in your libraries, played in the browser or the app, resuming
 where you stopped. [Videos](#videos)
 
+What is said in your videos is written down by the same speech recognition
+your rooms use, one short piece at a time. A piece it can't finish is left
+out, the words say something is missing there, and the rest is still written
+down. After two such pieces in one video, the rest of its words are left
+out.
+
 ### Radio *(plugin)*
 
 Shown when the radio plugin is installed. Find stations on the
@@ -2583,6 +2589,24 @@ same rooms.
 - "how's the wifi"
 - "fix the wifi"
 
+**What the light means** (the round speakerphone satellite):
+
+- off: resting. A turning rainbow: music.
+- blue with a green dot: listening. Yellow breathing: thinking. Blue
+  breathing: speaking. Dim blue for a moment: another satellite in the room
+  took your request.
+- slow white breathing: it can't reach the house. It comes back by itself
+  once the house is up again, for example after a restart. Steady white:
+  recording a clip while you train a wake word.
+- solid red: an error, a call or drop-in, or something that needs you
+  (below). Breathing red: it couldn't join the Wi-Fi.
+- teal breathing: the server at its address isn't the one it was set up for.
+  Violet breathing: waiting for an admin to approve it. Magenta: a support
+  session is open.
+- while it is being set up: amber breathing while it starts, joins the Wi-Fi
+  or finishes; blue breathing when it is ready for your phone, solid blue once
+  your phone is connected; solid green when it has found the house.
+
 **If something's wrong**
 
 - *offline*: power and Wi-Fi first. If **every** satellite says *can't
@@ -3304,6 +3328,10 @@ button for it on [Settings → Chat & AI → Models](#settings/models).
 
 Some settings apply only after a restart: [Settings → System → About &
 updates](#settings/about) → **Restart Domovoi** *(admin)*.
+
+**If the house stalls** now and then, an admin can see why: [Settings → System
+→ Health](#settings/health) lists restarts and recent slow spells, and
+under **details** what was using the disk, where Domovoi could note it.
 
 **If every satellite is offline but the dashboard opens**, the server's core
 has stopped answering. It restarts itself within about a minute. While the

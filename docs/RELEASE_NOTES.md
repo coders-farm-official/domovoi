@@ -9,6 +9,51 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **The Health page now says what was using the disk when the house stalled.** <!-- manual: restart -->
+  When Domovoi stops answering for a while, or the server's disk is very busy,
+  it notes what had changed: how much each part of the house read and wrote (or
+  re-read because memory was short), which programs were waiting on the disk,
+  and what Domovoi was doing. Settings → System → Health → freezes and
+  restarts, under **details** (admin only). On Linux only. So that each
+  service's reads can be counted, the next update turns that counting on for
+  Domovoi's services (which restarts the AI engine once). A slow spell that ended without a
+  restart is listed there too. No file names or people are noted, and the last
+  20 are kept. Where the system
+  doesn't count reads for a part, the note says so.
+
+* **A satellite that can't reach the house now breathes white, not orange.** <!-- manual: rooms -->
+  The orange showed as red on the light ring, so a house that was only
+  restarting looked like a row of errors. Rooms take the new colour with
+  **Upgrade satellite** (or Upgrade all satellites); nothing needs setting up
+  again. On the ReSpeaker 2-Mics HAT it is a steady white. A satellite you
+  haven't upgraded yet still shows orange.
+* **A slow disk stalls less of the house.** <!-- manual: none (the server's own workings; nothing to set or press) -->
+  Log lines are now written off to the side, and the dashboard starts its helper
+  programs that way too. In the first five minutes after it starts, the house gives a busy
+  disk longer (90 seconds instead of 30) before it restarts itself again. The
+  restart for stuck speech recognition no longer waits because voice
+  identification is still working.
+
+* **Starting a helper program no longer freezes the house.** <!-- manual: none (the server's own workings; nothing to set or press) -->
+  Starting one (Docker for the music player or a plugin, reading the graphics
+  card for a dashboard page) used to stop everything the server did until the
+  disk answered. On a slow disk a house could stop answering long enough to
+  restart itself, with every satellite showing its can't-reach-the-house light.
+  Those programs now start off to the side. A disk that stalls still makes
+  things slow, and other work can still be caught by it.
+* **A video's transcript holds back voice requests less.** <!-- manual: videos -->
+  What is said in your videos is written down one short piece at a time, on a
+  lane of its own, so it can't fill up the lanes your rooms use. It is still the
+  same speech recognition, so a room can wait a moment behind a piece. A piece
+  not done after three minutes is left out and not tried again; the video's
+  words are marked where it was (in a video attached to a chat, the answer says
+  some of what was said is missing), and the rest is still written down. After
+  two such pieces in one video, the rest of its words are left out. If
+  speech recognition stays stuck
+  on such a piece for 10 minutes and nothing else has been recognised for 5,
+  Domovoi restarts itself (where it can restart itself, at most once an hour,
+  and not while the disk is stalled).
+
 * **Upgrade all satellites no longer leaves one out over a short drop.** <!-- manual: updates -->
   A satellite that wasn't connected at the moment its turn came was skipped at
   once, with "couldn't be reached" even while its room showed online. It is now

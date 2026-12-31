@@ -105,7 +105,9 @@ case "$STATE" in
   # them saying "no network". The ring is the only one that still works
   # when the network is the broken thing, so it has to be the one that says
   # so. It says "look at me", not which half is at fault; the log does that.
-  no-server)         EFFECT=1; COLOR=0xff6a00; SPEED=2 ;;
+  # A dim white: the orange it had reads as red on these LEDs, and people
+  # took a restarting house for an error (satellite/leds.py).
+  no-server)         EFFECT=1; COLOR=0x969696; SPEED=1 ;;
 
   # A startup step failed in a way retrying may not fix (no wake-word model,
   # unreadable config). Solid red and no speech: the ring is the only thing

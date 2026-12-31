@@ -59,7 +59,7 @@ from sqlalchemy import text
 
 from domovoi import model_place
 from domovoi import llm_endpoint
-from domovoi import ai_features
+from domovoi import ai_features, background_speech, disk_activity
 from domovoi.chat_video import context, limits, media, plan
 from domovoi.config import settings
 from domovoi.db.session import session_scope
@@ -71,6 +71,11 @@ log = logging.getLogger(__name__)
 CANCEL_CHECK_SEC = 1.0
 #: How often the runner looks for a new job when it has none.
 IDLE_POLL_SEC = 2.0
+#: Speech recognition stuck on an earlier piece: how often a job looks
+#: again, and the longest it waits before it goes on without the rest of
+#: the sound (the restart that frees it comes after ten minutes).
+SPEECH_POLL_SEC = 5.0
+SPEECH_WAIT_SEC = 900.0
 
 
 class Brains(Protocol):
@@ -92,7 +97,10 @@ class RealBrains:
     async def transcribe(self, pcm: bytes) -> str:
         from domovoi.clients.whisper import get_whisper_client
 
-        return (await get_whisper_client().transcribe(pcm)).strip()
+        client = get_whisper_client()
+        # Background work: its own thread and a time limit, so it can't use
+        # up the threads a voice request needs (domovoi/background_speech.py).
+        return (await background_speech.transcribe(pcm, lambda: client.transcribe(pcm))).strip()
 
     async def describe(self, jpeg: bytes) -> str:
         from domovoi.clients import ollama
@@ -409,6 +417,7 @@ class Runner(VoiceFirst):
             await self.run_job(job, cancel_requested=bool(row["cancel_requested"]))
         finally:
             self.current = None
+            disk_activity.set_job("chat video", None)
         return job.id
 
     async def run_job(self, job: Job, *, cancel_requested: bool = False) -> None:
@@ -447,11 +456,14 @@ class Runner(VoiceFirst):
     async def _watch(self, job: Job) -> None:
         work = limits.work_dir(job.id)
         work.mkdir(parents=True, exist_ok=True)
+        disk_activity.set_job("chat video", "watching a chat video")
         if job.plan is None:
             await self._pass0(job, work)
         if job.stage == "transcribe":
+            disk_activity.set_job("chat video", "watching a chat video (words)")
             await self._pass1(job, work)
         if job.stage == "frames":
+            disk_activity.set_job("chat video", "watching a chat video (pictures)")
             await self._pass2(job, work)
         if job.stage == "combine":
             await self._combine(job)
@@ -531,9 +543,11 @@ class Runner(VoiceFirst):
             # Speech recognition isn't a language model, but with AI turned
             # off the whole job stops, as everything AI does.
             self._check_ai()
-            t0 = time.monotonic()
             try:
-                said = await self.brains.transcribe(media.pcm_slice(pcm, a, b))
+                heard = await self._hear(job, i, media.pcm_slice(pcm, a, b))
+            except background_speech.SpeechBusyStuck:
+                _add_note(job, context.STT_PART_NOTE)
+                break
             except Exception as e:  # noqa: BLE001
                 from domovoi.clients.whisper import SttUnavailableError
 
@@ -541,7 +555,13 @@ class Runner(VoiceFirst):
                     _add_note(job, context.STT_OFF_NOTE)
                     break
                 raise
-            job.note_time("stt_per_speech_s", time.monotonic() - t0, max(0.1, b - a))
+            if heard is None:  # this piece never finished
+                _add_note(job, context.STT_PART_NOTE)
+                if len(job.progress["left_out"]) >= background_speech.MAX_LEFT_OUT:
+                    break
+                continue
+            said, took = heard
+            job.note_time("stt_per_speech_s", took, max(0.1, b - a))
             await _save_row(job, "chat_video_segments", i,
                             {"start_s": a, "end_s": b, "text": _clean_said(said)})
             job.progress["pieces_done"] = len(done) + 1
@@ -550,6 +570,31 @@ class Runner(VoiceFirst):
         await _save_progress(job)
         if (work / "audio.pcm").is_file():
             (work / "audio.pcm").unlink(missing_ok=True)
+
+    async def _hear(self, job: Job, i: int, sound: bytes) -> tuple[str, float] | None:
+        """Piece ``i``'s words and the seconds that call took (waiting for a
+        stuck one is not part of the job's speed). While speech recognition
+        is stuck on an earlier piece the job waits
+        (:class:`background_speech.SpeechBusyStuck` after
+        :data:`SPEECH_WAIT_SEC`). None for a piece speech recognition never
+        finished: it is saved with the job and never sent again, restart or
+        not."""
+        left_out = job.progress.setdefault("left_out", [])
+        since = time.monotonic()
+        while i not in left_out:
+            try:
+                t0 = time.monotonic()
+                said = await self.brains.transcribe(sound)
+                return said, time.monotonic() - t0
+            except background_speech.SpeechTooSlow:
+                left_out.append(i)
+                await _save_progress(job)
+            except background_speech.SpeechBusyStuck:
+                if time.monotonic() - since >= SPEECH_WAIT_SEC:
+                    raise
+                await asyncio.sleep(SPEECH_POLL_SEC)
+                await self.wait_for_quiet(job)  # and a look at stop
+        return None
 
     async def _pass2(self, job: Job, work: Path) -> None:
         """Frames at scene changes, near-duplicates dropped, each described

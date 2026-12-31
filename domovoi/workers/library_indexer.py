@@ -79,7 +79,7 @@ from typing import Any, Iterable
 
 from sqlalchemy import text
 
-from domovoi import executors
+from domovoi import disk_activity, executors
 from domovoi.config import settings
 from domovoi.db.session import session_scope
 from domovoi.library_genres import TAGS_VERSION
@@ -733,6 +733,7 @@ async def _not_received(paths: list[Path], music_dir: Path) -> list[Path]:
     return await asyncio.to_thread(_unmarked)
 
 
+@disk_activity.noted("music library scan")
 async def index_music_dir() -> dict[str, int]:
     """Walk ``MUSIC_DIR`` and INSERT ... ON CONFLICT DO NOTHING into
     library_tracks for every audio file. Returns counts:

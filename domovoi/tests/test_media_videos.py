@@ -453,3 +453,89 @@ async def test_a_remote_vision_model_skips_the_photo(monkeypatch) -> None:
         with pytest.raises(Skip) as e:
             await fn(b"jpeg")
         assert e.value.code == P.CODE_VISION_NOT_LOCAL
+
+
+@requires_db
+@needs_ffmpeg
+async def test_a_piece_speech_cannot_finish_is_left_out_and_the_rest_written_down(house, fakes) -> None:
+    from domovoi import background_speech
+
+    calls: list[int] = []
+
+    async def first_hangs(pcm: bytes) -> str:
+        calls.append(len(pcm))
+        if len(calls) == 1:
+            raise background_speech.SpeechTooSlow()
+        return "we baked a cake"
+
+    videos.install(vision=fakes.vision, transcribe=first_hangs, write=fakes.write)
+    make_clip(house.root / "talk.mp4", COLORS[:3], scene_s=3.0)   # two bursts of sound
+    await _sync(house)
+    r = _runner(now=lambda: NIGHT)
+    assert await r.step()
+    item = (await _items())["talk.mp4"]
+    st = await _stage(item["id"], videos.TRANSCRIPT)
+    assert (st["state"], st["progress"]["left_out"], item["state"]) == ("done", 1, "done")
+    segs = await _rows("SELECT text FROM media_segments WHERE item_id = :i ORDER BY idx", i=item["id"])
+    assert len(calls) >= 2 and len(segs) == len(calls)
+    assert [s["text"] for s in segs] == [budget.TRANSCRIPT_GAP_TEXT] + ["we baked a cake"] * (len(calls) - 1)
+    # The mark is shown with the words, and is not searched as if it were said.
+    found = await _rows("SELECT search_doc @@ websearch_to_tsquery('english', 'missing') AS m, "
+                        "search_doc @@ websearch_to_tsquery('english', 'cake') AS c "
+                        "FROM media_items WHERE id = :i", i=item["id"])
+    assert (found[0]["m"], found[0]["c"]) == (False, True)
+
+
+@requires_db
+@needs_ffmpeg
+async def test_two_hung_pieces_end_a_videos_transcript(house, fakes) -> None:
+    from domovoi import background_speech
+
+    calls: list[int] = []
+
+    async def always_hangs(pcm: bytes) -> str:
+        calls.append(len(pcm))
+        raise background_speech.SpeechTooSlow()
+
+    videos.install(vision=fakes.vision, transcribe=always_hangs, write=fakes.write)
+    make_clip(house.root / "talk.mp4", COLORS[:6], scene_s=3.0)   # several bursts of sound
+    await _sync(house)
+    r = _runner(now=lambda: NIGHT)
+    assert await r.step()
+    item = (await _items())["talk.mp4"]
+    st = await _stage(item["id"], videos.TRANSCRIPT)
+    assert len(calls) == background_speech.MAX_LEFT_OUT
+    assert (st["state"], st["progress"]["left_out"], item["state"]) == ("done", 2, "done")
+    assert "stopped_at_s" in st["progress"]
+
+
+@requires_db
+@needs_ffmpeg
+async def test_a_video_waits_without_losing_a_try_while_speech_is_stuck(house, fakes, monkeypatch) -> None:
+    from domovoi import background_speech
+
+    stuck = {"yes": True}
+
+    async def busy(pcm: bytes) -> str:
+        if stuck["yes"]:
+            raise background_speech.SpeechBusyStuck()
+        return "the words"
+
+    monkeypatch.setattr(background_speech, "stuck", lambda: stuck["yes"])
+    videos.install(vision=fakes.vision, transcribe=busy, write=fakes.write)
+    make_clip(house.root / "talk.mp4", COLORS[:2], scene_s=3.0)
+    await _sync(house)
+    r = _runner(now=lambda: NIGHT)
+    assert await r.step()
+    item = (await _items())["talk.mp4"]
+    assert (item["state"], item["attempts"]) == ("pending", 0)
+    assert (await _stage(item["id"], videos.TRANSCRIPT))["state"] == "pending"
+    # Its pictures were looked at; the summary waits for the words.
+    assert fakes.vision_calls and not fakes.written
+    # Left alone while speech is stuck (nothing to spin on), taken up after.
+    assert await r.step() is False
+    stuck["yes"] = False
+    assert await r.step()
+    assert (await _items())["talk.mp4"]["state"] == "done"
+    assert (await _stage(item["id"], videos.TRANSCRIPT))["state"] == "done"
+    assert fakes.written

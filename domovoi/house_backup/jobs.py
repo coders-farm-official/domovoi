@@ -791,12 +791,16 @@ def _restart_now(loop: asyncio.AbstractEventLoop | None) -> bool:
         return False
 
 
-def start_restore(path: object, password: str | None) -> Job:
+def start_restore(path: object, password: str | None,
+                  loop: asyncio.AbstractEventLoop | None = None) -> Job:
+    """``loop``: the core's event loop, which the restart at the end is run
+    on. A caller that runs this in a thread must pass it."""
     f = _archive_path(path)
-    try:
-        loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
+    if loop is None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
 
     def work(job: Job) -> None:
         _do_restore(job, f, password, loop)

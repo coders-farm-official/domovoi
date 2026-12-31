@@ -415,6 +415,29 @@ _FH_BASELINE: list = []
 
 
 @pytest.fixture(autouse=True)
+def _the_servers_main_leaves_nothing_behind():
+    """A test that calls a server's real ``main()`` asks for the queued log
+    handlers and the off-loop program start, which are process-wide: put the
+    standard ones back, or later tests in the same worker get them."""
+    import asyncio
+    import subprocess
+
+    from domovoi import log_offload
+
+    names = ("create_subprocess_exec", "create_subprocess_shell")
+    standard = [(owner, name, getattr(owner, name))
+                for owner in (asyncio, asyncio.subprocess) for name in names]
+    posix_spawn = getattr(subprocess, "_USE_POSIX_SPAWN", None)
+    yield
+    for owner, name, function in standard:
+        setattr(owner, name, function)
+    if posix_spawn is not None:
+        subprocess._USE_POSIX_SPAWN = posix_spawn
+    log_offload.stop()
+    log_offload._requested = False
+
+
+@pytest.fixture(autouse=True)
 def _forget_voice_model_fit():
     """What was seen about the voice models fitting, and which rooms heard
     "getting ready", never carries from one test to the next."""

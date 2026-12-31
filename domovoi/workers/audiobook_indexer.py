@@ -46,6 +46,7 @@ from typing import Any, Iterable
 
 from sqlalchemy import text
 
+from domovoi import disk_activity
 from domovoi.config import settings
 from domovoi.db.session import session_scope
 from domovoi.mpd_library_sync import update_rooms_for
@@ -504,6 +505,7 @@ def _entry_kind(entry: Path, library: Path, raw: set[str]) -> str:
     return "folder" if entry.is_dir() else "other"
 
 
+@disk_activity.noted("audiobook scan")
 async def index_audiobooks_dir(*, removed: Iterable[str | os.PathLike[str]] = ()) -> dict[str, int]:
     """Walk ``AUDIOBOOKS_DIR``, upsert every book and prune the ones that
     are gone. Top-level ``.m4b``/audio files are single-file books;

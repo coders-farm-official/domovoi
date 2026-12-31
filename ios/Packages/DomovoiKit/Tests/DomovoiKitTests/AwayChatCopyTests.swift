@@ -815,6 +815,25 @@ final class AwayChatCopyTests: XCTestCase {
         XCTAssertNotNil(snap.chat(6))
     }
 
+    func testASavedChatWithNoListYetSurvivesALoadAndTheListSaveAfterIt() throws {
+        let phone = Phone()
+        let c = seededCopy(phone)
+        let msgs = ChatMessageList(messages: [Self.said(1, "user", "one"), Self.said(2, "assistant", "two")])
+        XCTAssertTrue(c.saveChat(Self.server, id: 5, msgs, wipesSeen: c.wipes))
+        let first = try XCTUnwrap(c.load(Self.server), "a chat alone is a copy")
+        XCTAssertNil(first.open)
+        XCTAssertNil(first.archived)
+        XCTAssertEqual(first.chat(5)?.messages.count, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: phone.dirCopy.appendingPathComponent("copy").path))
+        // The archived list lands first: chat 5 is not in it, but the open list isn't saved yet.
+        XCTAssertTrue(c.saveList(Self.server, archived: true, ChatThreadList(), wipesSeen: c.wipes))
+        XCTAssertNotNil(c.load(Self.server)?.chat(5), "no open list yet: nothing says chat 5 is gone")
+        XCTAssertTrue(c.saveList(Self.server, archived: false, ChatThreadList(threads: [Self.chat(5, "a")]), wipesSeen: c.wipes))
+        let both = try XCTUnwrap(c.load(Self.server))
+        XCTAssertEqual(both.open?.threads.map(\.id), [5])
+        XCTAssertEqual(both.chat(5)?.messages.count, 2)
+    }
+
     func testAnOrphanedChatsTextGoesAfterADayWithoutAnArchivedRead() throws {
         let phone = Phone()
         let c = seededCopy(phone)
