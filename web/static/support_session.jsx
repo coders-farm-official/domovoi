@@ -268,7 +268,8 @@
     };
 
     const open = async () => {
-      if (!password) return;
+      // Enter again while one is on its way would send the password twice.
+      if (!password || step === 'opening') return;
       setStep('opening'); setError(null); setStale(false);
       try {
         const opened = await apiPost(

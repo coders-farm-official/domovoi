@@ -195,14 +195,15 @@ const ClaimAsk = (() => {
   const cancel = async () => {
     const s = state;
     if (s && s.status === 'pending') {
+      dismissError();
       try { await apiFetch(path(s.id), { method: 'DELETE', noPrompt: true }); }
       catch (e) {
-        // Not cancelled: it is still waiting there. Say so and keep the card.
-        if (claimTransient(e)) {
+        // 404 and 409 mean there is nothing left to cancel. Anything else:
+        // it is still waiting there, so say so and keep the card.
+        if (!(e && (e.status === 404 || e.status === 409))) {
           if (state && state.id === s.id) set({ ...state, error: claimFailText(e) });
           return;
         }
-        // Anything else: it ran out or was answered already.
       }
     }
     if (state && s && state.id !== s.id) return;
@@ -212,6 +213,8 @@ const ClaimAsk = (() => {
     if (s && s.status === 'pending' && s.kind === 'device_key') { try { DeviceIdentity.refresh(); } catch {} }
   };
   const clear = () => { stop(); set(null); };
+  // A new press: the last one's failure is no longer news.
+  const dismissError = () => { if (state && state.error) set({ ...state, error: null }); };
   // A realtime "claim_request_answered" for this device: read it now.
   const nudge = (requestId) => {
     if (!state || state.id !== requestId) return;
@@ -219,7 +222,7 @@ const ClaimAsk = (() => {
     if (state.noKey) clear(); else poll();
   };
   return { get: () => state, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
-           ask, cancel, clear, nudge, resume, restore, isOwn };
+           ask, cancel, clear, dismissError, nudge, resume, restore, isOwn };
 })();
 
 const useClaimAsk = () => {
@@ -540,6 +543,7 @@ const ClaimApprovalHost = () => {
 
   const answer = async (q, yes) => {
     setBusy(q.id);
+    setCardErrors((m) => ({ ...m, [q.id]: null }));
     const body = { answer: yes ? 'yes' : 'no' };
     try {
       if (yes && q.kind === 'device_key') {
@@ -656,6 +660,7 @@ const ClaimApprovalHost = () => {
     approving.current = true;
     const id = keyAsk.id;
     setSelfError(null);
+    ClaimAsk.dismissError();
     try {
       await apiFetch(`/api/claim-requests/${encodeURIComponent(id)}/answer`,
                      { method: 'POST', body: JSON.stringify({ answer: 'yes' }) });

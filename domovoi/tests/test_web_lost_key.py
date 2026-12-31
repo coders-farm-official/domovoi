@@ -207,6 +207,15 @@ SCENARIOS = {
       await h.click({ type: 'button', text: 'cancel' }); await later();
       return { notices: notices(), details: details(), buttons: buttons() };
     """),
+    # Pressing again drops the old failure before the new answer.
+    "cancel_again": _sc(r"""
+      await h.click({ type: 'button', text: 'ask' });
+      set("__fail = { method: 'DELETE', message: 'Failed to fetch' }");
+      await h.click({ type: 'button', text: 'cancel' }); await later();
+      set('__fail = null');
+      await h.click({ type: 'button', text: 'cancel' }); await later();
+      return { notices: notices(), details: details() };
+    """),
     "cancel_done": _sc(r"""
       await h.click({ type: 'button', text: 'ask' });
       await h.click({ type: 'button', text: 'cancel' }); await later();
@@ -405,6 +414,7 @@ def test_a_cancel_that_didnt_get_through_keeps_the_card(ran) -> None:
     got = ran["cancel_unreached"]
     assert any(n.startswith("Waiting for a yes · code 1234") for n in got["notices"])
     assert "The house didn’t answer. Try again." in got["details"] and "cancel" in got["buttons"]
+    assert not any("didn’t answer" in d for d in ran["cancel_again"]["details"])
     done = ran["cancel_done"]
     assert done["sent"] == ["POST", "DELETE"]
     assert not any(n.startswith("Waiting for a yes") for n in done["notices"])
