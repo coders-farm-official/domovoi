@@ -217,6 +217,14 @@
 # restarts to read it, once; provision.sh installs the same file.
 # DOMOVOI_MANAGE_JOURNAL=0 leaves the journal alone. Never fatal.
 #
+# Then Docker's default log cap (reconcile_docker_log_default;
+# scripts/linux/docker-log-default.py): three files of 10 MB for containers
+# that don't say otherwise, added to daemon.json when nothing there or in
+# Docker's start line chooses already. Docker is not restarted for it.
+# DOMOVOI_MANAGE_DOCKER_LOGS=0 leaves it alone. The compose services' own
+# cap recreates postgres (step 7, stopped with time to checkpoint first),
+# searxng (step 10) and a running letta made before it (after step 10, one
+# step, only that once).
 # Then the file-cache trim (reconcile_cache_trim; docs/LINUX_HOST.md, "The
 # file-cache trim"): the checkout's scripts/linux/cache-trim.py becomes
 # /usr/local/lib/domovoi-cache-trim/cache-trim.py (root's, in a folder only
@@ -446,6 +454,10 @@ MANAGE_JOURNAL=${DOMOVOI_MANAGE_JOURNAL:-1}
 JOURNALD_DROPIN_DIR=${DOMOVOI_JOURNALD_DROPIN_DIR:-/etc/systemd/journald.conf.d}
 JOURNALD_DROPIN=$JOURNALD_DROPIN_DIR/50-domovoi.conf
 JOURNALD_SRC=$SCRIPT_DIR/units/journald-domovoi.conf
+# Docker's default cap on container logs (reconcile_docker_log_default:
+# docker-log-default.py), for the containers Domovoi doesn't make itself.
+MANAGE_DOCKER_LOGS=${DOMOVOI_MANAGE_DOCKER_LOGS:-1}
+DOCKER_LOG_DEFAULT=$SCRIPT_DIR/docker-log-default.py
 # The file-cache trim (reconcile_cache_trim): the root-owned copy of the
 # script and its two units, under the harness's root in the tests.
 MANAGE_CACHE_TRIM=${DOMOVOI_MANAGE_CACHE_TRIM:-1}
@@ -1733,6 +1745,7 @@ start_services() { systemctl start "$CORE_UNIT" "$WEB_UNIT" --no-block; }
 # what the step's error in the result says (2026-10-17: "container is
 # unhealthy" alone never said why).
 restart_db() {
+  stop_uncapped_db
   systemctl restart "$DB_UNIT" && return 0
   local rc=$?
   if [ -f "$DB_DIAGNOSTICS" ]; then
@@ -1741,6 +1754,29 @@ restart_db() {
     echo "$DB_UNIT failed: $(DOMOVOI_ENV_FILE="$REPO_DIR/domovoi/.env" bash "$DB_DIAGNOSTICS" --summary 2>&1 | tail -n 1)"
   fi
   return "$rc"
+}
+
+# What `docker inspect` says of a container made before the log cap:
+# running, no max-size, then its compose service.
+UNCAPPED_FORMAT='log {{.State.Running}} [{{index .HostConfig.LogConfig.Config "max-size"}}] {{index .Config.Labels "com.docker.compose.service"}}'
+
+# Does the checkout's compose file cap the services' logs? (Not after a
+# rollback to a release from before it did.)
+compose_caps_logs() {
+  local f=$REPO_DIR/$COMPOSE_PATH
+  [ -f "$f" ] && [ ! -L "$f" ] && grep -q 'max-size:' "$f" 2>/dev/null
+}
+
+# Once: a database container from before the cap is made again by the
+# compose up that follows, which gives it Docker's 10 s to stop. Its
+# shutdown checkpoint can take longer on a slow disk, so it is stopped here
+# first with time to finish. The data volume stays. Never fails the caller.
+stop_uncapped_db() {
+  compose_caps_logs || return 0
+  [ "$(docker inspect -f "$UNCAPPED_FORMAT" "$PG_CONTAINER" 2>/dev/null)" = 'log true [] postgres' ] || return 0
+  log "stopping $PG_CONTAINER: it is made again with a capped log (its data volume is kept)"
+  docker stop -t 120 "$PG_CONTAINER" >/dev/null || log "could not stop $PG_CONTAINER cleanly; docker compose stops it"
+  return 0
 }
 
 pg_exec() { docker exec "$PG_CONTAINER" "$@"; }
@@ -2727,6 +2763,82 @@ searxng_compose_file() {
   fi
   rm -f "${tmp:-}"
   printf '%s' "$REPO_DIR/domovoi/docker-compose.yml"
+}
+
+# The chat helper (Letta, opt-in) is only ever started by hand, so nothing
+# else would make a running one again: once, when it is running from before
+# the log cap, with its data on its volume and on the very image the compose
+# file pins (so this never changes its version), it is stopped and made
+# again. A container from another image, or a household with a compose
+# override file (this run's -f would drop it), is left as it is. Its step
+# appears only when it is made again.
+LETTA_CONTAINER=domovoi-letta
+reconcile_letta_log() {
+  local format found image f
+  compose_caps_logs || return 0
+  format="$UNCAPPED_FORMAT"' {{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Type}}{{end}}{{end}} {{.Config.Image}}'
+  found=$(docker inspect -f "$format" "$LETTA_CONTAINER" 2>/dev/null) || return 0
+  case $found in 'log true [] letta volume '*) ;; *) return 0 ;; esac
+  image=$(sed -n 's/^[[:space:]]*image:[[:space:]]*\(letta\/[^[:space:]]*\).*/\1/p' "$REPO_DIR/$COMPOSE_PATH" | head -n 1)
+  if [ -z "$image" ] || [ "${found#'log true [] letta volume '}" != "$image" ]; then
+    log "$LETTA_CONTAINER runs another image than the compose file pins, so it was left as it is (its log stays uncapped until you make it again with docker compose --profile chat up -d letta, which also changes its version: back up its volume first)"
+    return 0
+  fi
+  for f in "$REPO_DIR"/domovoi/docker-compose.override.y*ml "$REPO_DIR"/domovoi/compose.override.y*ml; do
+    if [ -e "$f" ]; then
+      log "$LETTA_CONTAINER left as it is: this box has a compose override file (to cap its log: docker compose --profile chat up -d letta)"
+      return 0
+    fi
+  done
+  run_soft_step letta-log remake_letta
+}
+
+remake_letta() {
+  local rc=0
+  local -a cmd=(docker compose -f "$(searxng_compose_file)" --project-directory "$REPO_DIR/domovoi"
+                --profile chat up -d --no-deps --pull never letta)
+  docker stop -t 60 "$LETTA_CONTAINER" >/dev/null || echo "could not stop $LETTA_CONTAINER cleanly"
+  if command -v timeout >/dev/null 2>&1; then
+    if [ "$RUN_AS_ROOT" = 1 ] && [ "$SERVICE_USER" != root ]; then
+      timeout 300 runuser -u "$SERVICE_USER" -- "${cmd[@]}" </dev/null 8>&- || rc=$?
+    else
+      timeout 300 "${cmd[@]}" </dev/null 8>&- || rc=$?
+    fi
+  else
+    as_user "${cmd[@]}" </dev/null || rc=$?
+  fi
+  if [ "$rc" != 0 ]; then
+    docker start "$LETTA_CONTAINER" >/dev/null 2>&1 || true
+    echo "the chat helper was not made again with a capped log; to do it by hand: docker compose --profile chat up -d letta"
+    return 1
+  fi
+  STEP_DETAIL="the chat helper was made again with a capped log (its memory is kept)"
+}
+
+# Docker's default for every other container (a plugin's): written to
+# daemon.json, never restarting Docker (docker-log-default.py says when it
+# leaves the file alone). A step only when it changed something or failed.
+reconcile_docker_log_default() {
+  local t0 out rc=0 summary
+  case "$(printf '%s' "$MANAGE_DOCKER_LOGS" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) log "Docker's log settings left alone (DOMOVOI_MANAGE_DOCKER_LOGS=$MANAGE_DOCKER_LOGS)"; return 0 ;;
+  esac
+  if [ ! -f "$DOCKER_LOG_DEFAULT" ] || ! command -v python3 >/dev/null 2>&1; then
+    return 0
+  fi
+  t0=$(now_ms)
+  out=$(python3 -I "$DOCKER_LOG_DEFAULT" --config "$TEST_ROOT/etc/docker/daemon.json" \
+    --state-dir "$TEST_ROOT/var/lib/domovoi-docker-logs" 2>&1) || rc=$?
+  summary=$(printf '%s\n' "$out" | sed -n 's/^docker-log-default: //p' | tail -n 1)
+  if [ "$rc" != 0 ]; then
+    add_step docker-logs warn "$t0" "$(trunc "Docker's default log cap: ${summary:-the helper stopped (exit $rc)}" 600)"
+    log "step docker-logs failed (exit $rc); not fatal, the run goes on"
+  else
+    case $summary in
+      "set: "*) log "step docker-logs: $summary"; add_step docker-logs ok "$t0" "$(trunc "${summary#set: }" 600)" ;;
+    esac
+  fi
+  return 0
 }
 
 # Start or stop the search helper (SearXNG) to match the internet answer:
@@ -4495,6 +4607,7 @@ plain_restart() {
     reconcile_update_unit
     reconcile_doc_sandbox
     run_soft_step searxng reconcile_searxng
+    reconcile_letta_log
     reconcile_os_jobs
     reconcile_added_packages
     reconcile_wake_trainer || true
@@ -4671,6 +4784,7 @@ full_update() {
     drop_venv_snapshot
     reconcile_doc_sandbox
     run_soft_step searxng reconcile_searxng
+    reconcile_letta_log
     reconcile_os_jobs
     reconcile_added_packages
     if [ -n "$OFFLINE_STAGE" ]; then run_soft_step rooms offline_rooms; fi
@@ -4880,6 +4994,7 @@ main() {
   reconcile_core_restart
   reconcile_short_address
   reconcile_journal
+  reconcile_docker_log_default
   reconcile_cache_trim
   reconcile_ollama_parallel
   reconcile_fh_firewall

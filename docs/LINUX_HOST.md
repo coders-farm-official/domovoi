@@ -1814,6 +1814,59 @@ The same drop-ins set `IOAccounting=yes`, so the kernel counts each service's
 disk reads and writes (`io.stat`). The Health page's record of a stall reads
 them (`domovoi/disk_activity.py`); it limits nothing.
 
+### Container logs
+
+Docker keeps what a container prints in a file under
+`/var/lib/docker/containers/`, by default for as long as the container exists
+and with no size limit. Domovoi caps it at three files of 10 MB per container:
+
+- the database, the search helper and the chat helper
+  (`domovoi/docker-compose.yml`), each room's music player and Friend Houses'
+  Tor containers. Its other containers are removed when their job ends, or
+  keep no log at all. These use Docker's `json-file` log even where you chose
+  another driver for the box (`DOMOVOI_MANAGE_DOCKER_LOGS=0` doesn't change
+  that);
+- every other container on the box, a plugin's among them, by default: the
+  installer and each update add `"log-driver": "json-file"` with
+  `"max-size": "10m"`, `"max-file": "3"` to `/etc/docker/daemon.json`
+  (`scripts/linux/docker-log-default.py`; the file as it was is kept in
+  `/var/lib/domovoi-docker-logs/`). Not when the file already chooses a log
+  driver or options, nor when Docker is started with `--log-driver` or
+  `--log-opt`. Docker is **not** restarted for it: it takes effect when Docker
+  next starts (a reboot), for containers made after that. Your own containers
+  on this box that don't say otherwise get it too.
+  `DOMOVOI_MANAGE_DOCKER_LOGS=0` in `/etc/default/domovoi-update` leaves
+  Docker's settings alone (it does not remove what was added).
+
+A container gets its log settings when it is made. So the first update with
+the cap makes these again, and their old log files go with the old
+containers (data volumes are kept):
+
+- the database, during the update while Domovoi is stopped, after the backup;
+  it is stopped first with up to two minutes to write its checkpoint;
+- the search helper, if the internet answer is Yes or Sometimes and
+  `DOMOVOI_MANAGE_SEARXNG` isn't 0 (otherwise the next time it is started
+  with `docker compose`);
+- the chat helper, only if it is running on the image the compose file pins
+  and there is no compose override file (otherwise when you next run
+  `docker compose --profile chat up -d letta`; on an older image that also
+  changes its version, so back up the `domovoi-letta-pgdata` volume first);
+- each room's music player, at the core's start or when the room has been
+  quiet for a minute (never while it plays);
+- Friend Houses' Tor containers, when the core starts them.
+
+A plugin's container that already exists keeps its old, unlimited log until
+it is made again (by the plugin, or by removing it and letting the plugin make
+it). Uninstalling Domovoi leaves the default in `daemon.json`. To see the
+sizes:
+
+```bash
+sudo du -sh /var/lib/docker/containers/*/*-json.log
+```
+
+The journal has journald's own limit (by default a tenth of the disk, at most
+4 GB), and Domovoi's own log files under `~/.domovoi/logs` rotate.
+
 ### The file-cache trim
 
 Linux keeps every file it read in memory (the page cache) until a program
@@ -2824,6 +2877,8 @@ layout on this page, so you only need the file to change one:
 # DOMOVOI_UPDATE_TRAINER_TIMEOUT=1800
 # 0: leave the journal where it is (The loop watchdog). Default: kept on disk (journald's own size limits).
 # DOMOVOI_MANAGE_JOURNAL=1
+# 0: leave Docker's daemon.json alone (Container logs). Default: containers get a capped log by default.
+# DOMOVOI_MANAGE_DOCKER_LOGS=1
 # 0: leave the file-cache trim's script and units alone (The file-cache trim). Default: installed, the timer enabled.
 # DOMOVOI_MANAGE_CACHE_TRIM=1
 # The update verifier's fetch into root's mirror (The update verifier): seconds, and KB a file.

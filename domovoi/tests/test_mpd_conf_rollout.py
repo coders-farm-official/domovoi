@@ -294,6 +294,26 @@ def test_the_stream_is_published_on_ipv4_only(port, published) -> None:
     assert mpd_provisioner.stream_publish(port) == published
 
 
+async def test_a_new_room_keeps_a_bounded_log(monkeypatch, tmp_path) -> None:
+    docker = FakeDocker(monkeypatch, tmp_path, label=None)
+    await ensure(tmp_path)
+    run = _run_args(docker)
+    assert "json-file" == run[run.index("--log-driver") + 1]
+    assert [run[i + 1] for i, a in enumerate(run) if a == "--log-opt"] == ["max-size=10m", "max-file=3"]
+
+
+@pytest.mark.parametrize("shape", mpd_provisioner.WAITS_FOR_QUIET_FROM)
+async def test_a_playing_room_is_never_cut_off_for_the_log_cap(monkeypatch, tmp_path, shape) -> None:
+    """A player made before the log cap waits for its room to go quiet,
+    however long that takes."""
+    docker = FakeDocker(monkeypatch, tmp_path, label=mpd_provisioner.conf_fingerprint(shape),
+                        playing=True)
+    await ensure(tmp_path)
+    mpd_provisioner._conf_pending_since["office"] -= mpd_provisioner.CONF_DEADLINE_SEC * 3
+    assert await mpd_provisioner.retry_conf_pending() is None
+    assert docker.verbs() == []
+
+
 async def test_a_new_room_publishes_its_stream_on_ipv4_only(monkeypatch, tmp_path) -> None:
     docker = FakeDocker(monkeypatch, tmp_path, label=None)
     await ensure(tmp_path)
@@ -303,7 +323,7 @@ async def test_a_new_room_publishes_its_stream_on_ipv4_only(monkeypatch, tmp_pat
 
 
 def _before_this_change() -> str:
-    return mpd_provisioner.conf_fingerprint(mpd_provisioner.WAITS_FOR_QUIET_FROM)
+    return mpd_provisioner.conf_fingerprint(mpd_provisioner.WAITS_FOR_QUIET_FROM[0])
 
 
 async def test_a_quiet_room_is_made_again_for_the_new_port(monkeypatch, tmp_path) -> None:

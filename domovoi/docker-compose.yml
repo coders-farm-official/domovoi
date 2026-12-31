@@ -7,6 +7,18 @@
 # new digest means a pull, which a box answered "No internet" can't make:
 # the update unit refuses such an update the way it refuses a dependency
 # change (docs/LINUX_HOST.md, "Updates from the dashboard").
+# Docker keeps what a container prints in a file that, by default, grows for as
+# long as the container exists. Every service that stays up keeps at most
+# three files of 10 MB instead (days to months of lines at what these write).
+# A container gets it when it is made, so changing it makes the next
+# `docker compose up` recreate the container (volumes kept, old log gone).
+# docs/LINUX_HOST.md, "Container logs".
+x-logging: &bounded-logs
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # Host port 6432 (NOT the Postgres-default 5432) so Domovoi can coexist
   # with any other Postgres already bound to 5432 on the same machine.
@@ -28,6 +40,10 @@ services:
     # postgres:16 as of 2026-10-07 (16.15 on Debian trixie).
     image: postgres:16.15-trixie@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d
     container_name: domovoi-postgres
+    logging: *bounded-logs
+    # A shutdown writes a checkpoint first: on a slow disk that can take
+    # longer than Docker's 10 s, after which it kills the database.
+    stop_grace_period: 2m
     # A ceiling, not a reservation (docs/LINUX_HOST.md, "Memory limits"):
     # far above what Domovoi's database uses, so a runaway query can't take
     # the computer's memory. The three containers below that stay up each
@@ -133,6 +149,7 @@ services:
   searxng:
     image: searxng/searxng:2026.5.6-a9909c497@sha256:34d13094b1150bba739e16c95b7334040a524aadb557fbdbc41a42827aae5f8b
     container_name: domovoi-searxng
+    logging: *bounded-logs
     mem_limit: 1g
     # Out of memory, the search helper goes before the database.
     oom_score_adj: 500
@@ -199,6 +216,7 @@ services:
     # letta/letta:latest as of 2026-10-07 (0.34.4).
     image: letta/letta:0.34.4@sha256:8ee7fb697e7f08b121a487b48315d45c64b195c12418264b091371c9e8ab3a5c
     container_name: domovoi-letta
+    logging: *bounded-logs
     mem_limit: 2g
     oom_score_adj: 500
     # Compose profile so a bare `docker compose up` (postgres + flyway) NEVER

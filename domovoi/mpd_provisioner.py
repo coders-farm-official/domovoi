@@ -710,12 +710,13 @@ def _warn_hourly(key: str, msg: str, *args: object) -> None:
 # (the same rollout as a changed mpd.conf: at the core's start, a playing
 # room once it has been quiet for CONF_QUIET_SEC).
 
-RUN_SHAPE = "stream-ipv4-1"
-#: The shape whose only difference from today's is where the stream port is
-#: published: a player with it is made again when its room is next quiet, and
-#: never while it plays (no CONF_DEADLINE_SEC). What stays open meanwhile is
-#: the room's music, so cutting it off would cost more than it saves.
-WAITS_FOR_QUIET_FROM = "hardened-1"
+RUN_SHAPE = "log-cap-1"
+#: The shapes whose only differences from today's are where the stream port is
+#: published ("hardened-1") and the log cap: a player with one is made again
+#: when its room is next quiet, and never while it plays (no
+#: CONF_DEADLINE_SEC). Cutting a room's music off would cost more than either
+#: saves.
+WAITS_FOR_QUIET_FROM = ("hardened-1", "stream-ipv4-1")
 #: Where a room's stream port is published: every IPv4 address (the LAN one
 #: whatever it becomes, loopback for the core's own probe, a VM's address),
 #: and no IPv6 one.
@@ -807,7 +808,7 @@ async def _create_container(
     for host_path, container_sub in await asyncio.to_thread(_nested_mountpoints, music_dir):
         extra_mounts += ["-v", f"{host_path.as_posix()}:/music/{container_sub}:ro"]
 
-    from domovoi import docker_names
+    from domovoi import container_logs, docker_names
 
     if name in docker_names.held_containers():
         # Its room waits for its older player's data (docker_names
@@ -837,6 +838,7 @@ async def _create_container(
         "--name", name,
         "--restart", "unless-stopped",
         *hardening_args(user, run_groups()),
+        *container_logs.run_args(),
         # Control port: loopback only (see module docstring). Stream port:
         # every IPv4 address — the Pis fetch the audio from it over the LAN.
         "-p", f"{_CONTROL_BIND}:{control_port}:6600",
@@ -1106,7 +1108,7 @@ def conf_fingerprint(run_shape: str | None = None) -> str:
 def _may_interrupt(had: str | None) -> bool:
     """Whether a player labelled ``had`` may be made again while it plays,
     once CONF_DEADLINE_SEC has passed."""
-    return had != conf_fingerprint(WAITS_FOR_QUIET_FROM)
+    return had not in {conf_fingerprint(shape) for shape in WAITS_FOR_QUIET_FROM}
 
 
 async def _conf_label(name: str) -> str | None:
