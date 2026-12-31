@@ -661,7 +661,14 @@ class UpdateAll:
             old = state.get("run")
             if old and old.get("state") == "running":     # cut short by the update
                 await self._abandon(old, "house_changed")
-            await self._after_update(pending)
+            try:
+                await self._after_update(pending)
+            except Exception:  # noqa: BLE001
+                # Nothing would carry the choice on, and the page would
+                # go on saying the rooms are next: say it failed.
+                log.exception("update all: couldn't carry out the waiting choice")
+                if state.get("pending") is pending:
+                    await self._drop_pending("error")
             return
         async with self._lock:
             run = state.get("run")
@@ -786,7 +793,10 @@ class UpdateAll:
 
     async def _drop_pending(self, why: str) -> None:
         state = await self._read()
-        state.pop("pending", None)
+        # Used or withdrawn while the house was being looked at: nothing
+        # to drop, and nothing to say about it.
+        if state.pop("pending", None) is None:
+            return
         # A run still going stays on the page, where Stop can reach it.
         if not (self._busy_running() and (state.get("run") or {}).get("state") == "running"):
             state["run"] = {"id": secrets.token_hex(8), "state": "stopped", "stop_reason": why,
@@ -831,6 +841,11 @@ class UpdateAll:
         """"Upgrade all satellites" pressed. One run at a time."""
         async with self._lock:
             if self._busy_running():
+                raise Refused("the satellites are already being upgraded")
+            # A run the last core left, not picked up yet: a new one now
+            # would take its place.
+            last = (await self._read()).get("run") or {}
+            if not self._boot_over and last.get("state") == "running":
                 raise Refused("the satellites are already being upgraded")
             held = "moving" if self._moving else await self.holdoff()
             pending = (await self._read()).get("pending")
