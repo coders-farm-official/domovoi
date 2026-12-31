@@ -389,10 +389,9 @@ internal fun sheetQueueRows(queue: List<PlayItem>, rows: List<Int>): List<SheetQ
 
 /**
  * The phone queue's rows. The keys and rows read only [rows], never the live
- * queue: the list asks for keys again after a song is removed and before the
- * sheet has handed it the new rows (it sits in a BoxWithConstraints, which
- * does that only at layout), and a place in the old rows is then past the
- * queue's end (the app closed, owner report 2026-12-31).
+ * queue: the list can ask for the old rows' keys again after a song is
+ * removed and before the sheet has handed it the new rows, and an old place
+ * is then past the queue's end (the app closed, owner report 2026-12-31).
  */
 internal fun LazyListScope.sheetQueue(
     rows: List<SheetQueueRow>,
