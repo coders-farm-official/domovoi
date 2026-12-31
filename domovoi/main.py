@@ -111,7 +111,7 @@ from domovoi.config import settings  # noqa: E402
 from domovoi.connectivity import ConnectivityProbe  # noqa: E402
 from domovoi.db.session import session_scope  # noqa: E402
 from domovoi.handlers import HANDLERS  # noqa: E402
-from domovoi import lifecycle, log_offload  # noqa: E402
+from domovoi import disk_activity, lifecycle, log_offload  # noqa: E402
 from domovoi.lifecycle import install_signal_handlers, signal_shutdown  # noqa: E402
 from domovoi.models import MAX_CONFIG_CHANGES, MAX_ROOM_ID_CHARS  # noqa: E402
 from domovoi.models import MAX_WAKE_PHRASE_CHARS, WAKE_PHRASE_PATTERN  # noqa: E402
@@ -9183,6 +9183,7 @@ async def _boot_sounds() -> None:
         log.warning("canned sound regeneration raised: %s", e)
 
 
+@disk_activity.noted("rendering the spoken clips")
 async def _run_sounds_regenerate() -> None:
     """Render all registered voices' clips, refresh greeting phrases, and tell
     connected satellites to re-sync. Serialized by a lock so overlapping
@@ -13392,7 +13393,11 @@ def main() -> None:
     # watches the loop from the end of startup (domovoi/loop_watchdog.py).
     from domovoi import loop_watchdog
 
-    loop_watchdog.install(settings)
+    watchdog = loop_watchdog.install(settings)
+
+    # What was using the disk when the house stalls, for the Health page's
+    # freeze details (domovoi/disk_activity.py).
+    disk_activity.install(watchdog.loop_age if watchdog is not None else lambda: None)
 
     # Helper programs (docker, nvidia-smi, git, a plugin's own) are started
     # off the event loop: on a stalled disk, starting one took the whole

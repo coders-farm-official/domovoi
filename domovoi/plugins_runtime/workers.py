@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
+from domovoi import disk_activity
 from domovoi.config import settings
 from domovoi.events import EVENTS
 
@@ -330,7 +331,8 @@ class WorkerRunner:
             else:
                 entry.state = "running"
                 try:
-                    await worker.tick()
+                    with disk_activity.job(worker.name):
+                        await worker.tick()
                     entry.last_tick_at = _now()
                     entry.last_error = None
                     entry.consecutive_failures = 0
@@ -449,7 +451,8 @@ class WorkerRunner:
                         await online_event.wait()
                     finally:
                         EVENTS.unsubscribe(sub)
-                await hook.fn()
+                with disk_activity.job(hook.name):
+                    await hook.fn()
                 hook.state = "fired"
             except Exception as e:  # noqa: BLE001 — a hook must never crash boot
                 hook.state = "failed"

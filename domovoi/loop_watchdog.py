@@ -105,7 +105,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from domovoi import lifecycle, log_offload
+from domovoi import disk_activity, lifecycle, log_offload
 from domovoi.sd_notify import Notifier
 
 # Exit status of a watchdog exit: not 0, so Restart=on-failure starts the
@@ -558,6 +558,7 @@ class LoopWatchdog:
         self._loop_thread: int | None = None
         self._attached_once = False
         self._beat_at: float | None = None
+        self._longest_gap = 0.0
         self._ready_at: float | None = None
         self._beat_handle: asyncio.TimerHandle | None = None
         self._probe_fut: Future | None = None
@@ -613,6 +614,7 @@ class LoopWatchdog:
         self._control = None
         self._spell_since = self._hold_from = None
         self._probe_last = self._ready_at = self._clock()
+        self._beat_at, self._longest_gap = None, 0.0
         self._beat()
         self._notifier.notify("READY=1\nSTATUS=serving")
         wd = self._notifier.watchdog_sec
@@ -642,11 +644,24 @@ class LoopWatchdog:
         self._backstop(None)
         self._notifier.notify("STOPPING=1")
 
+    def loop_age(self) -> float | None:
+        """Seconds since the loop's last heartbeat, or None while the loop
+        isn't watched."""
+        if self._loop is None or self._beat_at is None:
+            return None
+        # And the longest gap between beats since the last call: a freeze
+        # may have stopped the asking thread too.
+        gap, self._longest_gap = self._longest_gap, 0.0
+        return max(self._clock() - self._beat_at, gap)
+
     def _beat(self) -> None:
         loop = self._loop
         if loop is None:
             return
-        self._beat_at = self._clock()
+        now = self._clock()
+        if self._beat_at is not None:
+            self._longest_gap = max(self._longest_gap, now - self._beat_at)
+        self._beat_at = now
         if self.limits.detect and not self._ending:
             self._backstop(self._stall_sec() + self.limits.backstop_extra_sec)
         self._beat_handle = loop.call_later(self.limits.heartbeat_sec, self._beat)
@@ -975,6 +990,7 @@ class LoopWatchdog:
             report = self.report(reason)
             self._retain(report)
             self._note_last(reason)
+            disk_activity.finalize("restarted")
             if self._speech_restart is not None:
                 try:
                     fut = asyncio.run_coroutine_threadsafe(self._speech_restart(), loop)
@@ -1016,6 +1032,8 @@ class LoopWatchdog:
             self._write_out(report)
             self._retain(report)
             self._note_last(reason)
+            # What was using the disk, if a record is open.
+            disk_activity.finalize("restarted")
             self._notifier.notify(f"STATUS=frozen ({reason}); exiting to be restarted")
             # The log lines still queued: the report itself is already out.
             log_offload.flush()

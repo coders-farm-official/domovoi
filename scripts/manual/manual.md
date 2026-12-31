@@ -3329,6 +3329,10 @@ button for it on [Settings → Chat & AI → Models](#settings/models).
 Some settings apply only after a restart: [Settings → System → About &
 updates](#settings/about) → **Restart Domovoi** *(admin)*.
 
+**If the house stalls** now and then, an admin can see why: [Settings → System
+→ Health](#settings/health) lists restarts and recent slow spells, and
+under **details** what was using the disk, where Domovoi could note it.
+
 **If every satellite is offline but the dashboard opens**, the server's core
 has stopped answering. It restarts itself within about a minute. While the
 server's disk is stalled (too busy to answer) it waits for the disk first,

@@ -74,7 +74,7 @@ from sqlalchemy import text
 
 from domovoi import model_place
 from domovoi import llm_endpoint
-from domovoi import ai_features, background_speech, voice_activity
+from domovoi import ai_features, background_speech, disk_activity, voice_activity
 from domovoi.db.session import session_scope
 from domovoi.media_understanding import budget, catalog, ratelimit, switches
 from domovoi.voice_first import POLL_SEC, QUIET_SEC, VoiceFirst
@@ -691,6 +691,7 @@ class Runner(VoiceFirst):
             await self.set_phase("paused")
         finally:
             self.current = None
+            disk_activity.set_job("media", None)
         if mode == "day":
             # 1:1 duty cycle: rest as long as the item took.
             self.rest_until = self.clock() + (self.clock() - t0)
@@ -721,7 +722,10 @@ class Runner(VoiceFirst):
         if item is None:
             return False
         t0 = self.clock()
-        await self.run_basic(item)
+        try:
+            await self.run_basic(item)
+        finally:
+            disk_activity.set_job("media", None)
         if mode == "day":
             self.rest_until = self.clock() + (self.clock() - t0)
         return True
@@ -989,6 +993,7 @@ class Runner(VoiceFirst):
         await self.notify()
 
     async def _stage_start(self, item: Item, name: str, pass_kind: str | None) -> None:
+        disk_activity.set_job("media", f"photo and video understanding ({name}, item {item.id})")
         async with session_scope() as s:
             await s.execute(text(
                 "INSERT INTO media_item_stages (item_id, analyser, state, pass_kind, attempts) "

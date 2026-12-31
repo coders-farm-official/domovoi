@@ -234,7 +234,9 @@ ollama_kind() {
 # dropin_text UNIT
 dropin_text() {
   printf '# Written by scripts/linux/memory-limits.sh (docs/LINUX_HOST.md, "Memory limits").\n'
-  printf '[Service]\nSlice=%s\n' "$SLICE"
+  # IOAccounting: the kernel counts each service's disk reads and writes, for
+  # the Health page's record of a stall (domovoi/disk_activity.py).
+  printf '[Service]\nSlice=%s\nIOAccounting=yes\n' "$SLICE"
   case $1 in
     # OOMPolicy=continue: the model's runner is ended alone, the server
     # stays up (no restart loop). The delay grows while it keeps failing.
