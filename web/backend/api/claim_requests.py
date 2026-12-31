@@ -1348,7 +1348,8 @@ async def _wrong_code(request: Request, request_id: str, w: _WrongCode) -> JSONR
         })
     left = MAX_WRONG_CODES - int(row[1]) if row is not None else 0
     return JSONResponse(status_code=403, content={
-        "detail": f"type the 4-digit code the asking phone or browser shows to say yes ({left} tries left)",
+        "detail": (f"that code isn't right ({left} tries left): type the 4-digit code the asking phone "
+                   "or browser shows"),
         "code": "claim_code_mismatch",
     })
 

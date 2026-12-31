@@ -369,6 +369,7 @@ const ClaimApprovalHost = () => {
   const [waitingSeen, setWaitingSeen] = React.useState('');   // the latest_at "not now" was said to
   const [gone, setGone] = React.useState(() => new Set());
   const [busy, setBusy] = React.useState(null);
+  const [codeErrors, setCodeErrors] = React.useState({});   // a wrong typed code, by request id
   const [keyPending, setKeyPending] = React.useState(() => { try { return DeviceIdentity.keyPending(); } catch { return null; } });
   const [keyDismissed, setKeyDismissed] = React.useState(false);
   const [keyError, setKeyError] = React.useState('');     // why the last "ask" was refused
@@ -498,8 +499,13 @@ const ClaimApprovalHost = () => {
       await apiFetch(`/api/claim-requests/${encodeURIComponent(q.id)}/answer`,
                      { method: 'POST', body: JSON.stringify(body) });
     } catch (e) {
-      // A wrong code keeps the card; answered elsewhere or run out: it goes.
-      if (e && e.detail && e.detail.code === 'claim_code_mismatch') { setBusy(null); return; }
+      // A wrong code keeps the card and says so; answered elsewhere or run
+      // out: it goes.
+      if (e && e.detail && e.detail.code === 'claim_code_mismatch') {
+        setCodeErrors((m) => ({ ...m, [q.id]: claimSentence(apiErrorText(e)) }));
+        setBusy(null);
+        return;
+      }
     }
     setGone((g) => new Set([...g, q.id]));
     setBusy(null);
@@ -608,7 +614,7 @@ const ClaimApprovalHost = () => {
         // A yes from a confirmed browser of theirs also shows their chats there.
         const me = (() => { try { return DeviceIdentity.owner(); } catch { return null; } })();
         const showsChats = q.kind === 'claim' && me && me.chatsFollow && Number(me.id) === Number(q.person_id);
-        const detail = q.kind === 'device_key'
+        const detail = codeErrors[q.id] ? codeErrors[q.id] : q.kind === 'device_key'
           ? (adminOnly ? 'Only an admin (signed in) can replace a device’s key. Say no if it isn’t you.'
                        : 'To say yes, type the 4-digit code the asking device shows.')
           : [showsChats ? 'Saying yes lets it see and write in the new chats you type while signed in.' : null,
@@ -938,7 +944,7 @@ const ClaimAdminCard = ({ fire, onWaiting = null }) => {
       body.code = code;
     }
     try { await apiPost(`/api/claim-requests/${encodeURIComponent(q.id)}/answer`, body); }
-    catch (e) { if (fire) fire(apiErrorText(e), 'err'); }
+    catch (e) { if (fire) fire(claimSentence(apiErrorText(e)), 'err'); }
     load();
   };
   const clearBlock = async (b) => {

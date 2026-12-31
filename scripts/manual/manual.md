@@ -1096,7 +1096,8 @@ page says so, and the chats stay hidden until an admin says yes:
    [Settings → Household → Phones & browsers](#settings/phones-and-browsers),
    where waiting requests are at the top.
 
-If **ask** is refused, the notice says why and stays. A warning that
+A mistyped code just says it isn't right, with the tries left. If **ask** is
+refused, the notice says why and stays. A warning that
 someone else asked for this browser's key is never about your own **ask**.
 
 **How to**

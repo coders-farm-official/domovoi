@@ -187,7 +187,7 @@ const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 
-const run = async ({ status, detail }) => {
+const run = async ({ status, detail, code }) => {
   let requestLoginCalls = 0, ensureCalls = 0, pairCalls = 0, fetchCalls = 0;
   const auth = {
     token: 'live-bearer',
@@ -206,7 +206,7 @@ const run = async ({ status, detail }) => {
   const fetch = async (url) => {
     if (String(url).indexOf('/api/files/browse') >= 0) { probeCalls += 1; }
     else { fetchCalls += 1; }
-    const body = JSON.stringify({ detail });
+    const body = JSON.stringify({ detail, code });
     return { ok: false, status, statusText: 'Refused',
              text: async () => body, json: async () => JSON.parse(body) };
   };
@@ -242,6 +242,12 @@ DATA_JS_SCENARIOS = {
     "wrong_code_422": {"status": 422, "detail": WRONG_CODE_DETAIL},
     "throttled_429": {"status": 429, "detail": "that room has had its 5 tries"},
     "really_signed_out_401": {"status": 401, "detail": "admin session required"},
+    # A claim approval's typed code (web/backend/api/claim_requests.py) is a
+    # 403 the apps know by its `code`: about what was typed, all the same.
+    "wrong_claim_code_403": {"status": 403, "detail": "that code isn't right (3 tries left)",
+                             "code": "claim_code_mismatch"},
+    "claim_needs_admin_403": {"status": 403, "detail": "only an admin (signed in) can replace a key",
+                              "code": "claim_needs_admin"},
 }
 
 
@@ -259,7 +265,7 @@ def data_js(tmp_path_factory) -> dict:
     return json.loads(proc.stdout)
 
 
-@pytest.mark.parametrize("case", ["wrong_code_422", "throttled_429"])
+@pytest.mark.parametrize("case", ["wrong_code_422", "throttled_429", "wrong_claim_code_403"])
 def test_a_refusal_about_the_code_never_opens_the_sign_in(data_js, case: str):
     o = data_js[case]
     assert o["threw"] is True
@@ -285,6 +291,11 @@ def test_a_real_sign_in_problem_still_opens_the_sign_in(data_js):
     # stated rather than hidden: ONE read-tier GET, on the refusal path
     # only, and never more than one.
     assert o["probeCalls"] == 1
+
+
+def test_a_claim_that_needs_an_admin_still_opens_the_sign_in(data_js):
+    o = data_js["claim_needs_admin_403"]
+    assert o["ensureCalls"] == 1 and o["fetchCalls"] == 2
 
 
 def test_the_detail_is_reachable_without_the_status_line(data_js):

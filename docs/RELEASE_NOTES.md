@@ -9,6 +9,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **A mistyped approval code just says so.** <!-- manual: chat -->
+  It no longer opens the admin password window, and the wrong code is not
+  sent a second time.
+
 * **An admin can clear "lost its key" with one press.** <!-- manual: chat -->
   On the browser that asked, signed in as admin, **yes, this is me** says yes
   with no code to type. Anyone else, or an admin on another browser, still
