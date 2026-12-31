@@ -969,10 +969,12 @@ async def register_device(
         device_key, device_key_ok, key_pending = await _device_key(
             s, ident, request, want=payload.want_device_key,
         )
-        # A good key that came only under the old, unnamed cookie is set
-        # again under this house's name. The old one stays: it may be
-        # another house's by now.
-        reissue = _old_cookie_key(request) if device_key is None and device_key_ok is True else None
+        # A good key that came as a cookie is set again at every
+        # registration: a browser keeps a cookie 400 days at most, so a key
+        # set once would be gone a year and a month later ("lost its key").
+        # One that came only under the old, unnamed cookie gets this house's
+        # name this way; the old one stays: it may be another house's by now.
+        reissue = _cookie_device_key(request) if device_key is None and device_key_ok is True else None
         if (
             "owner_person_id" in payload.model_fields_set
             and await _has_claim_keys(s)
@@ -1035,15 +1037,40 @@ async def register_device(
     return out
 
 
-def _old_cookie_key(request: Request) -> str | None:
-    """The device key this browser presented only in the old, unnamed cookie
-    (no header, none of this house's name yet), else None."""
+def _cookie_device_key(request: Request) -> str | None:
+    """The device key this request presented as a cookie (a browser), else
+    None (an app sends its key in a header)."""
     if (request.headers.get(chat_access.DEVICE_KEY_HEADER) or "").strip():
         return None
-    named = house_id.cookie_name(chat_access.DEVICE_KEY_COOKIE)
-    if named == chat_access.DEVICE_KEY_COOKIE or request.cookies.get(named):
-        return None
     return chat_access.presented_device_key(request)
+
+
+#: What was last logged per device for a key that didn't match, so a browser
+#: that registers every two minutes says it once. Bounded: ids come from
+#: outside.
+_LOST_LOGGED: dict[str, str] = {}
+_LOST_LOGGED_MAX = 256
+
+
+def _log_lost_key(ident: str, request: Request, waiting_ask: bool) -> None:
+    """Why a keyed row's registration comes back "lost", for the next time
+    someone asks. Says what was sent, never any of its value."""
+    if (request.headers.get(chat_access.DEVICE_KEY_HEADER) or "").strip():
+        what = "a wrong key in the header"
+    elif chat_access.presented_device_key(request) is None:
+        what = "no key cookie"
+    elif waiting_ask:
+        what = "the key cookie of an ask still waiting for a yes"
+    else:
+        what = "a wrong key cookie"
+    has_id = house_id.read_cookie(request.cookies, DEVICE_ID_COOKIE) is not None
+    what += " (with its device-id cookie)" if has_id else " (and no device-id cookie)"
+    if _LOST_LOGGED.get(ident) == what:
+        return
+    if len(_LOST_LOGGED) >= _LOST_LOGGED_MAX:
+        _LOST_LOGGED.clear()
+    _LOST_LOGGED[ident] = what
+    log.info("device %s: its key was not presented: it sent %s", ident, what)
 
 
 async def _device_key(
@@ -1088,12 +1115,15 @@ async def _device_key(
             # The key is alive (V090): replacing it is then an admin's
             # (claim_requests.py, review of 3eaa34a6 finding 1).
             await chat_access.note_key_used(s, ident, force=True)
+            _LOST_LOGGED.pop(ident, None)   # a later loss is news again
             return None, True, None
         # The row has a key this caller didn't present: lost (a reinstall,
         # cleared storage), or another caller under its id. Recoverable,
         # never "start over": the answer says how to get a new key under
         # the SAME id (an approval, or an admin), so its chats stay its own.
-        return None, False, await cr.key_pending(s, ident, request, "lost", row[3])
+        pending = await cr.key_pending(s, ident, request, "lost", row[3])
+        _log_lost_key(ident, request, (pending.get("request") or {}).get("status") == "pending")
+        return None, False, pending
     if not want:
         return None, None, None
     if row is not None:

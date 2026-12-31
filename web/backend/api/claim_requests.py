@@ -56,6 +56,7 @@ import hmac
 import logging
 import re
 import secrets
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -243,6 +244,15 @@ def _iso(v: Any) -> Any:
     return v.isoformat() if hasattr(v, "isoformat") else v
 
 
+def _seconds_left(v: Any) -> int | None:
+    """Whole seconds until ``v``, never negative: the asker counts down from
+    this, so a phone or browser with a wrong clock still shows the right
+    time left."""
+    if not hasattr(v, "tzinfo") or v.tzinfo is None:
+        return None
+    return max(0, int((v - datetime.now(timezone.utc)).total_seconds()))
+
+
 async def _person_name(s: Any, person_id: int | None) -> str | None:
     if person_id is None:
         return None
@@ -327,7 +337,8 @@ async def key_pending(
             {"d": device_id, "h": chat_access.device_key_hash(presented)},
         )).first()
         if row is not None:
-            req = {"id": row[0], "status": row[1], "expires_at": _iso(row[2]), "match_code": row[3]}
+            req = {"id": row[0], "status": row[1], "expires_at": _iso(row[2]),
+                   "expires_in": _seconds_left(row[2]), "match_code": row[3]}
     # A lost key's replacement is an admin's alone (KEY_REPLACE_BY_OWN_DEVICES):
     # the person's devices aren't offered as a way to it.
     available = (reason != "lost" or KEY_REPLACE_BY_OWN_DEVICES) and await _has_approver(s, person_id, device_id)
@@ -429,6 +440,7 @@ def _asker_view(r: Any) -> dict[str, Any]:
         "collected": status == "collected",
         "created_at": _iso(r[6]),
         "expires_at": _iso(r[5]),
+        "expires_in": _seconds_left(r[5]),
         "answered_at": _iso(r[7]),
         "match_code": r[8],
         "proposed_name": r[13],
@@ -1356,6 +1368,28 @@ async def answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
         return await _wrong_code(request, request_id, w)
 
 
+async def _take_back(request_id: str, request: Request) -> dict[str, Any] | None:
+    """A "no" to a waiting ``device_key`` ask from the one who made it (the
+    request presents the key that ask was handed): cancel it. None for any
+    other caller or request, which :func:`_answer` then judges."""
+    async with session_scope() as s:
+        await _require_tables(s)
+        r = await _load(s, request_id)
+        if (r is None or r[1] != "device_key" or r[4] != "pending"
+                or not chat_access.key_matches(r[9], chat_access.presented_device_key(request))):
+            return None
+        gone = (await s.execute(
+            text("UPDATE claim_requests SET status = 'cancelled' WHERE id = :id "
+                 "AND status = 'pending' AND expires_at > now() RETURNING person_id"),
+            {"id": request_id},
+        )).first()
+        if gone is None:
+            return None
+        asker, person_id = r[3], gone[0]
+    await _send(request, [_answered(request_id, asker), _asked(person_id, request_id)])
+    return {"id": request_id, "status": "cancelled"}
+
+
 async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
     """Yes or no, from one of the person's devices (proven by its device
     key) or an admin. The first answer wins: one conditional UPDATE, so a
@@ -1370,8 +1404,17 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
     one; review of 3eaa34a6, finding 1) signs out whatever holds that key
     now, so only an admin may say yes to it (``403 claim_needs_admin``;
     :data:`KEY_REPLACE_BY_OWN_DEVICES`). The device holding the key now may
-    say no to it."""
+    say no to it.
+
+    A "no" from whoever holds a ``device_key`` ask's OWN new key is the
+    asker taking it back, not a refusal: it is cancelled (as
+    :func:`cancel_own` does) and nothing is blocked, so a browser can't shut
+    itself out for an hour by saying no to its own ask."""
     await _expire_now(request)
+    if body.answer == "no":
+        taken_back = await _take_back(request_id, request)
+        if taken_back is not None:
+            return taken_back
     events: list[tuple[str, dict[str, Any]]] = []
     async with session_scope() as s:
         await _require_tables(s)
@@ -1486,13 +1529,15 @@ async def _answer(request_id: str, body: ClaimAnswer, request: Request) -> Any:
 
 @admin_router.get("/claim-requests", dependencies=[Depends(require_admin_read)])
 async def admin_list(request: Request) -> dict[str, Any]:
-    """The waiting requests, oldest first, at most :data:`ADMIN_LIST_MAX`
+    """The waiting requests (``this_browser``: the one whose asker is proven
+    to be this very caller), oldest first, at most :data:`ADMIN_LIST_MAX`
     of them (``total`` says how many wait; R8-MAIN151-3, and
     ``new_person_waiting`` how many of those are "Someone new" asks), and
     every block still running (§3)."""
     await _expire_now(request)
     async with session_scope() as s:
         await _require_tables(s)
+        me = await devices_api.caller_device_row(s, request)
         rows = (await s.execute(
             text(
                 f"SELECT {_COLUMNS}, (SELECT name FROM people p WHERE p.id = claim_requests.person_id) "
@@ -1516,7 +1561,11 @@ async def admin_list(request: Request) -> dict[str, Any]:
             ),
         )).all()
     return {
-        "requests": [{**_approver_view(r), "person_name": r[16]} for r in rows],
+        "requests": [
+            {**_approver_view(r), "person_name": r[16],
+             "this_browser": _asker_proven(r, r[3], me, request)}
+            for r in rows
+        ],
         "total": total,
         "new_person_waiting": new_waiting,
         "blocks": [
