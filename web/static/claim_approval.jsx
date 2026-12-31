@@ -320,6 +320,9 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
   // its own ask, so each line says where the admin's yes is.
   const isAdmin = claimIsAdmin();
   const orAdmin = isAdmin ? '' : ', or ask an admin';
+  // A lost key is replaced by an admin alone: no device of theirs is named.
+  const lost = (() => { try { return DeviceIdentity.keyPending().reason === 'lost'; } catch { return false; } })();
+  const theirs = s.personId && !(s.kind === 'device_key' && lost);
   let line;
   if (s.status === 'pending' && isAdmin) {
     line = s.kind === 'device_key'
@@ -327,14 +330,14 @@ const ClaimAskStatus = ({ noun = 'browser' }) => {
       : `Waiting for a yes. You’re signed in as admin: press cancel, then ${s.kind === 'new_person' ? 'add your name' : 'pick the name'} again.`;
   } else if (s.status === 'pending') {
     line = s.kind === 'new_person' ? `Welcome, ${s.name}! Waiting for an admin to say yes.`
-      : s.kind === 'device_key' ? (s.personId ? `Waiting for one of ${who}’s devices or an admin to say yes…`
+      : s.kind === 'device_key' ? (theirs ? `Waiting for one of ${who}’s devices or an admin to say yes…`
                                              : 'Waiting for an admin to say yes…')
       : `Waiting for one of ${who}’s devices to say yes…`;
   } else if (s.status === 'approved') {
     line = s.kind === 'device_key' ? `Confirmed: this ${noun}’s private chats are back.`
       : `This ${noun} is ${s.kind === 'new_person' ? s.name : who}’s now.`;
   } else if (s.status === 'denied') {
-    line = s.kind === 'new_person' || !s.personId ? 'An admin said no.' : `${who}’s device said no.`;
+    line = s.kind === 'new_person' || !theirs ? 'An admin said no.' : `${who}’s device said no.`;
   } else if (s.status === 'cancelled') {
     line = 'Cancelled.';
   } else if (s.status === 'closed') {
@@ -905,7 +908,12 @@ const ClaimAdminCard = ({ fire, onWaiting = null }) => {
   const load = React.useCallback(() => {
     apiGet('/api/admin/claim-requests', { quiet: true })
       .then((r) => { setData(r); setUnread(''); })
-      .catch((e) => { setData(null); setUnread(e && (e.status === 401 || e.status === 403) ? 'signin' : 'failed'); });
+      .catch((e) => {
+        // Refused under a sign-in already replaced: the newer read owns the card.
+        if (e && e.staleCredential) return;
+        setData(null);
+        setUnread(e && (e.status === 401 || e.status === 403) ? 'signin' : 'failed');
+      });
     apiGet('/api/people/self-add', { quiet: true }).then((r) => setSelfAdd(!!(r && r.on))).catch(() => setSelfAdd(null));
   }, []);
   React.useEffect(() => { load(); }, [load]);
