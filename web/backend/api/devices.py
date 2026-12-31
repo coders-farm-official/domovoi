@@ -1115,6 +1115,7 @@ async def _device_key(
             # The key is alive (V090): replacing it is then an admin's
             # (claim_requests.py, review of 3eaa34a6 finding 1).
             await chat_access.note_key_used(s, ident, force=True)
+            _LOST_LOGGED.pop(ident, None)   # a later loss is news again
             return None, True, None
         # The row has a key this caller didn't present: lost (a reinstall,
         # cleared storage), or another caller under its id. Recoverable,

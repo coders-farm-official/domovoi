@@ -151,10 +151,10 @@ const ClaimAsk = (() => {
   };
   // A key ask still waiting from before a reload (or made in another tab):
   // the registration names it to the browser that holds its key.
-  const restore = (req, personName) => {
+  const restore = (req, personName, personId = null) => {
     if (!req || req.status !== 'pending') return;
     if (state && (state.status === 'pending' || state.id === req.id)) return;
-    set({ id: req.id, kind: 'device_key', personId: null, personName: personName || '', name: null,
+    set({ id: req.id, kind: 'device_key', personId, personName: personName || '', name: null,
           status: 'pending', matchCode: req.match_code, startedAt: Date.now(), deadline: claimDeadline(req) });
     schedule();
   };
@@ -380,6 +380,7 @@ const ClaimApprovalHost = () => {
   const [keyPending, setKeyPending] = React.useState(() => { try { return DeviceIdentity.keyPending(); } catch { return null; } });
   const [keyDismissed, setKeyDismissed] = React.useState(false);
   const [keyError, setKeyError] = React.useState('');     // why the last "ask" was refused
+  const asking = React.useRef(false);                     // an "ask" is on its way
   const [hiddenAsk, setHiddenAsk] = React.useState(null); // the waiting notice put away, by id
   const [, setTick] = React.useState(0);                  // the time left, counted down
   const ask = useClaimAsk();
@@ -446,7 +447,7 @@ const ClaimApprovalHost = () => {
   // Take up a waiting key ask after a reload: the line and the code again.
   const waitingReq = (keyPending && keyPending.request) || null;
   React.useEffect(() => {
-    if (waitingReq) ClaimAsk.restore(waitingReq, keyPending.person_name || '');
+    if (waitingReq) ClaimAsk.restore(waitingReq, keyPending.person_name || '', keyPending.person_id);
   }, [waitingReq && waitingReq.id, waitingReq && waitingReq.status]);
   const counting = !!(ask && ask.kind === 'device_key' && ask.status === 'pending');
   React.useEffect(() => {
@@ -512,8 +513,8 @@ const ClaimApprovalHost = () => {
   };
   // "Someone asked to replace this browser's key": the key holder may say no.
   const [replaceAsks, setReplaceAsks] = React.useState([]);
-  const [replaceError, setReplaceError] = React.useState('');
-  const dropReplace = (rid) => { setReplaceError(''); setReplaceAsks((xs) => xs.filter((x) => x !== rid)); };
+  const [replaceErrors, setReplaceErrors] = React.useState({});   // by request id
+  const dropReplace = (rid) => setReplaceAsks((xs) => xs.filter((x) => x !== rid));
   const refuseReplace = async (rid) => {
     // Checked again at the press: "no" is never sent about our own ask.
     if (await ClaimAsk.isOwn(rid)) { dropReplace(rid); return; }
@@ -524,7 +525,7 @@ const ClaimApprovalHost = () => {
       // Answered or ran out: it goes. Anything else is said, and it stays.
       const code = e && e.detail && e.detail.code;
       if (!(code === 'claim_request_closed' || (e && e.status === 404))) {
-        setReplaceError(claimSentence(apiErrorText(e)));
+        setReplaceErrors((m) => ({ ...m, [rid]: claimSentence(apiErrorText(e)) }));
         return;
       }
     }
@@ -560,13 +561,17 @@ const ClaimApprovalHost = () => {
   const lost = !!(kp && kp.reason === 'lost');
   const theirs = !!(kp && (kp.via || []).includes('approval') && keyWho);
   const askForKey = async () => {
+    // A double press would go out without the first one's cookie, and be
+    // refused as somebody else's ask.
+    if (asking.current) return;
+    asking.current = true;
     setKeyError('');
     try { await ClaimAsk.ask({ kind: 'device_key', personName: keyWho || '' }); }
     catch (e) {
       setKeyError(claimSentence(apiErrorText(e)));
       // It has its key after all: the registration says so.
       if (e && e.detail && e.detail.code === 'claim_not_needed') { try { DeviceIdentity.refresh(); } catch {} }
-    }
+    } finally { asking.current = false; }
   };
   const keyNext = isAdmin
     ? 'You’re signed in as admin: press ask, then approve it and type the 4-digit code. You have 5 minutes.'
@@ -628,9 +633,9 @@ const ClaimApprovalHost = () => {
         return (
           <ToastNotice key={`replace-${rid}`} tone="warn"
                        text="Someone else asked for a new key for this browser."
-                       detail={replaceError || (canRefuse
-                         ? 'If that wasn’t you, say no: a yes would sign this browser out of its private chats.'
-                         : 'If that wasn’t you, ask an admin to say no.')}
+                       detail={replaceErrors[rid] || (!canRefuse ? 'If that wasn’t you, ask an admin to say no.'
+                         : lost ? 'If that wasn’t you, say no: a yes would hand this browser’s chats to whoever asked.'
+                         : 'If that wasn’t you, say no: a yes would sign this browser out of its private chats.')}
                        actions={canRefuse
                          ? [{ label: lost ? 'say no' : 'no, keep mine', onClick: () => refuseReplace(rid) }, dismiss]
                          : [dismiss]}/>
@@ -649,7 +654,9 @@ const ClaimApprovalHost = () => {
       )}
       {keyWaiting && hiddenAsk !== keyAsk.id && (
         <ToastNotice key="claim-key-waiting" text={waitText()} detail={waitDetail()}
-                     onDismiss={() => setHiddenAsk(keyAsk.id)}
+                     // Only an admin can put it away: their approvals show the
+                     // code. Anyone else would lose it.
+                     onDismiss={isAdmin ? () => setHiddenAsk(keyAsk.id) : null}
                      actions={[
                        // Put away as it goes: the approval shows the code.
                        ...(isAdmin ? [{ label: 'approve', onClick: () => { setHiddenAsk(keyAsk.id); claimGoApprovals(); } }]
@@ -894,11 +901,16 @@ const PersonDevicesSection = ({ person, fire }) => {
 const ClaimAdminCard = ({ fire, onWaiting = null }) => {
   const [data, setData] = React.useState(null);
   const [selfAdd, setSelfAdd] = React.useState(null);
+  const [unread, setUnread] = React.useState('');   // 'signin' or 'failed'
   const load = React.useCallback(() => {
-    apiGet('/api/admin/claim-requests', { quiet: true }).then(setData).catch(() => setData(null));
+    apiGet('/api/admin/claim-requests', { quiet: true })
+      .then((r) => { setData(r); setUnread(''); })
+      .catch((e) => { setData(null); setUnread(e && (e.status === 401 || e.status === 403) ? 'signin' : 'failed'); });
     apiGet('/api/people/self-add', { quiet: true }).then((r) => setSelfAdd(!!(r && r.on))).catch(() => setSelfAdd(null));
   }, []);
   React.useEffect(() => { load(); }, [load]);
+  // Signing in (or out) on this page reads it again.
+  React.useEffect(() => { try { return Auth.subscribe(() => load()); } catch { return undefined; } }, [load]);
   useStateEvents(['claim_request', 'claim_request_answered'], () => load());
   // This browser's own ask: its code is its to show (the house never sends it here).
   const own = useClaimAsk();
@@ -946,7 +958,19 @@ const ClaimAdminCard = ({ fire, onWaiting = null }) => {
     <Card title="“This is me” and key requests"
           sub="Phones and browsers waiting for a yes: to be someone’s, or for a new key (one that lost its key). A “no” makes it wait an hour before asking again.">
       <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-        {requests.length === 0 && <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Nothing waiting.</div>}
+        {requests.length === 0 && !unread && <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Nothing waiting.</div>}
+        {unread === 'signin' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 13, color: 'var(--fg)', flex: '1 1 220px' }}>Sign in as admin to see what is waiting.</span>
+            <Button variant="primary" icon="log-in" onClick={async () => {
+              try { await Auth.ensureLoggedIn(); } catch { return; }
+              load();
+            }}>sign in as admin</Button>
+          </div>
+        )}
+        {unread === 'failed' && (
+          <div style={{ fontSize: 12, color: 'var(--fg-muted)' }}>Couldn’t read what is waiting. Reload the page.</div>
+        )}
         {requests.map((q) => (
           <div key={q.id} style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 13, color: 'var(--fg)', flex: '1 1 260px' }}>

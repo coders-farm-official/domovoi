@@ -1821,6 +1821,13 @@ async def test_a_good_key_cookie_is_renewed_and_a_lost_one_is_logged_without_it(
         assert not [h for h in r.headers.get_list("set-cookie") if h.startswith(chat_access.DEVICE_KEY_COOKIE)]
         _drop_key(c)
         assert (await _reg(c, "browser-renew", platform="browser"))["device_key_ok"] is False
-    assert "device browser-renew: its key was not presented: it sent no key cookie" in caplog.text
+    line = "device browser-renew: its key was not presented: it sent no key cookie"
+    assert caplog.text.count(line) == 1
+    # Lost again after a good key: logged again.
+    async with _dev(token, "browser-renew") as c:
+        await c.post("/api/devices/register", json={"device_id": "browser-renew", "want_device_key": True},
+                     headers={KEY_HEADER: key})
+        await _reg(c, "browser-renew", platform="browser")
+    assert caplog.text.count(line) == 2
     assert key not in caplog.text
 

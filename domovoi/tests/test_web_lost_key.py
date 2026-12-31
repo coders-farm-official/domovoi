@@ -38,7 +38,7 @@ CLAIM = "web/static/claim_approval.jsx"
 
 _SETUP = r"""
 var __ev = null, __sent = [], __mine = [], __store = {}, __release = null;
-var __askErr = null, __hold = false;
+var __askErr = null, __noErr = null, __hold = false;
 var __admin = false, __kp = { reason: 'lost', person_id: null, person_name: null, via: ['admin'], request: null };
 useStateEvents = (types, fn) => { if (types.includes('device_key_replace_requested')) __ev = fn; };
 var __realTimeout = setTimeout;
@@ -60,6 +60,7 @@ apiGet = (p) => {
 };
 var apiFetch = (p, o) => {
   __sent.push([o.method, p, o.body || null]);
+  if (__noErr && p.endsWith('/answer')) return Promise.reject(Object.assign(new Error(__noErr), { status: 500 }));
   if (__askErr) {
     return Promise.reject(Object.assign(new Error(__askErr), { status: 429, detail: { code: 'too_many_requests' } }));
   }
@@ -141,6 +142,34 @@ SCENARIOS = {
       await ev('cr_other'); await later();
       return { notices: notices(), buttons: buttons() };
     """),
+    # A "no" that didn't get through: said, and the warning stays.
+    "no_failed": _sc(r"""
+      set("__noErr = 'the server is busy'");
+      await ev('cr_other'); await later();
+      await h.click({ type: 'button', text: 'no, keep mine' });
+      return { notices: notices(), details: details(), sent: g('__sent') };
+    """, setup="__kp = null;"),
+    # A double press asks once.
+    "double_press": _sc(r"""
+      set('__hold = true');
+      const press = h.find({ type: 'button', text: 'ask' }).props.onClick;
+      const first = press();
+      await press();
+      const sent = g('__sent').length;
+      g('__release')();
+      await first; await later();
+      return { sent };
+    """),
+    # The approvals, for someone not signed in: not "nothing waiting".
+    "card_signed_out": {
+        "files": [CLAIM], "component": "ClaimAdminCard",
+        "setup": "apiGet = () => Promise.reject(Object.assign(new Error('401'), { status: 401 }));\n"
+                 "var Card = ({ children }) => children; var Button = ({ children }) => children;",
+        "script": r"""
+          h.render(); await h.settle(); h.rerender();
+          return h.text().join(' ');
+        """,
+    },
     "health_old": {
         "files": [COMPONENTS, CONTAINERS, HEALTH], "component": "HealthPanel",
         "api": API_GREEN, "setup": _panel_setup(),
@@ -221,6 +250,21 @@ def test_no_refusal_that_couldnt_work(ran) -> None:
     assert _WARNING in got["notices"]
     assert "no, keep mine" not in got["buttons"] and "say no" not in got["buttons"]
     assert "dismiss" in got["buttons"]
+
+
+def test_a_no_that_failed_is_said_and_stays(ran) -> None:
+    got = ran["no_failed"]
+    assert _WARNING in got["notices"] and "The server is busy" in got["details"]
+    assert [s[1] for s in got["sent"]] == ["/api/claim-requests/cr_other/answer"]
+
+
+def test_a_double_press_asks_once(ran) -> None:
+    assert ran["double_press"]["sent"] == 1
+
+
+def test_signed_out_is_not_nothing_waiting(ran) -> None:
+    assert "Sign in as admin to see what is waiting." in ran["card_signed_out"]
+    assert "Nothing waiting" not in ran["card_signed_out"]
 
 
 def test_health_says_an_answer_is_old(ran) -> None:

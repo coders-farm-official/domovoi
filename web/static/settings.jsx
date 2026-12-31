@@ -7229,6 +7229,16 @@ const DevicesPanel = () => {
   // they are the first thing on the page; the card is moved, not remade
   // (its key), so it keeps what it has read.
   const [claimsWaiting, setClaimsWaiting] = React.useState(0);
+  // Sent here for the approvals (the notice's "approve"): the card has just
+  // moved to the top, so scroll to it again.
+  React.useEffect(() => {
+    if (!(claimsWaiting > 0)) return;
+    try {
+      if (!String(window.location.hash).endsWith('/approvals')) return;
+      const el = document.querySelector('[data-settings-mark="approvals"]');
+      if (el) el.scrollIntoView({ block: 'start' });
+    } catch { /* still on the page */ }
+  }, [claimsWaiting > 0]);
   const approvals = window.ClaimAdminCard ? (
     <div key="approvals" data-settings-mark="approvals">
       <window.ClaimAdminCard fire={fire} onWaiting={setClaimsWaiting}/>
