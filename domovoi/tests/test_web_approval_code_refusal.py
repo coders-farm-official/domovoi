@@ -248,6 +248,10 @@ DATA_JS_SCENARIOS = {
                              "code": "claim_code_mismatch"},
     "claim_needs_admin_403": {"status": 403, "detail": "only an admin (signed in) can replace a key",
                               "code": "claim_needs_admin"},
+    # The admin password typed again (support sessions, the identity backup).
+    "wrong_password_403": {"status": 403, "detail": "that password is not right",
+                           "code": "admin_password_mismatch"},
+    "stale_sign_in_403": {"status": 403, "detail": "sign in with the password again first"},
 }
 
 
@@ -265,7 +269,8 @@ def data_js(tmp_path_factory) -> dict:
     return json.loads(proc.stdout)
 
 
-@pytest.mark.parametrize("case", ["wrong_code_422", "throttled_429", "wrong_claim_code_403"])
+@pytest.mark.parametrize(
+    "case", ["wrong_code_422", "throttled_429", "wrong_claim_code_403", "wrong_password_403"])
 def test_a_refusal_about_the_code_never_opens_the_sign_in(data_js, case: str):
     o = data_js[case]
     assert o["threw"] is True
@@ -295,6 +300,11 @@ def test_a_real_sign_in_problem_still_opens_the_sign_in(data_js):
 
 def test_a_claim_that_needs_an_admin_still_opens_the_sign_in(data_js):
     o = data_js["claim_needs_admin_403"]
+    assert o["ensureCalls"] == 1 and o["fetchCalls"] == 2
+
+
+def test_an_old_password_sign_in_still_opens_the_sign_in(data_js):
+    o = data_js["stale_sign_in_403"]
     assert o["ensureCalls"] == 1 and o["fetchCalls"] == 2
 
 

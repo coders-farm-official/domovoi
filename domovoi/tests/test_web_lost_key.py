@@ -39,6 +39,7 @@ CLAIM = "web/static/claim_approval.jsx"
 _SETUP = r"""
 var __ev = null, __sent = [], __mine = [], __store = {}, __release = null;
 var __askErr = null, __noErr = null, __codeErr = null, __closed = null, __hold = false;
+var __fail = null;   // {method, message, status?, authCancelled?}: that method is refused
 var __admin = false, __kp = { reason: 'lost', person_id: null, person_name: null, via: ['admin'], request: null };
 useStateEvents = (types, fn) => { if (types.includes('device_key_replace_requested')) __ev = fn; };
 var __realTimeout = setTimeout;
@@ -60,6 +61,9 @@ apiGet = (p) => {
 };
 var apiFetch = (p, o) => {
   __sent.push([o.method, p, o.body || null]);
+  if (__fail && o.method === __fail.method) {
+    return Promise.reject(Object.assign(new Error(__fail.message), __fail));
+  }
   if (__codeErr && p.endsWith('/answer')) {
     return Promise.reject(Object.assign(new Error(__codeErr),
                                         { status: 403, detail: { code: __closed || 'claim_code_mismatch' } }));
@@ -176,6 +180,38 @@ SCENARIOS = {
                "apiGet = (p) => Promise.resolve(p === '/api/admin/claim-requests' ? { requests: [{ id: 'cr_c',"
                " kind: 'device_key', asker_device_id: 'dev-9', asker_name: 'Kitchen', asker_kind: 'browser',"
                " expires_at: '2999-01-01T00:00:00Z' }] } : null);"),
+    # The popup card's answer never arrived, or the server failed.
+    **{name: _sc(r"""
+      await later();
+      await h.click({ type: 'button', text: 'yes' });
+      return { notices: notices(), details: details(), buttons: buttons() };
+    """, setup="__admin = true; __kp = null; __fail = " + json.dumps(fail) + ";\n"
+               "apiGet = (p) => Promise.resolve(p === '/api/admin/claim-requests' ? { requests: [{ id: 'cr_c',"
+               " kind: 'claim', asker_device_id: 'dev-9', asker_name: 'Kitchen', asker_kind: 'browser',"
+               " expires_at: '2999-01-01T00:00:00Z' }] } : null);")
+       for name, fail in {
+           "answer_unreached": {"method": "POST", "message": "Failed to fetch"},
+           "answer_500": {"method": "POST", "message": "500 Internal Server Error: ", "status": 500},
+           "answer_cancelled": {"method": "POST", "message": "403", "status": 403, "authCancelled": True},
+           "answer_refused": {"method": "POST", "message": "only that person's own devices can answer",
+                              "status": 403},
+       }.items()},
+    "ask_unreached": _sc(r"""
+      set("__fail = { method: 'POST', message: 'Failed to fetch' }");
+      await h.click({ type: 'button', text: 'ask' });
+      return { notices: notices(), details: details(), buttons: buttons() };
+    """),
+    "cancel_unreached": _sc(r"""
+      await h.click({ type: 'button', text: 'ask' });
+      set("__fail = { method: 'DELETE', message: 'Failed to fetch' }");
+      await h.click({ type: 'button', text: 'cancel' }); await later();
+      return { notices: notices(), details: details(), buttons: buttons() };
+    """),
+    "cancel_done": _sc(r"""
+      await h.click({ type: 'button', text: 'ask' });
+      await h.click({ type: 'button', text: 'cancel' }); await later();
+      return { notices: notices(), sent: g('__sent').map((s) => s[0]) };
+    """),
     # "yes, this is me" from a browser that lost the ask's key
     # (claim_code_needed): the reason and the code stay, nothing is read again.
     "code_needed": _sc(r"""
@@ -328,7 +364,7 @@ def test_no_refusal_that_couldnt_work(ran) -> None:
 
 def test_a_no_that_failed_is_said_and_stays(ran) -> None:
     got = ran["no_failed"]
-    assert _WARNING in got["notices"] and "The server is busy" in got["details"]
+    assert _WARNING in got["notices"] and "The house had a problem. Try again." in got["details"]
     assert [s[1] for s in got["sent"]] == ["/api/claim-requests/cr_other/answer"]
 
 
@@ -336,6 +372,42 @@ def test_a_wrong_code_is_said_on_the_card(ran) -> None:
     got = ran["wrong_code"]
     assert "That code isn't right (4 tries left)" in got["details"]
     assert any(n.startswith("Kitchen (browser)") for n in got["notices"]) and got["sent"] == 1
+
+
+@pytest.mark.parametrize("case,said", [
+    ("answer_unreached", "The house didn’t answer. Try again."),
+    ("answer_500", "The house had a problem. Try again."),
+])
+def test_an_answer_that_didnt_get_through_is_said_and_the_card_stays(ran, case: str, said: str) -> None:
+    got = ran[case]
+    assert any(n.startswith("A browser wants to be") for n in got["notices"])
+    assert said in got["details"] and "yes" in got["buttons"]
+
+
+def test_a_closed_sign_in_keeps_the_card_without_a_word(ran) -> None:
+    got = ran["answer_cancelled"]
+    assert any(n.startswith("A browser wants to be") for n in got["notices"])
+    assert "403" not in got["details"]
+
+
+def test_a_refusal_that_takes_the_card_says_why(ran) -> None:
+    got = ran["answer_refused"]
+    assert got["notices"] == ["Only that person's own devices can answer"]
+
+
+def test_an_ask_that_didnt_get_through_says_so(ran) -> None:
+    got = ran["ask_unreached"]
+    assert _LOST in got["notices"] and "ask" in got["buttons"]
+    assert "The house didn’t answer. Try again." in got["details"]
+
+
+def test_a_cancel_that_didnt_get_through_keeps_the_card(ran) -> None:
+    got = ran["cancel_unreached"]
+    assert any(n.startswith("Waiting for a yes · code 1234") for n in got["notices"])
+    assert "The house didn’t answer. Try again." in got["details"] and "cancel" in got["buttons"]
+    done = ran["cancel_done"]
+    assert done["sent"] == ["POST", "DELETE"]
+    assert not any(n.startswith("Waiting for a yes") for n in done["notices"])
 
 
 def test_the_fifth_wrong_code_is_said(ran) -> None:

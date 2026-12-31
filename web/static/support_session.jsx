@@ -281,7 +281,7 @@
       } catch (e) {
         const text = apiErrorText(e, 0);
         setStale(/sign in with the password again/.test(text));
-        setError(text);
+        setError(e && e.detail && e.detail.code === 'admin_password_mismatch' ? 'That password isn’t right.' : text);
         setStep('password');
       }
     };

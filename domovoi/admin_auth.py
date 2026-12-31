@@ -506,6 +506,13 @@ def _hasher():
     return PasswordHasher()  # library defaults = argon2id
 
 
+#: The ``code`` of a refusal for the admin password typed again into a form
+#: (support sessions, the identity backup). It tells that refusal apart from
+#: "sign in again first" on the same routes: the dashboard must neither
+#: prompt for it nor send the password a second time.
+WRONG_PASSWORD_CODE = "admin_password_mismatch"
+
+
 def hash_password(password: str) -> str:
     return _hasher().hash(password)
 

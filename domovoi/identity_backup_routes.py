@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from domovoi import admin_auth, server_identity
@@ -69,7 +69,8 @@ async def identity_backup(body: BackupBody, request: Request) -> Response:
     if not ok:
         admin_auth.LOGIN_BACKOFF.record_failure(source)
         log.info("house identity backup refused: wrong password")
-        raise HTTPException(status_code=403, detail=WRONG_PASSWORD_DETAIL)
+        return JSONResponse(status_code=403, content={
+            "detail": WRONG_PASSWORD_DETAIL, "code": admin_auth.WRONG_PASSWORD_CODE})
     admin_auth.LOGIN_BACKOFF.release(source)
     try:
         identity = server_identity.load_or_create()

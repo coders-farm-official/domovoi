@@ -69,6 +69,14 @@ ERROR_CODES: dict[str, ErrorHelp] = {
         "Nothing was unpacked.",
         "files",
     ),
+    # ── the admin password typed again ──────────────────────────────────
+    "admin_password_mismatch": _e(
+        "That isn't the admin password",
+        "Support sessions and the house identity backup ask for the admin password again, even "
+        "when you're signed in. Type it again (capitals count). Each wrong try counts toward the "
+        "wait after too many wrong passwords.",
+        "rooms",
+    ),
     # ── "this is me": a device acting as its person ─────────────────────
     "claim_key_required": _e(
         "This phone or browser can't prove whose it is",
