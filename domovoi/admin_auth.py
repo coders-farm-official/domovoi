@@ -550,6 +550,14 @@ async def get_password_hash(session: AsyncSession) -> str | None:
     return row.password_hash if row else None
 
 
+async def lock_password_row(session: AsyncSession) -> None:
+    """Hold the credential row, shared, to the end of the transaction. A
+    password reset writes that row first, so it waits for a sign-in or a
+    grant being made and then ends it with the rest; one starting after it
+    waits and reads the new password."""
+    await session.execute(text("SELECT 1 FROM admin_auth WHERE id = 1 FOR SHARE"))
+
+
 async def set_password(session: AsyncSession, password: str) -> None:
     """Insert-or-update the single credential row (argon2id hash)."""
     await session.execute(

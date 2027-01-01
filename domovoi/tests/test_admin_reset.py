@@ -74,9 +74,11 @@ def _record() -> dict:
     return json.loads((admin_auth.CONFIG_DIR / admin_reset.FILE_NAME).read_text(encoding="utf-8"))
 
 
-def _request(peer: str = "127.0.0.1", headers: list[tuple[str, str]] | None = None) -> Request:
+def _request(
+    peer: str = "127.0.0.1", headers: list[tuple[str, str]] | None = None, method: str = "POST",
+) -> Request:
     return Request({
-        "type": "http", "method": "POST", "scheme": "http", "path": "/api/auth/reset",
+        "type": "http", "method": method, "scheme": "http", "path": "/api/auth/reset",
         "query_string": b"", "server": ("127.0.0.1", 6369), "client": (peer, 40000),
         "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or [])],
     })
@@ -254,6 +256,20 @@ def test_the_server_gate_takes_the_home_network(monkeypatch) -> None:
 def test_the_server_gate_refuses(monkeypatch, peer, headers) -> None:
     _host(monkeypatch, "linux")
     assert not auth_api.reset_caller_ok(_request(peer, headers), SERVER_SRC)
+
+
+def test_the_status_read_of_a_lan_browser_over_plain_http_passes(monkeypatch) -> None:
+    """A same-origin GET to http://192.168.x.x sends no Origin and no
+    Sec-Fetch-Site; the POST always sends Origin and must."""
+    _host(monkeypatch, "linux")
+    bare = _headers(LAN, None)
+    assert auth_api.reset_caller_ok(_request("192.168.1.30", bare, "GET"), SERVER_SRC)
+    assert not auth_api.reset_caller_ok(_request("192.168.1.30", bare), SERVER_SRC)
+    other = _headers(LAN, "http://192.168.1.40:6369")
+    assert not auth_api.reset_caller_ok(_request("192.168.1.30", other, "GET"), SERVER_SRC)
+    crossed = _headers(LAN, None, [("sec-fetch-site", "cross-site")])
+    assert not auth_api.reset_caller_ok(_request("192.168.1.30", crossed, "GET"), SERVER_SRC)
+    assert not auth_api.reset_caller_ok(_request("192.168.1.30", [("host", LAN)], "GET"), SERVER_SRC)
 
 
 @pytest.mark.parametrize("kind", ["wsl", "mac"])
@@ -453,6 +469,44 @@ async def test_password_sessions_and_grants_change_together_or_not_at_all(_db, m
         "SELECT count(*) FROM admin_sessions WHERE token_hash = :h", h=admin_auth.token_sha256(old)
     ) == 1
     assert admin_reset.notice()["resets"] == []
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_sign_in_in_flight_does_not_outlive_the_reset(_db, monkeypatch) -> None:
+    _host(monkeypatch, "wsl")
+    async with _client() as c:
+        await _claim_house(c)
+        _arm()
+        async with admin_auth.session_scope() as s:     # a sign-in, not yet committed
+            await admin_auth.lock_password_row(s)
+            late = await admin_auth.create_session(s, label="in flight")
+            reset = asyncio.create_task(c.post("/api/auth/reset", json=_reset_body()))
+            await asyncio.sleep(1.5)
+            assert not reset.done()
+        assert (await asyncio.wait_for(reset, 30)).status_code == 200
+    assert await _one(
+        "SELECT count(*) FROM admin_sessions WHERE token_hash = :h", h=admin_auth.token_sha256(late)
+    ) == 0
+    source = (REPO / "web" / "backend" / "api" / "auth.py").read_text(encoding="utf-8")
+    assert source.count("await admin_auth.lock_password_row(s)") == 2    # login and phone grant
+
+
+def test_an_unreadable_record_is_never_written_over(monkeypatch) -> None:
+    at = admin_reset.add_notice(PC_SRC)
+    real = Path.read_text
+
+    def _denied(self, *a, **kw):
+        if self.name == admin_reset.NOTICE_NAME:
+            raise PermissionError("no")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "read_text", _denied)
+    with pytest.raises(OSError):
+        admin_reset.add_notice(PC_SRC)
+    admin_reset.remove_notice(at)
+    monkeypatch.setattr(Path, "read_text", real)
+    assert [r["at"] for r in admin_reset.notice()["resets"]] == [at]
 
 
 @requires_db

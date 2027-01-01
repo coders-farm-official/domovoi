@@ -388,13 +388,21 @@ _RESET_RUN_OUT = "That code has run out. Make a new one."
 def _sent_by_our_page(request: Request) -> bool:
     """One ``Host``, no proxy or tunnel's labels, ``X-Requested-With``, and
     the same origin: what both gates ask. A request the house builds for
-    itself (away chat's) has no ``Host`` and no ``Origin``."""
+    itself (away chat's) has no ``Host`` and no ``Origin``.
+
+    A same-origin GET (the status read that shows the fields) carries no
+    ``Origin``, and over plain HTTP to an address like 192.168.1.20 no
+    ``Sec-Fetch-Site`` either; a page on another origin sending
+    ``X-Requested-With`` always carries ``Origin``. A POST must say it."""
     if len(request.headers.getlist("host")) != 1:
         return False
     if any(name in request.headers for name in _FORWARDING_HEADERS):
         return False
     if not (request.headers.get("x-requested-with") or "").strip():
         return False
+    if (request.method == "GET" and "origin" not in request.headers
+            and "sec-fetch-site" not in request.headers):
+        return True
     return same_origin(request)
 
 
@@ -596,6 +604,7 @@ async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
     trusted = await admin_auth.login_caller_is_paired(request)
     source = admin_auth.enforce_login_backoff(request, trusted=trusted)
     async with session_scope() as s:
+        await admin_auth.lock_password_row(s)  # a reset waits, then ends this session too
         password_hash = await admin_auth.get_password_hash(s)
         if password_hash is None:
             raise HTTPException(
@@ -893,6 +902,7 @@ async def auth_phone_grant(body: PhoneGrantRequest, request: Request) -> JSONRes
     if result != "ok":
         raise HTTPException(status_code=401, detail="admin session required")
     async with session_scope() as s:
+        await admin_auth.lock_password_row(s)  # as in login: no grant outlives a reset
         if not await admin_auth.signed_in_recently(s, admin_auth.bearer_token(request)):
             raise HTTPException(status_code=403, detail=_PHONE_GRANT_STALE_DETAIL)
         # Bound to the device KEY (V086) once the device has one: a grant

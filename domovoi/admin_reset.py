@@ -248,11 +248,27 @@ async def replace_password(session: Any, password: str) -> bool:
 
 
 def _history_locked() -> list[dict[str, Any]]:
-    rec = _read_json(NOTICE_NAME) or {}
+    """The records. A file that is there and can't be read raises OSError
+    (never taken for an empty one, which a write would then keep)."""
+    try:
+        rec = json.loads(_path(NOTICE_NAME).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        rec = {}
+    if not isinstance(rec, dict) or not isinstance(rec.get("resets", []), list):
+        rec = {}
     return [
-        r for r in (rec.get("resets") or [])
+        r for r in rec.get("resets", [])
         if isinstance(r, dict) and isinstance(r.get("at"), str) and r.get("source") in SOURCES
     ]
+
+
+def _damaged(path: Path) -> bool:
+    """Read, but not a record. Raises OSError when it can't be read."""
+    try:
+        rec = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return True
+    return not (isinstance(rec, dict) and isinstance(rec.get("resets"), list))
 
 
 def add_notice(source: str) -> str:
@@ -262,7 +278,7 @@ def add_notice(source: str) -> str:
     at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     with _locked():
         path = _path(NOTICE_NAME)
-        if path.exists() and not isinstance((_read_json(NOTICE_NAME) or {}).get("resets"), list):
+        if path.exists() and _damaged(path):
             os.replace(path, _path(f"{NOTICE_NAME}.damaged-{int(time.time())}"))
         _write_json(NOTICE_NAME, {"resets": _history_locked() + [{"at": at, "source": source}]})
     return at

@@ -84,6 +84,7 @@ def home_skipped(rel: str) -> bool:
     # more open than what the house chose since (remembered_settings.py).
     if rel.startswith((
         "held-unkept.", ".held.", "remembered-settings-", ".remembered.", ".admin-reset.json.",
+        "admin-reset-notice.json.damaged-", ".admin-reset-notice.json.",
     )):
         return True
     for skip in HOME_SKIP:
