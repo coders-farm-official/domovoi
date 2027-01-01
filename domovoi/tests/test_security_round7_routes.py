@@ -665,8 +665,12 @@ def test_the_sign_in_route_lets_a_household_token_past_a_tripped_ceiling(monkeyp
     async def no_password(_s):
         return None
 
+    async def no_lock(_s, **_kw):
+        return None
+
     monkeypatch.setattr(auth_api, "session_scope", scope)
     monkeypatch.setattr(admin_auth, "get_password_hash", no_password)
+    monkeypatch.setattr(admin_auth, "lock_password_row", no_lock)
     c = _web()
     body = {"password": "a wrong password", "label": "dashboard"}
     assert c.post("/api/auth/login", json=body).status_code == 429

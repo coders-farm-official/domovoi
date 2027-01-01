@@ -790,6 +790,7 @@ async def auth_change_password(
     # the global one (R7-ROUTE-12).
     source = admin_auth.enforce_login_backoff(request, trusted=True)
     async with session_scope() as s:
+        await admin_auth.lock_password_row(s, write=True)
         password_hash = await admin_auth.get_password_hash(s)
         if password_hash is None or not admin_auth.verify_password(
             password_hash, body.old_password

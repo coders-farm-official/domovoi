@@ -490,6 +490,25 @@ async def test_a_sign_in_in_flight_does_not_outlive_the_reset(_db, monkeypatch) 
     ) == 0
     source = (REPO / "web" / "backend" / "api" / "auth.py").read_text(encoding="utf-8")
     assert source.count("await admin_auth.lock_password_row(s)") == 2    # login and phone grant
+    assert source.count("await admin_auth.lock_password_row(s, write=True)") == 1
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_password_change_in_flight_does_not_write_over_a_reset(_db) -> None:
+    async with _client() as c:
+        admin = bearer(await _claim_house(c))
+        async with admin_auth.session_scope() as s:     # a reset, not yet committed
+            assert await admin_reset.replace_password(s, NEW_PW)
+            change = asyncio.create_task(c.post(
+                "/api/auth/password", headers=admin,
+                json={"old_password": STRONG_PW, "new_password": "the-intruder-s-own"},
+            ))
+            await asyncio.sleep(1.5)
+            assert not change.done()
+        assert (await asyncio.wait_for(change, 30)).status_code == 401
+    async with admin_auth.session_scope() as s:
+        assert admin_auth.verify_password(await admin_auth.get_password_hash(s), NEW_PW)
 
 
 def test_an_unreadable_record_is_never_written_over(monkeypatch) -> None:
