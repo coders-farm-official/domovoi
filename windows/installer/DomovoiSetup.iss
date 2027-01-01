@@ -184,6 +184,8 @@ Type: filesandordirs; Name: "{app}\resume"
 Type: filesandordirs; Name: "{app}\setup-logs"
 
 [Messages]
+; What MinVersion (above) shows, before Setup runs any code of its own.
+WindowsVersionNotSupported=Domovoi needs Windows 11 version 22H2 or later to be your home's server, so it can't be installed on this PC. Nothing was changed.%n%nOn Windows 11, install the latest updates with Windows Update and run Setup again.%n%nA Windows 10 PC can still be a room: add it from your Domovoi dashboard, under Settings > Household > Rooms.
 ConfirmUninstall=Remove Domovoi from this PC now?%n%nIt removes the hidden account domovoi-svc, the DomovoiHost service, Domovoi's firewall rules and C:\ProgramData\Domovoi. Your data is kept or deleted as you just chose.%n%nFiles in your media folders are kept; a media folder is removed only if it is empty.
 
 [Code]
@@ -1027,7 +1029,10 @@ begin
   N := 1;
   if VmpState <> 'enabled' then
   begin
-    S := S + IntToStr(N) + '. Turn on the Windows feature Virtual Machine Platform, which WSL needs. Windows restarts once; Setup carries on after you sign in. (Left on when Domovoi is uninstalled: other programs may use it.)' + #13#10#13#10;
+    if VmpState = 'unknown' then
+      S := S + IntToStr(N) + '. Make sure the Windows feature Virtual Machine Platform, which WSL needs, is on (Setup could not check it). If Windows has to turn it on, it restarts once; Setup carries on after you sign in. (Left on when Domovoi is uninstalled: other programs may use it.)' + #13#10#13#10
+    else
+      S := S + IntToStr(N) + '. Turn on the Windows feature Virtual Machine Platform, which WSL needs. Windows restarts once; Setup carries on after you sign in. (Left on when Domovoi is uninstalled: other programs may use it.)' + #13#10#13#10;
     N := N + 1;
   end;
   if WslState <> 'ok' then
@@ -1978,7 +1983,7 @@ begin
     WizardForm.FinishedLabel.Caption := 'Domovoi runs in the background from now on, also when nobody is signed in. You use it in your browser at ' + DashboardUrl + '.';
     CodeEdit.Text := SetupCodeText;
     if SetupCodeText = '' then
-      WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + 'Setup could not read the setup code. Restarting the DomovoiHost service writes a fresh one (see docs/WINDOWS_HOST.md).';
+      WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + 'Setup has no setup code to show. If this Domovoi already has an admin password, that is expected: sign in with it. If it does not, run Setup again (see docs/WINDOWS_HOST.md).';
     { Over an existing install, provision.sh leaves the server's code where
       the dashboard's updates put it (2026-11-16: "Setup didn't update
       Linux"). Said only when DomovoiHost saw it really wasn't moved. }

@@ -129,8 +129,23 @@ To read the script first, run it without questions, or install by hand: [Running
 Fedora, Arch and other systems are not supported yet ([which systems, and why](docs/LINUX_HOST.md#which-distro));
 to ask for yours, [open an issue](https://github.com/coders-farm-official/domovoi/issues).
 
-**Windows 11:** download [DomovoiSetup.exe](https://github.com/coders-farm-official/domovoi/releases/latest/download/DomovoiSetup.exe)
+**Windows 11:** check these first, then download [DomovoiSetup.exe](https://github.com/coders-farm-official/domovoi/releases/latest/download/DomovoiSetup.exe)
 and run it ([more about the Windows installer](docs/WINDOWS_HOST.md)).
+
+- Windows 11 version 22H2 or later, on an Intel or AMD PC (not Arm). Windows 10
+  can't run the server, but a Windows 10 PC (version 1809 or later) can be
+  [a room](docs/SPARE_DEVICE_SATELLITES.md#windows-laptops-and-pcs).
+- 16 GB of memory or more, and 40 GB free on the C: drive.
+- Virtualization turned on in the PC's own settings
+  ([how to check and turn it on](docs/WINDOWS_HOST.md#turning-virtualization-on)).
+- **Smart App Control off.** With it on, Windows won't start Setup at all,
+  because Domovoi isn't code-signed yet. Look in Windows Security > App &
+  browser control > Smart App Control settings, and read what Windows says
+  before you turn it off: on many PCs it can only be turned back on by
+  resetting or reinstalling Windows ([Unsigned](docs/WINDOWS_HOST.md#unsigned)).
+
+Windows may also warn "Windows protected your PC": press **More info**, then
+**Run anyway**.
 
 **Mac** (Apple silicon, macOS 26 or later): download [DomovoiSetup-mac.pkg](https://github.com/coders-farm-official/domovoi/releases/latest/download/DomovoiSetup-mac.pkg)
 and open it. The first time, macOS stops it: go to System Settings › Privacy & Security and choose **Open Anyway**.
@@ -225,21 +240,20 @@ changed when is in the [release notes](docs/RELEASE_NOTES.md).
 
 **This release: Domovoi v1.6.1**
 
-Version 1.6.1 is an Android app release: the app's two native libraries are
-now built from source on Linux, so anyone can rebuild them; the server and
-the house work as in 1.6.0. `stable` points at 1.6.1, and new installs follow
-it. A plain-language summary is in
+1.6.1 is a small release for the Android app: its two native libraries are
+now built from source on Linux, so anyone can rebuild them. The server and
+the house work as in 1.6.0. New installs get 1.6.1 (the `stable` channel).
+A plain-language summary is in
 [docs/release/v1.6.1.md](docs/release/v1.6.1.md).
 
-Version 1.6.0 follows [v1.5.1](https://github.com/coders-farm-official/domovoi/releases/tag/v1.5.1).
-It is a feature release: the server, a Windows Setup (with the Windows
-satellite Setup beside it), the Mac server's installer and the Android app
-1.6.0, with one `SHA256SUMS` for every file, software bills of materials,
-and GitHub build provenance for each file
-([verifying a release](SECURITY.md#verifying-a-release)), published as
-described in [Releasing](docs/CONTRIBUTING.md#releasing). A plain-language summary is in
-[docs/release/v1.6.0.md](docs/release/v1.6.0.md); every change is in the
-[release notes](docs/RELEASE_NOTES.md). Since 1.5.1: a room that rings the
+The last big feature release was 1.6.0, which came after
+[v1.5.1](https://github.com/coders-farm-official/domovoi/releases/tag/v1.5.1)
+([what's in it](docs/release/v1.6.0.md); every change is in the
+[release notes](docs/RELEASE_NOTES.md)). Each release comes with one
+`SHA256SUMS` for its files, software bills of materials and GitHub build
+provenance ([verifying a release](SECURITY.md#verifying-a-release)), published
+as described in [Releasing](docs/CONTRIBUTING.md#releasing). New in 1.6.0
+since 1.5.1: a room that rings the
 phones a person said are theirs, at home and from away, and a phone that
 calls a room; photos and files sent between friend houses over a fast,
 direct, encrypted link; a post-quantum key exchange added to Friend Houses
@@ -370,7 +384,7 @@ install by hand needs.
 | **[Ollama](https://ollama.com)** | Local language models. Domovoi uses two: a small conversational model (`llama3.2:3b`) and a tool-routing model (`qwen2.5:14b`) — pull both (on a CPU-only server, `qwen2.5:7b` in place of the 14B). Pictures in chat use a third, small vision model (`qwen3-vl:2b-instruct-q4_K_M`), which an admin can add later from **Settings → Chat & AI → Models**. AI is optional: with it off, voice commands keep working ([Is AI optional?](docs/FAQ.md#is-ai-optional)). |
 | **Git** | To clone the repo. |
 | **Internet, while you install** | Packages, Docker images and the models all download during setup. After that it's your choice — see [Will your Domovoi have internet?](#will-your-domovoi-have-internet) below. |
-| **~20 GB free disk** | For the software and all default models — **plus** room for your own media library. See [Disk footprint](#disk-footprint) below. |
+| **~20 GB free disk** (by hand) | For the software and all default models — **plus** room for your own media library. The Windows installer needs **40 GB free on C:** instead. See [Disk footprint](#disk-footprint) below. |
 
 #### Disk footprint
 
@@ -390,8 +404,8 @@ memory.
 | Piper voice + voice ID model + wake-word model + sound cache | ~0.3 GB |
 
 **On top of that** sits your own **music/podcast/audiobook library** (your
-files, any size) — so provision ~20 GB for Domovoi itself and add whatever
-your media needs. Not counted here: Docker Desktop the application (~1–2 GB)
+files, any size) — so by hand, allow ~20 GB for Domovoi itself and add
+whatever your media needs. Not counted here: Docker Desktop the application (~1–2 GB)
 and your GPU drivers, which are prerequisites. Wake-word training, if you
 turn it on, takes about 32 GB more the first time. The Windows installer
 asks for 40 GB free on the system drive
@@ -505,8 +519,10 @@ nobody has claimed it, every page opens a welcome that asks for the
   `~/.domovoi/setup-code.txt` on the server (in the home of the account
   the core runs as). The core also
   prints it when it runs in a terminal, but never as a service, so it
-  stays out of the journal. It is valid for 24 hours (restart the core for
-  a fresh one), and the file is deleted once setup is done.
+  stays out of the journal. It is valid for 24 hours, and the file is deleted
+  once setup is done. **Code expired or lost?** With the Windows installer,
+  run Setup again: its last page shows the code (a new one if it expired). Elsewhere, restart
+  the core for a fresh one.
 - **Not now** puts the welcome away for that browser; Home's **claim it**
   brings it back. The same form is under **Settings → System → Advanced →
   Admin → "set up admin"**, and opens by itself the first time you try
@@ -515,8 +531,10 @@ nobody has claimed it, every page opens a welcome that asks for the
 - **Signed in,** a reload or a new tab in the same browser keeps you
   signed in for an hour (**Stay signed in after a reload**, in Settings →
   System → Advanced → Security, changes it); **sign out** ends it at once.
-- **Forgot the password?** `python -m domovoi.main --reset-admin` on the
-  server clears it and writes a fresh setup code to the same file.
+- **Forgot the password?** On a Linux server or a by-hand install,
+  `python -m domovoi.main --reset-admin` on the server clears it and writes a
+  fresh setup code to the same file. The Windows installer has no way to
+  reset it yet ([what you can do](docs/WINDOWS_HOST.md#forgot-the-admin-password)).
 
 Day-to-day features need no sign-in; the admin password guards the risky
 ones (plugins, configuration, credentials). Phones and browsers join the
@@ -611,9 +629,9 @@ A Pi that still can't find it: edit `domovoi_url` in its
 `~/.domovoi/config.toml`. Satellites re-sync sounds and wake-word models
 from the server automatically.
 
-**The Windows installer** can't yet keep the data through an uninstall and
-reinstall onto it; that is not in it yet
-([Not in this build](docs/WINDOWS_HOST.md#not-in-this-build)).
+**The Windows installer** keeps the data when you uninstall, unless you pick
+**Remove everything**, and the next Setup offers to use it again
+([Reinstalling without losing your rooms](docs/WINDOWS_HOST.md#reinstalling-without-losing-your-rooms)).
 
 ---
 

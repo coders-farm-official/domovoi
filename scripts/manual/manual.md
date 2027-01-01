@@ -212,6 +212,11 @@ One computer that stays on. Either:
 
 On a Windows PC:
 
+- It needs Windows 11 version 22H2 or later (Intel or AMD, not Arm), 16 GB
+  of memory, 40 GB free on the C: drive, virtualization turned on in the
+  PC's firmware, and Smart App Control off. Windows 10 can't be the server,
+  but a Windows 10 PC can be a room.
+  [Check them here](docs/WINDOWS_HOST.md#which-pcs).
 - With 16 GB of memory it gets the smaller models; with 32 GB, the
   standard ones and wake-word training.
 - Whisper always runs on the processor there.
@@ -3050,7 +3055,10 @@ before Domovoi shows it anything.
 - "print the Wi-Fi card"
 
 **If something's wrong:** forgot the admin password? It can only be reset
-on the server itself. Ask whoever set up Domovoi.
+on the server itself. Ask whoever set up Domovoi. A server set up with the
+Windows installer can't reset it yet: look in your browser's or phone's
+saved passwords, or see
+[what you can do](docs/WINDOWS_HOST.md#forgot-the-admin-password).
 
 [More detail](docs/TROUBLESHOOTING.md#admin-locked-out)
 

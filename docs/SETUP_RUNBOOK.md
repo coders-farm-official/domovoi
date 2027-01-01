@@ -281,6 +281,8 @@ python -m domovoi.main --reset-admin
 ```
 
 That clears the password and writes a fresh setup code to the same file.
+(The Windows installer has no reset yet:
+[what you can do](WINDOWS_HOST.md#forgot-the-admin-password).)
 It prints the code too when you run it in a terminal; with its output
 redirected it prints only where the file is.
 

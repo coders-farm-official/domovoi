@@ -12,7 +12,12 @@
 // loaded, and its folder must be domovoi-svc's (C:\Users\domovoi-svc or
 // domovoi-svc.<name>). When it can't tell (the lookup fails some other
 // way) or the profile is loaded, it does nothing and stays for the next
-// boot; otherwise it unregisters itself, so it runs once.
+// boot; otherwise it unregisters itself, so it runs once. That includes a
+// profile it can't list or delete (a damaged WMI repository, a file still
+// held): it tries three times, 30 s apart, then unregisters itself
+// all the same and leaves the profile, which the next Setup's
+// LeftoverProfiles check names. A task that stayed would make Setup refuse
+// to install for good.
 //
 // Both scripts are fixed text around a SID checked against the shape of a
 // local account's SID and the System32 path the helper passes (never
@@ -59,10 +64,17 @@ namespace Domovoi.Windows
             sb.Append("# Any other failure: can't tell, so nothing now; this task runs again at the next boot.\n");
             sb.Append("catch { return }\n");
             sb.Append("if ($gone) {\n");
-            sb.Append("  $p = Get-CimInstance -ClassName Win32_UserProfile -Filter \"SID='$sid'\"\n");
-            sb.Append("  # Loaded: in use after all; again at the next boot.\n");
-            sb.Append("  if ($p -and $p.Loaded) { return }\n");
-            sb.Append("  if ($p -and ($p.LocalPath -match '\\\\domovoi-svc(\\.[^\\\\]+)?$')) { Remove-CimInstance -InputObject $p }\n");
+            sb.Append("  # Three tries; when listing or deleting still fails, the task goes all the same\n");
+            sb.Append("  # and the profile stays as a leftover.\n");
+            sb.Append("  for ($i = 1; $i -le 3; $i++) {\n");
+            sb.Append("    try {\n");
+            sb.Append("      $p = Get-CimInstance -ClassName Win32_UserProfile -Filter \"SID='$sid'\"\n");
+            sb.Append("      # Loaded: in use after all; again at the next boot.\n");
+            sb.Append("      if ($p -and $p.Loaded) { return }\n");
+            sb.Append("      if ($p -and ($p.LocalPath -match '\\\\domovoi-svc(\\.[^\\\\]+)?$')) { Remove-CimInstance -InputObject $p }\n");
+            sb.Append("      break\n");
+            sb.Append("    } catch { if ($i -lt 3) { Start-Sleep -Seconds 30 } }\n");
+            sb.Append("  }\n");
             sb.Append("}\n");
             sb.Append("Unregister-ScheduledTask -TaskName '").Append(TaskName).Append("' -TaskPath '\\' -Confirm:$false -ErrorAction SilentlyContinue\n");
             return sb.ToString();

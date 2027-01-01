@@ -330,6 +330,18 @@ def test_every_download_estimate_agrees():
     assert len({m for _, m in found}) == 1, found
 
 
+def test_windows_10_gets_plain_words():
+    """MinVersion stops Setup before any of its code, with Inno's
+    WindowsVersionNotSupported message: ours says what is needed and what a
+    Windows 10 PC can still do."""
+    s = SCRIPT.read_text(encoding="ascii")
+    assert "\nMinVersion=10.0.22621\n" in s.replace("\r\n", "\n")
+    messages = s[s.index("\n[Messages]") : s.index("\n[Code]")]
+    said = messages.split("\nWindowsVersionNotSupported=", 1)[1].splitlines()[0]
+    assert "Windows 11 version 22H2 or later" in said
+    assert "Windows 10 PC can still be a room" in said
+
+
 def test_the_script_uses_the_pins_and_the_ports():
     s = SCRIPT.read_text(encoding="ascii")
     for key in ("ProvisionUrl", "ProvisionSha256", "UbuntuUrl", "UbuntuSha256", "WslMsiUrl", "WslMsiSha256", "DomovoiCommit"):

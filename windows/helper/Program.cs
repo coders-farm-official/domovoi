@@ -124,7 +124,7 @@ namespace Domovoi.Windows.Helper
                 switch (verb)
                 {
                     case "preflight": Preflight.Run(o, a.Flag("--ports-only"), a.Flag("--skip-internet"), a.Flag("--installing"), a.Flag("--have-image")); return 0;
-                    case "vmp-status": o.Kv("vmp", Preflight.VmpEnabled() ? "enabled" : "disabled"); return 0;
+                    case "vmp-status": o.Kv("vmp", Preflight.VmpState()); return 0;
                     case "wsl-status":
                         {
                             string v = Preflight.WslVersion();

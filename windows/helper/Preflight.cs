@@ -169,7 +169,8 @@ namespace Domovoi.Windows.Helper
                 o.Kv("fatal", "An earlier Domovoi is still being removed: Windows finishes that at the next restart ("
                     + (n > 0 ? Inv.S(n) + " file(s) in " + Paths.ProgramData + " or " + programFiles : "")
                     + (n > 0 && task ? ", and " : "") + (task ? "its old account's profile" : "")
-                    + "). Restart Windows, then run Setup again.");
+                    + "). Restart Windows, then run Setup again."
+                    + (task ? " If you have just restarted, wait five minutes and check again." : ""));
         }
 
         // A domovoi-svc profile folder whose account is gone (LeftoverProfiles).
@@ -211,12 +212,34 @@ namespace Domovoi.Windows.Helper
             catch (SystemException) { return true; }
         }
 
-        // The uninstall's one-time startup task (ProfileTask) is registered.
+        // The uninstall's one-time startup task (ProfileTask) is registered
+        // and has not had its restart yet.
         static bool ProfileTaskPending()
         {
             using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             using (var k = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\" + ProfileTask.TaskName))
-                return k != null;
+                if (k == null) return false;
+            DateTime? registered = null;
+            try
+            {
+                string file = Path.Combine(Environment.SystemDirectory, "Tasks", ProfileTask.TaskName);
+                if (File.Exists(file)) registered = File.GetLastWriteTimeUtc(file);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return ProfileTaskDue(registered, DateTime.UtcNow, TimeSpan.FromMilliseconds(Native.GetTickCount64()));
+        }
+
+        // A task still registered well after a restart that came after it was
+        // made did not finish (a damaged WMI, an earlier release's script):
+        // "restart Windows" would not help, so Setup goes on, and the profile,
+        // if it is still there, is LeftoverProfile's to name. The task only
+        // ever deletes the removed account's own profile (by its SID), never
+        // a new install's. When the time can't be read: still due.
+        public static bool ProfileTaskDue(DateTime? registeredUtc, DateTime nowUtc, TimeSpan sinceBoot)
+        {
+            if (registeredUtc == null || sinceBoot < TimeSpan.FromMinutes(5)) return true;
+            return registeredUtc.Value > nowUtc - sinceBoot;
         }
 
         // -- the machine ------------------------------------------------
@@ -326,20 +349,37 @@ namespace Domovoi.Windows.Helper
         static void Virtualization(Output o)
         {
             bool? hyper = null, firmware = null;
+            // Each question on its own: a damaged WMI repository can fail one
+            // class ("Invalid class" for Win32_Processor) and answer the other.
             try
             {
                 using (var s = new ManagementObjectSearcher("SELECT HypervisorPresent FROM Win32_ComputerSystem"))
                     foreach (ManagementObject m in s.Get()) using (m) hyper = (bool?)m["HypervisorPresent"];
+            }
+            catch (ManagementException) { }
+            catch (COMException) { }
+            try
+            {
                 using (var s = new ManagementObjectSearcher("SELECT VirtualizationFirmwareEnabled FROM Win32_Processor"))
                     foreach (ManagementObject m in s.Get()) using (m) { firmware = (bool?)m["VirtualizationFirmwareEnabled"]; break; }
             }
             catch (ManagementException) { }
-            // VirtualizationFirmwareEnabled reads false once a hypervisor runs
-            // (PLAN 4.1), so a running hypervisor is enough.
-            string v = hyper == true ? "ok" : (firmware == true ? "ok" : (hyper == null && firmware == null ? "unknown" : "off"));
+            catch (COMException) { }
+            // Asked only when WMI says nothing about the firmware; no WMI in it.
+            bool feature = firmware == null && Native.IsProcessorFeaturePresent(Native.PF_VIRT_FIRMWARE_ENABLED);
+            string v = VirtualizationState(hyper, firmware, feature);
             o.Kv("virtualization", v);
-            if (v == "off") o.Kv("fatal", "Virtualization is turned off in this PC's firmware (BIOS/UEFI). Turn on Intel VT-x or AMD-V (often called \"SVM\" or \"Virtualization Technology\"), then run Setup again.");
-            if (v == "unknown") o.Kv("warn", "Setup could not tell whether virtualization is on; if WSL fails to start, turn it on in the firmware.");
+            if (v == "off") o.Kv("fatal", "Virtualization is turned off in this PC's firmware (BIOS/UEFI). Turn on Intel VT-x or AMD-V (often called \"SVM\" or \"Virtualization Technology\"), then run Setup again (docs/WINDOWS_HOST.md, \"Turning virtualization on\").");
+            if (v == "unknown") o.Kv("warn", "Setup could not tell whether virtualization is on. Check Task Manager > Performance > CPU: if it says Virtualization: Disabled, turn it on in the firmware first (docs/WINDOWS_HOST.md, \"Turning virtualization on\").");
+        }
+
+        // ok, off or unknown. The firmware answers read false once a
+        // hypervisor runs (PLAN 4.1), so a running hypervisor is enough, and
+        // "off" (which stops Setup) needs WMI to say none is running.
+        public static string VirtualizationState(bool? hypervisor, bool? firmware, bool featurePresent)
+        {
+            if (hypervisor == true || firmware == true || featurePresent) return "ok";
+            return hypervisor == false ? "off" : "unknown";
         }
 
         static void Disk(Output o)
@@ -398,14 +438,27 @@ namespace Domovoi.Windows.Helper
             return false;
         }
 
+        // enabled, disabled, or unknown when Windows' WMI can't say (Setup then
+        // runs dism, which changes nothing if the feature is on already).
+        public static string VmpState() { return VmpStateFrom(VmpEnabled); }
+
+        public static string VmpStateFrom(Func<bool> query)
+        {
+            try { return query() ? "enabled" : "disabled"; }
+            catch (ManagementException) { }
+            catch (COMException) { }
+            catch (UnauthorizedAccessException) { }
+            return "unknown";
+        }
+
         static void WslState(Output o)
         {
             string v = WslVersion();
             o.Kv("wsl_version", v ?? "");
             o.Kv("wsl", WslStatus(v));
-            bool vmp = false;
-            try { vmp = VmpEnabled(); } catch (ManagementException) { }
-            o.Kv("vmp", vmp ? "enabled" : "disabled");
+            string vmp = VmpState();
+            o.Kv("vmp", vmp);
+            if (vmp == "unknown") o.Kv("warn", "Setup could not check whether the Windows feature Virtual Machine Platform is on; it makes sure it is on before it installs.");
         }
 
         // -- the network ------------------------------------------------
@@ -465,6 +518,7 @@ namespace Domovoi.Windows.Helper
                         }
             }
             catch (ManagementException) { }
+            catch (COMException) { }
             return "unknown";
         }
 
