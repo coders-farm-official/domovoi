@@ -13,8 +13,8 @@
 // domovoi-svc.<name>). When it can't tell (the lookup fails some other
 // way) or the profile is loaded, it does nothing and stays for the next
 // boot; otherwise it unregisters itself, so it runs once. That includes a
-// Windows whose WMI can't list or delete the profile (a damaged
-// repository): it tries three times, 30 s apart, then unregisters itself
+// profile it can't list or delete (a damaged WMI repository, a file still
+// held): it tries three times, 30 s apart, then unregisters itself
 // all the same and leaves the profile, which the next Setup's
 // LeftoverProfiles check names. A task that stayed would make Setup refuse
 // to install for good.
@@ -64,7 +64,7 @@ namespace Domovoi.Windows
             sb.Append("# Any other failure: can't tell, so nothing now; this task runs again at the next boot.\n");
             sb.Append("catch { return }\n");
             sb.Append("if ($gone) {\n");
-            sb.Append("  # Three tries; when Windows' WMI still fails, the task goes all the same\n");
+            sb.Append("  # Three tries; when listing or deleting still fails, the task goes all the same\n");
             sb.Append("  # and the profile stays as a leftover.\n");
             sb.Append("  for ($i = 1; $i -le 3; $i++) {\n");
             sb.Append("    try {\n");

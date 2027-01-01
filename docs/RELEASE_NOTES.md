@@ -14,9 +14,9 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   PC can be a room.
 
 * **A PC with a damaged Windows management database no longer gets Setup stuck.** <!-- manual: none (installer error handling; nothing to do) -->
-  Setup carries on when it can't check Virtual Machine Platform, and an
-  uninstall's clean-up task that can't finish removes itself instead of
-  blocking the next install.
+  Setup carries on when it can't check Virtual Machine Platform. An uninstall's
+  clean-up task that can't finish removes itself, and Setup then names the
+  leftover profile to remove instead of asking for restart after restart.
 
 * **The docs say there is no admin password reset on a Windows install yet.** <!-- manual: guests -->
   They no longer point Windows households to a command they can't run.

@@ -169,7 +169,8 @@ namespace Domovoi.Windows.Helper
                 o.Kv("fatal", "An earlier Domovoi is still being removed: Windows finishes that at the next restart ("
                     + (n > 0 ? Inv.S(n) + " file(s) in " + Paths.ProgramData + " or " + programFiles : "")
                     + (n > 0 && task ? ", and " : "") + (task ? "its old account's profile" : "")
-                    + "). Restart Windows, then run Setup again.");
+                    + "). Restart Windows, then run Setup again."
+                    + (task ? " If you have just restarted, wait five minutes and check again." : ""));
         }
 
         // A domovoi-svc profile folder whose account is gone (LeftoverProfiles).

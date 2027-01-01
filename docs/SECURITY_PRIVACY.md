@@ -2299,6 +2299,8 @@ reason, so a new route cannot quietly ship open.
 - **Forgot the password?** `python -m domovoi.main --reset-admin` on the
   server clears the credential, every session and every phone grant, and
   prints a fresh setup code. Requires being at the machine — same proof-of-possession logic.
+  A Windows-installer house has no shell to run it in, so it has no reset yet
+  ([WINDOWS_HOST.md](WINDOWS_HOST.md#forgot-the-admin-password)).
 
 ### Signing out after an hour idle
 
