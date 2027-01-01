@@ -1,10 +1,12 @@
 # Running the Domovoi server on Windows with the installer
 
-`DomovoiSetup.exe` puts the whole Linux server from
-[LINUX_HOST.md](LINUX_HOST.md) on a Windows 11 PC: the same systemd units,
-Postgres, Docker Engine, Ollama and git checkout, inside a private WSL2
-distro that belongs to a hidden Windows account. Windows supplies only the
-installer, one service that keeps the distro running, firewall rules, and
+`DomovoiSetup.exe` puts the Domovoi server on a Windows 11 PC. It runs the
+same server as a Linux box ([LINUX_HOST.md](LINUX_HOST.md): the same systemd
+units, Postgres, Docker Engine, Ollama and git checkout) inside a private
+little Linux system that Windows runs for it. Windows calls that feature
+WSL2, and one such Linux system a *distro*; Domovoi's belongs to a hidden
+Windows account, so you never see it. On the Windows side there is only the
+installer, one service that keeps that Linux running, firewall rules, and
 Domovoi's icon in the notification area. After setup the dashboard at
 `http://127.0.0.1:6369` is the interface; the icon opens it, says whether
 Domovoi is running, and prepares satellite cards
@@ -38,14 +40,40 @@ house's other PCs with no internet needed.
 
 | | Supported | Notes |
 |---|---|---|
-| Windows | 11 22H2 or later (build 22621+), Home or Pro, x64 | Not Windows 10, not Arm64: mirrored networking and the Hyper-V firewall need 22H2. |
+| Windows | 11 22H2 or later (build 22621+), Home or Pro, x64 | Not Windows 10, not Arm64. Domovoi's Linux shares the PC's network (WSL calls that *mirrored networking*) behind Windows' firewall for it (the *Hyper-V firewall*), and both need 22H2. A Windows 10 PC (version 1809 or later) can still be a [room](SPARE_DEVICE_SATELLITES.md#windows-laptops-and-pcs). |
 | Memory | 16 GB or more | Below 24 GB Domovoi gets 10 GB and the smaller AI models. From about 32 GB it gets the standard models and can train wake words ([Training wake words](#training-wake-words)). How much it gets, and how to change it: [How much of this PC Domovoi may use](#how-much-of-this-pc-domovoi-may-use). Settings → System → Health → **memory** shows what uses it ([TROUBLESHOOTING.md](TROUBLESHOOTING.md#the-servers-memory-looks-full)). |
-| Processor | Firmware virtualization on (Intel VT-x / AMD-V) | AVX2 is checked and only warned about. |
+| Processor | Firmware virtualization on (Intel VT-x / AMD-V) | [How to check and turn it on](#turning-virtualization-on). AVX2 is checked and only warned about. |
 | Disk | 40 GB free on the system drive | An SSD is strongly recommended; Setup warns on a spinning disk. Wake-word training, if you turn it on, takes about 32 GB more. |
 | GPU | Optional | Ollama uses an NVIDIA GPU that WSL passes through; without one it runs on the CPU. Wake-word training uses it too, through the NVIDIA Container Toolkit Setup adds to the distro. Whisper always runs on the CPU. |
 | Internet | Needed during setup (about 10.5-13.5 GB, most of it the AI models; about 4.5 GB if you leave out AI chat and questions), or an offline kit instead ([Installing without internet](#installing-without-internet)) | Afterwards Domovoi works with or without it, as you answer in Setup. |
 | Docker Desktop, Ollama for Windows, your own WSL distros | Fine alongside | Setup checks the ports Domovoi needs, not which programs you run. A program holding one of them gets a pop-up naming it, with Retry and Cancel. |
 | Smart App Control | Must be off | It blocks unsigned programs, and this build is unsigned. See [Unsigned](#unsigned). |
+
+On Windows 10, Setup stops as soon as it opens, with a message that it
+requires Windows version 10.0.22621 or later (that is Windows 11 22H2), and
+changes nothing.
+
+### Turning virtualization on
+
+Domovoi's Linux system needs your processor's virtualization feature, which
+is switched on or off in the PC's firmware (the BIOS or UEFI settings).
+
+**To check:** open Task Manager (Ctrl+Shift+Esc), choose **Performance**, then
+**CPU**, and look for **Virtualization: Enabled** under the graph.
+
+**If it says Disabled:**
+
+1. Open the firmware settings: in Windows, **Settings > System > Recovery >
+   Advanced startup > Restart now**, then **Troubleshoot > Advanced options >
+   UEFI Firmware Settings > Restart**. If that choice isn't there, restart and
+   press the key your PC maker uses for setup as it starts (often Delete, F2 or
+   F10).
+2. Find the setting and turn it on. It is usually called **Intel
+   Virtualization Technology** or **Intel VT-x** on Intel PCs, and **SVM** or
+   **AMD-V** on AMD PCs, often under *Advanced*, *CPU configuration* or
+   *Security*. Names and menus differ between makers; your PC maker's help
+   pages show yours.
+3. Save, exit, check Task Manager again, and run Setup.
 
 ## Unsigned
 
@@ -115,7 +143,8 @@ signature, before it runs it.
    Domovoi then answers questions and chats, and Setup downloads about
    6.4 GB of AI models (about 9.1 GB on a PC with about 32 GB of memory or
    more, which gets the standard models; the page shows the one for this
-   PC). No leaves the AI models out (`provision.sh --no-ai-models`, which
+   PC). No leaves the AI models out (`provision.sh`, the install script that
+   runs in Domovoi's Linux, gets `--no-ai-models`, which
    writes `AI_FEATURES=false`), and the whole download is about 4.5 GB.
    Voice commands, music, timers and everything else work either way;
    speech recognition, Domovoi's voices, the wake word and Ollama itself
@@ -143,7 +172,8 @@ signature, before it runs it.
    shows it later, and can move it: [Media folders](#media-folders)). It must be a folder of your own on a
    drive of this PC: Windows, Program Files, ProgramData, the Users folder,
    a profile folder itself (a folder inside it, like your Music, is fine;
-   its AppData isn't), anything holding one of those, and links (junctions)
+   its AppData isn't), anything holding one of those, and links (junctions,
+   folders that point somewhere else)
    are refused, because Domovoi's account and its Linux system can write
    there.
 7. **Downloads** Ubuntu 26.04.1's official WSL image, and Domovoi's
@@ -215,8 +245,8 @@ signature, before it runs it.
    address on your network with the code in its `#` part, which a phone's
    camera opens with the code filled in; shown when Setup knows this PC's
    network address), and the steps to the admin account in the dashboard's own
-   words. The code works for 24 hours (a restart of the service writes a
-   fresh one). **Open Domovoi** copies the code too and opens the
+   words. The code works for 24 hours; after that, run Setup again for a
+   fresh one. **Open Domovoi** copies the code too and opens the
    dashboard, which greets you with **Welcome to Domovoi!**, its
    first-run admin setup (if it doesn't, **set up admin** in Settings →
    System → Advanced → Admin opens it): paste the code into **setup
@@ -364,7 +394,7 @@ from the internet, if the house allows it, or from a newer kit.
 | Its profile, made by Windows when the service first signs in: `C:\Users\domovoi-svc`, or `C:\Users\domovoi-svc.<PC name>` if a folder of that name is already there (the service writes its `.wslconfig` into whichever it is, and the uninstaller finds it by the account's SID); it holds the account's `.wslconfig` (mirrored networking, `instanceIdleTimeout=-1`, memory cap, swap in `C:\ProgramData\Domovoi\wsl`) and its WSL registration. | Deleted. Right after unregistering the distro the service ends that account's own WSL session (`wsl --shutdown` run as `domovoi-svc`, see below), then the uninstaller waits up to two minutes for Windows to let go of the profile. This comes after the account is deleted; if Windows still holds the profile then, a one-time startup task, **`DomovoiRemoveProfile`** (runs as SYSTEM), deletes it at the next restart and then deletes itself. It touches only that profile, only once its account is gone, and if it can't tell (or the profile is in use) it waits for the next boot. |
 | Service **`DomovoiHost`** (Automatic, runs as `.\domovoi-svc`, depends on no other service: it waits for WSL itself, see *Windows updated WSL* under [When something goes wrong](#when-something-goes-wrong); restarted by Windows after any failure, after 10 s, 30 s, then every 60 s), binary `C:\Program Files\Domovoi\DomovoiHost.exe`. | Stopped (it stops Domovoi's units in the distro first), then deleted. |
 | WSL distro **`domovoi`** of `domovoi-svc` (Ubuntu 26.04.1 plus everything `provision.sh` installs), disk in `C:\ProgramData\Domovoi\distro`. Once imported, the service never deletes or re-imports over that disk, even if WSL stops listing it. Your own distros and `.wslconfig` are not touched. | **Keep my data** (the default): stopped by the service, not unregistered, and its disk moved to an administrators-only `C:\ProgramData\Domovoi-kept-<time>` for the next Setup ([Uninstalling](#uninstalling)). **Remove everything**: unregistered by the service, as its owner, first. Either way, until that has worked (or the disk is gone), nothing else that could strand it is touched: not the service, the account, its profile or rights, nor ProgramData. If it fails, the uninstaller stops, says why, and stays installed for another try. A disk WSL no longer lists is deleted or kept aside, see [Uninstalling](#uninstalling). |
-| Hyper-V firewall rules for WSL's VM creator (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`), inbound TCP from your subnet only: `Domovoi-ShortAddress-80` (the short address, below), `Domovoi-Dashboard-6369`, `Domovoi-Core-6370`, `Domovoi-MPD-8050-8099`, `Domovoi-Jellyfin-8096`, `Domovoi-RomM-7676`, `Domovoi-Kiwix-9467`. They apply to **every WSL VM on the PC**, your own WSL distros and Docker Desktop's included: anything of yours that listens on those ports in a mirrored-mode distro becomes reachable from your home network too. None if the PC has no private (RFC 1918) address. | Every `Domovoi-` rule for WSL's VM creator is removed (and listing them again must work, or the uninstaller says so, lists them for removal by hand, and leaves a one-time startup task, `DomovoiRemoveFirewallRules`, that tries again at the next restart). |
+| Hyper-V firewall rules for WSL's VM creator (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`), inbound TCP from your subnet only: `Domovoi-ShortAddress-80` (the short address, below), `Domovoi-Dashboard-6369`, `Domovoi-Core-6370`, `Domovoi-MPD-8050-8099`, `Domovoi-Jellyfin-8096`, `Domovoi-RomM-7676`, `Domovoi-Kiwix-9467` (the last three are for the optional Jellyfin media server, RomM game library and Kiwix offline-Wikipedia add-ons). They apply to **every WSL VM on the PC**, your own WSL distros and Docker Desktop's included: anything of yours that listens on those ports in a mirrored-mode distro becomes reachable from your home network too. None if the PC has no private (RFC 1918) address. | Every `Domovoi-` rule for WSL's VM creator is removed (and listing them again must work, or the uninstaller says so, lists them for removal by hand, and leaves a one-time startup task, `DomovoiRemoveFirewallRules`, that tries again at the next restart). |
 | Windows Defender Firewall rule **`Domovoi-mDNS-5353`**: inbound UDP 5353 for `C:\Program Files\Domovoi\DomovoiHost.exe` only, from the local subnet, on **Private and Domain** networks (not Public), so other devices on your home network find this PC as `domovoi.local` ([The network name](#the-network-name)). Not added when the PC has no private address. | Removed with the Hyper-V rules (`Remove-NetFirewallRule -Name 'Domovoi-mDNS-5353'`); DomovoiHost's goodbye went out when the service stopped. |
 | Added by Setup or an update while an admin has fast transfer on (faster direct connections between friend houses, 1.6.0): one more Hyper-V firewall rule for WSL's VM creator, **`Domovoi-FastTransfer-<port>`** ("Domovoi: fast transfer (UDP 6372)" with the default port): inbound **UDP**, that one port only, from **any address** (a friend house is on the internet, not your home network), on **Private and Domain** networks. It applies to every WSL VM on the PC, like the rules above. See [Fast transfer's firewall rule](#fast-transfers-firewall-rule). | Removed with the other `Domovoi-` rules; turning fast transfer off does not remove it at once (DomovoiHost is not an administrator): it goes at the next update or Setup run. |
 | `C:\ProgramData\Domovoi` (`distro`, `wsl`, `backups`, `logs`, `state`, `host`): SYSTEM and Administrators only, with `domovoi-svc` allowed where it needs it. Household accounts can't open it. Setup only uses this folder if it made it. | Made administrators-only again, then deleted, only if Setup made it (files still in use are deleted at the next restart). |
@@ -1308,8 +1338,8 @@ you share them.
   loads, and its worker replaces the old one at once (any later visit to
   `http://127.0.0.1:6369` is current too).
 - **The setup code expired, or you lost it before claiming the admin
-  account:** run Setup again. It restarts Domovoi, which writes a fresh
-  code, and shows it on its last page. Nothing else changes.
+  account:** run Setup again. It restarts Domovoi and shows the code on its
+  last page (a new one if the old one expired). Nothing else changes.
 - **Everything offline, the dashboard up** (the satellites and the phone
   app can't reach Domovoi, the dashboard says the server isn't
   answering): the core inside the distro has frozen. It notices by itself
