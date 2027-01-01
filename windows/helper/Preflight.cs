@@ -211,12 +211,34 @@ namespace Domovoi.Windows.Helper
             catch (SystemException) { return true; }
         }
 
-        // The uninstall's one-time startup task (ProfileTask) is registered.
+        // The uninstall's one-time startup task (ProfileTask) is registered
+        // and has not had its restart yet.
         static bool ProfileTaskPending()
         {
             using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             using (var k = hklm.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\" + ProfileTask.TaskName))
-                return k != null;
+                if (k == null) return false;
+            DateTime? registered = null;
+            try
+            {
+                string file = Path.Combine(Environment.SystemDirectory, "Tasks", ProfileTask.TaskName);
+                if (File.Exists(file)) registered = File.GetLastWriteTimeUtc(file);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return ProfileTaskDue(registered, DateTime.UtcNow, TimeSpan.FromMilliseconds(Native.GetTickCount64()));
+        }
+
+        // A task still registered well after a restart that came after it was
+        // made did not finish (a damaged WMI, an earlier release's script):
+        // "restart Windows" would not help, so Setup goes on, and the profile,
+        // if it is still there, is LeftoverProfile's to name. The task only
+        // ever deletes the removed account's own profile (by its SID), never
+        // a new install's. When the time can't be read: still due.
+        public static bool ProfileTaskDue(DateTime? registeredUtc, DateTime nowUtc, TimeSpan sinceBoot)
+        {
+            if (registeredUtc == null || sinceBoot < TimeSpan.FromMinutes(5)) return true;
+            return registeredUtc.Value > nowUtc - sinceBoot;
         }
 
         // -- the machine ------------------------------------------------
@@ -415,14 +437,27 @@ namespace Domovoi.Windows.Helper
             return false;
         }
 
+        // enabled, disabled, or unknown when Windows' WMI can't say (Setup then
+        // runs dism, which changes nothing if the feature is on already).
+        public static string VmpState() { return VmpStateFrom(VmpEnabled); }
+
+        public static string VmpStateFrom(Func<bool> query)
+        {
+            try { return query() ? "enabled" : "disabled"; }
+            catch (ManagementException) { }
+            catch (COMException) { }
+            catch (UnauthorizedAccessException) { }
+            return "unknown";
+        }
+
         static void WslState(Output o)
         {
             string v = WslVersion();
             o.Kv("wsl_version", v ?? "");
             o.Kv("wsl", WslStatus(v));
-            bool vmp = false;
-            try { vmp = VmpEnabled(); } catch (ManagementException) { }
-            o.Kv("vmp", vmp ? "enabled" : "disabled");
+            string vmp = VmpState();
+            o.Kv("vmp", vmp);
+            if (vmp == "unknown") o.Kv("warn", "Setup could not check whether the Windows feature Virtual Machine Platform is on; it makes sure it is on before it installs.");
         }
 
         // -- the network ------------------------------------------------
@@ -482,6 +517,7 @@ namespace Domovoi.Windows.Helper
                         }
             }
             catch (ManagementException) { }
+            catch (COMException) { }
             return "unknown";
         }
 

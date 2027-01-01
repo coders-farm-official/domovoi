@@ -9,6 +9,18 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 ## Unreleased
 
+* **Setup says plainly what it needs on Windows 10.** <!-- manual: server -->
+  It now says the server needs Windows 11 22H2 or later, and that a Windows 10
+  PC can be a room.
+
+* **A PC with a damaged Windows management database no longer gets Setup stuck.** <!-- manual: none (installer error handling; nothing to do) -->
+  Setup carries on when it can't check Virtual Machine Platform, and an
+  uninstall's clean-up task that can't finish removes itself instead of
+  blocking the next install.
+
+* **The docs say there is no admin password reset on a Windows install yet.** <!-- manual: guests -->
+  They no longer point Windows households to a command they can't run.
+
 * **Windows Setup no longer guesses wrong about virtualization on a PC with a damaged Windows management database.** <!-- manual: none (an installer check; nothing to do or see) -->
   It asks Windows a second way when the first gives no answer, so a PC with
   virtualization on isn't stopped for it. If Setup still can't tell, it says

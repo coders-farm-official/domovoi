@@ -884,7 +884,9 @@ namespace Domovoi.Windows.Helper
             if (lan != null && lan.Private)
                 o.Kv("change", "add seven Hyper-V firewall rules for WSL (every WSL VM on this PC), inbound TCP from " + lan.Subnet + ": 80 (the short address), 6369, 6370, 8050-8099, 8096, 7676, 9467");
             o.Kv("change", "as " + Paths.AccountName + ": write its .wslconfig (memory " + Inv.S(WslConfig.MemoryCapGb(ram)) + " GB, mirrored networking) and import the WSL distro 'domovoi' into " + Paths.Distro);
-            if (!Preflight.VmpEnabled()) o.Kv("change", "turn on the Windows feature VirtualMachinePlatform (restart)");
+            string vmp = Preflight.VmpState();
+            if (vmp == "disabled") o.Kv("change", "turn on the Windows feature VirtualMachinePlatform (restart)");
+            if (vmp == "unknown") o.Kv("change", "make sure the Windows feature VirtualMachinePlatform is on (it could not be checked; a restart if it was off)");
             if (Preflight.WslStatus(Preflight.WslVersion()) != "ok") o.Kv("change", "install the WSL package 2.7.14 (restart)");
         }
     }

@@ -2540,7 +2540,15 @@ static partial class Tests
         return RunCleanup(sid, localPath, loaded, false);
     }
 
-    static List<string> RunCleanup(string sid, string localPath, bool loaded, bool lookupFails)
+    // The same, on a Windows whose WMI fails: failing is the cmdlet that throws.
+    static List<string> RunCleanupBrokenWmi(string sid, string failing)
+    {
+        string broken = "function " + failing + " { throw 'Invalid class' }\n" +
+            "function Start-Sleep { param($Seconds) [void]$script:log.Add('slept ' + $Seconds) }\n";
+        return RunCleanup(sid, @"C:\Users\domovoi-svc", false, false, broken);
+    }
+
+    static List<string> RunCleanup(string sid, string localPath, bool loaded, bool lookupFails, string overrides = "")
     {
         // The failing New-Object comes after the log list is made with the real one.
         string fakes = "$script:log = New-Object System.Collections.ArrayList\n" +
@@ -2551,9 +2559,10 @@ static partial class Tests
             "function Unregister-ScheduledTask { param($TaskName, $TaskPath, $Confirm, $ErrorAction) [void]$script:log.Add('unregistered ' + $TaskPath + $TaskName) }\n";
         using (var ps = PowerShell.Create())
         {
-            ps.AddScript(fakes + "& {\n" + ProfileTask.CleanupScript(sid) + "\n}\n$script:log");
+            ps.AddScript(fakes + overrides + "& {\n" + ProfileTask.CleanupScript(sid) + "\n}\n$script:log");
             var outp = ps.Invoke();
-            if (ps.HadErrors) throw new InvalidOperationException("script errors: " + string.Join("; ", ps.Streams.Error.Select(e => e.ToString()).ToArray()));
+            // A caught error may still set HadErrors: the stream is what escaped.
+            if (ps.Streams.Error.Count > 0) throw new InvalidOperationException("script errors: " + string.Join("; ", ps.Streams.Error.Select(e => e.ToString()).ToArray()));
             return outp.Where(x => x != null).Select(x => x.ToString()).ToList();
         }
     }
@@ -2613,6 +2622,30 @@ static partial class Tests
         {
             Eq(0, RunCleanup(RealSid, @"C:\Users\domovoi-svc", false, true).Count, "nothing removed, not unregistered");
             True(ProfileTask.CleanupScript(RealSid).Contains("catch [System.Security.Principal.IdentityNotMappedException]"), "only that exception means gone");
+        });
+        Run("profile task: a WMI that can't list or delete the profile is tried three times, then the task still goes", delegate
+        {
+            var gaveUp = new[] { "slept 30", "slept 30", @"unregistered \DomovoiRemoveProfile" };
+            SeqEq(gaveUp, RunCleanupBrokenWmi(RealSid, "Get-CimInstance"), "the listing fails: nothing removed");
+            SeqEq(gaveUp, RunCleanupBrokenWmi(RealSid, "Remove-CimInstance"), "the delete fails");
+        });
+        Run("preflight: a profile task that has had its restart no longer holds Setup", delegate
+        {
+            var now = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var up = TimeSpan.FromHours(1);
+            Func<DateTime?, TimeSpan, bool> due = (made, since) => Domovoi.Windows.Helper.Preflight.ProfileTaskDue(made, now, since);
+            True(due(now.AddMinutes(-10), up), "made since the restart");
+            True(!due(now.AddHours(-2), up), "made before it, and still there");
+            True(due(now.AddHours(-2), TimeSpan.FromMinutes(1)), "just restarted: it may still be running");
+            True(due(null, up), "its time unknown");
+        });
+        Run("preflight: a Virtual Machine Platform question WMI can't answer is unknown, not an error", delegate
+        {
+            Func<Func<bool>, string> state = Domovoi.Windows.Helper.Preflight.VmpStateFrom;
+            Eq("enabled", state(() => true), "on");
+            Eq("disabled", state(() => false), "off");
+            Eq("unknown", state(() => { throw new System.Management.ManagementException(); }), "WMI");
+            Eq("unknown", state(() => { throw new System.Runtime.InteropServices.COMException(); }), "COM");
         });
         Run("profile task: only a local account's SID goes into the scripts", delegate
         {

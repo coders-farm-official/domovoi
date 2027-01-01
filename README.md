@@ -531,8 +531,10 @@ nobody has claimed it, every page opens a welcome that asks for the
 - **Signed in,** a reload or a new tab in the same browser keeps you
   signed in for an hour (**Stay signed in after a reload**, in Settings →
   System → Advanced → Security, changes it); **sign out** ends it at once.
-- **Forgot the password?** `python -m domovoi.main --reset-admin` on the
-  server clears it and writes a fresh setup code to the same file.
+- **Forgot the password?** On a Linux server or a by-hand install,
+  `python -m domovoi.main --reset-admin` on the server clears it and writes a
+  fresh setup code to the same file. The Windows installer has no way to
+  reset it yet ([what you can do](docs/WINDOWS_HOST.md#forgot-the-admin-password)).
 
 Day-to-day features need no sign-in; the admin password guards the risky
 ones (plugins, configuration, credentials). Phones and browsers join the
