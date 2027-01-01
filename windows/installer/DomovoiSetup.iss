@@ -185,7 +185,7 @@ Type: filesandordirs; Name: "{app}\setup-logs"
 
 [Messages]
 ; What MinVersion (above) shows, before Setup runs any code of its own.
-WindowsVersionNotSupported=Domovoi needs Windows 11 version 22H2 or later to be your home's server, so it can't be installed on this PC. Nothing was changed.%n%nOn Windows 11, install the latest updates (Settings > Windows Update) and run Setup again.%n%nA Windows 10 PC can still be a room: add it from your Domovoi dashboard, under Settings > Household > Rooms.
+WindowsVersionNotSupported=Domovoi needs Windows 11 version 22H2 or later to be your home's server, so it can't be installed on this PC. Nothing was changed.%n%nOn Windows 11, install the latest updates with Windows Update and run Setup again.%n%nA Windows 10 PC can still be a room: add it from your Domovoi dashboard, under Settings > Household > Rooms.
 ConfirmUninstall=Remove Domovoi from this PC now?%n%nIt removes the hidden account domovoi-svc, the DomovoiHost service, Domovoi's firewall rules and C:\ProgramData\Domovoi. Your data is kept or deleted as you just chose.%n%nFiles in your media folders are kept; a media folder is removed only if it is empty.
 
 [Code]
