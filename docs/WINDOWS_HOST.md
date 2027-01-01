@@ -5,7 +5,7 @@ same server as a Linux box ([LINUX_HOST.md](LINUX_HOST.md): the same systemd
 units, Postgres, Docker Engine, Ollama and git checkout) inside a private
 little Linux system that Windows runs for it. Windows calls that feature
 WSL2, and one such Linux system a *distro*; Domovoi's belongs to a hidden
-Windows account, so you never see it. Windows itself supplies only the
+Windows account, so you never see it. On the Windows side there is only the
 installer, one service that keeps that Linux running, firewall rules, and
 Domovoi's icon in the notification area. After setup the dashboard at
 `http://127.0.0.1:6369` is the interface; the icon opens it, says whether
@@ -1338,8 +1338,8 @@ you share them.
   loads, and its worker replaces the old one at once (any later visit to
   `http://127.0.0.1:6369` is current too).
 - **The setup code expired, or you lost it before claiming the admin
-  account:** run Setup again. It restarts Domovoi, which writes a fresh
-  code, and shows it on its last page. Nothing else changes.
+  account:** run Setup again. It restarts Domovoi and shows the code on its
+  last page (a new one if the old one expired). Nothing else changes.
 - **Everything offline, the dashboard up** (the satellites and the phone
   app can't reach Domovoi, the dashboard says the server isn't
   answering): the core inside the distro has frozen. It notices by itself

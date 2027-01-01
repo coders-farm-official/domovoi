@@ -16,10 +16,10 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
 
 * **The install steps say up front what a Windows PC needs.** <!-- manual: server -->
   README, the Windows guide and the manual list the Windows version, memory,
-  disk space, virtualization and Smart App Control before the download, say
-  that Windows 10 can be a room but not the server, and say to run Setup again
-  for an expired setup code. The README no longer says the Windows installer
-  can't keep your data through a reinstall.
+  disk space, virtualization and Smart App Control before the download, and
+  say that Windows 10 can be a room but not the server. The README now says to
+  run Setup again for an expired setup code, and no longer says the Windows
+  installer can't keep your data through a reinstall.
 
 * **Android: removing a song from the player's queue no longer closes the app.** <!-- manual: none (a crash fix; removing works as before) -->
   It happened with the full player open and the phone itself playing.
