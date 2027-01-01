@@ -3338,6 +3338,18 @@ static partial class Tests
             Eq(all.Count - 1, update.Count, "only that host is dropped");
             True(update.Contains("archive.ubuntu.com") && update.Contains("github.com"), "the hosts the update still uses stay");
         });
+        Run("preflight: virtualization is off only when no hypervisor runs and nothing says the firmware is on", delegate
+        {
+            Func<bool?, bool?, bool, string> state = Domovoi.Windows.Helper.Preflight.VirtualizationState;
+            Eq("ok", state(true, false, false), "a running hypervisor");
+            Eq("ok", state(false, true, false), "WMI says the firmware is on");
+            Eq("ok", state(false, null, true), "WMI has no processor answer; Windows says it is on");
+            Eq("ok", state(null, null, true), "no WMI at all; Windows says it is on");
+            Eq("off", state(false, false, false), "WMI says off");
+            Eq("off", state(false, null, false), "no processor answer, no hypervisor, and Windows says off");
+            Eq("unknown", state(null, null, false), "a hypervisor may be running, so not blocked");
+            Eq("unknown", state(null, false, false), "the same with only the processor answering");
+        });
         Run("leftover profile: the account lookup Setup uses; .wslconfig goes into the real profile", delegate
         {
             True(Domovoi.Windows.Helper.Preflight.SidIsAnAccount(System.Security.Principal.WindowsIdentity.GetCurrent().User.Value), "this account");

@@ -326,20 +326,37 @@ namespace Domovoi.Windows.Helper
         static void Virtualization(Output o)
         {
             bool? hyper = null, firmware = null;
+            // Each question on its own: a damaged WMI repository can fail one
+            // class ("Invalid class" for Win32_Processor) and answer the other.
             try
             {
                 using (var s = new ManagementObjectSearcher("SELECT HypervisorPresent FROM Win32_ComputerSystem"))
                     foreach (ManagementObject m in s.Get()) using (m) hyper = (bool?)m["HypervisorPresent"];
+            }
+            catch (ManagementException) { }
+            catch (COMException) { }
+            try
+            {
                 using (var s = new ManagementObjectSearcher("SELECT VirtualizationFirmwareEnabled FROM Win32_Processor"))
                     foreach (ManagementObject m in s.Get()) using (m) { firmware = (bool?)m["VirtualizationFirmwareEnabled"]; break; }
             }
             catch (ManagementException) { }
-            // VirtualizationFirmwareEnabled reads false once a hypervisor runs
-            // (PLAN 4.1), so a running hypervisor is enough.
-            string v = hyper == true ? "ok" : (firmware == true ? "ok" : (hyper == null && firmware == null ? "unknown" : "off"));
+            catch (COMException) { }
+            // Asked only when WMI says nothing about the firmware; no WMI in it.
+            bool feature = firmware == null && Native.IsProcessorFeaturePresent(Native.PF_VIRT_FIRMWARE_ENABLED);
+            string v = VirtualizationState(hyper, firmware, feature);
             o.Kv("virtualization", v);
-            if (v == "off") o.Kv("fatal", "Virtualization is turned off in this PC's firmware (BIOS/UEFI). Turn on Intel VT-x or AMD-V (often called \"SVM\" or \"Virtualization Technology\"), then run Setup again.");
-            if (v == "unknown") o.Kv("warn", "Setup could not tell whether virtualization is on; if WSL fails to start, turn it on in the firmware.");
+            if (v == "off") o.Kv("fatal", "Virtualization is turned off in this PC's firmware (BIOS/UEFI). Turn on Intel VT-x or AMD-V (often called \"SVM\" or \"Virtualization Technology\"), then run Setup again (docs/WINDOWS_HOST.md, \"Turning virtualization on\").");
+            if (v == "unknown") o.Kv("warn", "Setup could not tell whether virtualization is on. Check Task Manager > Performance > CPU: if it says Virtualization: Disabled, turn it on in the firmware first (docs/WINDOWS_HOST.md, \"Turning virtualization on\").");
+        }
+
+        // ok, off or unknown. The firmware answers read false once a
+        // hypervisor runs (PLAN 4.1), so a running hypervisor is enough, and
+        // "off" (which stops Setup) needs WMI to say none is running.
+        public static string VirtualizationState(bool? hypervisor, bool? firmware, bool featurePresent)
+        {
+            if (hypervisor == true || firmware == true || featurePresent) return "ok";
+            return hypervisor == false ? "off" : "unknown";
         }
 
         static void Disk(Output o)

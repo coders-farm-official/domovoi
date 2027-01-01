@@ -205,6 +205,7 @@ namespace Domovoi.Windows.Helper
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GetPhysicallyInstalledSystemMemory(out ulong kilobytes);
 
+        public const int PF_VIRT_FIRMWARE_ENABLED = 21;
         public const int PF_AVX2_INSTRUCTIONS_AVAILABLE = 40;
 
         [DllImport("kernel32.dll")]

@@ -1978,7 +1978,7 @@ begin
     WizardForm.FinishedLabel.Caption := 'Domovoi runs in the background from now on, also when nobody is signed in. You use it in your browser at ' + DashboardUrl + '.';
     CodeEdit.Text := SetupCodeText;
     if SetupCodeText = '' then
-      WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + 'Setup could not read the setup code. Restarting the DomovoiHost service writes a fresh one (see docs/WINDOWS_HOST.md).';
+      WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + 'Setup could not read the setup code. Run Setup again to see it (see docs/WINDOWS_HOST.md).';
     { Over an existing install, provision.sh leaves the server's code where
       the dashboard's updates put it (2026-11-16: "Setup didn't update
       Linux"). Said only when DomovoiHost saw it really wasn't moved. }
