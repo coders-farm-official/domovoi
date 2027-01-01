@@ -6218,7 +6218,7 @@
     },
     {
      "type": "p",
-     "text": "Forgot the admin password? It can only be reset on the server itself. Ask whoever set up Domovoi."
+     "text": "Forgot the admin password? It can only be reset on the server itself. Ask whoever set up Domovoi. A server set up with the Windows installer can't reset it yet: look in your browser's or phone's saved passwords, or see [what you can do](doc:docs/WINDOWS_HOST.md#forgot-the-admin-password)."
     }
    ],
    "more": {

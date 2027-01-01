@@ -49,9 +49,9 @@ house's other PCs with no internet needed.
 | Docker Desktop, Ollama for Windows, your own WSL distros | Fine alongside | Setup checks the ports Domovoi needs, not which programs you run. A program holding one of them gets a pop-up naming it, with Retry and Cancel. |
 | Smart App Control | Must be off | It blocks unsigned programs, and this build is unsigned. See [Unsigned](#unsigned). |
 
-On Windows 10, Setup stops as soon as it opens, with a message that it
-requires Windows version 10.0.22621 or later (that is Windows 11 22H2), and
-changes nothing.
+On Windows 10, or Windows 11 before 22H2, Setup stops as soon as it opens,
+says it needs Windows 11 version 22H2 or later (and that a Windows 10 PC can
+still be a room), and changes nothing.
 
 ### Turning virtualization on
 
@@ -124,7 +124,8 @@ signature, before it runs it.
    Remove-CimInstance`); **Check again** carries on.
    If an earlier uninstall left work for Windows to finish at the next
    restart (files still in use in `C:\ProgramData\Domovoi` or
-   `C:\Program Files\Domovoi`, or the `DomovoiRemoveProfile` task), Setup
+   `C:\Program Files\Domovoi`, or a `DomovoiRemoveProfile` task still waiting
+   for its restart), Setup
    asks you to restart first: Windows deletes those by path, and would take
    a new install's files of the same name with them.
 2. **Asks how much memory Domovoi may use.** The page says it as "Domovoi
@@ -391,7 +392,7 @@ from the internet, if the house allows it, or from a newer kit.
 | Local account **`domovoi-svc`**: standard user (member of Users only), a random 40-character password generated in memory and never shown, logged or stored outside Windows' own account and service databases, password never expires, user can't change it. Its comment marks it as Setup's. | Deleted (only if it carries Setup's mark or Setup recorded making it). |
 | Its sign-in screen entry: DWORD `domovoi-svc = 0` in `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList` (Setup makes the `SpecialAccounts` and `UserList` keys if they are missing). | The value is deleted; the keys too if Setup made them and they are empty. |
 | Account rights through LSA: `SeServiceLogonRight`, and `SeDenyInteractiveLogonRight`, `SeDenyRemoteInteractiveLogonRight`, `SeDenyNetworkLogonRight`. Run `DomovoiSetup.exe /nodenylogon=1` to leave the three deny rights out, on a first install or over an existing one (it takes back ones granted before). | Every right of the account's SID is removed, with its entry in the policy. |
-| Its profile, made by Windows when the service first signs in: `C:\Users\domovoi-svc`, or `C:\Users\domovoi-svc.<PC name>` if a folder of that name is already there (the service writes its `.wslconfig` into whichever it is, and the uninstaller finds it by the account's SID); it holds the account's `.wslconfig` (mirrored networking, `instanceIdleTimeout=-1`, memory cap, swap in `C:\ProgramData\Domovoi\wsl`) and its WSL registration. | Deleted. Right after unregistering the distro the service ends that account's own WSL session (`wsl --shutdown` run as `domovoi-svc`, see below), then the uninstaller waits up to two minutes for Windows to let go of the profile. This comes after the account is deleted; if Windows still holds the profile then, a one-time startup task, **`DomovoiRemoveProfile`** (runs as SYSTEM), deletes it at the next restart and then deletes itself. It touches only that profile, only once its account is gone, and if it can't tell (or the profile is in use) it waits for the next boot. |
+| Its profile, made by Windows when the service first signs in: `C:\Users\domovoi-svc`, or `C:\Users\domovoi-svc.<PC name>` if a folder of that name is already there (the service writes its `.wslconfig` into whichever it is, and the uninstaller finds it by the account's SID); it holds the account's `.wslconfig` (mirrored networking, `instanceIdleTimeout=-1`, memory cap, swap in `C:\ProgramData\Domovoi\wsl`) and its WSL registration. | Deleted. Right after unregistering the distro the service ends that account's own WSL session (`wsl --shutdown` run as `domovoi-svc`, see below), then the uninstaller waits up to two minutes for Windows to let go of the profile. This comes after the account is deleted; if Windows still holds the profile then, a one-time startup task, **`DomovoiRemoveProfile`** (runs as SYSTEM), deletes it at the next restart and then deletes itself. It touches only that profile, only once its account is gone, and if it can't tell (or the profile is in use) it waits for the next boot. If it can't delete the profile after three tries (a damaged Windows management service, or files still held), the task removes itself and leaves the folder for the next Setup to name. |
 | Service **`DomovoiHost`** (Automatic, runs as `.\domovoi-svc`, depends on no other service: it waits for WSL itself, see *Windows updated WSL* under [When something goes wrong](#when-something-goes-wrong); restarted by Windows after any failure, after 10 s, 30 s, then every 60 s), binary `C:\Program Files\Domovoi\DomovoiHost.exe`. | Stopped (it stops Domovoi's units in the distro first), then deleted. |
 | WSL distro **`domovoi`** of `domovoi-svc` (Ubuntu 26.04.1 plus everything `provision.sh` installs), disk in `C:\ProgramData\Domovoi\distro`. Once imported, the service never deletes or re-imports over that disk, even if WSL stops listing it. Your own distros and `.wslconfig` are not touched. | **Keep my data** (the default): stopped by the service, not unregistered, and its disk moved to an administrators-only `C:\ProgramData\Domovoi-kept-<time>` for the next Setup ([Uninstalling](#uninstalling)). **Remove everything**: unregistered by the service, as its owner, first. Either way, until that has worked (or the disk is gone), nothing else that could strand it is touched: not the service, the account, its profile or rights, nor ProgramData. If it fails, the uninstaller stops, says why, and stays installed for another try. A disk WSL no longer lists is deleted or kept aside, see [Uninstalling](#uninstalling). |
 | Hyper-V firewall rules for WSL's VM creator (`{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}`), inbound TCP from your subnet only: `Domovoi-ShortAddress-80` (the short address, below), `Domovoi-Dashboard-6369`, `Domovoi-Core-6370`, `Domovoi-MPD-8050-8099`, `Domovoi-Jellyfin-8096`, `Domovoi-RomM-7676`, `Domovoi-Kiwix-9467` (the last three are for the optional Jellyfin media server, RomM game library and Kiwix offline-Wikipedia add-ons). They apply to **every WSL VM on the PC**, your own WSL distros and Docker Desktop's included: anything of yours that listens on those ports in a mirrored-mode distro becomes reachable from your home network too. None if the PC has no private (RFC 1918) address. | Every `Domovoi-` rule for WSL's VM creator is removed (and listing them again must work, or the uninstaller says so, lists them for removal by hand, and leaves a one-time startup task, `DomovoiRemoveFirewallRules`, that tries again at the next restart). |
@@ -1355,6 +1356,15 @@ you share them.
   an administrator PowerShell, `Restart-Service DomovoiHost` stops
   Domovoi's Linux system and starts it again, core included (the distro
   is the hidden account's, so your own `wsl` doesn't list it).
+
+### Forgot the admin password
+
+There is no way to reset it on a Windows install yet. Setup run again keeps
+the password you had, and so does an uninstall with **Keep my data**. First
+look in your browser's or phone's saved passwords. The only other way is to
+uninstall choosing **Remove everything** and install again, which deletes the
+history, voice profiles and settings, and every room has to be set up again
+(unless you saved a house identity backup earlier and restore it in Setup).
 
 ## Not in this build
 

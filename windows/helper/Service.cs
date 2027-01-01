@@ -192,6 +192,17 @@ namespace Domovoi.Windows.Helper
         // The binary the SCM starts, or null when there is no such service.
         public static string BinaryPath()
         {
+            try { return BinaryPathFromWmi(); }
+            catch (ManagementException) { }
+            catch (System.Runtime.InteropServices.COMException) { }
+            // A damaged WMI repository: the same line, from the registry.
+            using (var hklm = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64))
+            using (var k = hklm.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + Paths.ServiceName))
+                return k == null ? null : k.GetValue("ImagePath") as string;
+        }
+
+        static string BinaryPathFromWmi()
+        {
             using (var search = new ManagementObjectSearcher("SELECT PathName FROM Win32_Service WHERE Name = '" + Paths.ServiceName + "'"))
             {
                 foreach (ManagementObject o in search.Get())

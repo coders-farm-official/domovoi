@@ -75,7 +75,7 @@ namespace Domovoi.Windows
             return "An earlier Domovoi left its account's profile folder behind (" + (found.Count == 1 ? found[0].Path : Inv.S(found.Count) + " folders")
                 + "), and that account is gone. Restart Windows (Windows may still hold it), then remove it from an administrator PowerShell with "
                 + string.Join("; and ", parts.ToArray())
-                + " (or Settings > System > About > Advanced system settings > User Profiles > Settings, \"Account Unknown\"), then click Check again.";
+                + " (if that command fails, use Settings > System > About > Advanced system settings > User Profiles > Settings and delete \"Account Unknown\"), then click Check again.";
         }
     }
 }

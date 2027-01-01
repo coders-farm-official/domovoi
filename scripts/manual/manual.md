@@ -3055,7 +3055,10 @@ before Domovoi shows it anything.
 - "print the Wi-Fi card"
 
 **If something's wrong:** forgot the admin password? It can only be reset
-on the server itself. Ask whoever set up Domovoi.
+on the server itself. Ask whoever set up Domovoi. A server set up with the
+Windows installer can't reset it yet: look in your browser's or phone's
+saved passwords, or see
+[what you can do](docs/WINDOWS_HOST.md#forgot-the-admin-password).
 
 [More detail](docs/TROUBLESHOOTING.md#admin-locked-out)
 
