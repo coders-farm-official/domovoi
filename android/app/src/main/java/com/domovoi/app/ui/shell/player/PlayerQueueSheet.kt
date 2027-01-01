@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -183,6 +184,7 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
     // section under the queue rows, and aren't counted.
     val upNext = rememberPhoneUpNextView(queue, casting = isRemote)
     val rows = upNext.explicitRows(queue, index)
+    val queueRows = sheetQueueRows(queue, rows)
     // The rooms "Play on…" offers (none while the house is out of reach).
     val castRooms = rememberCastRooms()
 
@@ -348,11 +350,10 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
                                 )
                             }
                         } else {
-                            itemsIndexed(rows, key = { _, i -> "${queue[i].uid}-$i" }) { k, i ->
-                                val item = queue[i]
+                            sheetQueue(queueRows) { k, (i, item) ->
                                 QueueRow(
                                     position = k,
-                                    count = rows.size,
+                                    count = queueRows.size,
                                     title = item.title,
                                     artist = item.artist,
                                     durationSec = item.durationSec,
@@ -362,8 +363,8 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
                                     onJump = { app.player.jumpTo(i) },
                                     // Positions among the rows shown, moved in the real queue.
                                     onMove = { from, to ->
-                                        val a = rows.getOrNull(from)
-                                        val b = rows.getOrNull(to)
+                                        val a = queueRows.getOrNull(from)?.index
+                                        val b = queueRows.getOrNull(to)?.index
                                         if (a != null && b != null) app.player.moveItem(a, b)
                                     },
                                     onRemove = { app.player.removeAt(i) },
@@ -377,6 +378,26 @@ fun PlayerQueueSheet(onDismiss: () -> Unit) {
         }
     }
     roomQueue?.let { RoomQueueDialogs(it) }
+}
+
+/** A queue row as the sheet draws it: its place in the queue, and its song. */
+internal data class SheetQueueRow(val index: Int, val item: PlayItem)
+
+/** The songs at [rows] of [queue]; a place the queue no longer has is left out. */
+internal fun sheetQueueRows(queue: List<PlayItem>, rows: List<Int>): List<SheetQueueRow> =
+    rows.mapNotNull { i -> queue.getOrNull(i)?.let { SheetQueueRow(i, it) } }
+
+/**
+ * The phone queue's rows. The keys and rows read only [rows], never the live
+ * queue: the list can ask for the old rows' keys again after a song is
+ * removed and before the sheet has handed it the new rows, and an old place
+ * is then past the queue's end (the app closed, owner report 2026-12-31).
+ */
+internal fun LazyListScope.sheetQueue(
+    rows: List<SheetQueueRow>,
+    row: @Composable (position: Int, SheetQueueRow) -> Unit,
+) {
+    itemsIndexed(rows, key = { _, r -> "${r.item.uid}-${r.index}" }) { k, r -> row(k, r) }
 }
 
 /** The sheet's now-playing header: the cover (this phone's playback), the
