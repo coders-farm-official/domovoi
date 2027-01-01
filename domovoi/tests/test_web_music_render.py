@@ -14,6 +14,9 @@ that only showed up in a browser before:
   library with added_via NULL rendered "added via voice 0 / 0 manual";
   by_source was never rendered at all; 81 s read "1 minutes".
 
+It also pins the names of the room card's back, play/pause and next
+buttons, which showed only an icon (#95).
+
 No DB, no ``requires_db`` — never skips. Needs ``node`` (the runtime the
 JSX compile check already relies on) and fails, not skips, without it.
 """
@@ -30,6 +33,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HARNESS = Path(__file__).with_name("jsx_render_harness.js")
 MUSIC = "web/static/music.jsx"
+COMPONENTS = "web/static/components.jsx"
 
 PLAYLIST = {"id": 2, "name": "W1b Mix", "track_count": 3, "is_virtual": False,
             "description": "", "cover_color": "", "cover_emoji": ""}
@@ -43,6 +47,14 @@ SEEDED_STATS = {"total_tracks": 11, "total_duration_sec": 81,
 MIXED_STATS = {"total_tracks": 12, "total_duration_sec": 7200,
                "by_added_via": {"voice": 7, "manual": 2, "unknown": 3},
                "by_source": {"library": 9, "provider": 3}, "enriched_count": 12}
+
+NP_FNS = ["onPlayRandom", "onPause", "onResume", "onSkip", "onStop", "onFavorite"]
+
+
+def _now_playing(state: str) -> dict:
+    return {"room_id": "kitchen", "state": state, "elapsed_sec": 10,
+            "song": {"title": "t", "artist": "a", "duration_sec": 100}}
+
 
 SCENARIOS = {
     "drawer_after_remove": {
@@ -61,6 +73,10 @@ SCENARIOS = {
                     "props": {"stats": MIXED_STATS, "loading": False}},
     "stats_112s": {"file": MUSIC, "component": "StatsTab",
                    "props": {"stats": {**SEEDED_STATS, "total_duration_sec": 112}, "loading": False}},
+    "np_playing": {"file": MUSIC, "component": "NPCard", "preload": [COMPONENTS],
+                   "props": {"np": _now_playing("play"), "tick": 0}, "fnProps": NP_FNS},
+    "np_paused": {"file": MUSIC, "component": "NPCard", "preload": [COMPONENTS],
+                  "props": {"np": _now_playing("pause"), "tick": 0}, "fnProps": NP_FNS},
     "stats_empty": {"file": MUSIC, "component": "StatsTab",
                     "props": {"stats": {"total_tracks": 0, "total_duration_sec": 0,
                                         "by_added_via": {}, "by_source": {}, "enriched_count": 0},
@@ -150,3 +166,20 @@ def test_stats_empty_library_has_no_phantom_buckets(rendered):
     tiles = _stats(rendered["stats_empty"])
     assert tiles["added via"] == ("—", "no tracks")
     assert tiles["by source"] == ("—", "no tracks")
+
+
+# ── Room card transport buttons have names ────────────────────────────
+
+@pytest.mark.parametrize("scenario,toggle", [("np_playing", "pause"), ("np_paused", "play")])
+def test_room_card_transport_buttons_are_labelled(rendered, scenario, toggle):
+    """Back, play/pause and next showed only an icon, so a screen reader
+    read "button, button, button". Each has a title and an aria-label,
+    and the toggle's label follows the state. (With components.jsx
+    preloaded, an IconButton renders as its real <button>, so the icon
+    name is gone: the transport row is the card's first three.)"""
+    buttons = [n["props"] for n in rendered[scenario] if n["type"] == "IconButton"]
+    back, play_pause, forward = buttons[:3]
+    assert back.get("disabled") is True
+    for props, label in ((back, "previous"), (play_pause, toggle), (forward, "next")):
+        assert props.get("title") == label
+        assert props.get("aria-label") == label
