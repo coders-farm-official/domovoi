@@ -59,6 +59,8 @@ HOME_SKIP: tuple[str, ...] = (
     "friend-houses/old-keys",
     # This machine's own, made again at every start (domovoi/web_hop.py).
     "web-hop-secret",
+    # A waiting password reset code, good for minutes (domovoi/admin_reset.py).
+    "admin-reset.json", "admin-reset.lock",
     # Off switches not saved to .env yet: this machine's (off_switches.py).
     "held-off.json",
 )
@@ -77,7 +79,9 @@ def home_skipped(rel: str) -> bool:
     """Whether ``rel`` (a POSIX path under ~/.domovoi) stays out."""
     # And the copy of the settings this machine remembers: a backup's could be
     # more open than what the house chose since (remembered_settings.py).
-    if rel.startswith(("held-unkept.", ".held.", "remembered-settings-", ".remembered.")):
+    if rel.startswith((
+        "held-unkept.", ".held.", "remembered-settings-", ".remembered.", ".admin-reset.json.",
+    )):
         return True
     for skip in HOME_SKIP:
         if rel == skip or rel.startswith(skip + "/"):

@@ -51,8 +51,9 @@ ASCII so it survives any console). It is good for 24 hours; the next core
 boot after that writes a fresh one (a restart inside the window reuses it).
 Possessing it means you can read a file on
 the server — that is the proof the claim step demands. `python -m
-domovoi.main --reset-admin` clears the credential and all sessions and
-regenerates the code.
+domovoi.main --reset-admin` on a claimed house makes a one-time reset code
+instead (`domovoi/admin_reset.py`, `POST /api/auth/reset`); on a house never
+set up it regenerates the setup code.
 
 ## Login and the token model
 

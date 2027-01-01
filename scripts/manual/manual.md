@@ -3061,11 +3061,17 @@ before Domovoi shows it anything.
 - "what's the Wi-Fi password"
 - "print the Wi-Fi card"
 
-**If something's wrong:** forgot the admin password? It can only be reset
-on the server itself. Ask whoever set up Domovoi. A server set up with the
-Windows installer can't reset it yet: look in your browser's or phone's
-saved passwords, or see
-[what you can do](docs/WINDOWS_HOST.md#forgot-the-admin-password).
+**If something's wrong:** forgot the admin password? Ask whoever set up
+Domovoi to reset it; your old one keeps working until they do, and phones
+and rooms stay connected. On a Windows PC: right-click the cat icon by the
+clock, choose **Reset the admin password**, approve Windows' prompt, then on
+that same PC open the dashboard, choose sign in, **Forgot password?**, and
+type the code. On a Linux server: run
+`python -m domovoi.main --reset-admin` there and type the code it shows. Any
+Windows administrator on the PC can do this, so give children standard
+accounts. Screens then show a notice for a week; **dismiss** hides it for you
+only. A Mac install can't reset it yet.
+[How the Windows reset works](docs/WINDOWS_HOST.md#forgot-the-admin-password).
 
 [More detail](docs/TROUBLESHOOTING.md#admin-locked-out)
 

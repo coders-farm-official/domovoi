@@ -399,7 +399,7 @@ headers on a WebSocket, so that route — and only that route — also accepts
 the token as `?token=`; every HTTP route takes the header, because a query
 string ends up in access logs and `Referer` headers. Unlike the rest of the
 device tier it has **no pre-setup grace**: before an admin exists — on a
-fresh box, and again after `--reset-admin` — the upgrade is closed `1008`
+fresh box (or a Mac put back there by `--reset-admin`) — the upgrade is closed `1008`
 with `code: setup_required` whatever it presents, and the HTTP way of
 opening a call (`POST /v1/admin/dropin/start`) answers `501` with the
 security tier. Nothing needed to finish setting a box up listens to a
@@ -2169,10 +2169,12 @@ The rows marked **fails closed** are the *security tier*
 (`require_admin_security`): the same posture plugin management has always
 had. Before setup the setup code protects *who becomes admin*; the security
 tier makes sure nothing that changes what the server runs or trusts can
-happen *meanwhile*. `python -m domovoi.main --reset-admin` returns the
-install to the pre-setup state and therefore reopens only the daily surface
-— and never a room's live microphone: the phone drop-in socket, an
-HTTP-opened drop-in and a wake-word recording take stay closed until
+happen *meanwhile*. A forgotten password is reset
+[with a code](#the-reset-code), and the house never goes back to before setup
+for it. Only on a Mac, where there is no reset code yet, does `--reset-admin`
+still return a claimed house to the pre-setup state; that reopens only the
+daily surface, and never a room's live microphone: the phone drop-in socket,
+an HTTP-opened drop-in and a wake-word recording take stay closed until
 someone signs in again.
 `domovoi/tests/test_route_auth_matrix.py` walks every mutating route of both
 processes and fails when one has no gate and is not allowlisted with a
@@ -2188,7 +2190,8 @@ reason, so a new route cannot quietly ship open.
   **printed only when the core's stdout is a terminal**. Run as a service,
   stdout is the journal, and anything there travels with every log
   export; so the core logs one line saying where the file is and how to
-  use it, never the code. `--reset-admin` follows the same rule. `POST /api/auth/setup` requires that code before it
+  use it, never the code. `--reset-admin` on a house never set up follows the
+  same rule. `POST /api/auth/setup` requires that code before it
   will accept your chosen admin password —
   this is **proof of possession of the server machine**, and it closes the
   race where some other LAN host claims the admin tier before you do. The
@@ -2296,11 +2299,42 @@ reason, so a new route cannot quietly ship open.
   nothing that authorizes it. The one thing the cookie does beyond
   rendering is let the dashboard's own page take its Bearer back after a
   reload, inside the reload window — below.
-- **Forgot the password?** `python -m domovoi.main --reset-admin` on the
-  server clears the credential, every session and every phone grant, and
-  prints a fresh setup code. Requires being at the machine — same proof-of-possession logic.
-  A Windows-installer house has no shell to run it in, so it has no reset yet
-  ([WINDOWS_HOST.md](WINDOWS_HOST.md#forgot-the-admin-password)).
+- **Forgot the password?** A one-time [reset code](#the-reset-code).
+
+### The reset code
+
+The code is made on the server and typed into the dashboard
+(**Forgot password?**) with a new password (`POST /api/auth/reset`). It is 12
+characters (60 bits), lasts 15 minutes, works once and dies after five wrong
+tries; only its SHA-256 is kept (`~/.domovoi/admin-reset.json`, not in
+backups), and neither it nor the password is logged. The old password works
+until the new one is set, and a setup, a password change or a sign-in drops a
+waiting code. Who made it decides who may use it:
+
+| Made by | May be finished from |
+|---|---|
+| Windows: the tray icon, after Windows' administrator prompt (or `--reset-admin` inside the Windows install's Linux system) | a browser on that PC only: a loopback connection, a loopback `Host` |
+| A Linux server or by-hand install: `--reset-admin` in a terminal | a browser on the home network (these are often headless) |
+
+Both also need `X-Requested-With` and the dashboard's own origin, and refuse a
+request that carries a proxy's or tunnel's forwarding headers. A refusal uses
+none of the five tries. Away chat, friend houses and the Tor addresses have no
+way to it. For a server's code the home network is judged by the caller's
+address: a forwarder on the server that adds no headers looks like a home
+caller, and then the code alone protects the house.
+
+Finishing one sets the password, ends every other admin session and every
+phone grant, and signs that browser in, in one transaction. The household
+token, paired phones, rooms and the house's identity key are unchanged, as are
+things an intruder may have set up while admin (approved devices, friend
+houses, plugins). Paired screens show a notice for seven days, dismissed per
+person; the last five dates stay listed under Phones & browsers and About.
+
+**On Windows, any administrator of the PC can reset the password.** Give
+children standard accounts. With UAC off there is no prompt. A program already
+running as you with administrator rights is not stopped, and neither is one
+that can watch your screen or keyboard while you reset. A Mac install has no
+reset yet.
 
 ### Signing out after an hour idle
 
@@ -2450,7 +2484,7 @@ request itself changes nothing.
 **What ends it, at once:** signing out in any tab of that browser (it
 revokes the session and drops the cookie), revoking the session, changing
 the password from another session (every other session is revoked),
-`--reset-admin`, setting the window to 0, and an hour without an admin
+a password reset, setting the window to 0, and an hour without an admin
 action. **Another device never inherits it:** it holds its own cookie, or
 none, and a fresh sign-in on another device does not extend this
 browser's window. Sessions from before V028 carry no cookie of their
@@ -2556,7 +2590,7 @@ restarted) it unlocks the grant and swaps it for a fresh admin session
 (`POST /api/auth/phone-grant/revoke`: holding the grant is the credential,
 and the answer is the same whether or not it existed), an admin's revoke
 on the dashboard (Settings → Advanced, **Admin on phones**: label, until
-when, last used), a password change, `--reset-admin`, and the 24 hours.
+when, last used), a password change or reset, and the 24 hours.
 Ending a grant also ends every admin session the phone made with it
 (`admin_sessions.phone_grant_id`). Biometrics enrolled anew on the phone
 invalidate its key, so the phone drops the grant and asks for the password.
@@ -3665,7 +3699,7 @@ both the web and the core use it):
   another device's private chat (403 `admin_read_only`): oversight is
   reading, not speaking as the child. Admin means a live Bearer (a phone's
   day grant included) or the admin cookie on a read, **never the pre-setup
-  grace**: after `--reset-admin` anyone on the LAN would otherwise read
+  grace**: on a house back before setup anyone on the LAN would otherwise read
   every private chat. Before setup chats work per device, with no admin
   view.
 * **Shared screens.** A chat started on a shared screen is always shared.
@@ -3695,7 +3729,7 @@ these is true:
 | The yes (claim approval) came from a device of that person that is itself confirmed when the asker collects | the person consented |
 | A live admin links it (never the pre-setup window) and the person has no other confirmed device | recovery for a lost phone |
 
-Before first-run setup (and after `--reset-admin`) only the second row
+Before first-run setup only the second row
 confirms anything. Otherwise the device is linked (listening history and so on) but not
 confirmed, and it reads and writes exactly what it did before. A keyless
 device or a shared screen is never confirmed. Confirmation ends on sign-out,
@@ -3711,7 +3745,7 @@ it signed in, and not be a shared screen:
 
 * the person's only signed-in device (in a house with an admin password);
 * their **oldest** signed-in device, if it signed in after the admin password
-  was set up (first setup, or the last `--reset-admin`; a later password change
+  was set up (first setup; a later password change or reset
   does not count), was never added as that person by an admin's yes, never had
   a key placed by an admin, and no device of theirs was linked by an admin from
   elsewhere (then which is oldest cannot be told);
@@ -3721,8 +3755,8 @@ it signed in, and not be a shared screen:
 
 Everyone else confirms again, for example: a second phone that said "this is
 me" without being approved, one an admin set or approved, one an admin gave a
-new key, one approved by a device other than the oldest, and, after
-`--reset-admin`, sign-ins from before it on a person with two or more devices.
+new key, one approved by a device other than the oldest, and, on a house claimed
+again, sign-ins from before that on a person with two or more devices.
 A house with no admin password confirms none. Until then such a device reads
 and writes as before, and new chats do not follow to or from it.
 
@@ -6632,8 +6666,8 @@ the first backup. Deleting a backup is the Files delete, admin only.
 
 **Who can back up.** Only a paired phone, at home:
 
-* the household token, without the pre-setup grace (so `--reset-admin`
-  never opens uploads to the LAN);
+* the household token, without the pre-setup grace (so a house back before
+  setup never opens uploads to the LAN);
 * the phone's own device key, in the header the app sends. The browser's
   key cookie is refused (the dashboard can't back up), and so is a device
   marked a shared screen and a phone that doesn't belong to a person yet:

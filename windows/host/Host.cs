@@ -1955,6 +1955,7 @@ namespace Domovoi.Windows.Host
                     else if (verb == "linux-update") AnswerLinuxUpdate(ready, resp);
                     else if (verb == CoreLog.Verb) AnswerCoreLog(resp);
                     else if (verb == MemoryShare.Verb) AnswerMemory(d, ready, resp);
+                    else if (verb == AdminReset.Verb) AnswerAdminReset(d, ready, resp);
                     else { resp["ok"] = false; resp["error"] = "unknown request"; }
                 }
                 catch (FormatException e) { resp["ok"] = false; resp["error"] = "bad request: " + e.Message; }
@@ -2003,6 +2004,47 @@ namespace Domovoi.Windows.Host
             }
             catch (FormatException e) { resp["error"] = "bad public key: " + e.Message; }
             catch (System.Security.Cryptography.CryptographicException e) { resp["error"] = "encryption failed: " + e.Message; }
+        }
+
+        // -- "Reset the admin password..." (AdminReset.cs) ------------------
+
+        // Arms the helper's code in the house. Only the code's hash comes
+        // here, and it goes on to `arm` on stdin; neither is logged. Every
+        // failure is answered, as a plain sentence.
+        void AnswerAdminReset(Dictionary<string, object> d, bool ready, Dictionary<string, object> resp)
+        {
+            resp["ok"] = false;
+            try
+            {
+                string why;
+                string hash = AdminReset.CheckRequest(d, DateTime.UtcNow, out why);
+                if (hash != null) why = AdminResetNow(hash, ready, resp);
+                if (why == null) { resp["ok"] = true; log.Write("reset-admin request: " + (string)resp["result"]); return; }
+                resp["error"] = why;
+                log.Write("reset-admin request refused: " + why);
+            }
+            catch (Exception e)
+            {
+                resp["ok"] = false;
+                resp["error"] = AdminReset.Failed;
+                log.Write("reset-admin request failed: " + e.GetType().Name);
+            }
+        }
+
+        string AdminResetNow(string hash, bool ready, Dictionary<string, object> resp)
+        {
+            // A wsl.exe -d would start a stopped distro: only while it runs.
+            if (!ready || holder == null || SafeExited(holder)) return AdminReset.NotRunning;
+            string refusal = AdminReset.Refusal(false, ReportNetworkMode());
+            if (refusal != null) return refusal;
+            if (!HardwareLimits.UpdateIdle(UpdateUnitState())) return AdminReset.Updating;
+            WslResult r = Wsl.Run(AdminReset.ArmArgs(Paths.DistroName), 60000, Encoding.ASCII.GetBytes(hash + "\n"), 4096,
+                delegate { WriteStatus(false); });
+            string said;
+            string result = AdminReset.Outcome(r.TimedOut, r.ExitCode, r.Stdout, r.Stderr, out said);
+            if (result == null) return said;
+            resp["result"] = result;
+            return null;
         }
 
         // -- the memory limit from Windows (MemoryShare.cs) -----------------

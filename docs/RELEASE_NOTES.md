@@ -18,8 +18,20 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   clean-up task that can't finish removes itself, and Setup then names the
   leftover profile to remove instead of asking for restart after restart.
 
-* **The docs say there is no admin password reset on a Windows install yet.** <!-- manual: guests -->
-  They no longer point Windows households to a command they can't run.
+* **Forgot the admin password? You can now reset it.** <!-- manual: guests -->
+  On a Windows house, right-click the cat icon, choose Reset the admin
+  password, approve Windows' prompt, and type the code into the dashboard on
+  that PC. Any Windows administrator on the PC can do it, so give children
+  standard accounts; a program already running as you with administrator
+  rights is not stopped. Your old password works until the new one is set,
+  phones and rooms stay connected, and screens show a notice for a week.
+  A Mac install can't reset it yet.
+
+* **On a Linux server, `--reset-admin` no longer opens the house up.** <!-- manual: guests -->
+  It used to clear the password and let anyone at home change settings until
+  someone set a new one, and then every phone had to be paired again. Now it
+  shows a one-time code (run it in a terminal) for **Forgot password?** in the
+  dashboard, from any browser on your home network.
 
 * **Windows Setup no longer guesses wrong about virtualization on a PC with a damaged Windows management database.** <!-- manual: none (an installer check; nothing to do or see) -->
   It asks Windows a second way when the first gives no answer, so a PC with

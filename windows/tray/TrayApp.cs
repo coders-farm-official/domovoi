@@ -253,6 +253,9 @@ namespace Domovoi.Windows.Tray
             var restart = new ToolStripMenuItem("Restart Domovoi...") { Enabled = opt.Service != null };
             restart.Click += delegate { Restart(); };
             items.Add(restart);
+            var reset = new ToolStripMenuItem("Reset the admin password...") { Enabled = opt.Service != null && !resetRunning };
+            reset.Click += delegate { ResetAdminPassword(); };
+            items.Add(reset);
             items.Add(new ToolStripSeparator());
             var hide = new ToolStripMenuItem("Hide this icon");
             hide.Click += delegate { Hide(); };
@@ -462,6 +465,45 @@ namespace Domovoi.Windows.Tray
             wizard.FormClosed += delegate { wizard.Dispose(); wizard = null; };
             wizard.Show();
             wizard.Activate();
+        }
+
+        bool resetRunning;
+
+        // Windows asks for an administrator first; the helper does the rest,
+        // in its own windows (helper\AdminResetStep.cs).
+        void ResetAdminPassword()
+        {
+            string helper = Admin.Helper();
+            if (helper == null)
+            {
+                MessageBox.Show("Setup's helper, which resets the password, isn't on this PC. Run Domovoi Setup again to repair it.",
+                    "Reset the admin password", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            log.Write("password reset asked for");
+            resetRunning = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                int code;
+                // The code's window stays until the person closes it.
+                string why = Admin.RunElevated(helper, Admin.ResetAdminArguments, 30 * 60 * 1000, out code);
+                log.Write("password reset: " + (why ?? "exit " + Inv.S(code)));
+                ui.BeginInvoke(new Action(delegate
+                {
+                    resetRunning = false;
+                    string words = ResetOutcome(why, code);
+                    if (words != null) MessageBox.Show(words, "Reset the admin password", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }));
+            });
+        }
+
+        // What the tray itself says after the helper ran; null: nothing (the
+        // person said no, or the helper's own window said it).
+        public static string ResetOutcome(string why, int exitCode)
+        {
+            if (why == null) return exitCode == 2 ? AdminReset.UpdateFirst : null;
+            if (why == "cancelled" || why == "it is still running") return null;
+            return "The password reset didn't start: " + why + ".";
         }
 
         void Restart()

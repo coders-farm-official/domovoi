@@ -48,6 +48,7 @@ endpoints, so either process answers identically.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -55,9 +56,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from domovoi import admin_auth, calendar_feeds, chat_access
+from domovoi import admin_auth, admin_reset, calendar_feeds, chat_access, net_safety
 from domovoi.config import settings as core_settings
 from domovoi.host_kind import host_kind
+from domovoi.transport_guard import host_allowed
 from web.backend.api.csrf_guard import require_requested_with
 from web.backend.db import session_scope
 from web.backend.domovoi_client import get_cached_snapshot
@@ -349,12 +351,209 @@ async def auth_status(request: Request, response: Response) -> dict[str, Any]:
         )
     if cookie_dead:
         response.delete_cookie(admin_auth.COOKIE_NAME, path="/")
+    # Said only to a caller that could finish the reset.
+    waiting = admin_reset.pending_source() if setup_complete else None
+    reset_fields = (
+        {"reset_waiting": True}
+        if waiting is not None and reset_caller_ok(request, waiting) else {}
+    )
     return {
+        **reset_fields,
         "setup_complete": setup_complete,
         "authenticated": result in ("ok", "cookie-only"),
         "ended": ended,
         **_resume_fields(window, resume, idle),
     }
+
+
+# ─── Forgot the password: the reset code (domovoi/admin_reset.py) ────────
+#
+# Two gates, one per way a code can be armed, and the ARMING SOURCE picks
+# which applies. Neither is the proof: the code is. A refusal here uses none
+# of the code's tries.
+
+_PC_HOSTS = re.compile(r"(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?\Z", re.IGNORECASE)
+_FORWARDING_HEADERS = (
+    "x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host", "x-forwarded-proto",
+)
+_RESET_REFUSED_PC = (
+    "Do this on the PC that runs Domovoi: open http://localhost:6369 there."
+)
+_RESET_REFUSED_SERVER = (
+    "Open this dashboard directly from your home network to use a reset code."
+)
+_RESET_RUN_OUT = "That code has run out. Make a new one."
+
+
+def _sent_by_our_page(request: Request) -> bool:
+    """One ``Host``, no proxy or tunnel's labels, ``X-Requested-With``, and
+    the same origin: what both gates ask. A request the house builds for
+    itself (away chat's) has no ``Host`` and no ``Origin``."""
+    if len(request.headers.getlist("host")) != 1:
+        return False
+    if any(name in request.headers for name in _FORWARDING_HEADERS):
+        return False
+    if not (request.headers.get("x-requested-with") or "").strip():
+        return False
+    return same_origin(request)
+
+
+def _pc_gate(request: Request) -> bool:
+    """A code armed on a Windows PC: only a browser on that PC."""
+    if host_kind() != "wsl" or not _sent_by_our_page(request):
+        return False
+    peer = request.client.host if request.client else None
+    if peer not in admin_auth.LOOPBACK_PEERS:
+        return False
+    return _PC_HOSTS.match(request.headers["host"].strip()) is not None
+
+
+def _server_gate(request: Request) -> bool:
+    """A code armed by ``--reset-admin`` on a server, which may have no
+    screen: any browser on the home network."""
+    if host_kind() in ("wsl", "mac") or not _sent_by_our_page(request):
+        return False
+    peer = request.client.host if request.client else None
+    host = request.headers["host"].strip()
+    return (
+        net_safety.is_home_peer(peer)
+        and bool(host) and host_allowed(host)
+        and not host.split(":")[0].lower().endswith(".onion")
+    )
+
+
+def reset_caller_ok(request: Request, source: str) -> bool:
+    """May this request finish a code armed by ``source``?"""
+    if source == admin_reset.SOURCE_PC:
+        return _pc_gate(request)
+    if source == admin_reset.SOURCE_SERVER:
+        return _server_gate(request)
+    return False
+
+
+class ResetRequest(BaseModel):
+    # A plain str, judged in the handler: a constraint would echo it back.
+    code: str
+    password: str = Field(..., min_length=10, max_length=256)
+    device_id: str | None = Field(None, max_length=64)
+
+
+@router.post("/reset", dependencies=[Depends(require_requested_with)])
+async def auth_reset(body: ResetRequest, request: Request) -> JSONResponse:
+    """Finish a password reset with the code armed on the server. It can't
+    start one. The new password, this browser's new session and the end of
+    every other admin session and phone day-grant are one transaction; the
+    household token and device keys are not touched. Not behind the sign-in
+    backoff: the code has its own five tries."""
+    source = admin_reset.pending_source()
+    # With nothing waiting, the gate this kind of house would use.
+    gate = source or (
+        admin_reset.SOURCE_PC if host_kind() == "wsl" else admin_reset.SOURCE_SERVER
+    )
+    caller = admin_auth.request_source(request)
+    if not reset_caller_ok(request, gate):
+        log.info("admin password reset refused: not a caller it takes (source %s)", caller)
+        raise HTTPException(
+            status_code=403,
+            detail=_RESET_REFUSED_PC if gate == admin_reset.SOURCE_PC else _RESET_REFUSED_SERVER,
+        )
+    async with session_scope() as s:
+        claimed = await admin_auth.has_admin_auth(s)
+    if not claimed:
+        admin_reset.cancel("there is no admin password")
+        raise HTTPException(status_code=409, detail="No admin password has been set yet.")
+    # Used up here, by exactly one caller, before any await or hashing.
+    verdict = admin_reset.claim(body.code, gate)
+    if verdict == "malformed":
+        raise HTTPException(status_code=400, detail="A reset code has 12 letters and numbers.")
+    if verdict == "none":
+        raise HTTPException(status_code=409, detail=_RESET_RUN_OUT)
+    if verdict == "wrong":
+        log.warning("admin password reset: wrong code (source %s)", caller)
+        raise HTTPException(status_code=403, detail="That code isn't right.")
+
+    # The household's notice first: if it can't be kept, there is no reset.
+    try:
+        stamp = admin_reset.add_notice(gate)
+    except OSError as e:
+        log.warning("admin password reset stopped: the notice can't be written (%s)",
+                    type(e).__name__)
+        raise HTTPException(
+            status_code=500,
+            detail="The password wasn't changed: Domovoi couldn't note it. Make a new code.",
+        ) from None
+    written = False
+    try:
+        async with session_scope() as s:
+            if not await admin_reset.replace_password(s, body.password):
+                raise HTTPException(status_code=409, detail="No admin password has been set yet.")
+            await admin_auth.revoke_all_phone_grants(s, None)
+            await admin_auth.revoke_other_sessions(s, None)
+            token = await admin_auth.create_session(
+                s, label="password reset",
+                device_id=await _signin_device(s, request, body.device_id),
+            )
+            cookie = await admin_auth.issue_session_cookie(s, token)
+            resume_key = await admin_auth.issue_resume_key(s, token)
+            window = reload_window_min()
+            resume = await admin_auth.resume_deadline(s, cookie, window)
+            idle = await admin_auth.session_idle_clock(s, token=token)
+            written = True  # what is left is the commit
+    except BaseException:
+        # Rolled back: take the notice back. A failed COMMIT may still have
+        # landed, so that one keeps it.
+        if not written:
+            admin_reset.remove_notice(stamp)
+        raise
+    # The person who just chose this password isn't held by old wrong ones.
+    admin_auth.LOGIN_BACKOFF.record_success(caller)
+    admin_reset.cancel("the password was reset")
+    log.warning("the admin password was reset (source %s)", caller)
+    response = JSONResponse({
+        "ok": True, "token": token, "resume_key": resume_key,
+        **_resume_fields(window, resume, idle),
+    })
+    response.headers["Cache-Control"] = "no-store"
+    _set_session_cookie(response, cookie)
+    return response
+
+
+async def _notice_reader(s, request: Request) -> str | None:  # noqa: ANN001
+    """Who a dismissal is kept for: the person the caller's device key
+    proves, else that device, else nobody (the browser remembers it)."""
+    found = await chat_access.request_device(s, request)
+    if found is None:
+        return None
+    device_id, shared = found
+    viewer_person = None if shared else await admin_reset.device_person(s, device_id)
+    return f"person:{viewer_person}" if viewer_person is not None else f"device:{device_id}"
+
+
+class DismissRequest(BaseModel):
+    reset: str = Field(..., min_length=1, max_length=64)
+
+
+@router.get("/reset-notice", dependencies=[Depends(admin_auth.require_device_read)])
+async def auth_reset_notice(request: Request) -> dict[str, Any]:
+    """When the admin password was reset (the last few, newest first), and
+    the one to show this reader as a notice. Paired devices and admins."""
+    async with session_scope() as s:
+        who = await _notice_reader(s, request)
+    return admin_reset.notice(who)
+
+
+@router.post("/reset-notice/dismiss", dependencies=[Depends(admin_auth.require_device)])
+async def auth_reset_notice_dismiss(body: DismissRequest, request: Request) -> dict[str, Any]:
+    """This person (or device) has seen the notice. It stays up for
+    everyone else, and the date stays in the list. ``stored`` false: the
+    house can't tell who this is, so the browser remembers it itself."""
+    async with session_scope() as s:
+        who = await _notice_reader(s, request)
+    if who is None:
+        return {"ok": True, "stored": False}
+    if not admin_reset.dismiss(who, body.reset):
+        raise HTTPException(status_code=404, detail="no such password reset")
+    return {"ok": True, "stored": True}
 
 
 @router.post("/setup")
@@ -387,6 +586,7 @@ async def auth_setup(body: SetupRequest, request: Request) -> JSONResponse:
         idle = await admin_auth.session_idle_clock(s, token=token)
     admin_auth.LOGIN_BACKOFF.record_success(source)
     admin_auth.delete_setup_code()
+    admin_reset.cancel("setup was completed")
     admin_auth.write_device_token_file(device_token)
     response = JSONResponse({
         "ok": True, "token": token, "resume_key": resume_key,
@@ -425,6 +625,7 @@ async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
         resume = await admin_auth.resume_deadline(s, cookie, window)
         idle = await admin_auth.session_idle_clock(s, token=token)
     admin_auth.LOGIN_BACKOFF.record_success(source)
+    admin_reset.cancel("signed in with the password")
     response = JSONResponse({
         "ok": True, "token": token, "resume_key": resume_key,
         **_resume_fields(window, resume, idle),
@@ -603,6 +804,7 @@ async def auth_change_password(
         revoked = await admin_auth.revoke_other_sessions(s, keep)
         await admin_auth.mark_signed_in(s, keep)
     admin_auth.LOGIN_BACKOFF.record_success(source)
+    admin_reset.cancel("the password was changed")
     return {"ok": True, "revoked_sessions": revoked}
 
 

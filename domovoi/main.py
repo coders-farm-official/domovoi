@@ -13358,14 +13358,53 @@ def ws_max_message_bytes() -> int:
     return max(4 * 1024 * 1024, default_body_limit() + 64 * 1024)
 
 
+async def _admin_is_claimed() -> bool:
+    async with admin_auth_mod.session_scope() as s:
+        return await admin_auth_mod.has_admin_auth(s)
+
+
+def _arm_admin_reset_cli() -> None:
+    """``--reset-admin`` on a claimed house: a one-time code for the
+    dashboard's "Forgot password?" (domovoi/admin_reset.py). Nothing else
+    changes until it is used. The code is shown here and kept nowhere (the
+    house stores its hash), so it takes a terminal."""
+    from domovoi import admin_reset, host_kind
+
+    if not admin_auth_mod.stdout_is_terminal():
+        print("nothing was changed: run this in a terminal, so the reset code can be shown.")
+        raise SystemExit(1)
+    on_windows = host_kind.is_wsl()
+    code = admin_reset.generate_code()
+    armed = asyncio.run(admin_reset.arm(
+        admin_reset.code_sha256(code),
+        admin_reset.SOURCE_PC if on_windows else admin_reset.SOURCE_SERVER,
+    ))
+    if armed != "armed":
+        print("nothing was changed: there is no admin password to reset.")
+        raise SystemExit(1)
+    # Plain ASCII output — Windows consoles default to cp1252.
+    print(f"reset code: {admin_reset.display_code(code)}")
+    print(f"open the dashboard{' on this PC' if on_windows else ''}, choose sign in, "
+          "then 'Forgot password?', and type the code.")
+    print("it works once, for 15 minutes. until then your old password still works.")
+
+
 def _reset_admin_cli() -> None:
     """``python -m domovoi.main --reset-admin`` (design §7.2 password
-    recovery): drop the admin credential + every bearer session, then
-    regenerate the one-time setup code so the operator can run first-run
-    setup again from the dashboard. Local CLI only — this never has an
-    HTTP surface. The new code is printed only when stdout is a terminal,
-    the same rule as the boot banner: run under a service manager or
-    with its output captured, it says where the code is instead."""
+    recovery). Local CLI only — this never has an HTTP surface.
+
+    A claimed house gets a reset code (:func:`_arm_admin_reset_cli`). A
+    house never set up, and a Mac's (which has no reset code yet), is put
+    back before setup instead: drop the admin credential + every bearer
+    session, then regenerate the one-time setup code. That code is printed
+    only when stdout is a terminal, the same rule as the boot banner: run
+    under a service manager or with its output captured, it says where the
+    code is instead."""
+    from domovoi import host_kind
+
+    if not host_kind.is_mac_vm() and asyncio.run(_admin_is_claimed()):
+        _arm_admin_reset_cli()
+        return
     code = asyncio.run(admin_auth_mod.reset_admin())
     # Plain ASCII output — Windows consoles default to cp1252.
     print("admin credential and all sessions cleared.")

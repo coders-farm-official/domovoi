@@ -33,8 +33,10 @@ its Bearer back (``POST /api/auth/resume``: same origin,
 ``X-Requested-With``; :func:`resume_session`). The cookie itself
 authorizes no mutation anywhere. Changing the password
 revokes every other session.
-``python -m domovoi.main --reset-admin`` clears the credential + sessions
-and regenerates the setup code.
+A forgotten password is reset with a one-time code
+(:mod:`domovoi.admin_reset`); ``python -m domovoi.main --reset-admin`` arms
+one, and only on a house never set up (or a Mac) clears the credential +
+sessions and regenerates the setup code.
 
 Three gates, from weakest to strongest:
 
@@ -1943,7 +1945,9 @@ async def list_phone_grants(session: AsyncSession) -> list[dict[str, Any]]:
 
 
 async def reset_admin() -> str:
-    """``--reset-admin`` (§7.2 password recovery): drop the credential
+    """``--reset-admin`` on a house that was never claimed, and on a Mac
+    (every other claimed house arms a reset code instead,
+    :mod:`domovoi.admin_reset`): drop the credential
     and every session, regenerate + persist a fresh setup code. Returns
     the new code (the CLI prints it only to a terminal). The install is
     back in the pre-setup state: the daily surface keeps its LAN grace,
@@ -1953,6 +1957,9 @@ async def reset_admin() -> str:
         await s.execute(text("DELETE FROM admin_sessions"))
         await s.execute(text("DELETE FROM admin_phone_grants"))
         await s.execute(text("DELETE FROM admin_auth"))
+    from domovoi import admin_reset  # imports this module
+
+    admin_reset.cancel("--reset-admin")
     code = generate_setup_code()
     write_setup_code(code)
     return code

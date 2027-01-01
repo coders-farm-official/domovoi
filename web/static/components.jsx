@@ -4039,6 +4039,194 @@ const setupFormError = (password, confirm) => {
   return null;
 };
 
+/* ---- Forgot the password (domovoi/admin_reset.py) --------------
+ * The code is made on the server: the Windows tray's "Reset the admin
+ * password...", or `--reset-admin` on a Linux server. The fields show only
+ * while a code is waiting that this page could finish; a Mac has no reset
+ * yet, and says so. */
+const onServerPc = () => ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+
+const ResetSteps = ({ kind }) => {
+  const windows = (
+    <>
+      On the PC that runs Domovoi, right-click the Domovoi cat by the clock,
+      choose <strong>Reset the admin password…</strong> and approve Windows’
+      prompt. Then open <code>http://localhost:6369</code> on that PC and type
+      the code here.
+    </>
+  );
+  const server = (
+    <>
+      On the Domovoi server, as the user Domovoi runs as, run{' '}
+      <code>python -m domovoi.main --reset-admin</code>. Type the code it
+      shows here.
+    </>
+  );
+  if (kind === 'mac') return <span>Domovoi on a Mac can’t reset the admin password yet.</span>;
+  if (kind === 'wsl') return <span>{windows}</span>;
+  if (kind) return <span>{server}</span>;
+  return <span>On Windows: {windows} On a Linux server: {server}</span>;
+};
+
+const ForgotPassword = ({ onBack, onDone }) => {
+  const kind = useHostKind();
+  const [waiting, setWaiting] = useState(false);
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const busyRef = React.useRef(false);
+
+  // The code is usually made after this opens: keep asking.
+  useEffect(() => {
+    let alive = true;
+    const ask = () => Auth.resetWaiting().then((w) => { if (alive) setWaiting(w); });
+    ask();
+    const t = setInterval(ask, 3000);
+    return () => { alive = false; clearInterval(t); };
+  }, []);
+
+  const submit = async () => {
+    if (busyRef.current) return;
+    const bad = setupFormError(password, confirm);
+    if (bad) { setErr(bad); return; }
+    setErr(null);
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await Auth.resetPassword(code.trim(), password);
+      onDone();
+      return;
+    } catch (e) {
+      setErr(loginErrorText(e));
+    }
+    busyRef.current = false;
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <div className="cal-modal-body">
+        <div className="hint reset-steps"><ResetSteps kind={kind}/></div>
+        {kind === 'wsl' && !onServerPc() && (
+          <div className="hint">Do this on the PC that runs Domovoi, not on this device.</div>
+        )}
+        {waiting && kind !== 'mac' && (
+          <>
+            <div className="field">
+              <label>reset code</label>
+              <input className="cal-inp" value={code} autoComplete="off" autoCapitalize="characters"
+                     autoCorrect="off" spellCheck={false} placeholder="XXXX-XXXX-XXXX"
+                     onChange={(e) => setCode(e.target.value)}/>
+            </div>
+            <div className="field">
+              <label>new admin password (min 10 chars)</label>
+              <input className="cal-inp" type="password" value={password}
+                     onChange={(e) => setPassword(e.target.value)}/>
+            </div>
+            <div className="field">
+              <label>confirm password</label>
+              <input className="cal-inp" type="password" value={confirm}
+                     onChange={(e) => setConfirm(e.target.value)}
+                     onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}/>
+            </div>
+          </>
+        )}
+        {err && <div className="err">{err}</div>}
+        <div className="hint">
+          Your old password keeps working until the new one is set. Phones and
+          rooms stay connected.
+        </div>
+      </div>
+      <div className="cal-modal-foot">
+        <Button onClick={onBack}>back</Button>
+        {waiting && kind !== 'mac' && (
+          <Button variant="primary" onClick={submit} disabled={busy || !code || !password}>
+            {busy ? 'working…' : 'set new password'}
+          </Button>
+        )}
+      </div>
+    </>
+  );
+};
+
+/* ---- After a reset: the household is told ----------------------
+ * GET /api/auth/reset-notice, paired devices and admins. Each reader
+ * dismisses their own copy (the server keeps it for their person or device;
+ * a browser it can't identify keeps it itself); the dates stay listed under
+ * Phones & browsers and on About. Quiet on a house without the route. */
+const ADMIN_RESET_SEEN_KEY = 'domovoi-admin-reset-seen';
+const resetWhen = (at) => {
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? at
+    : d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+};
+const resetHow = (source) => (source === 'windows' ? 'from the server PC' : 'with a code made on the server');
+
+const useAdminResets = () => {
+  const [data, setData] = useState(null);
+  const read = React.useCallback(() => {
+    apiGet('/api/auth/reset-notice', { quiet: true })
+      .then((d) => { if (d && Array.isArray(d.resets)) setData(d); })
+      .catch(() => {});
+  }, []);
+  useEffect(() => {
+    read();
+    const t = setInterval(read, 10 * 60 * 1000);
+    let un;
+    try { un = Auth.subscribe(read); } catch { un = undefined; }
+    return () => { clearInterval(t); if (un) un(); };
+  }, [read]);
+  return [data, setData];
+};
+
+const AdminResetNotice = () => {
+  const [data, setData] = useAdminResets();
+  let seen = null;
+  try { seen = localStorage.getItem(ADMIN_RESET_SEEN_KEY); } catch { /* private window */ }
+  if (!data || !data.show || data.show === seen) return null;
+  const latest = data.resets[0] || {};
+  const dismiss = () => {
+    try { localStorage.setItem(ADMIN_RESET_SEEN_KEY, data.show); } catch { /* private window */ }
+    apiPost('/api/auth/reset-notice/dismiss', { reset: data.show }).catch(() => {});
+    setData({ ...data, show: null });
+  };
+  return (
+    <div className="guard-banner admin-reset-banner" role="status">
+      <span className="guard-banner-text">
+        The admin password was reset {resetHow(latest.source)} on {resetWhen(data.show)}.
+        If that wasn’t someone you trust, change the password and rotate the
+        household token under <a className="guard-banner-link" href="#settings/phones-and-browsers">Phones &amp; browsers</a>.
+      </span>
+      <span className="guard-banner-actions">
+        <button type="button" className="btn btn-ghost guard-banner-ack mono" onClick={dismiss}>
+          dismiss
+        </button>
+      </span>
+    </div>
+  );
+};
+
+const AdminResetHistory = () => {
+  const [data] = useAdminResets();
+  if (!data || data.resets.length === 0) return null;
+  return (
+    <Card title="Admin password resets" padded>
+      <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>
+        {data.resets.map((r) => (
+          <div key={r.at}>Reset {resetHow(r.source)} on {resetWhen(r.at)}.</div>
+        ))}
+        <div>
+          Not someone you trust? Change the password, rotate the household
+          token, and remove any device you don’t know under{' '}
+          <a href="#settings/phones-and-browsers">Phones &amp; browsers</a>.
+        </div>
+      </div>
+    </Card>
+  );
+};
+
 const LoginModal = ({ onClose }) => {
   const [status, setStatus] = useState(Auth.status);
   const [code, setCode] = useState(setupFragmentCode);
@@ -4084,6 +4272,7 @@ const LoginModal = ({ onClose }) => {
   // box, the password otherwise. Once the status read says which, the
   // caret is there.
   const firstField = useFirstFieldFocus(needsSetup ? 'setup' : 'login');
+  const [forgot, setForgot] = useState(false);
 
   const submit = async () => {
     if (busyRef.current) return;
@@ -4115,6 +4304,21 @@ const LoginModal = ({ onClose }) => {
     // prompt opened meanwhile, which is not this one to close.
     if (Auth.modalSeq === openingRef.current) onClose();
   };
+
+  if (forgot && !needsSetup) {
+    return (
+      <div className="cal-modal-bg" onClick={onClose}>
+        <div className="cal-modal" onClick={(e) => e.stopPropagation()}>
+          <div className="cal-modal-head">
+            <div className="ttl">forgot password</div>
+            <IconButton name="x" aria-label="close" title="close" onClick={onClose}/>
+          </div>
+          <ForgotPassword onBack={() => setForgot(false)}
+                          onDone={() => { if (Auth.modalSeq === openingRef.current) onClose(); }}/>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="cal-modal-bg" onClick={onClose}>
@@ -4157,6 +4361,10 @@ const LoginModal = ({ onClose }) => {
               <input className="cal-inp" type="password" value={password} ref={firstField}
                      onChange={(e) => setPassword(e.target.value)}
                      onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}/>
+              <button type="button" className="btn btn-ghost mono login-forgot"
+                      onClick={() => setForgot(true)}>
+                Forgot password?
+              </button>
             </div>
           )}
           {err && <div className="err">{err}</div>}
@@ -6129,7 +6337,7 @@ Object.assign(window, {
   PHONE_BAR_DEFAULT, PHONE_BAR_MAX, PHONE_BAR_MIN, PhoneBarStore, usePhoneBar, phoneBarRoutes, phoneBarEdit,
   SETTINGS_TAB_ROUTES, PAGE_ROUTE_MOVES, settingsTabRoute, resolveRoute, routeParts, routePage, currentRoute,
   readRouteTab, useRouteTab, usePersistedState, tabSlug, settingsTabHref, openSettingsTab, SETUP_ROUTE, ACOUSTID_KEY_ROUTE,
-  SetupCodeWhere, useHostKind,
+  SetupCodeWhere, useHostKind, AdminResetNotice, AdminResetHistory,
   relTime, fmtDur, webHref, LoginModal, PairModal, AuthModalHost,
   FirstRun, welcomeShows, FirstRunWelcome, FirstRunAllSet, copyToClipboard,
   ConnectAsk, connectShows, ConnectPrompt,

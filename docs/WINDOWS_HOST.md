@@ -702,6 +702,7 @@ asked for from another device waits, a single click finishes it.
 | **Start with Windows** | This account's sign-in start, on by default. |
 | **Update Domovoi...** | The whole update, both halves, behind one administrator's permission prompt ([Updates and the release channel](#updates-and-the-release-channel)). It reads **Finish updating Domovoi...** while the dashboard has asked for the Windows part; the icon then wears a blue **!** and a click on it does the same ([A request from another device](#a-request-from-another-device)). |
 | **Save logs for support...** | Domovoi's logs are administrators-only: Windows asks for permission, then Setup's helper copies them to a new folder in `Documents\Domovoi logs` (`install-<date>-<time>`), blanked as **Copy logs** does, the icon's own log goes in with them, and Explorer opens that new folder. Without Setup's helper on the PC (or when Windows' permission is refused or the copy fails) only the icon's log is copied, straight into `Documents\Domovoi logs`, and that folder opens. |
+| **Reset the admin password...** | Windows asks for an administrator, then a window shows a one-time code for the dashboard on this PC; see [Forgot the admin password](#forgot-the-admin-password). |
 | **Restart Domovoi...** | Asks first, then Windows asks for an administrator, then `Restart-Service DomovoiHost`: for when the dashboard itself can't be reached. |
 | **Hide this icon** | Hides it until the next sign-in; Domovoi keeps running, and so does **Keep this PC awake**. **Domovoi** in the Start menu brings it back. |
 
@@ -1212,6 +1213,9 @@ Linux side alone doesn't bring it
 
 ## The trust boundary on a shared PC
 
+**Give children a standard Windows account.** Any Windows administrator on
+this PC can [reset Domovoi's admin password](#forgot-the-admin-password).
+
 On a dedicated Linux box, "this computer" means the server alone. Here it
 means everyone who signs in to this PC. With WSL's mirrored networking,
 **every program of every Windows account on the PC** can reach the
@@ -1359,12 +1363,35 @@ you share them.
 
 ### Forgot the admin password
 
-There is no way to reset it on a Windows install yet. Setup run again keeps
-the password you had, and so does an uninstall with **Keep my data**. First
-look in your browser's or phone's saved passwords. The only other way is to
-uninstall choosing **Remove everything** and install again, which deletes the
-history, voice profiles and settings, and every room has to be set up again
-(unless you saved a house identity backup earlier and restore it in Setup).
+You can reset it from the PC that runs Domovoi:
+
+1. Right-click the Domovoi cat by the clock and choose **Reset the admin
+   password...**. Approve Windows' permission prompt, then answer **Yes**.
+2. A window shows a code of 12 letters and numbers.
+3. On the same PC, open `http://localhost:6369`, go to Settings, choose
+   **sign in**, then **Forgot password?**.
+4. Type the code and a new password (10 characters or more).
+
+The code works once, for 15 minutes, and five wrong tries end it. **Your old
+password keeps working until the new one is set.** Phones and rooms stay
+connected; other admin sign-ins end, and so does a phone's day of admin.
+Paired screens show a notice for a week (each person dismisses their own),
+and the dates stay listed under Settings → Household → Phones & browsers and
+Settings → System → About & updates. A PC with no screen: use Remote Desktop.
+
+**Who can do this: any Windows administrator on the PC.** Give children a
+**standard** Windows account, which Windows asks for an administrator's
+password. With Windows' permission prompts (UAC) turned off there is no
+prompt. A program already running as you with administrator rights is not
+stopped, and neither is something that can see your screen or keyboard while
+you reset: it could use the code first. The window draws the code instead of
+writing it as text, so other programs can't simply read it (and a screen
+reader can't either). Only a browser on this PC can finish: a phone, or this
+PC's network address, is refused. If the page looks odd, or Domovoi was
+restarting, start again.
+
+If someone else may know your password, also press **Rotate** on the
+household token and check the devices under Phones & browsers.
 
 ## Not in this build
 
