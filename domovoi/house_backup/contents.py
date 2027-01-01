@@ -61,6 +61,9 @@ HOME_SKIP: tuple[str, ...] = (
     "web-hop-secret",
     # A waiting password reset code, good for minutes (domovoi/admin_reset.py).
     "admin-reset.json", "admin-reset.lock",
+    # The record of password resets: this machine's, never written over by
+    # a restore.
+    "admin-reset-notice.json",
     # Off switches not saved to .env yet: this machine's (off_switches.py).
     "held-off.json",
 )

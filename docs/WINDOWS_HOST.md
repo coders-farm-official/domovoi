@@ -1375,9 +1375,10 @@ You can reset it from the PC that runs Domovoi:
 The code works once, for 15 minutes, and five wrong tries end it. **Your old
 password keeps working until the new one is set.** Phones and rooms stay
 connected; other admin sign-ins end, and so does a phone's day of admin.
-Paired screens show a notice for a week (each person dismisses their own),
-and the dates stay listed under Settings → Household → Phones & browsers and
-Settings → System → About & updates. A PC with no screen: use Remote Desktop.
+Signed-in admins see a notice for a week (one admin's **dismiss** takes it
+down for all), and every reset stays listed for admins under Settings →
+Household → Phones & browsers and Settings → System → About & updates. A PC
+with no screen: use Remote Desktop.
 
 **Who can do this: any Windows administrator on the PC.** Give children a
 **standard** Windows account, which Windows asks for an administrator's

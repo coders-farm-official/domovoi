@@ -18,9 +18,11 @@ The two gates are :func:`web.backend.api.auth.reset_caller_ok`; the web
 never arms a code. Wrong guesses are counted here, not in the sign-in
 backoff. Nothing here logs a code, a hash or a password.
 
-A finished reset leaves a household notice (``admin-reset-notice.json``):
-the last :data:`NOTICE_KEEP` dates, and who dismissed which for themselves.
-Dismissing never removes a date.
+A finished reset is recorded for good (``admin-reset-notice.json``: when,
+and who armed it) and put up as a notice to signed-in admins for
+:data:`NOTICE_DAYS` days, or until one of them dismisses it. Nothing removes
+a record. The file stays with this machine (not in backups), so restoring an
+older backup can't rewrite it.
 """
 
 from __future__ import annotations
@@ -61,9 +63,6 @@ TRIES = 5
 #: How far in the future a time stamp may be before it is a clock that jumped.
 CLOCK_SLACK_SEC = 60
 NOTICE_DAYS = 7
-NOTICE_KEEP = 5
-#: The most people and devices whose dismissals are remembered.
-DISMISS_KEYS_MAX = 300
 
 SOURCE_PC = "windows"
 SOURCE_SERVER = "linux"
@@ -245,53 +244,38 @@ async def replace_password(session: Any, password: str) -> bool:
     return row is not None
 
 
-# ─── the household notice ─────────────────────────────────────────────────
+# ─── the record and the admins' notice ────────────────────────────────────
 
 
-async def device_person(session: Any, device_id: str) -> int | None:
-    """The person a device says it is ("This is me"), if any."""
-    return (
-        await session.execute(
-            text("SELECT owner_person_id FROM devices WHERE device_id = :d"), {"d": device_id}
-        )
-    ).scalar_one_or_none()
-
-
-def _notice_locked() -> tuple[list[dict[str, str]], dict[str, list[str]]]:
+def _history_locked() -> list[dict[str, Any]]:
     rec = _read_json(NOTICE_NAME) or {}
-    resets = [
+    return [
         r for r in (rec.get("resets") or [])
         if isinstance(r, dict) and isinstance(r.get("at"), str) and r.get("source") in SOURCES
     ]
-    dismissed = rec.get("dismissed")
-    if not isinstance(dismissed, dict):
-        dismissed = {}
-    return resets[-NOTICE_KEEP:], {
-        str(k): [str(x) for x in v] for k, v in dismissed.items() if isinstance(v, list)
-    }
 
 
 def add_notice(source: str) -> str:
-    """Record a reset for the household and return its stamp. Written
-    BEFORE the password: raises OSError, and then there is no reset."""
+    """Record a reset, for good, and return its stamp. Written BEFORE the
+    password: raises OSError, and then there is no reset. A record that
+    can't be read is set aside, never written over."""
     at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     with _locked():
-        resets, dismissed = _notice_locked()
-        resets = (resets + [{"at": at, "source": source}])[-NOTICE_KEEP:]
-        _write_json(NOTICE_NAME, {"resets": resets, "dismissed": dismissed})
+        path = _path(NOTICE_NAME)
+        if path.exists() and not isinstance((_read_json(NOTICE_NAME) or {}).get("resets"), list):
+            os.replace(path, _path(f"{NOTICE_NAME}.damaged-{int(time.time())}"))
+        _write_json(NOTICE_NAME, {"resets": _history_locked() + [{"at": at, "source": source}]})
     return at
 
 
 def remove_notice(at: str) -> None:
-    """Take back the notice of a reset that did not happen."""
+    """Take back the record of a reset that did not happen (its transaction
+    rolled back). No route reaches this."""
     try:
         with _locked():
-            resets, dismissed = _notice_locked()
-            _write_json(NOTICE_NAME, {
-                "resets": [r for r in resets if r["at"] != at], "dismissed": dismissed,
-            })
+            _write_json(NOTICE_NAME, {"resets": [r for r in _history_locked() if r["at"] != at]})
     except OSError as e:
-        log.warning("could not take back the reset notice: %s", type(e).__name__)
+        log.warning("could not take back the reset record: %s", type(e).__name__)
 
 
 def _recent(at: str, now: datetime) -> bool:
@@ -304,32 +288,30 @@ def _recent(at: str, now: datetime) -> bool:
     return (now - when).total_seconds() < NOTICE_DAYS * 86400
 
 
-def notice(who: str | None, now: datetime | None = None) -> dict[str, Any]:
-    """What a paired screen shows: every kept reset (newest first), and the
-    stamp of the one to put up as a notice (``show``, None when the newest
-    is over :data:`NOTICE_DAYS` old or ``who`` dismissed it)."""
+def notice(now: datetime | None = None) -> dict[str, Any]:
+    """What a signed-in admin is shown: every recorded reset (newest first),
+    and the stamp of the one to put up as a notice (``show``; None when the
+    newest is over :data:`NOTICE_DAYS` old or an admin dismissed it)."""
     with _locked():
-        resets, dismissed = _notice_locked()
-    history = list(reversed(resets))
+        history = _history_locked()
+    resets = [{"at": r["at"], "source": r["source"]} for r in reversed(history)]
     show = None
-    if history and _recent(history[0]["at"], now or datetime.now(timezone.utc)):
-        if who is None or history[0]["at"] not in dismissed.get(who, []):
-            show = history[0]["at"]
-    return {"resets": history, "show": show}
+    if history and not history[-1].get("dismissed"):
+        if _recent(history[-1]["at"], now or datetime.now(timezone.utc)):
+            show = history[-1]["at"]
+    return {"resets": resets, "show": show}
 
 
-def dismiss(who: str, at: str) -> bool:
-    """``who`` has seen the notice of ``at``. Hides it from nobody else and
-    removes no history. False when there is no such reset."""
+def dismiss(at: str) -> bool:
+    """An admin has seen the notice of ``at``: it comes down for every admin.
+    The record stays. False when there is no such reset."""
     with _locked():
-        resets, dismissed = _notice_locked()
-        stamps = {r["at"] for r in resets}
-        if at not in stamps:
+        history = _history_locked()
+        if not any(r["at"] == at for r in history):
             return False
-        dismissed[who] = sorted((set(dismissed.get(who, [])) | {at}) & stamps)
-        while len(dismissed) > DISMISS_KEYS_MAX:
-            del dismissed[next(k for k in dismissed if k != who)]
-        _write_json(NOTICE_NAME, {"resets": resets, "dismissed": dismissed})
+        _write_json(NOTICE_NAME, {
+            "resets": [{**r, "dismissed": True} if r["at"] == at else r for r in history],
+        })
     return True
 
 

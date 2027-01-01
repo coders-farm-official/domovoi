@@ -24,7 +24,8 @@ docs/CONTRIBUTING.md, "Release notes and the manual". -->
   that PC. Any Windows administrator on the PC can do it, so give children
   standard accounts; a program already running as you with administrator
   rights is not stopped. Your old password works until the new one is set,
-  phones and rooms stay connected, and screens show a notice for a week.
+  phones and rooms stay connected, and admins see a notice for a week. Every
+  reset stays listed for admins under Phones & browsers.
   A Mac install can't reset it yet.
 
 * **On a Linux server, `--reset-admin` no longer opens the house up.** <!-- manual: guests -->

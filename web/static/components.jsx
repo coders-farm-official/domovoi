@@ -4151,60 +4151,67 @@ const ForgotPassword = ({ onBack, onDone }) => {
   );
 };
 
-/* ---- After a reset: the household is told ----------------------
- * GET /api/auth/reset-notice, paired devices and admins. Each reader
- * dismisses their own copy (the server keeps it for their person or device;
- * a browser it can't identify keeps it itself); the dates stay listed under
- * Phones & browsers and on About. Quiet on a house without the route. */
-const ADMIN_RESET_SEEN_KEY = 'domovoi-admin-reset-seen';
+/* ---- After a reset: the admins are told --------------------------
+ * GET /api/auth/reset-notice, signed-in admins only. One admin's dismiss
+ * takes the notice down for all of them; the record stays listed under
+ * Phones & browsers and on About, and nothing removes it. Quiet when not
+ * signed in as admin, and on a house without the route. */
 const resetWhen = (at) => {
   const d = new Date(at);
   return Number.isNaN(d.getTime()) ? at
-    : d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
+    : d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 };
-const resetHow = (source) => (source === 'windows' ? 'from the server PC' : 'with a code made on the server');
+const resetHow = (source) => (source === 'windows'
+  ? 'from the server PC’s tray icon' : 'with the server’s --reset-admin command');
 
 const useAdminResets = () => {
   const [data, setData] = useState(null);
+  const signedIn = useAdminSignedIn();
   const read = React.useCallback(() => {
+    if (!signedIn) { setData(null); return; }
     apiGet('/api/auth/reset-notice', { quiet: true })
-      .then((d) => { if (d && Array.isArray(d.resets)) setData(d); })
+      .then((d) => { setData(d && Array.isArray(d.resets) ? d : null); })
       .catch(() => {});
-  }, []);
+  }, [signedIn]);
   useEffect(() => {
     read();
-    const t = setInterval(read, 10 * 60 * 1000);
-    let un;
-    try { un = Auth.subscribe(read); } catch { un = undefined; }
-    return () => { clearInterval(t); if (un) un(); };
+    const t = setInterval(read, 60 * 1000);
+    return () => clearInterval(t);
   }, [read]);
-  return [data, setData];
+  return [signedIn ? data : null, read];
 };
 
 const AdminResetNotice = () => {
-  const [data, setData] = useAdminResets();
-  let seen = null;
-  try { seen = localStorage.getItem(ADMIN_RESET_SEEN_KEY); } catch { /* private window */ }
-  if (!data || !data.show || data.show === seen) return null;
+  const [data, reread] = useAdminResets();
+  const [fire, toast] = useToast();
+  const [gone, setGone] = useState(null);
+  if (!data || !data.show || data.show === gone) return toast || null;
   const latest = data.resets[0] || {};
-  const dismiss = () => {
-    try { localStorage.setItem(ADMIN_RESET_SEEN_KEY, data.show); } catch { /* private window */ }
-    apiPost('/api/auth/reset-notice/dismiss', { reset: data.show }).catch(() => {});
-    setData({ ...data, show: null });
+  const dismiss = async () => {
+    try {
+      await apiPost('/api/auth/reset-notice/dismiss', { reset: data.show });
+      setGone(data.show);
+      reread();
+    } catch (e) {
+      reportMutationFailure(fire, 'dismiss the notice', e);
+    }
   };
   return (
-    <div className="guard-banner admin-reset-banner" role="status">
-      <span className="guard-banner-text">
-        The admin password was reset {resetHow(latest.source)} on {resetWhen(data.show)}.
-        If that wasn’t someone you trust, change the password and rotate the
-        household token under <a className="guard-banner-link" href="#settings/phones-and-browsers">Phones &amp; browsers</a>.
-      </span>
-      <span className="guard-banner-actions">
-        <button type="button" className="btn btn-ghost guard-banner-ack mono" onClick={dismiss}>
-          dismiss
-        </button>
-      </span>
-    </div>
+    <>
+      <div className="guard-banner admin-reset-banner" role="status">
+        <span className="guard-banner-text">
+          The admin password was reset {resetHow(latest.source)} on {resetWhen(data.show)}.
+          If that wasn’t someone you trust, change the password and rotate the
+          household token under <a className="guard-banner-link" href="#settings/phones-and-browsers">Phones &amp; browsers</a>.
+        </span>
+        <span className="guard-banner-actions">
+          <button type="button" className="btn btn-ghost guard-banner-ack mono" onClick={dismiss}>
+            dismiss
+          </button>
+        </span>
+      </div>
+      {toast}
+    </>
   );
 };
 

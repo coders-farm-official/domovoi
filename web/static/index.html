@@ -605,8 +605,8 @@
               {/* "Signed out after 1 hour without admin activity": this
                   tab's admin sign-in ended on its own (components.jsx). */}
               <AdminSignedOutNotice/>
-              {/* The admin password was reset: every paired screen is
-                  told for a week, and each dismisses its own copy. */}
+              {/* The admin password was reset: signed-in admins are told
+                  for a week, until one of them dismisses it. */}
               <AdminResetNotice/>
               {/* A plugin action refused because AI is off: the core's
                   line, said once (components.jsx). */}

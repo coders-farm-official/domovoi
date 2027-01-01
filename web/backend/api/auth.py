@@ -472,7 +472,7 @@ async def auth_reset(body: ResetRequest, request: Request) -> JSONResponse:
         log.warning("admin password reset: wrong code (source %s)", caller)
         raise HTTPException(status_code=403, detail="That code isn't right.")
 
-    # The household's notice first: if it can't be kept, there is no reset.
+    # The record and notice first: if they can't be kept, there is no reset.
     try:
         stamp = admin_reset.add_notice(gate)
     except OSError as e:
@@ -518,42 +518,33 @@ async def auth_reset(body: ResetRequest, request: Request) -> JSONResponse:
     return response
 
 
-async def _notice_reader(s, request: Request) -> str | None:  # noqa: ANN001
-    """Who a dismissal is kept for: the person the caller's device key
-    proves, else that device, else nobody (the browser remembers it)."""
-    found = await chat_access.request_device(s, request)
-    if found is None:
-        return None
-    device_id, shared = found
-    viewer_person = None if shared else await admin_reset.device_person(s, device_id)
-    return f"person:{viewer_person}" if viewer_person is not None else f"device:{device_id}"
+async def require_signed_in_admin(request: Request) -> None:
+    """A signed-in admin (Bearer or cookie). Not :func:`require_admin_read`:
+    a house back before setup shows this to nobody."""
+    if await admin_auth.check_admin_request(request) not in ("ok", "cookie-only"):
+        raise HTTPException(status_code=401, detail="admin session required")
 
 
 class DismissRequest(BaseModel):
     reset: str = Field(..., min_length=1, max_length=64)
 
 
-@router.get("/reset-notice", dependencies=[Depends(admin_auth.require_device_read)])
-async def auth_reset_notice(request: Request) -> dict[str, Any]:
-    """When the admin password was reset (the last few, newest first), and
-    the one to show this reader as a notice. Paired devices and admins."""
-    async with session_scope() as s:
-        who = await _notice_reader(s, request)
-    return admin_reset.notice(who)
+@router.get("/reset-notice", dependencies=[Depends(require_signed_in_admin)])
+async def auth_reset_notice() -> dict[str, Any]:
+    """When the admin password was reset (every time, newest first), and the
+    one to put up as a notice. Signed-in admins only."""
+    return admin_reset.notice()
 
 
-@router.post("/reset-notice/dismiss", dependencies=[Depends(admin_auth.require_device)])
-async def auth_reset_notice_dismiss(body: DismissRequest, request: Request) -> dict[str, Any]:
-    """This person (or device) has seen the notice. It stays up for
-    everyone else, and the date stays in the list. ``stored`` false: the
-    house can't tell who this is, so the browser remembers it itself."""
-    async with session_scope() as s:
-        who = await _notice_reader(s, request)
-    if who is None:
-        return {"ok": True, "stored": False}
-    if not admin_reset.dismiss(who, body.reset):
+@router.post(
+    "/reset-notice/dismiss", dependencies=[Depends(admin_auth.require_admin_security)]
+)
+async def auth_reset_notice_dismiss(body: DismissRequest) -> dict[str, Any]:
+    """An admin has seen the notice: it comes down for every admin (owner
+    decision 2027-01-01). The record stays; no route removes one."""
+    if not admin_reset.dismiss(body.reset):
         raise HTTPException(status_code=404, detail="no such password reset")
-    return {"ok": True, "stored": True}
+    return {"ok": True}
 
 
 @router.post("/setup")

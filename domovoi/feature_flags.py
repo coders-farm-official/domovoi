@@ -133,7 +133,7 @@ FLAGS: tuple[Flag, ...] = (
          routes=("GET /api/satellites/{satellite_id}/problems",)),
     Flag("admin_reset",
          "A forgotten admin password is reset from the dashboard with a code made on the server; "
-         "paired devices read when it happened and dismiss the notice for themselves.",
+         "signed-in admins read when it happened and dismiss the notice.",
          routes=("POST /api/auth/reset", "GET /api/auth/reset-notice",
                  "POST /api/auth/reset-notice/dismiss")),
     Flag("house_id", "Which house this is, asked openly before anything is sent.",

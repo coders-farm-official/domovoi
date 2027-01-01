@@ -2327,8 +2327,11 @@ Finishing one sets the password, ends every other admin session and every
 phone grant, and signs that browser in, in one transaction. The household
 token, paired phones, rooms and the house's identity key are unchanged, as are
 things an intruder may have set up while admin (approved devices, friend
-houses, plugins). Paired screens show a notice for seven days, dismissed per
-person; the last five dates stay listed under Phones & browsers and About.
+houses, plugins). Signed-in admins (nobody else) see a notice for seven days,
+or until one of them dismisses it. Every reset stays on record, with its date
+and whether it came from the Windows tray or the server's command: no
+dismissal or route removes it, and it is listed for admins under Phones &
+browsers and About. The record stays with the machine (not in backups).
 
 **On Windows, any administrator of the PC can reset the password.** Give
 children standard accounts. With UAC off there is no prompt. A program already

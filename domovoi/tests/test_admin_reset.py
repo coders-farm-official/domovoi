@@ -26,7 +26,7 @@ from starlette.requests import Request
 
 import domovoi.host_kind
 import domovoi.main as core_main
-from domovoi import admin_auth, admin_reset, chat_access
+from domovoi import admin_auth, admin_reset
 from domovoi.db.session import engine
 from domovoi.house_backup import contents
 from domovoi.tests.auth_testkit import (
@@ -193,7 +193,8 @@ def test_concurrent_wrong_codes_are_judged_at_most_five_times() -> None:
 def test_the_code_file_stays_out_of_backups() -> None:
     assert {"admin-reset.json", "admin-reset.lock"} <= set(contents.HOME_SKIP)
     assert contents.home_skipped(".admin-reset.json.12.abcd")
-    assert not contents.home_skipped("admin-reset-notice.json")   # the history is kept
+    # A restore never writes over the record of resets.
+    assert contents.home_skipped("admin-reset-notice.json")
 
 
 # ─── the two gates ────────────────────────────────────────────────────────
@@ -451,7 +452,7 @@ async def test_password_sessions_and_grants_change_together_or_not_at_all(_db, m
     assert await _one(
         "SELECT count(*) FROM admin_sessions WHERE token_hash = :h", h=admin_auth.token_sha256(old)
     ) == 1
-    assert admin_reset.notice(None)["resets"] == []
+    assert admin_reset.notice()["resets"] == []
 
 
 @requires_db
@@ -471,81 +472,89 @@ async def test_no_notice_no_reset(_db, monkeypatch) -> None:
     assert await _one("SELECT password_hash FROM admin_auth") == password_before
 
 
-# ─── the household notice ─────────────────────────────────────────────────
+# ─── the record and the admins' notice ────────────────────────────────────
 
 
-def test_one_person_s_dismissal_hides_it_from_nobody_else() -> None:
+def test_a_dismissal_takes_the_notice_down_and_keeps_the_record() -> None:
     at = admin_reset.add_notice(PC_SRC)
-    assert admin_reset.notice("person:1")["show"] == at
-    assert admin_reset.dismiss("person:1", at)
-    mine, theirs = admin_reset.notice("person:1"), admin_reset.notice("person:2")
-    assert mine["show"] is None and theirs["show"] == at and admin_reset.notice(None)["show"] == at
-    # Dismissing removes no history.
-    assert [r["at"] for r in mine["resets"]] == [at]
-    assert not admin_reset.dismiss("person:2", "not-a-reset")
+    assert admin_reset.notice()["show"] == at
+    assert not admin_reset.dismiss("not-a-reset")
+    assert admin_reset.dismiss(at)
+    got = admin_reset.notice()
+    assert got["show"] is None and got["resets"] == [{"at": at, "source": PC_SRC}]
 
 
-def test_a_second_reset_is_shown_again_and_history_is_kept() -> None:
+def test_a_second_reset_is_shown_again_and_every_record_is_kept() -> None:
     first = admin_reset.add_notice(PC_SRC)
-    admin_reset.dismiss("person:1", first)
-    stamps = [first] + [admin_reset.add_notice(SERVER_SRC) for _ in range(6)]
-    got = admin_reset.notice("person:1")
+    admin_reset.dismiss(first)
+    stamps = [first] + [admin_reset.add_notice(SERVER_SRC) for _ in range(30)]
+    got = admin_reset.notice()
     assert got["show"] == stamps[-1]
-    assert [r["at"] for r in got["resets"]] == list(reversed(stamps))[:admin_reset.NOTICE_KEEP]
+    assert [r["at"] for r in got["resets"]] == list(reversed(stamps))
 
 
-def test_the_notice_is_up_for_seven_days() -> None:
+def test_the_notice_expires_after_seven_days_and_the_record_does_not() -> None:
     from datetime import datetime, timedelta, timezone
 
     at = admin_reset.add_notice(PC_SRC)
     now = datetime.now(timezone.utc)
-    assert admin_reset.notice(None, now + timedelta(days=6, hours=23))["show"] == at
-    later = admin_reset.notice(None, now + timedelta(days=7, minutes=1))
-    assert later["show"] is None and later["resets"]
+    assert admin_reset.notice(now + timedelta(days=6, hours=23))["show"] == at
+    later = admin_reset.notice(now + timedelta(days=400))
+    assert later["show"] is None and [r["at"] for r in later["resets"]] == [at]
 
 
-def test_there_is_no_way_to_clear_it_for_everyone() -> None:
-    paths = {r.path for r in auth_api.router.routes if "reset-notice" in r.path}
-    assert paths == {"/api/auth/reset-notice", "/api/auth/reset-notice/dismiss"}
-    assert not [r for r in auth_api.router.routes
-                if "reset-notice" in r.path and "DELETE" in r.methods]
+def test_a_damaged_record_is_set_aside_not_written_over() -> None:
+    (admin_auth.CONFIG_DIR / admin_reset.NOTICE_NAME).write_text("{broken", encoding="utf-8")
+    admin_reset.add_notice(PC_SRC)
+    aside = list(admin_auth.CONFIG_DIR.glob(admin_reset.NOTICE_NAME + ".damaged-*"))
+    assert len(aside) == 1 and aside[0].read_text(encoding="utf-8") == "{broken"
+    assert len(admin_reset.notice()["resets"]) == 1
+
+
+def test_no_route_deletes_the_record() -> None:
+    mine = [r for r in auth_api.router.routes if "reset-notice" in r.path]
+    assert {(r.path, tuple(sorted(r.methods))) for r in mine} == {
+        ("/api/auth/reset-notice", ("GET",)),
+        ("/api/auth/reset-notice/dismiss", ("POST",)),
+    }
 
 
 @requires_db
 @pytest.mark.asyncio
-async def test_the_notice_routes_keep_a_dismissal_per_person(_db, monkeypatch) -> None:
-    async def _device(s, request):
-        name = request.headers.get("x-test-device")
-        return (name, False) if name else None
-
-    async def _person(s, device_id):
-        return {"ann-phone": 1, "ann-laptop": 1, "bo-phone": 2}.get(device_id)
-
-    monkeypatch.setattr(chat_access, "request_device", _device)
-    monkeypatch.setattr(admin_reset, "device_person", _person)
-    at = admin_reset.add_notice(PC_SRC)
+async def test_only_admins_see_it_and_one_dismissal_clears_it_for_all(_db) -> None:
     async with _client() as c:
-        admin = bearer(await _claim_house(c))
+        first = bearer(await _claim_house(c))
+        second = bearer(
+            (await c.post("/api/auth/login", json={"password": STRONG_PW})).json()["token"]
+        )
+        token = await _household_token()
+    at = admin_reset.add_notice(PC_SRC)
 
-        async def shown(device: str | None) -> str | None:
-            extra = {"X-Test-Device": device} if device else {}
-            return (await c.get("/api/auth/reset-notice", headers={**admin, **extra})).json()["show"]
+    # A household member (paired, not signed in) and a stranger: nothing.
+    async with _client() as c:
+        for extra in ({admin_auth.DEVICE_TOKEN_HEADER: token}, {}):
+            r = await c.get("/api/auth/reset-notice", headers=extra)
+            assert r.status_code == 401 and at not in r.text
+            r = await c.post("/api/auth/reset-notice/dismiss", json={"reset": at}, headers=extra)
+            assert r.status_code == 401
+    assert admin_reset.notice()["show"] == at
 
-        async def dismiss(device: str | None, stamp: str):
-            extra = {"X-Test-Device": device} if device else {}
-            return await c.post("/api/auth/reset-notice/dismiss", json={"reset": stamp},
-                                headers={**admin, **extra})
+    async with _client() as c:
+        assert (await c.get("/api/auth/reset-notice", headers=second)).json()["show"] == at
+        r = await c.post("/api/auth/reset-notice/dismiss", json={"reset": at}, headers=first)
+        assert r.status_code == 200
+        got = (await c.get("/api/auth/reset-notice", headers=second)).json()
+        assert got["show"] is None and [x["at"] for x in got["resets"]] == [at]
+        r = await c.post("/api/auth/reset-notice/dismiss", json={"reset": "nope"}, headers=first)
+        assert r.status_code == 404
 
-        assert (await dismiss("ann-phone", at)).json() == {"ok": True, "stored": True}
-        assert await shown("ann-phone") is None and await shown("ann-laptop") is None
-        assert await shown("bo-phone") == at and await shown("guest-screen") == at
-        assert (await dismiss(None, at)).json() == {"ok": True, "stored": False}
-        assert await shown(None) == at
-        assert (await dismiss("bo-phone", "nope")).status_code == 404
-    # Not without a credential.
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_house_back_before_setup_shows_the_record_to_nobody(_db) -> None:
+    admin_reset.add_notice(PC_SRC)
     async with _client() as c:
         assert (await c.get("/api/auth/reset-notice")).status_code == 401
-        assert (await c.post("/api/auth/reset-notice/dismiss", json={"reset": at})).status_code == 401
 
 
 # ─── `arm` (DomovoiHost) ──────────────────────────────────────────────────

@@ -3069,8 +3069,9 @@ that same PC open the dashboard, choose sign in, **Forgot password?**, and
 type the code. On a Linux server: run
 `python -m domovoi.main --reset-admin` there and type the code it shows. Any
 Windows administrator on the PC can do this, so give children standard
-accounts. Screens then show a notice for a week; **dismiss** hides it for you
-only. A Mac install can't reset it yet.
+accounts. Admins then see a notice for a week; one admin's **dismiss** takes
+it down, and the reset stays listed under Phones & browsers. A Mac install
+can't reset it yet.
 [How the Windows reset works](docs/WINDOWS_HOST.md#forgot-the-admin-password).
 
 [More detail](docs/TROUBLESHOOTING.md#admin-locked-out)
