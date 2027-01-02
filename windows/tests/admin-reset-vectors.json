@@ -1,0 +1,30 @@
+{
+  "_": "Admin password reset codes: what is typed, as stored, as shown, and the hash the house keeps. Read by windows/tests/AdminResetTests.cs and domovoi/tests/test_admin_reset.py.",
+  "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+  "vectors": [
+    {
+      "typed": "K7M4-QX2P-9TRA",
+      "code": "K7M4QX2P9TRA",
+      "display": "K7M4-QX2P-9TRA",
+      "sha256": "c7ab45ce9c5f42032a680cebb7b10a96f1db1ceac2a889e4365523a7fd4f7370"
+    },
+    {
+      "typed": "k7m4 qx2p 9tra",
+      "code": "K7M4QX2P9TRA",
+      "display": "K7M4-QX2P-9TRA",
+      "sha256": "c7ab45ce9c5f42032a680cebb7b10a96f1db1ceac2a889e4365523a7fd4f7370"
+    },
+    {
+      "typed": "o1il-23ab-cdeF",
+      "code": "011123ABCDEF",
+      "display": "0111-23AB-CDEF",
+      "sha256": "be267d7a44747aad3726f3088f0175e696e3957e3f24a83b95b55123999936c7"
+    },
+    {
+      "typed": "ZZZZ-ZZZZ-ZZZZ",
+      "code": "ZZZZZZZZZZZZ",
+      "display": "ZZZZ-ZZZZ-ZZZZ",
+      "sha256": "bb134d483f1c01bd2a5db5cc1045c826c01e88e3f4e0fa2423ab4bf9196730e6"
+    }
+  ]
+}

@@ -45,6 +45,114 @@
         }
       }
     },
+    "/api/auth/reset": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Auth Reset",
+        "description": "Finish a password reset with the code armed on the server. It can't\nstart one. The new password, this browser's new session and the end of\nevery other admin session and phone day-grant are one transaction; the\nhousehold token and device keys are not touched. Not behind the sign-in\nbackoff: the code has its own five tries.",
+        "operationId": "auth_reset_api_auth_reset_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/reset-notice": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Auth Reset Notice",
+        "description": "When the admin password was reset (every time, newest first), and the\none to put up as a notice. Signed-in admins only.",
+        "operationId": "auth_reset_notice_api_auth_reset_notice_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Auth Reset Notice Api Auth Reset Notice Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/reset-notice/dismiss": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Auth Reset Notice Dismiss",
+        "description": "An admin has seen the notice: it comes down for every admin (owner\ndecision 2027-01-01). The record stays; no route removes one.",
+        "operationId": "auth_reset_notice_dismiss_api_auth_reset_notice_dismiss_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Auth Reset Notice Dismiss Api Auth Reset Notice Dismiss Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/setup": {
       "post": {
         "tags": [
@@ -37838,6 +37946,21 @@
         "type": "object",
         "title": "DiscoverBody"
       },
+      "DismissRequest": {
+        "properties": {
+          "reset": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Reset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reset"
+        ],
+        "title": "DismissRequest"
+      },
       "DisplayRequest": {
         "properties": {
           "action": {
@@ -44883,6 +45006,38 @@
         },
         "type": "object",
         "title": "ReportBody"
+      },
+      "ResetRequest": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 10,
+            "title": "Password"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "password"
+        ],
+        "title": "ResetRequest"
       },
       "ResolveBody": {
         "properties": {

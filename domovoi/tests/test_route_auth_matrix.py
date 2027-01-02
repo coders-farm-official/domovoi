@@ -132,6 +132,11 @@ ALLOWLIST: dict[tuple[str, str, str], str] = {
         "inside the reload window after a password sign-in (test_admin_reload_resume.py)"
     ),
     ("web", "POST", "/api/auth/logout"): "checks the Bearer inside the handler (401 without)",
+    ("web", "POST", "/api/auth/reset"): (
+        "IS the auth surface: a one-time code armed on the server (five tries), behind a gate by "
+        "who armed it (this PC only, or the home network) and same origin; it can't arm one "
+        "(test_admin_reset.py)"
+    ),
     ("web", "POST", "/api/satellites/media/claim"): (
         "the card helper's one-time pass IS the credential — 256 bits, once, a day, "
         "loopback peer only with no forwarding headers (test_satellite_media_claim.py)"

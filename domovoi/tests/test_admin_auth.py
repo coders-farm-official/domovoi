@@ -311,6 +311,11 @@ def test_reset_admin_cli_prints_the_code_only_on_a_terminal(monkeypatch, caplog,
 
     monkeypatch.setattr(admin_auth, "reset_admin", _fake_reset)
 
+    async def _unclaimed() -> bool:
+        return False
+
+    monkeypatch.setattr(core_main, "_admin_is_claimed", _unclaimed)
+
     on_tty = _Stdout(tty=True)
     monkeypatch.setattr(sys, "stdout", on_tty)
     core_main._reset_admin_cli()

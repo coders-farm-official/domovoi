@@ -46,6 +46,8 @@ POLICY: dict[tuple[str, str], str] = {
     ("POST", "/api/auth/phone-grant"): "refused",
     ("POST", "/api/auth/phone-grant/exchange"): "open",
     ("POST", "/api/auth/phone-grant/revoke"): "open",
+    ("POST", "/api/auth/reset"): "refused",
+    ("GET", "/api/auth/reset-notice"): "refused",
     ("GET", "/api/auth/phone-grants"): "refused",
     ("DELETE", "/api/auth/phone-grants/{grant_id}"): "refused",
     ("POST", "/api/auth/resume"): "open",

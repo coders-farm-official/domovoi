@@ -254,6 +254,8 @@ a.nav-item, a.nav-item:hover { text-decoration: none; }
 .support-banner { background: linear-gradient(color-mix(in oklab, #FF00C8 14%, transparent), color-mix(in oklab, #FF00C8 14%, transparent)), var(--surface); border-bottom-color: #FF00C8; }
 .guard-banner-link { color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
 .guard-banner-ack { padding: 2px 8px; font-size: 12px; }
+.login-forgot { align-self: flex-start; margin-top: 6px; padding: 2px 0; font-size: 12px; }
+.reset-steps { margin-bottom: 12px; }
 /* What a page scrolls into view lands below the sticky banner, not under
    it (ContainerGuardBanner keeps --guard-banner-h at its height; unset
    while no banner shows). */
