@@ -4116,7 +4116,7 @@ const ForgotPassword = ({ onBack, onDone }) => {
           <>
             <div className="field">
               <label>reset code</label>
-              <input className="cal-inp" value={code} autoComplete="off" autoCapitalize="characters"
+              <input className="cal-inp" value={code} autoComplete="off" autoCapitalize="none"
                      autoCorrect="off" spellCheck={false} placeholder="XXXX-XXXX-XXXX"
                      onChange={(e) => setCode(e.target.value)}/>
             </div>

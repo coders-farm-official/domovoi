@@ -129,8 +129,8 @@ TASKS: tuple[AdminTask, ...] = (
         re.compile(r"\b(?:change|reset|set|choose|pick) (?:the |my |your |a new |our )?admin password\b"),
         "An admin can, on the server itself: the admin password is reset there, not in the app. "
         "Ask whoever set up Domovoi.",
-        "There's no button to change it, but a forgotten one can be reset with a one-time code. On "
-        "a Windows PC, right-click the cat icon by the clock and choose Reset the admin password. "
+        "There's no button to change it, but a forgotten one can be reset on the server itself, "
+        "with a one-time code. On a Windows PC, right-click the cat icon by the clock and choose Reset the admin password. "
         "On a Linux server or a by-hand install, run python -m domovoi.main --reset-admin there. "
         "Then open the dashboard, choose sign in and Forgot password, and type the code with the "
         "new password. The old one works until then.",
