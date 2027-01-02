@@ -4161,8 +4161,8 @@ const resetWhen = (at) => {
   return Number.isNaN(d.getTime()) ? at
     : d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 };
-const resetHow = (source) => (source === 'windows'
-  ? 'from the server PC’s tray icon' : 'with the server’s --reset-admin command');
+const resetHow = (reset) => (reset.by === 'tray'
+  ? 'from the server PC’s tray icon' : 'with the --reset-admin command on the server');
 
 const useAdminResets = () => {
   const [data, setData] = useState(null);
@@ -4200,7 +4200,7 @@ const AdminResetNotice = () => {
     <>
       <div className="guard-banner admin-reset-banner" role="status">
         <span className="guard-banner-text">
-          The admin password was reset {resetHow(latest.source)} on {resetWhen(data.show)}.
+          The admin password was reset {resetHow(latest)} on {resetWhen(data.show)}.
           If that wasn’t someone you trust, change the password and rotate the
           household token under <a className="guard-banner-link" href="#settings/phones-and-browsers">Phones &amp; browsers</a>.
         </span>
@@ -4222,7 +4222,7 @@ const AdminResetHistory = () => {
     <Card title="Admin password resets" padded>
       <div style={{ fontSize: 13, color: 'var(--fg-muted)' }}>
         {data.resets.map((r) => (
-          <div key={r.at}>Reset {resetHow(r.source)} on {resetWhen(r.at)}.</div>
+          <div key={r.at}>Reset {resetHow(r)} on {resetWhen(r.at)}.</div>
         ))}
         <div>
           Not someone you trust? Change the password, rotate the household

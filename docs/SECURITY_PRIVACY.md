@@ -2320,7 +2320,7 @@ Both also need `X-Requested-With` and the dashboard's own origin, and refuse a
 request that carries a proxy's or tunnel's forwarding headers. A refusal uses
 none of the five tries. Away chat, friend houses and the Tor addresses have no
 way to it. For a server's code the home network is judged by the caller's
-address: a forwarder on the server that adds no headers looks like a home
+address (a Tailscale tailnet counts as home): a forwarder on the server that adds no headers looks like a home
 caller, and then the code alone protects the house.
 
 Finishing one sets the password, ends every other admin session and every
@@ -2329,9 +2329,12 @@ token, paired phones, rooms and the house's identity key are unchanged, as are
 things an intruder may have set up while admin (approved devices, friend
 houses, plugins). Signed-in admins (nobody else) see a notice for seven days,
 or until one of them dismisses it. Every reset stays on record, with its date
-and whether it came from the Windows tray or the server's command: no
+and whether it was started from the Windows tray (behind Windows'
+administrator prompt) or by a `--reset-admin` command (which has none, also
+inside the Windows install's Linux system, where it is still PC-only): no
 dismissal or route removes it, and it is listed for admins under Phones &
-browsers and About. The record stays with the machine (not in backups).
+browsers and About. The record stays with the machine: it is not in backups, so moving the house
+to another computer does not carry it.
 
 **On Windows, any administrator of the PC can reset the password.** Give
 children standard accounts. With UAC off there is no prompt. A program already

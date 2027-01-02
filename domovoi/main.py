@@ -13370,6 +13370,11 @@ def _arm_admin_reset_cli() -> None:
     house stores its hash), so it takes a terminal."""
     from domovoi import admin_reset, host_kind
 
+    if not admin_reset.house_folder_is_ours():
+        print("nothing was changed: run this as the user Domovoi runs as. "
+              "on a server set up by provision.sh:")
+        print("cd /opt/domovoi && sudo -u domovoi -H .venv/bin/python -m domovoi.main --reset-admin")
+        raise SystemExit(1)
     if not admin_auth_mod.stdout_is_terminal():
         print("nothing was changed: run this in a terminal, so the reset code can be shown.")
         raise SystemExit(1)
@@ -13378,6 +13383,7 @@ def _arm_admin_reset_cli() -> None:
     armed = asyncio.run(admin_reset.arm(
         admin_reset.code_sha256(code),
         admin_reset.SOURCE_PC if on_windows else admin_reset.SOURCE_SERVER,
+        admin_reset.BY_COMMAND,
     ))
     if armed != "armed":
         print("nothing was changed: there is no admin password to reset.")

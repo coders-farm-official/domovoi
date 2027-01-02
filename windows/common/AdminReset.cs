@@ -18,6 +18,14 @@ using System.Text;
 
 namespace Domovoi.Windows
 {
+    // What running `arm` came to.
+    public sealed class ArmReply
+    {
+        public bool TimedOut;
+        public int ExitCode;
+        public string Stdout, Stderr;
+    }
+
     public static class AdminReset
     {
         public const string Verb = "reset-admin";
@@ -91,6 +99,54 @@ namespace Domovoi.Windows
         {
             return new[] { "-d", distro, "-u", "domovoi", "--cd", "/opt/domovoi", "--exec",
                            "/opt/domovoi/.venv/bin/python", "-m", "domovoi.admin_reset", "arm" };
+        }
+
+        // DomovoiHost's whole answer to a request. The checks come first, in
+        // order; only then is `arm` run. Any failure at all is answered,
+        // with the plain sentence, and only its type is logged.
+        public static Dictionary<string, object> Answer(Dictionary<string, object> request, DateTime utc, bool running,
+            Func<string> networkMode, Func<string> updateState, Func<byte[], ArmReply> arm, Action<string> log)
+        {
+            var resp = new Dictionary<string, object> { { "ok", false } };
+            try
+            {
+                string why;
+                string hash = CheckRequest(request, utc, out why);
+                // A wsl.exe -d would start a stopped distro: only while it runs.
+                if (hash != null) why = !running ? NotRunning : Refusal(false, networkMode());
+                if (why == null && !HardwareLimits.UpdateIdle(updateState())) why = Updating;
+                if (why == null)
+                {
+                    ArmReply r = arm(Encoding.ASCII.GetBytes(hash + "\n"));
+                    string result = Outcome(r.TimedOut, r.ExitCode, r.Stdout, r.Stderr, out why);
+                    if (result != null)
+                    {
+                        resp["ok"] = true;
+                        resp["result"] = result;
+                        log("reset-admin request: " + result);
+                        return resp;
+                    }
+                }
+                resp["error"] = why;
+                log("reset-admin request refused: " + why);
+            }
+            catch (Exception e)
+            {
+                resp["error"] = Failed;
+                log("reset-admin request failed: " + e.GetType().Name);
+            }
+            return resp;
+        }
+
+        // The sentences either end says. The helper shows nothing else: the
+        // answer comes from a folder the service account can write.
+        public static bool IsKnownMessage(string message)
+        {
+            return Array.IndexOf(new[]
+            {
+                NotRunning, NoPassword, UpdateFirst, Updating, PortTaken, Failed,
+                NetworkMode.Problem + ". " + NetworkMode.WhatToDo,
+            }, message) >= 0;
         }
 
         // What `arm` answered: Armed or NotSetUp, else null and why. Only a

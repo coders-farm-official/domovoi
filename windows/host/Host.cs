@@ -2008,43 +2008,20 @@ namespace Domovoi.Windows.Host
 
         // -- "Reset the admin password..." (AdminReset.cs) ------------------
 
-        // Arms the helper's code in the house. Only the code's hash comes
-        // here, and it goes on to `arm` on stdin; neither is logged. Every
-        // failure is answered, as a plain sentence.
+        // Arms the helper's code in the house (AdminReset.Answer). Only the
+        // code's hash comes here, and it goes on to `arm` on stdin; neither
+        // is logged.
         void AnswerAdminReset(Dictionary<string, object> d, bool ready, Dictionary<string, object> resp)
         {
-            resp["ok"] = false;
-            try
-            {
-                string why;
-                string hash = AdminReset.CheckRequest(d, DateTime.UtcNow, out why);
-                if (hash != null) why = AdminResetNow(hash, ready, resp);
-                if (why == null) { resp["ok"] = true; log.Write("reset-admin request: " + (string)resp["result"]); return; }
-                resp["error"] = why;
-                log.Write("reset-admin request refused: " + why);
-            }
-            catch (Exception e)
-            {
-                resp["ok"] = false;
-                resp["error"] = AdminReset.Failed;
-                log.Write("reset-admin request failed: " + e.GetType().Name);
-            }
-        }
-
-        string AdminResetNow(string hash, bool ready, Dictionary<string, object> resp)
-        {
-            // A wsl.exe -d would start a stopped distro: only while it runs.
-            if (!ready || holder == null || SafeExited(holder)) return AdminReset.NotRunning;
-            string refusal = AdminReset.Refusal(false, ReportNetworkMode());
-            if (refusal != null) return refusal;
-            if (!HardwareLimits.UpdateIdle(UpdateUnitState())) return AdminReset.Updating;
-            WslResult r = Wsl.Run(AdminReset.ArmArgs(Paths.DistroName), 60000, Encoding.ASCII.GetBytes(hash + "\n"), 4096,
-                delegate { WriteStatus(false); });
-            string said;
-            string result = AdminReset.Outcome(r.TimedOut, r.ExitCode, r.Stdout, r.Stderr, out said);
-            if (result == null) return said;
-            resp["result"] = result;
-            return null;
+            var answer = AdminReset.Answer(d, DateTime.UtcNow, ready && holder != null && !SafeExited(holder),
+                ReportNetworkMode, UpdateUnitState,
+                delegate (byte[] stdin)
+                {
+                    WslResult r = Wsl.Run(AdminReset.ArmArgs(Paths.DistroName), 60000, stdin, 4096, delegate { WriteStatus(false); });
+                    return new ArmReply { TimedOut = r.TimedOut, ExitCode = r.ExitCode, Stdout = r.Stdout, Stderr = r.Stderr };
+                },
+                log.Write);
+            foreach (KeyValuePair<string, object> kv in answer) resp[kv.Key] = kv.Value;
         }
 
         // -- the memory limit from Windows (MemoryShare.cs) -----------------

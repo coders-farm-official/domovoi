@@ -113,6 +113,48 @@ static partial class Tests
             True(AdminReset.Refusal(false, "mirrored") == null, "mirrored");
         });
 
+        Run("reset: DomovoiHost refuses during an update, and arm is not run", delegate
+        {
+            var at = new DateTime(2027, 1, 5, 10, 0, 0, DateTimeKind.Utc);
+            var req = AdminReset.Request(AdminReset.Hash("K7M4QX2P9TRA"), at);
+            int ran = 0;
+            var lines = new List<string>();
+            Func<byte[], ArmReply> arm = delegate { ran++; return new ArmReply { Stdout = "armed\n" }; };
+            foreach (string state in new[] { "active", "activating", null })
+            {
+                var resp = AdminReset.Answer(req, at, true, () => "mirrored", () => state, arm, lines.Add);
+                Eq(false, Json.Bool(resp, "ok") == true, "refused while " + state);
+                Eq(AdminReset.Updating, Json.Str(resp, "error"), "says so");
+            }
+            Eq(0, ran, "arm never ran");
+            var ok = AdminReset.Answer(req, at, true, () => "mirrored", () => "inactive", arm, lines.Add);
+            Eq(AdminReset.Armed, Json.Str(ok, "result"), "idle: armed");
+            Eq(1, ran, "ran once");
+            Eq(AdminReset.NotRunning, Json.Str(AdminReset.Answer(req, at, false, () => "mirrored", () => "inactive", arm, lines.Add), "error"), "not running");
+            True(Json.Str(AdminReset.Answer(req, at, true, () => "nat", () => "inactive", arm, lines.Add), "error") != null, "nat");
+            Eq(1, ran, "neither ran arm");
+        });
+
+        Run("reset: any failure while arming is answered with the plain sentence", delegate
+        {
+            var at = new DateTime(2027, 1, 5, 10, 0, 0, DateTimeKind.Utc);
+            string hash = AdminReset.Hash("K7M4QX2P9TRA");
+            var lines = new List<string>();
+            var resp = AdminReset.Answer(AdminReset.Request(hash, at), at, true, () => "mirrored", () => "inactive",
+                delegate { throw new InvalidOperationException("secret detail " + hash); }, lines.Add);
+            Eq(false, Json.Bool(resp, "ok") == true, "not ok");
+            Eq(AdminReset.Failed, Json.Str(resp, "error"), "plain");
+            True(lines.Count == 1 && lines[0].Contains("InvalidOperationException") && !lines[0].Contains(hash), "only the type is logged");
+        });
+
+        Run("reset: the helper shows only sentences it knows", delegate
+        {
+            var resp = new Dictionary<string, object> { { "ok", false }, { "error", "Call this number to finish." } };
+            Eq(AdminReset.Failed, AdminResetStep.Said(resp), "unknown text");
+            resp["error"] = AdminReset.Updating;
+            Eq(AdminReset.Updating, AdminResetStep.Said(resp), "known");
+        });
+
         Run("reset: the code window draws the code, and no control holds it as text", delegate
         {
             using (var w = new AdminResetWindow("K7M4QX2P9TRA", new DateTime(2027, 1, 5, 10, 15, 0)))

@@ -439,6 +439,20 @@ def reset_caller_ok(request: Request, source: str) -> bool:
     return False
 
 
+def _password_use_drops_reset_code(request: Request) -> bool:
+    """Whether a sign-in or a password change with the old password drops a
+    waiting reset code. OPEN OWNER QUESTION (security read of #478, M1):
+    yes today, so whoever knows the password can keep cancelling. The
+    proposed alternative, as this one line: only from a caller that could
+    use a code made on the PC itself: ``return _pc_gate(request)``."""
+    return True
+
+
+def _drop_reset_code_after_password_use(request: Request, why: str) -> None:
+    if _password_use_drops_reset_code(request):
+        admin_reset.cancel(why)
+
+
 class ResetRequest(BaseModel):
     # A plain str, judged in the handler: a constraint would echo it back.
     code: str
@@ -471,7 +485,7 @@ async def auth_reset(body: ResetRequest, request: Request) -> JSONResponse:
         admin_reset.cancel("there is no admin password")
         raise HTTPException(status_code=409, detail="No admin password has been set yet.")
     # Used up here, by exactly one caller, before any await or hashing.
-    verdict = admin_reset.claim(body.code, gate)
+    verdict, armed_by = admin_reset.claim(body.code, gate)
     if verdict == "malformed":
         raise HTTPException(status_code=400, detail="A reset code has 12 letters and numbers.")
     if verdict == "none":
@@ -482,7 +496,7 @@ async def auth_reset(body: ResetRequest, request: Request) -> JSONResponse:
 
     # The record and notice first: if they can't be kept, there is no reset.
     try:
-        stamp = admin_reset.add_notice(gate)
+        stamp = admin_reset.add_notice(gate, armed_by)
     except OSError as e:
         log.warning("admin password reset stopped: the notice can't be written (%s)",
                     type(e).__name__)
@@ -625,7 +639,7 @@ async def auth_login(body: LoginRequest, request: Request) -> JSONResponse:
         resume = await admin_auth.resume_deadline(s, cookie, window)
         idle = await admin_auth.session_idle_clock(s, token=token)
     admin_auth.LOGIN_BACKOFF.record_success(source)
-    admin_reset.cancel("signed in with the password")
+    _drop_reset_code_after_password_use(request, "signed in with the password")
     response = JSONResponse({
         "ok": True, "token": token, "resume_key": resume_key,
         **_resume_fields(window, resume, idle),
@@ -805,7 +819,7 @@ async def auth_change_password(
         revoked = await admin_auth.revoke_other_sessions(s, keep)
         await admin_auth.mark_signed_in(s, keep)
     admin_auth.LOGIN_BACKOFF.record_success(source)
-    admin_reset.cancel("the password was changed")
+    _drop_reset_code_after_password_use(request, "the password was changed")
     return {"ok": True, "revoked_sessions": revoked}
 
 

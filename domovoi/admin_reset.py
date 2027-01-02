@@ -19,7 +19,7 @@ never arms a code. Wrong guesses are counted here, not in the sign-in
 backoff. Nothing here logs a code, a hash or a password.
 
 A finished reset is recorded for good (``admin-reset-notice.json``: when,
-and who armed it) and put up as a notice to signed-in admins for
+which gate, and whether the tray or a command armed it) and put up as a notice to signed-in admins for
 :data:`NOTICE_DAYS` days, or until one of them dismisses it. Nothing removes
 a record. The file stays with this machine (not in backups), so restoring an
 older backup can't rewrite it.
@@ -67,6 +67,12 @@ NOTICE_DAYS = 7
 SOURCE_PC = "windows"
 SOURCE_SERVER = "linux"
 SOURCES = (SOURCE_PC, SOURCE_SERVER)
+#: How the code was really armed, for the record (the gate is ``source``):
+#: by the Windows tray, behind Windows' administrator prompt, or by a
+#: ``--reset-admin`` command, which has no such prompt.
+BY_TRAY = "tray"
+BY_COMMAND = "command"
+ARMED_BY = (BY_TRAY, BY_COMMAND)
 
 _thread_lock = threading.Lock()
 
@@ -136,7 +142,7 @@ def _pending_locked(now: float) -> dict[str, Any] | None:
     created, expires, tries = rec.get("created_at"), rec.get("expires_at"), rec.get("tries")
     good = (
         isinstance(rec.get("code_sha256"), str) and is_code_hash(rec["code_sha256"])
-        and rec.get("source") in SOURCES
+        and rec.get("source") in SOURCES and rec.get("by") in ARMED_BY
         and isinstance(created, (int, float)) and isinstance(expires, (int, float))
         and isinstance(tries, int) and 0 < tries <= TRIES
         and created <= now + CLOCK_SLACK_SEC
@@ -162,19 +168,34 @@ def pending_source() -> str | None:
     return rec["source"] if rec else None
 
 
-def write_code(code_hash: str, source: str) -> None:
+def write_code(code_hash: str, source: str, by: str) -> None:
     """Keep a new code (replacing any older one). Raises OSError."""
-    if source not in SOURCES or not is_code_hash(code_hash):
+    if source not in SOURCES or by not in ARMED_BY or not is_code_hash(code_hash):
         raise ValueError("not a reset code record")
     now = time.time()
     with _locked():
         _write_json(FILE_NAME, {
-            "code_sha256": code_hash, "source": source,
+            "code_sha256": code_hash, "source": source, "by": by,
             "created_at": now, "expires_at": now + TTL_SEC, "tries": TRIES,
         })
 
 
-async def arm(code_hash: str, source: str) -> str:
+def house_folder_is_ours() -> bool:
+    """Is the data folder here the running house's, and this user's? A
+    command run as another user would leave a code where the dashboard never
+    looks, or a lock file it can't open. Both boot hooks write the household
+    token's file there, so a claimed house has it."""
+    folder = admin_auth.CONFIG_DIR
+    try:
+        owner = folder.stat().st_uid
+        if hasattr(os, "geteuid") and owner != os.geteuid():
+            return False
+        return admin_auth.device_token_path().is_file()
+    except OSError:
+        return False
+
+
+async def arm(code_hash: str, source: str, by: str) -> str:
     """``armed``, or ``not_set_up`` when there is no admin password to
     reset (nothing is written). A database that does not answer raises:
     it is never ``not_set_up``."""
@@ -183,13 +204,14 @@ async def arm(code_hash: str, source: str) -> str:
     if not claimed:
         cancel("there is no admin password")
         return "not_set_up"
-    write_code(code_hash, source)
+    write_code(code_hash, source, by)
     log.info("admin password reset: a code is waiting")
     return "armed"
 
 
-def claim(typed: str, source: str) -> str:
-    """Judge a typed code against the waiting one armed by ``source``:
+def claim(typed: str, source: str) -> tuple[str, str]:
+    """Judge a typed code against the waiting one armed by ``source``, and
+    say who armed it (``""`` when nothing was judged):
 
     ``ok`` (the code is used up: exactly one caller gets this), ``wrong``
     (one of the tries is gone), ``malformed`` (no try used) or ``none``
@@ -198,21 +220,21 @@ def claim(typed: str, source: str) -> str:
     Raises OSError when the file can't be changed."""
     code = normalize_code(typed)
     if code is None:
-        return "malformed"
+        return "malformed", ""
     presented = code_sha256(code)
     with _locked():
         rec = _pending_locked(time.time())
         if rec is None or rec["source"] != source:
-            return "none"
+            return "none", ""
         left = rec["tries"] - 1
         if left > 0:
             _write_json(FILE_NAME, {**rec, "tries": left})
         else:
             _path(FILE_NAME).unlink()
         if not hmac.compare_digest(presented, rec["code_sha256"]):
-            return "wrong"
+            return "wrong", rec["by"]
         _path(FILE_NAME).unlink(missing_ok=True)
-    return "ok"
+    return "ok", rec["by"]
 
 
 def cancel(why: str) -> None:
@@ -259,6 +281,7 @@ def _history_locked() -> list[dict[str, Any]]:
     return [
         r for r in rec.get("resets", [])
         if isinstance(r, dict) and isinstance(r.get("at"), str) and r.get("source") in SOURCES
+        and r.get("by") in ARMED_BY
     ]
 
 
@@ -271,7 +294,7 @@ def _damaged(path: Path) -> bool:
     return not (isinstance(rec, dict) and isinstance(rec.get("resets"), list))
 
 
-def add_notice(source: str) -> str:
+def add_notice(source: str, by: str) -> str:
     """Record a reset, for good, and return its stamp. Written BEFORE the
     password: raises OSError, and then there is no reset. A record that
     can't be read is set aside, never written over."""
@@ -280,7 +303,7 @@ def add_notice(source: str) -> str:
         path = _path(NOTICE_NAME)
         if path.exists() and _damaged(path):
             os.replace(path, _path(f"{NOTICE_NAME}.damaged-{int(time.time())}"))
-        _write_json(NOTICE_NAME, {"resets": _history_locked() + [{"at": at, "source": source}]})
+        _write_json(NOTICE_NAME, {"resets": _history_locked() + [{"at": at, "source": source, "by": by}]})
     return at
 
 
@@ -310,7 +333,7 @@ def notice(now: datetime | None = None) -> dict[str, Any]:
     newest is over :data:`NOTICE_DAYS` old or an admin dismissed it)."""
     with _locked():
         history = _history_locked()
-    resets = [{"at": r["at"], "source": r["source"]} for r in reversed(history)]
+    resets = [{"at": r["at"], "source": r["source"], "by": r["by"]} for r in reversed(history)]
     show = None
     if history and not history[-1].get("dismissed"):
         if _recent(history[-1]["at"], now or datetime.now(timezone.utc)):
@@ -347,7 +370,8 @@ def main(argv: list[str] | None = None) -> int:
         print("error")
         return 1
     try:
-        result = asyncio.run(arm(code_hash, SOURCE_PC))
+        # DomovoiHost's only way in.
+        result = asyncio.run(arm(code_hash, SOURCE_PC, BY_TRAY))
     except Exception as e:  # noqa: BLE001 — any failure is "error", never not_set_up
         print(f"admin reset: {type(e).__name__}", file=sys.stderr)
         print("error")

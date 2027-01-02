@@ -66,6 +66,8 @@ namespace Domovoi.Windows.Helper
                 if (refusal != null) return Refuse(o, refusal);
                 string code = AdminReset.NewCode();
                 string why = Arm(AdminReset.Hash(code));
+                // Looked at once more, right before the code goes on screen.
+                if (why == null) why = Preflight();
                 if (why != null) return Refuse(o, why);
                 o.LogOnly("password reset: a code was shown");
                 using (var w = new AdminResetWindow(code, DateTime.Now.AddMinutes(AdminReset.CodeMinutes))) w.ShowDialog();
@@ -86,7 +88,12 @@ namespace Domovoi.Windows.Helper
                 s.Refresh();
                 if (s.Status != ServiceControllerStatus.Running) return AdminReset.NotRunning;
             }
-            bool taken = HouseDoor.SomeoneElse(HouseDoor.DashboardPort) || HouseDoor.SomeoneElse(HouseDoor.CorePort);
+            // Not HouseDoor.SomeoneElse, which answers "no" when Windows'
+            // port table can't be read: here that stops the reset (the
+            // exception ends in Run's "couldn't start").
+            bool taken = false;
+            foreach (Listener l in PortScan.Listeners())
+                if (l.Port == HouseDoor.DashboardPort || l.Port == HouseDoor.CorePort) taken = true;
             return AdminReset.Refusal(taken, NetworkMode.Read(Path.Combine(Paths.HostOut, NetworkMode.TrayFile), DateTime.UtcNow));
         }
 
@@ -155,7 +162,11 @@ namespace Domovoi.Windows.Helper
         {
             if (resp == null) return AdminReset.Failed;
             if (Json.Str(resp, "error") == "unknown request") return AdminReset.UpdateFirst;
-            if (Json.Bool(resp, "ok") != true) return Json.Str(resp, "error") ?? AdminReset.Failed;
+            if (Json.Bool(resp, "ok") != true)
+            {
+                string error = Json.Str(resp, "error");
+                return AdminReset.IsKnownMessage(error) ? error : AdminReset.Failed;
+            }
             string result = Json.Str(resp, "result");
             if (result == AdminReset.NotSetUp) return AdminReset.NoPassword;
             return result == AdminReset.Armed ? null : AdminReset.Failed;

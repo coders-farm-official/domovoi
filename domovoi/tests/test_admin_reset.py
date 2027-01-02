@@ -66,8 +66,16 @@ def _host(monkeypatch, kind: str) -> None:
     monkeypatch.setattr(auth_api, "host_kind", lambda: kind)
 
 
-def _arm(source: str = PC_SRC, code: str = CODE) -> None:
-    admin_reset.write_code(admin_reset.code_sha256(code), source)
+TRAY = admin_reset.BY_TRAY
+COMMAND = admin_reset.BY_COMMAND
+
+
+def _arm(source: str = PC_SRC, code: str = CODE, by: str = TRAY) -> None:
+    admin_reset.write_code(admin_reset.code_sha256(code), source, by)
+
+
+def _claim(typed: str, source: str) -> str:
+    return admin_reset.claim(typed, source)[0]
 
 
 def _record() -> dict:
@@ -118,22 +126,22 @@ def test_the_file_holds_the_hash_never_the_code() -> None:
 
 def test_the_right_code_works_once() -> None:
     _arm()
-    assert admin_reset.claim(SHOWN.lower(), PC_SRC) == "ok"
-    assert admin_reset.claim(SHOWN, PC_SRC) == "none"
+    assert _claim(SHOWN.lower(), PC_SRC) == "ok"
+    assert _claim(SHOWN, PC_SRC) == "none"
 
 
 def test_five_wrong_codes_end_it() -> None:
     _arm()
     for _ in range(5):
-        assert admin_reset.claim("ZZZZ-ZZZZ-ZZZZ", PC_SRC) == "wrong"
-    assert admin_reset.claim(SHOWN, PC_SRC) == "none"
+        assert _claim("ZZZZ-ZZZZ-ZZZZ", PC_SRC) == "wrong"
+    assert _claim(SHOWN, PC_SRC) == "none"
 
 
 def test_a_malformed_code_or_the_other_source_uses_no_try() -> None:
     _arm()
     for bad in ("", "hello", "K7M4-QX2P", "K7M4-QX2P-9TRU", "x" * 500):
-        assert admin_reset.claim(bad, PC_SRC) == "malformed"
-    assert admin_reset.claim(SHOWN, SERVER_SRC) == "none"
+        assert _claim(bad, PC_SRC) == "malformed"
+    assert _claim(SHOWN, SERVER_SRC) == "none"
     assert _record()["tries"] == 5
 
 
@@ -144,6 +152,7 @@ def test_a_malformed_code_or_the_other_source_uses_no_try() -> None:
     {"tries": 0},
     {"tries": 99},
     {"source": "lan"},
+    {"by": "someone"},
     {"code_sha256": CODE},
 ])
 def test_an_expired_future_or_damaged_record_is_deleted(change) -> None:
@@ -153,15 +162,15 @@ def test_an_expired_future_or_damaged_record_is_deleted(change) -> None:
         if key in change:
             change = {**change, key: time.time() + change[key]}
     path.write_text(json.dumps({**_record(), **change}), encoding="utf-8")
-    assert admin_reset.claim(SHOWN, PC_SRC) == "none"
+    assert _claim(SHOWN, PC_SRC) == "none"
     assert not path.exists()
 
 
 def test_a_newer_code_replaces_the_older_one() -> None:
     _arm()
     _arm(code="0123456789AB")
-    assert admin_reset.claim(SHOWN, PC_SRC) == "wrong"
-    assert admin_reset.claim("0123456789AB", PC_SRC) == "ok"
+    assert _claim(SHOWN, PC_SRC) == "wrong"
+    assert _claim("0123456789AB", PC_SRC) == "ok"
 
 
 def _race(typed: list[str]) -> list[str]:
@@ -170,7 +179,7 @@ def _race(typed: list[str]) -> list[str]:
 
     def one(value: str) -> None:
         gate.wait()
-        out.append(admin_reset.claim(value, PC_SRC))
+        out.append(_claim(value, PC_SRC))
 
     threads = [threading.Thread(target=one, args=(v,)) for v in typed]
     for t in threads:
@@ -252,6 +261,12 @@ def test_the_server_gate_takes_the_home_network(monkeypatch) -> None:
     ("192.168.1.30", _headers("example.com:6369", "http://example.com:6369")),
     ("127.0.0.1", _headers("abcdefgh.onion:6369", "http://abcdefgh.onion:6369")),
     ("192.168.1.30", [("host", LAN), ("origin", LAN_ORIGIN)]),
+    ("192.168.1.30", _headers(LAN, LAN_ORIGIN, [("host", LAN)])),
+    *[
+        ("192.168.1.30", _headers(LAN, LAN_ORIGIN, [(name, "192.168.1.31")]))
+        for name in ("forwarded", "x-real-ip", "x-forwarded-host", "x-forwarded-proto")
+    ],
+    ("2001:4860:4860::8888", _headers(LAN, LAN_ORIGIN)),
 ])
 def test_the_server_gate_refuses(monkeypatch, peer, headers) -> None:
     _host(monkeypatch, "linux")
@@ -270,6 +285,12 @@ def test_the_status_read_of_a_lan_browser_over_plain_http_passes(monkeypatch) ->
     crossed = _headers(LAN, None, [("sec-fetch-site", "cross-site")])
     assert not auth_api.reset_caller_ok(_request("192.168.1.30", crossed, "GET"), SERVER_SRC)
     assert not auth_api.reset_caller_ok(_request("192.168.1.30", [("host", LAN)], "GET"), SERVER_SRC)
+
+
+@pytest.mark.parametrize("peer", ["100.64.0.7", "fe80::1", "fd00::20", "::ffff:192.168.1.30"])
+def test_the_server_gate_counts_a_tailnet_and_home_ipv6_as_home(monkeypatch, peer) -> None:
+    _host(monkeypatch, "linux")
+    assert auth_api.reset_caller_ok(_request(peer, _headers(LAN, LAN_ORIGIN)), SERVER_SRC)
 
 
 @pytest.mark.parametrize("kind", ["wsl", "mac"])
@@ -326,11 +347,12 @@ def _reset_body(code: str = SHOWN) -> dict:
 
 @requires_db
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind, source, peer, base", [
-    ("wsl", PC_SRC, "127.0.0.1", PC_ORIGIN),
-    ("linux", SERVER_SRC, "192.168.1.30", LAN_ORIGIN),
+@pytest.mark.parametrize("kind, source, peer, base, by", [
+    ("wsl", PC_SRC, "127.0.0.1", PC_ORIGIN, admin_reset.BY_TRAY),
+    ("wsl", PC_SRC, "127.0.0.1", PC_ORIGIN, admin_reset.BY_COMMAND),
+    ("linux", SERVER_SRC, "192.168.1.30", LAN_ORIGIN, admin_reset.BY_COMMAND),
 ])
-async def test_a_reset_end_to_end(_db, monkeypatch, caplog, kind, source, peer, base) -> None:
+async def test_a_reset_end_to_end(_db, monkeypatch, caplog, kind, source, peer, base, by) -> None:
     _host(monkeypatch, kind)
     caplog.set_level(logging.DEBUG)
     async with _client(peer, base) as c:
@@ -339,7 +361,7 @@ async def test_a_reset_end_to_end(_db, monkeypatch, caplog, kind, source, peer, 
             await admin_auth.issue_phone_grant(s, "phone-1", "a phone")
         token_before = await _household_token()
         claimed_at = await _one("SELECT created_at FROM admin_auth")
-        _arm(source)
+        _arm(source, by=by)
 
         r = await c.post("/api/auth/reset", json=_reset_body())
         assert r.status_code == 200, r.text
@@ -357,6 +379,7 @@ async def test_a_reset_end_to_end(_db, monkeypatch, caplog, kind, source, peer, 
 
         notice = (await c.get("/api/auth/reset-notice", headers=bearer(new))).json()
         assert notice["show"] and notice["resets"][0]["source"] == source
+        assert notice["resets"][0]["by"] == by
 
         assert (await c.post("/api/auth/login", json={"password": NEW_PW})).status_code == 200
         assert (await c.post("/api/auth/login", json={"password": STRONG_PW})).status_code == 401
@@ -404,7 +427,7 @@ async def test_refusals_change_nothing_and_use_no_try(_db, monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_a_house_with_no_password_is_never_claimed_by_a_code(_db, monkeypatch) -> None:
     _host(monkeypatch, "wsl")
-    assert await admin_reset.arm(admin_reset.code_sha256(CODE), PC_SRC) == "not_set_up"
+    assert await admin_reset.arm(admin_reset.code_sha256(CODE), PC_SRC, TRAY) == "not_set_up"
     assert not (admin_auth.CONFIG_DIR / admin_reset.FILE_NAME).exists()
     _arm()     # left over from before the row went away
     async with _client() as c:
@@ -435,6 +458,64 @@ async def test_setup_sign_in_password_change_and_reset_admin_drop_the_code(_db) 
     _arm()
     await admin_auth.reset_admin()
     assert not path.exists()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_one_policy_decides_whether_password_use_drops_the_code(_db, monkeypatch) -> None:
+    """The owner question: both routes ask one function, so flipping it is
+    one line there and the test above."""
+    monkeypatch.setattr(auth_api, "_password_use_drops_reset_code", lambda request: False)
+    path = admin_auth.CONFIG_DIR / admin_reset.FILE_NAME
+    async with _client() as c:
+        await _claim_house(c)
+        _arm()
+        r = await c.post("/api/auth/login", json={"password": STRONG_PW})
+        assert r.status_code == 200 and path.exists()
+        r = await c.post(
+            "/api/auth/password", headers=bearer(r.json()["token"]),
+            json={"old_password": STRONG_PW, "new_password": NEW_PW},
+        )
+        assert r.status_code == 200 and path.exists()
+
+
+@requires_db
+@pytest.mark.asyncio
+async def test_a_sign_in_waits_for_a_reset_and_then_reads_the_new_password(_db) -> None:
+    async with _client() as c:
+        await _claim_house(c)
+        async with admin_auth.session_scope() as s:     # a reset, not yet committed
+            assert await admin_reset.replace_password(s, NEW_PW)
+            signing_in = asyncio.create_task(c.post("/api/auth/login", json={"password": STRONG_PW}))
+            await asyncio.sleep(1.5)
+            assert not signing_in.done()
+        assert (await asyncio.wait_for(signing_in, 30)).status_code == 401
+
+
+@requires_db
+@pytest.mark.parametrize("missing", ["token file", "folder"])
+def test_reset_admin_as_the_wrong_user_writes_nothing(_db_sync, monkeypatch, tmp_path, missing) -> None:
+    monkeypatch.setattr(domovoi.host_kind, "is_mac_vm", lambda: False)
+    asyncio.run(_claim_by_sql())
+    other = tmp_path / "another-users-home"
+    if missing == "token file":
+        other.mkdir()
+    monkeypatch.setattr(admin_auth, "CONFIG_DIR", other)
+    out = _Stdout(tty=True)
+    monkeypatch.setattr(sys, "stdout", out)
+    with pytest.raises(SystemExit) as stop:
+        core_main._reset_admin_cli()
+    assert stop.value.code == 1
+    assert "sudo -u domovoi" in out.getvalue() and "reset code:" not in out.getvalue()
+    assert not other.exists() or not list(other.iterdir())
+
+
+def test_another_user_s_folder_is_not_ours(monkeypatch) -> None:
+    admin_auth.write_device_token_file("t")
+    assert admin_reset.house_folder_is_ours()
+    owner = admin_auth.CONFIG_DIR.stat().st_uid
+    monkeypatch.setattr(admin_reset.os, "geteuid", lambda: owner + 1, raising=False)
+    assert not admin_reset.house_folder_is_ours()
 
 
 @requires_db
@@ -512,7 +593,7 @@ async def test_a_password_change_in_flight_does_not_write_over_a_reset(_db) -> N
 
 
 def test_an_unreadable_record_is_never_written_over(monkeypatch) -> None:
-    at = admin_reset.add_notice(PC_SRC)
+    at = admin_reset.add_notice(PC_SRC, TRAY)
     real = Path.read_text
 
     def _denied(self, *a, **kw):
@@ -522,7 +603,7 @@ def test_an_unreadable_record_is_never_written_over(monkeypatch) -> None:
 
     monkeypatch.setattr(Path, "read_text", _denied)
     with pytest.raises(OSError):
-        admin_reset.add_notice(PC_SRC)
+        admin_reset.add_notice(PC_SRC, TRAY)
     admin_reset.remove_notice(at)
     monkeypatch.setattr(Path, "read_text", real)
     assert [r["at"] for r in admin_reset.notice()["resets"]] == [at]
@@ -533,7 +614,7 @@ def test_an_unreadable_record_is_never_written_over(monkeypatch) -> None:
 async def test_no_notice_no_reset(_db, monkeypatch) -> None:
     _host(monkeypatch, "wsl")
 
-    def _full_disk(source):
+    def _full_disk(source, by):
         raise OSError("no space")
 
     async with _client() as c:
@@ -549,18 +630,18 @@ async def test_no_notice_no_reset(_db, monkeypatch) -> None:
 
 
 def test_a_dismissal_takes_the_notice_down_and_keeps_the_record() -> None:
-    at = admin_reset.add_notice(PC_SRC)
+    at = admin_reset.add_notice(PC_SRC, TRAY)
     assert admin_reset.notice()["show"] == at
     assert not admin_reset.dismiss("not-a-reset")
     assert admin_reset.dismiss(at)
     got = admin_reset.notice()
-    assert got["show"] is None and got["resets"] == [{"at": at, "source": PC_SRC}]
+    assert got["show"] is None and got["resets"] == [{"at": at, "source": PC_SRC, "by": TRAY}]
 
 
 def test_a_second_reset_is_shown_again_and_every_record_is_kept() -> None:
-    first = admin_reset.add_notice(PC_SRC)
+    first = admin_reset.add_notice(PC_SRC, TRAY)
     admin_reset.dismiss(first)
-    stamps = [first] + [admin_reset.add_notice(SERVER_SRC) for _ in range(30)]
+    stamps = [first] + [admin_reset.add_notice(SERVER_SRC, COMMAND) for _ in range(30)]
     got = admin_reset.notice()
     assert got["show"] == stamps[-1]
     assert [r["at"] for r in got["resets"]] == list(reversed(stamps))
@@ -569,7 +650,7 @@ def test_a_second_reset_is_shown_again_and_every_record_is_kept() -> None:
 def test_the_notice_expires_after_seven_days_and_the_record_does_not() -> None:
     from datetime import datetime, timedelta, timezone
 
-    at = admin_reset.add_notice(PC_SRC)
+    at = admin_reset.add_notice(PC_SRC, TRAY)
     now = datetime.now(timezone.utc)
     assert admin_reset.notice(now + timedelta(days=6, hours=23))["show"] == at
     later = admin_reset.notice(now + timedelta(days=400))
@@ -578,7 +659,7 @@ def test_the_notice_expires_after_seven_days_and_the_record_does_not() -> None:
 
 def test_a_damaged_record_is_set_aside_not_written_over() -> None:
     (admin_auth.CONFIG_DIR / admin_reset.NOTICE_NAME).write_text("{broken", encoding="utf-8")
-    admin_reset.add_notice(PC_SRC)
+    admin_reset.add_notice(PC_SRC, TRAY)
     aside = list(admin_auth.CONFIG_DIR.glob(admin_reset.NOTICE_NAME + ".damaged-*"))
     assert len(aside) == 1 and aside[0].read_text(encoding="utf-8") == "{broken"
     assert len(admin_reset.notice()["resets"]) == 1
@@ -601,7 +682,7 @@ async def test_only_admins_see_it_and_one_dismissal_clears_it_for_all(_db) -> No
             (await c.post("/api/auth/login", json={"password": STRONG_PW})).json()["token"]
         )
         token = await _household_token()
-    at = admin_reset.add_notice(PC_SRC)
+    at = admin_reset.add_notice(PC_SRC, TRAY)
 
     # A household member (paired, not signed in) and a stranger: nothing.
     async with _client() as c:
@@ -625,7 +706,7 @@ async def test_only_admins_see_it_and_one_dismissal_clears_it_for_all(_db) -> No
 @requires_db
 @pytest.mark.asyncio
 async def test_a_house_back_before_setup_shows_the_record_to_nobody(_db) -> None:
-    admin_reset.add_notice(PC_SRC)
+    admin_reset.add_notice(PC_SRC, TRAY)
     async with _client() as c:
         assert (await c.get("/api/auth/reset-notice")).status_code == 401
 
@@ -638,8 +719,8 @@ def _stdin(monkeypatch, value: str) -> None:
 
 
 def test_arm_takes_the_hash_on_stdin_and_says_one_word(monkeypatch, capsys) -> None:
-    async def _armed(code_hash, source):
-        assert (code_hash, source) == (admin_reset.code_sha256(CODE), PC_SRC)
+    async def _armed(code_hash, source, by):
+        assert (code_hash, source, by) == (admin_reset.code_sha256(CODE), PC_SRC, TRAY)
         return "armed"
 
     monkeypatch.setattr(admin_reset, "arm", _armed)
@@ -649,7 +730,7 @@ def test_arm_takes_the_hash_on_stdin_and_says_one_word(monkeypatch, capsys) -> N
 
 
 def test_arm_says_error_not_not_set_up_when_the_database_fails(monkeypatch, capsys) -> None:
-    async def _down(code_hash, source):
+    async def _down(code_hash, source, by):
         raise ConnectionRefusedError("postgres")
 
     monkeypatch.setattr(admin_reset, "arm", _down)
@@ -681,6 +762,7 @@ async def _claim_by_sql() -> None:
     async with admin_auth.session_scope() as s:
         await admin_auth.set_password(s, STRONG_PW)
         await admin_auth.create_session(s, label="kept")
+    admin_auth.write_device_token_file("as-the-core-s-boot-leaves-it")
 
 
 @requires_db
@@ -699,6 +781,7 @@ def test_reset_admin_on_a_claimed_house_only_makes_a_code(
     code = admin_reset.normalize_code(shown.split(": ", 1)[1])
     assert code is not None and code not in caplog.text
     assert _record()["source"] == source
+    assert _record()["by"] == COMMAND       # also inside the Windows install
     assert _record()["code_sha256"] == admin_reset.code_sha256(code)
     # Nothing else changed: the password, the session, no setup code.
     assert asyncio.run(_one("SELECT count(*) FROM admin_sessions")) == 1
