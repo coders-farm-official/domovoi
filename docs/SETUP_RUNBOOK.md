@@ -280,11 +280,13 @@ surface: plugin installs, configuration, credentials. Locked out later?
 python -m domovoi.main --reset-admin
 ```
 
-That clears the password and writes a fresh setup code to the same file.
-(The Windows installer has no reset yet:
-[what you can do](WINDOWS_HOST.md#forgot-the-admin-password).)
-It prints the code too when you run it in a terminal; with its output
-redirected it prints only where the file is.
+On a claimed house that changes nothing by itself: run in a terminal, it
+shows a one-time code (15 minutes, one use, five tries). Open the dashboard
+from your home network, choose sign in, then **Forgot password?**, and type
+the code and a new password. The old password works until then, and phones
+and rooms stay connected. On a Windows install use the tray icon instead
+([how](WINDOWS_HOST.md#forgot-the-admin-password)); a Mac install can't reset
+it yet.
 
 ### Now tune for your server
 

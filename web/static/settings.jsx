@@ -5835,6 +5835,7 @@ const AboutPanel = () => {
   return (
     <>
       <AboutCard/>
+      <AdminResetHistory/>
       <div data-settings-mark="updates">
         {/* Home's Update lands on the card itself (VersionSection runs its one update action). */}
         <div data-settings-mark="update-now"/>
@@ -7263,6 +7264,7 @@ const DevicesPanel = () => {
       <div data-settings-mark="this-device"><ThisDeviceCard fire={fire} onRenamed={deviceList.refresh}/></div>
       <div data-settings-mark="get-the-app"><GetTheAppCard/></div>
       <div data-settings-mark="household-token"><HouseholdTokenCard fire={fire}/></div>
+      <AdminResetHistory/>
       <div data-settings-mark="queue-access"><QueueAccessCard fire={fire} deviceList={deviceList}/></div>
       {claimsWaiting > 0 ? null : approvals}
       <div data-settings-mark="guest-access"><GuestAccessCard fire={fire}/></div>

@@ -41,6 +41,8 @@
 //                                                   new limit and, with --restart, restarts Domovoi's Linux
 //                                                   system (exit 4: the restart waits for an update; 5:
 //                                                   kept, Domovoi isn't running to restart) (MemoryStep.cs)
+//   reset-admin             the tray's "Reset the admin password...": a one-time code for the
+//                            dashboard on this PC, in a window of its own (AdminResetStep.cs)
 //   copy-logs --kind install|uninstall --dest DIR [--uninstall-log FILE] [--note ID]   (ID: the tray's note, common\LogsFolder.cs)
 
 using System;
@@ -161,6 +163,7 @@ namespace Domovoi.Windows.Helper
                     case "kept-data": KeptData.Find(o); return 0;
                     case "check-backup": o.Kv("fingerprint", BackupShape.Fingerprint(KeptData.ReadBackup(a.Req("--file")))); return 0;
                     case "memory": return MemoryStep.Run(o, a.Req("--gb"), a.Flag("--restart"));
+                    case "reset-admin": return AdminResetStep.Run(o);
                     case "copy-logs": Logs.Copy(o, a.Req("--dest"), a.Req("--kind"), a.Opt("--uninstall-log"), a.Opt("--note")); return 0;
                     default:
                         o.Kv("error", "unknown verb: " + verb);

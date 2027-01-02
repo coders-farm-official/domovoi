@@ -131,6 +131,11 @@ FLAGS: tuple[Flag, ...] = (
          routes=("POST /api/satellites/update-all/stop",)),
     Flag("satellite_problems", "A satellite's last problem and the earlier ones (admin).",
          routes=("GET /api/satellites/{satellite_id}/problems",)),
+    Flag("admin_reset",
+         "A forgotten admin password is reset from the dashboard with a code made on the server; "
+         "signed-in admins read when it happened and dismiss the notice.",
+         routes=("POST /api/auth/reset", "GET /api/auth/reset-notice",
+                 "POST /api/auth/reset-notice/dismiss")),
     Flag("house_id", "Which house this is, asked openly before anything is sent.",
          routes=("GET /api/house",)),
     Flag("settings_problem", "Health says when the settings file couldn't be read.",

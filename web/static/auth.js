@@ -1651,6 +1651,24 @@ const Auth = (() => {
       return data;
     },
 
+    // Whether a password reset code is waiting that THIS page could finish
+    // (the server says so to nobody else). False on any failure.
+    async resetWaiting() {
+      try {
+        const r = await houseGated(() => fetch(`${base()}/api/auth/status`, {
+          credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        }));
+        return r.ok ? (await r.json()).reset_waiting === true : false;
+      } catch { return false; }
+    },
+
+    // A forgotten password: the code made on the server, and the new one.
+    async resetPassword(code, password) {
+      const data = await post('/api/auth/reset', { code, password, device_id: signInDeviceId() });
+      await signedIn(sessionToken(data), data);
+      return data;
+    },
+
     // Resolves true once signed out, false when a cookie-only tab's
     // password prompt (below) was dismissed and nothing changed, or when
     // the server never confirmed the sign-out (then `signOutError` says

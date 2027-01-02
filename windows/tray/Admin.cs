@@ -76,6 +76,10 @@ namespace Domovoi.Windows.Tray
             return CopyLogsArguments(dest) + " --note " + note;
         }
 
+        // The helper's reset-admin verb (AdminReset.cs): it asks, and shows
+        // the code, itself.
+        public const string ResetAdminArguments = "reset-admin";
+
         // The helper's memory verb (MemoryShare.cs): a whole number of GB,
         // and --restart only when the person confirmed a restart.
         public static string MemoryArguments(int gb, bool restart)

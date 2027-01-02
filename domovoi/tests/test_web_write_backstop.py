@@ -183,8 +183,10 @@ def test_the_raw_fetches_send_it_too() -> None:
     static = REPO_ROOT / "web" / "static"
     auth_js = (static / "auth.js").read_text(encoding="utf-8")
     # Login / setup / password change, logout, and the pasted-token check
-    # (checkDeviceToken, 2026-10-17: one read carrying the candidate alone).
-    assert auth_js.count("'X-Requested-With': 'XMLHttpRequest'") == 3
+    # (checkDeviceToken, 2026-10-17: one read carrying the candidate alone),
+    # and the read that asks whether a password reset code is waiting (the
+    # server answers it only with the header).
+    assert auth_js.count("'X-Requested-With': 'XMLHttpRequest'") == 4
     for name in ("files.jsx", "doc_editor.jsx", "sheet_editor.jsx"):
         source = (static / name).read_text(encoding="utf-8")
         assert "apiHeaders()" in source, name

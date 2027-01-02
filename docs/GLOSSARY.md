@@ -118,7 +118,9 @@ Every Domovoi term you'll meet in these docs, in the dashboard, or in the code �
 
 **Session context** — the per-room short-term memory in the `sessions` table: recent turns, the pending confirmation, expectation state ("waiting for a name"). It's what makes "yes", "repeat that", and follow-up questions work.
 
-**Setup code** — the 8-word one-time code written to `~/.domovoi/setup-code.txt` on first boot (and printed by the core only when it runs in a terminal, never into the journal). Entering it on the dashboard proves you control the server and lets you set the admin password; the file is deleted once used. `python -m domovoi.main --reset-admin` regenerates it.
+**Setup code** — the 8-word one-time code written to `~/.domovoi/setup-code.txt` on first boot (and printed by the core only when it runs in a terminal, never into the journal). Entering it on the dashboard proves you control the server and lets you set the admin password; the file is deleted once used. `python -m domovoi.main --reset-admin` regenerates it on a house that was never set up (on a claimed one it makes a reset code instead).
+
+**Reset code** — 12 letters and numbers that set a new admin password without the old one: made by the Windows tray icon or by `--reset-admin` on a Linux server, typed under **Forgot password?**. One use, 15 minutes, five tries.
 
 **Song recognition** — the library enricher identifying badly tagged songs by their audio fingerprint (AcoustID, with a free key in Settings → System → Advanced) and filling in names, year and genre from MusicBrainz. An answer is used only when it agrees with the song's own names: its title (from the tags, or the file name), and its artist when the song has a real one; never a cover, remix or instrumental the file doesn't name. Every name it changes is kept in a change history, so a whole run can be undone (see **Tag change**).
 

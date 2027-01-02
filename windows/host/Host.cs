@@ -1955,6 +1955,7 @@ namespace Domovoi.Windows.Host
                     else if (verb == "linux-update") AnswerLinuxUpdate(ready, resp);
                     else if (verb == CoreLog.Verb) AnswerCoreLog(resp);
                     else if (verb == MemoryShare.Verb) AnswerMemory(d, ready, resp);
+                    else if (verb == AdminReset.Verb) AnswerAdminReset(d, ready, resp);
                     else { resp["ok"] = false; resp["error"] = "unknown request"; }
                 }
                 catch (FormatException e) { resp["ok"] = false; resp["error"] = "bad request: " + e.Message; }
@@ -2003,6 +2004,24 @@ namespace Domovoi.Windows.Host
             }
             catch (FormatException e) { resp["error"] = "bad public key: " + e.Message; }
             catch (System.Security.Cryptography.CryptographicException e) { resp["error"] = "encryption failed: " + e.Message; }
+        }
+
+        // -- "Reset the admin password..." (AdminReset.cs) ------------------
+
+        // Arms the helper's code in the house (AdminReset.Answer). Only the
+        // code's hash comes here, and it goes on to `arm` on stdin; neither
+        // is logged.
+        void AnswerAdminReset(Dictionary<string, object> d, bool ready, Dictionary<string, object> resp)
+        {
+            var answer = AdminReset.Answer(d, DateTime.UtcNow, ready && holder != null && !SafeExited(holder),
+                ReportNetworkMode, UpdateUnitState,
+                delegate (byte[] stdin)
+                {
+                    WslResult r = Wsl.Run(AdminReset.ArmArgs(Paths.DistroName), 60000, stdin, 4096, delegate { WriteStatus(false); });
+                    return new ArmReply { TimedOut = r.TimedOut, ExitCode = r.ExitCode, Stdout = r.Stdout, Stderr = r.Stderr };
+                },
+                log.Write);
+            foreach (KeyValuePair<string, object> kv in answer) resp[kv.Key] = kv.Value;
         }
 
         // -- the memory limit from Windows (MemoryShare.cs) -----------------
